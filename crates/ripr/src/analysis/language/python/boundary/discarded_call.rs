@@ -22,7 +22,7 @@ use super::super::source_facts::parse_module_result;
 use super::super::{PythonAssertion, PythonTest};
 use super::{CallRow, PARAMETRIZE_ROW_MARKER};
 use crate::domain::{OracleKind, OracleStrength};
-use rustpython_parser::ast::{Expr, Mod, Stmt};
+use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 
 /// Whether the result of the call in `row` is read by no strong assertion of
@@ -116,16 +116,20 @@ fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) ->
     };
     match stmt {
         // A bare call statement throws its result away. When the owner call
-        // is an argument of another call, only a `self.assert*` method the
+        // is inside another call's arguments, only a `self.assert*` method the
         // facts did not record as strong (`assertIsNotNone(...)`) discards
         // it: any other callee (`log(...)`, a project helper) may observe it.
         Stmt::Expr(expr) => match expr.value.as_ref() {
             Expr::Call(call) => {
-                let passes_a_call = call
-                    .args
-                    .iter()
-                    .chain(call.keywords.iter().map(|keyword| &keyword.value))
-                    .any(|arg| matches!(arg, Expr::Call(_)));
+                // Any call inside the arguments, at any depth
+                // (`log([cache.expire(3, 3)])`), may be the owner call; a
+                // parenthesis after the callee is read as one.
+                let arguments = statement
+                    .get(usize::from(call.func.range().end())..)
+                    .unwrap_or_default();
+                let passes_a_call = arguments
+                    .strip_prefix('(')
+                    .is_none_or(|inner| inner.contains('('));
                 !passes_a_call || is_unittest_assertion(&call.func)
             }
             _ => false,

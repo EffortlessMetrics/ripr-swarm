@@ -61,6 +61,8 @@ fn a_boundary_call_a_strong_assertion_reads_keeps_the_credit() -> Result<(), Str
         "        cache.expire(1, 3)\n        self.assertEqual([], cache.expire(3, 3))\n",
         // Passed to another call as an argument.
         "        log(cache.expire(3, 3))\n        self.assertEqual([], cache.expire(1, 3))\n",
+        // Nested deeper inside another call's arguments.
+        "        log([cache.expire(3, 3)])\n        self.assertEqual([], cache.expire(1, 3))\n",
         // Bound, then passed on to the name a strong assertion reads.
         "        x = cache.expire(3, 3)\n        y = x\n        self.assertEqual([], y)\n        self.assertEqual([], cache.expire(1, 3))\n",
     ] {
