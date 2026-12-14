@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! The Python boundary discriminator keeps a negative literal's sign and
 //! names no truncated operand of a computed comparison (#17329).
 

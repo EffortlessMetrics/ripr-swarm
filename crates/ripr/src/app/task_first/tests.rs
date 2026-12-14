@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 /// A changed finding bound by location to one strongly gripped seam at
 /// line 88 (#15926 gripped-seam reading).
 fn gripped_reading_fixture() -> crate::analysis::ClassifiedSeam {

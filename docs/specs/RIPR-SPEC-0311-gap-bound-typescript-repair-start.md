@@ -57,7 +57,10 @@ existed with no way to begin the attempt.
    check against `B`, looks the gap up, and runs the same shared validator.
    An unknown gap or a gap whose packet is not ready is refused ("the repair
    packet is not ready" or "names no current TypeScript gap") with no attempt
-   and no workflow artifacts. The printed start line replays only `--base`
+   and no workflow artifacts. The not-ready refusal is a typed not-started
+   refusal (#19533): exit `3`, the stderr line `refusal code=seam_not_repair_eligible
+   disposition=not_started`, and under `--json` one `cli_refusal` document on
+   stdout; an unknown gap keeps exit `2`. The printed start line replays only `--base`
    and `--root`; a static-limited finding is refused here too, as `ripr check`
    would not offer it.
 3. Flags are exclusive: `--gap-id` excludes `--seam-id` and belongs to
@@ -354,6 +357,11 @@ existed with no way to begin the attempt.
   and `crates/ripr/tests/cli_smoke/agent_seam_preview_route.rs`
   (`python_disabled_flat_layout_brief_names_the_enable_step`), listed in
   `.ripr/traceability.d/13571-agent-brief-disabled-python.toml`.
+- #19533 (item 2): `crates/ripr/tests/task_first_facade.rs`
+  (`agent_repair_gap_not_ready_is_a_typed_refusal_under_json`) and the unit
+  test `a_bare_not_repairable_reason_reads_in_plain_words` in
+  `app/gap_bound_repair.rs`, listed in
+  `.ripr/traceability.d/19533-agent-repair-gap-not-ready.toml`.
 - #13790 (item 11): `crates/ripr/tests/task_first_facade.rs`
   (`repair_with_changed_non_rust_code_says_rust_only`,
   `agent_repair_refusal_names_a_multi_comparison_predicate`,

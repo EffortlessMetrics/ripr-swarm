@@ -27,6 +27,19 @@ Updated:
 ## Pending — python_staticmethod_type_self_alias_names_limitation (3)
 
 Reason:
+RIPR-SPEC-0201: slice-2 same-class caller relation lists the test that calls bump_prerelease as a weak reach-only helper_owner_call row for the cls = type(self) alias edge (#17472, #18345); no oracle credit
+
+Command:
+`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_staticmethod_type_self_alias_names_limitation (4)
+
+Reason:
 RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
 
 Command:

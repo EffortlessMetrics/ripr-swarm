@@ -437,10 +437,10 @@ pub enum StaticLimitKind {
     /// an import graph.
     MissingImportGraph,
     /// A decorator, route registration or framework wrapper stands between the
-    /// tests and the changed code, a changed registration is not observed by
-    /// any related test, or such a wrapper controls whether a related test
-    /// runs, so reach, observation or activation could not be established. It
-    /// does not show that the changed code was reached.
+    /// tests and the changed code, or a changed registration is not observed
+    /// by any related test, so reach or observation could not be established.
+    /// It does not show that the changed code was reached. A control on the
+    /// test itself is [`Self::TestActivationUnresolved`].
     DecoratorIndirection,
     /// A related test mocks, reloads, rebinds or substitutes a module or
     /// fixture, so which object the test reads is not resolved. The mocked
@@ -650,6 +650,14 @@ pub enum StaticLimitKind {
     /// gap is withheld and the class is `static_unknown`; nothing is
     /// credited. See RIPR-SPEC-0240 (#13843).
     RustUnownedLiteralReaderUnresolved,
+    /// The only related tests carry an activation or collection control:
+    /// a skip or xfail mark, a `collect_ignore` entry, an `addopts`
+    /// selection or a collection hook. The control is on the test, not on
+    /// the changed owner, and static evidence does not establish that the
+    /// test runs and that a failing assertion fails verification. Nothing is
+    /// credited; this names the unestablished activation, not a coverage
+    /// claim (#19342).
+    TestActivationUnresolved,
 }
 
 impl StaticLimitKind {
@@ -737,6 +745,7 @@ impl StaticLimitKind {
             StaticLimitKind::RustUnownedLiteralReaderUnresolved => {
                 "rust_unowned_literal_reader_unresolved"
             }
+            StaticLimitKind::TestActivationUnresolved => "test_activation_unresolved",
         }
     }
 
@@ -966,6 +975,12 @@ impl StaticLimitKind {
                  every function, and the related tests only share its file or a name token. \
                  ripr does not follow the text to the code that reads it, so it does not claim \
                  a gap; this is a named limitation, not a coverage claim."
+            }
+            StaticLimitKind::TestActivationUnresolved => {
+                "Test activation not established: a skip or xfail mark, a collection ignore \
+                 entry, a command-line selection or a collection hook controls whether the \
+                 related test runs, so ripr cannot confirm that its assertions run. ripr does \
+                 not claim a gap; this is a named limitation, not a coverage claim."
             }
         }
     }
