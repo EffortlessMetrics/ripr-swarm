@@ -238,6 +238,15 @@ fn third_review_late_aliases_multi_line_values_and_bases_resolve_unresolved() {
             "from contextlib import suppress\nself.quiet = suppress\n",
             "self.quiet",
         ),
+        // A class-level alias read through the instance, and a default.
+        (
+            "from contextlib import suppress\nclass T:\n    quiet = suppress\n",
+            "self.quiet",
+        ),
+        (
+            "from contextlib import suppress\ndef test(self, cm=suppress(Exception)):\n    pass\n",
+            "cm",
+        ),
         // A parameter shadows the import inside its function.
         (
             "from contextlib import suppress\ndef f(x, suppress=None):\n    pass\n",

@@ -58,7 +58,11 @@ impl SuppressBindings {
 
     pub(super) fn resolve(&self, spelling: &str) -> SuppressSpelling {
         if let Some((prefix, attr)) = spelling.rsplit_once('.') {
-            if self.attributes.contains(spelling) {
+            // `self.quiet` for an instance alias or a class-level `quiet =
+            // suppress`.
+            if self.attributes.contains(spelling)
+                || (!self.modules.contains(prefix) && self.names.contains(attr))
+            {
                 return SuppressSpelling::Unresolved;
             }
             if attr != "suppress" {
@@ -143,6 +147,18 @@ impl SuppressBindings {
                 }
                 if keyword.ends_with("def ") {
                     self.other.extend(parameter_names(inner));
+                    // `cm=suppress(Exception)` as a default binds a manager.
+                    for param in inner.split(',') {
+                        if let Some((name, default)) = param.split_once('=')
+                            && !default.trim().is_empty()
+                            && self.value_may_alias(default)
+                        {
+                            let name = name.split(':').next().unwrap_or_default();
+                            if let Some(name) = leading_identifier(name.trim()) {
+                                self.names.insert(name.to_string());
+                            }
+                        }
+                    }
                 }
             }
         }
