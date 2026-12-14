@@ -482,6 +482,7 @@ mod literal_patch;
 mod module_callees;
 mod same_class_callees;
 mod static_limits;
+mod string_transform;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
@@ -682,7 +683,8 @@ struct PythonOwner {
     module_constants: Vec<module_constants::PythonModuleConstant>,
     /// Same-class methods this method may call through its receiver
     /// (`self.` / `cls.`) or a bound-method alias (`f = self.x`). Empty for
-    /// non-methods and `@staticmethod`. Used only to name a Python
+    /// non-methods and `@staticmethod`. Used to relate the tests that call a
+    /// same-class caller (`helper_owner_call`, #18332) and to name a Python
     /// transitive-reach limitation on silent `no_static_path` findings (#4765).
     same_class_callees: Vec<String>,
     /// Names this function/method body calls as bare `name(` calls, minus
@@ -2752,6 +2754,9 @@ impl PythonAdapter {
                 publish_production_finding(&mut findings, finding);
             }
         }
+        // Resolve related pytest routes while the original test identities
+        // are still available, including on findings without a repair.
+        verify_interpreter::apply_at(&options.root, &mut findings, &all_tests);
         // Freeing the run's facts takes ~0.3 s on one thread for a large
         // workspace (#10914: pandas, ~23k tests). Nothing in the result
         // borrows them, so they are freed off the result path (`teardown`).
@@ -2772,9 +2777,6 @@ impl PythonAdapter {
             derived_bindings_by_file,
         );
         teardown::free_in_background(facts);
-        // #13801: the interpreter and confidence of the pytest verify route
-        // are decided once here, from static facts at the root.
-        verify_interpreter::apply_at(&options.root, &mut findings);
         if !any_non_evidence_file {
             let kinds = [format!("test: {}", evidence_only_files.len())];
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
@@ -2821,8 +2823,7 @@ impl PythonAdapter {
         working_set_limit: repo::RepoWorkingSetLimit,
     ) -> Result<LanguageRepoResult, String> {
         let input = repo::select_repo_input_with_limit(root, working_set_limit);
-        let mut evidence = repo::build_repo_evidence(&input, root);
-        verify_interpreter::apply_at(root, &mut evidence.findings);
+        let evidence = repo::build_repo_evidence(&input, root);
         let partial_reason = repo::partial_disclosure(&evidence);
         let production_files = input.production_files.len();
         let skipped_files = evidence.counts.skipped;
@@ -2854,6 +2855,9 @@ mod property_assertion_tests;
 
 #[cfg(test)]
 mod unreachable_assertion_tests;
+
+#[cfg(test)]
+mod wildcard_expected_tests;
 
 #[cfg(test)]
 mod arm_activation_tests;
@@ -2939,6 +2943,8 @@ mod module_field_tests;
 mod helper_assertions_tests;
 
 #[cfg(test)]
+mod string_transform_tests;
+#[cfg(test)]
 mod swallowing_wrapper_tests;
 
 #[cfg(test)]
@@ -2966,6 +2972,8 @@ mod cross_module_caller_tests;
 mod dunder_helper_reach_tests;
 #[cfg(test)]
 mod helper_owner_call_tests;
+#[cfg(test)]
+mod same_class_caller_reach_tests;
 
 #[cfg(test)]
 mod imported_literal_tests;

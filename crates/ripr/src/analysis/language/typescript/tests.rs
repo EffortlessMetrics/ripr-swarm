@@ -14736,7 +14736,9 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
                 kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
             }),
             observed_start: None,
-            observed_expression: None,
+            // The live extractor carries the `expect(...)` argument; the
+            // payload guard (#18869) reads it to see the owner is the call thrown.
+            observed_expression: Some("() => applyDiscount(-1, 'gold')".to_string()),
             expected_value_or_variant: Some("'Invalid amount'".to_string()),
             has_dynamic_matcher_arg: false,
             dynamic_expected_text: None,
@@ -22196,6 +22198,7 @@ mod decorated_reach_tests;
 mod default_class_declaration_tests;
 mod default_object_member_tests;
 mod derived_operand_tests;
+mod direct_comparison_tests;
 mod directory_specifier_tests;
 mod dropped_operand_tests;
 mod dropped_term_tests;
@@ -22224,6 +22227,7 @@ mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue7507_shadow_tests;
 mod jsx_barrel_render_tests;
+mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
@@ -22267,6 +22271,7 @@ mod returned_dataflow_tests;
 mod returned_expression_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
+mod runner_test_exclude_tests;
 mod runner_test_include_tests;
 mod scope_receiver_tests;
 mod spec0243_owner_tests;

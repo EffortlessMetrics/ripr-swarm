@@ -45,6 +45,8 @@ Linked issues:
 - #16314 (class method replaced by an assignment; rule 29)
 - #18873 (prototype method replaced by a module the test loads; rule 29)
 - #16349 (methods of an anonymous default-exported class; rule 19)
+- #19460 (class prototype written by its own source file; rule 29. Static
+  property or second export beside a class whole export; rule 19)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
@@ -184,11 +186,40 @@ conservative verdict, because only this module can rebind the owner.
    boundary limitation or the `propagation_unknown` observation limitation.
 6. otherwise `weakly_exposed` with a weak-oracle summary for the kind.
 
-The adapter never emits `reachable_unrevealed`, `infection_unknown` or
-`propagation_unknown` as a class, and emits `static_unknown` only under
-rule 8. Infection and
-propagation stage evidence is always Unknown. A related test with no
-assertion is `weakly_exposed`, not `reachable_unrevealed`.
+These ladder steps alone leave infection and propagation unknown. The
+later rules can also report `reachable_unrevealed` or `infection_unknown`.
+A related test with no assertion remains `weakly_exposed` under the ladder.
+
+### Directly asserted comparisons (#11034)
+
+For an already `exposed` predicate, the adapter can record infection and
+propagation as `yes` together. The change must replace a single line. On
+each side, the only statement in a synchronous exported function returns
+a relational comparison between its sole plain parameter and a decimal
+safe integer. The function is the only declaration in the module.
+
+The test module imports the owner directly by its name from a relative
+path inside the workspace. An explicit extension must name the edited
+file. An extensionless path needs an unambiguous file without competing
+modules. The test imports `expect` and `it` or `test` from Vitest. Its sole
+registration runs a synchronous arrow with one assertion such as
+`expect(price(10)).toBe(true)`. The boundary input must belong to this
+exact call and the two comparisons must give different boolean results.
+The assertion can pin either result. The adapter records both results,
+the expected value, the call and the assertion location. This is a static
+calculation. It makes no claim that a runner executed the test.
+
+A bundler or runner alias can load another module for the written
+specifier, for example `resolve.alias` in `vitest.config.ts` pointing
+`../src/owner` at a stub. When any workspace config that the reach-gap
+disclosure treats as able to remap imports applies to the test file, the
+adapter records neither stage (Devin review of #19348).
+
+A missing binding, a setup call, an intervening expression or a separate
+unasserted call supplies no such evidence. This reader considers at most
+16 related tests and reads at most 64 KiB per source. Existing stage
+limitations take precedence. Classification, confidence and eligibility
+for a repair packet remain unchanged.
 
 ### Test registration
 
@@ -724,7 +755,11 @@ The exact error payload override reads `exact_error_variant` / strong for
 argument that is a string literal, an all-literal object, or a member path
 whose first segment starts with an ASCII uppercase letter, and for
 `.rejects.toMatchObject` with an all-literal object. A regex, a lowercase
-identifier and a template literal stay `broad_error` / weak.
+identifier and a template literal stay `broad_error` / weak, except that a
+template literal with no `${...}` substitution, no backslash and no line
+break is exactly a string and reads as that string literal does, here, in
+chai's `throw` (rule 10) and in every message comparison of rule 4
+(amended 2026-12-10, #18987).
 
 **Rule 4. A payload that passes on both versions is not exact.** A
 payload whose whole text is `Error` reads `broad_error` / weak, because
@@ -808,6 +843,19 @@ after `^`. A class payload keeps its reading (`toThrow(RangeError)` reads
 `exact_error_variant`). A user error class may build its own message, so
 a change that involves one is not read as class-only and keeps the
 ladder's reading.
+
+Every error payload, on any change, also reads `broad_error` / weak when
+the test body names the owner as a whole word but the payload's actual
+argument does not (amended 2026-12-10, #18869). The thrown callback of
+`assert.throws(() => parseStrict(''), { message: 'invalid media type' })`
+runs `parseStrict`; a separate `assert.strictEqual(parse('Text/HTML'), ...)`
+in the same test relates the test to `parse`, but the payload never reaches
+`parse`'s changed line. A plain local callback (`assert.throws(bad, ...)`)
+is read through its one-line `const` / `let` / `var` binding or
+`function bad(` line in the body; an unread argument, a multi-line binding
+and a rebound local read `broad_error` / weak. A test that never names the
+owner (reach through a caller or an import alias) keeps its reading: this
+guard does not follow calls.
 
 **Rule 9. Self-comparing matchers are not exact.** A `toBe`, `toEqual`
 or `toStrictEqual` whose `expect` argument and matcher argument are the
@@ -1829,6 +1877,26 @@ an accessor, which calls its setter. As for rules 26 and 28, a same-named
 package import in a test does not replace this guidance with an
 unresolved-alias disclosure.
 
+Rule 29 also covers a prototype write of the class's own source file that is
+no top-level `Class.prototype.NAME = ...` statement (#19460): a call whose
+first argument is a prototype and which takes a second argument
+(`Object.assign(Class.prototype, {...})`, `Object.defineProperty(..)`), an
+index assignment on a prototype (`Class.prototype[k] = ...`,
+`Object.getPrototypeOf(x)[k] = ...`), a member written through a local alias
+of a prototype (`const p = Class.prototype; p.total = ...`) and a destructured
+`prototype`. A write whose key is a string literal or an alias member names
+the one method it withholds; any other form withholds every instance method,
+getter and setter of every class in the file, because the scan (the file's
+text outside comments) does not tell which class a prototype belongs to. The
+method reads `no_static_path` and its guidance says the file writes to a
+prototype in a form ripr does not follow to one member. Not counted, because
+they replace no method: a bare `setPrototypeOf(..)` call
+(`Object.setPrototypeOf(this, new.target.prototype)` in an `Error` subclass),
+a `__proto__` assignment, an assignment to a class's `prototype` property
+itself (not writable), and the read-only calls listed below. Known limit: a
+source file that re-parents an instance onto another class
+(`Object.setPrototypeOf(this, Other.prototype)`) keeps its relation.
+
 Rule 29 also applies to the test file (#18227): a class-method relation is
 withheld (`no_static_path`) when the related test file, anywhere including
 hooks and top level, names the method in a `.NAME =` write, or writes members through a prototype-shaped target without
@@ -1896,6 +1964,13 @@ StaticUnknown families always pass it.
   aliased calls retain every such local even when another call determines
   the relation kind. A same-named free export cannot stand for a method.
   Other effect confirmations and value-family rules stay unchanged (#7514).
+
+  An exact `toBe`, `toEqual` or `toStrictEqual` comparison of two fixed
+  literals cannot observe a changed effect (#11244). This applies to
+  scalars and the all-literal containers above (#11255), even when a key
+  or string names the changed call. Either operand can read a side channel,
+  so `expect(1).toBe(log.length)` keeps its existing reading. A separate
+  assertion in the same test can still establish observation.
 
 **Rule 6. Value-family references match whole identifiers.** In the value
 branch, "references the owner" and "contains a changed token" mean a whole
@@ -2210,9 +2285,12 @@ all scalar literals, the old and new `return` expressions evaluate to
 different values on those arguments, and the expected scalar literal equals
 exactly one of the two. A strict matcher (`toBe`, `toEqual`,
 `toStrictEqual`, or one that compares by identity such as `strictEqual`)
-then passes on one version and fails on the other. An expected value that
-matches neither fails on both versions and grants nothing, and neither do
-two zeros of opposite sign, which a `===` comparison accepts alike. One
+then passes on one version and fails on the other. When several tests are
+related, this assertion identifies its own test for the exposed finding’s
+headline (#17225). RIPR-SPEC-0224 requires a unique file and start line.
+An expected value that matches neither fails on both versions and grants
+nothing. Two zeros of opposite sign also grant nothing because a `===`
+comparison accepts them alike. One
 argument must also be exactly a literal compared with its parameter in the
 code of the old or new line, outside comments and strings (`5` against
 `years >= 5`): an input off every compared
@@ -2378,7 +2456,43 @@ element just when the input holds it. A reversed test (`(p) =>
 p.startsWith(s)`), a call on the input (`s.toLowerCase().includes(p)`) or any
 other callback can let the added element win for an input that does not hold
 it, where an existing assertion already tells the versions apart, so those
-keep the ladder verdict. The rule never credits.
+keep the ladder verdict. A loose `==` callback is not read either, because
+coercion lets `p == s` with `s = true` match an added `"01"` it does not hold.
+A value search (`includes`, `indexOf`, `lastIndexOf`) whose first argument is
+a name or member path followed only by `trim` / `trimStart` / `trimEnd` and
+case-changing calls (`s.toLowerCase()`) reads through the last case change
+(#17589). An added element already in that case is activated by an input equal
+to it in any case: `B` activates an added `"b"` there and `BETA` does not,
+because the search compares the whole value. An added element in the other
+case is never activated, since no lowered argument equals `"B"`. Any other
+argument keeps the plain reading, since an input must still hold the element
+for the search to find it, and a `fromIndex` argument can only skip it, except
+that a negative `fromIndex` moves with the array's length: a test reaching the
+addition only through that shift is not credited. An appended replace widens
+its activating set only where the earlier chain is read exactly (#17589).
+Walking back from the appended call: a `trim` step keeps the set unless a
+needle holds whitespace; a replace whose pattern matches a needle may remove
+it and stops the widening; a case change keeps only needles already in its
+case and folds the comparison (none left means never activated); an earlier
+replace adds its pattern needles only when its replacement is a plain string
+without `$` that holds a current needle, compared case-sensitively unless the
+folding comes from a case change or the appended pattern's `i` flag, and every
+needle is one character, because a removal can join neighbours into a longer
+needle (`axb` becomes `ab`). So `s.replace(/&/g, "&amp;")` gaining
+`.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
+witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
+`.replace(/A/g, "x")` is never activated. A base that is not a name or member
+path, any other call, a sticky (`y`) pattern, a function or `$` replacement, a
+multi-character needle after an earlier replace or an unreadable earlier
+pattern stops the widening and keeps the plain reading (the appended needles
+alone), never the ladder verdict. Those cases under-credit a test whose input
+reaches the addition only through the earlier step. The widened reading (a
+folded compare or needles added through the chain) holds only for the owner
+argument at the position of the parameter the search argument or chain starts
+from: in `f(s, t)` an `&` in `t` never reaches `s.replace(/&/g, ";")`, so it
+activates nothing. Other arguments and the test-file fallback keep the plain
+reading, and a base that is not a bare parameter name gets no widened credit.
+The rule never credits.
 
 **A conditional collapsed to one arm needs a tested input that enters the
 removed arm (#17759).** When the only difference between the old and new
@@ -2480,7 +2594,16 @@ class exported both ways keeps its named-`require` reading. A named `require` of
 is not related. A default-named binding (`const { default: Name } =
 require(...)`, ES `import Name from` of the CommonJS module) is refused as for
 a function export, and a `require()` of an ES default class stays a namespace
-object. A `let`/`var` local the test file writes again, a re-declared `var`,
+object. Amended 2026-12-12 (#19460): a plain write of one other property
+leaves both readings alone and is allowed, on the class binding
+(`Name.version = 1;`, `Name.create = function ...`) and on the export object
+(`module.exports.Other = Other;`): `require()` still returns the class. The
+property must not be the class's own name, `prototype`, `__proto__`,
+`constructor`, `default` or `__esModule`, and the write must be a plain `=`
+on a one-property chain; a read (`module.exports.other()`), a compound write
+(`Name.count += 1`), a deeper chain (`module.exports.prototype.total = ...`)
+or a bracketed key keeps the class out of the whole-export reading as
+before. A `let`/`var` local the test file writes again, a re-declared `var`,
 and a binding of the local in a `describe` body, a hook or the test body
 (including a `class Local {}` declared there) are not the class.
 
@@ -3440,7 +3563,7 @@ call-count oracle projection (#10174).
 - No resolution of custom matchers, `expect.extend`, or helper bodies,
   except a same-file strict-equality matcher (RIPR-SPEC-0262).
 - No expected-value liveness check for ReturnValue or ErrorPath.
-- No infection or propagation modeling.
+- No general infection or propagation model beyond the bounded rules above.
 - No change to the per-test display oracle (filed separately).
 - No new credit for a default-import local in the observation guard.
   Superseded by RIPR-SPEC-0251: a renamed default import of a
@@ -3982,6 +4105,24 @@ keys); do not take the next number.
   whose own method the write does replace. The owner is marked `Replaced`, while a
   constructor assignment to an accessor leaves the setter and getter as they
   are. Each test body asserts the runtime value.
+- #19460 (rule 29, source prototype write; rule 19, writes beside a class
+  whole export):
+  `crates/ripr/tests/typescript_class_source_prototype_writes.rs` runs
+  `ripr check` on a `module.exports = Negotiator;` class whose source file
+  replaces `first` through `Object.assign`, `Object.getPrototypeOf(..)[k]`
+  (before and after the export line), a computed or string-literal key, a
+  prototype alias, `Object.defineProperty` and a destructured `prototype`:
+  each reads `no_static_path` and names the prototype write. Controls that
+  keep `exposed`: no write, a write naming another member, a
+  `setPrototypeOf(this, ..)` in the constructor, prototype reads, a static
+  property before or after the export line, and a second named export. A
+  named `require` beside a static property or second export is not credited;
+  a class exported under its own name keeps its named reading; a
+  `module.exports.prototype` write, a `default` property, a compound static
+  write and an export read stay `no_static_path`. Runtime columns (Jest 29.7,
+  Vitest) are in the test comments. The fixture
+  `fixtures/javascript_class_source_prototype_assign_withheld` and its
+  honesty-corpus case pin the `Object.assign` row at `no_static_path`.
 - #16349 (rule 19, anonymous default class):
   `crates/ripr/src/analysis/language/typescript/tests/anonymous_default_class_tests.rs`
   runs `analyze_diff` on a method of `export default class {}` (also
@@ -4309,6 +4450,30 @@ keys); do not take the next number.
   production-path positive and negative, and the honesty-corpus fixtures
   `typescript_array_is_array_guard_skipped_input` and
   `typescript_typeof_guard_skipped_input` refuse promotion independently.
+- #18263: the same rule reads a changed arm of a JSX ternary. When a
+  single-line replacement edits one arm of one top-level `{p ? a : b}` (or
+  `{!p ? a : b}`) in a `.tsx` / `.jsx` component whose only parameter is a
+  destructured props object binding `p` by name with no default or rename,
+  and the component names `p` nowhere else, a JSX element `<Owner .../>` is
+  read as a call whose props object holds its literal attributes: an absent
+  attribute is `undefined`, a bare `p` is `true`, `p="x"` and `p={literal}`
+  are that literal. When every element of every related test leaves the arm
+  untaken, the finding reads `reachable_unrevealed` with infection `no`.
+  Each related test must relate by a direct, aliased or re-export-chain
+  import of the owner, import nothing beyond the owner, the test runner and
+  `@testing-library/*`, name the owner only as JSX tags inside its test
+  bodies, and not mention `cloneElement`, `createElement`, `React`,
+  `require` or `import`, since each can feed the component props this
+  reader does not see. A spread attribute, a non-literal or repeated
+  attribute, a defaulted, renamed or reused prop, a second parameter, an
+  owner its module names twice (`defaultProps`, recursion) and any other
+  shape keep the ladder verdict. The `jsx_prop_arm` unit tests pin the
+  reader, `a_render_that_never_selects_the_changed_arm_withdraws_exposed`
+  and `a_render_that_may_select_the_changed_arm_keeps_exposed` are the
+  production-path positive and negatives, and the fixtures
+  `typescript_jsx_untaken_ternary_arm` (`reachable_unrevealed`) and
+  `typescript_jsx_selected_ternary_arm_exposed` (`exposed`,
+  `must_stay_exposed`) pin the CLI reading with honesty-corpus cases.
 - #15261: a braced entry guard of the form `if (typeof p.key === 'kind')`
   or `!==` can read a single own data property from a call such as
   `size({ kind: 7 })`. The owner has one stable, non-defaulted parameter.
@@ -4632,6 +4797,27 @@ keys); do not take the next number.
   `typescript_vitest_prepended_index_search_shift` (#18678: a leading element
   in an `indexOf` search keeps `exposed` under an exact index assertion) pin
   the production `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
+  The #17589 unit rows pin the case-direction value search, the loose-equality
+  refusal and the exact-only replace-chain activating set;
+  `widened_activating_inputs_match_the_review_matrix` in
+  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 36
+  review rows, each checked in node: inputs that change the result through a
+  step the rule reads exactly stay `exposed`, inputs that leave it unchanged
+  (function and `$` replacements, a joined needle, a case change in the wrong
+  direction, an unreadable pattern or base, a later step that removes the
+  written needle, a sticky pattern, a substring of a folded search value) stay
+  `weakly_exposed`, and seven rows whose input changes the result through a step the rule cannot read
+  exactly are pinned as known under-credit at `weakly_exposed`.
+  `widened_needles_bind_to_the_chain_base_parameter` pins the same widened
+  texts in a second owner argument at `weakly_exposed` and in the chain's base
+  argument at `exposed`. The `must_not_promote` cases
+  `typescript_vitest_replace_chain_written_unactivated` and
+  `typescript_vitest_case_folded_search_unactivated` and the `must_promote`
+  controls
+  `typescript_vitest_appended_replace_chain_written_control`,
+  `typescript_vitest_reverse_prefix_predicate_control` and
+  `typescript_vitest_loose_equality_predicate_control` keep `exposed` where a
+  tested input changes the result without holding the added text.
 
 - #17759 (collapsed conditional):
   `crates/ripr/src/analysis/language/typescript/tests/collapsed_ternary_tests.rs`
@@ -4760,6 +4946,10 @@ keys); do not take the next number.
   reads the enclosing conditions and evaluates literal call inputs;
   `ts_unentered_guard` in `classifier.rs` applies it as a post-ladder rule in
   `ts_apply_post_ladder_rules`, withdrawing the credit only on proof.
+- #18263: `crates/ripr/src/analysis/language/typescript/guard_entry_guard/jsx_prop_arm.rs`
+  reads the changed JSX ternary arm and each render's literal props;
+  `ts_unrendered_jsx_arm` in `classifier.rs` applies it beside
+  `ts_unentered_guard`.
 - #15306: `crates/ripr/src/analysis/language/typescript/literal_arm_return_guard.rs`
   reads the owner's literal returns and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds

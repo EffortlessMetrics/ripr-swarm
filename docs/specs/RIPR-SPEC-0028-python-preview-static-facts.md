@@ -345,8 +345,16 @@ Test discovery:
   section must set pytest-django's `DJANGO_SETTINGS_MODULE` or pass
   `--ds`; an entry in a file pytest does not select, a tox `setenv` or a
   comment does not count, and a file above the project directory is not
-  read. Files are read with the Python lexer; nothing is imported or
-  run. A settings module exported in the user's shell, a project runner
+  read. A settings write, `settings.configure(` call or `django.setup()`
+  call counts only where loading the file runs it (#18643): at module level
+  or in a class body, or in a module-level function that such code calls by
+  its bare name (followed through further bare-name calls); in a
+  `conftest.py`, a module-level `pytest_*` hook function also counts,
+  because pytest calls it. A function nothing calls on import, a method,
+  and the suite of `if __name__ == "__main__":` configure nothing for an
+  imported module. A function reached only through an attribute, a
+  decorator or a fixture is not followed. Files are read with the Python
+  lexer; nothing is imported or run. A settings module exported in the user's shell, a project runner
   such as `runtests.py`, and a test that reaches Django only through a
   project helper module are not seen, so the route keeps its command and
   the cap only lowers confidence
@@ -354,7 +362,9 @@ Test discovery:
   When the route would be `python -m unittest <label>`, the test module
   imports `django`, and the directory the command runs from (the root, or a
   nested project's directory) holds a `manage.py` whose code imports
-  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above),
+  `django` and writes `"DJANGO_SETTINGS_MODULE"` (the write forms above)
+  where running the file as the script reaches it (module level, the
+  `__main__` guard, or a function either calls, #18643),
   the command becomes `python manage.py test <label>` with the same
   shell-quoted label, as do the per-test lines for the same module. A test
   module that already runs under unittest (its modules name the settings
@@ -672,12 +682,32 @@ not promote unrelated assertions to strong revealability.
 A top-level helper function that no test calls itself is related, with the
 weak `helper_owner_call` relation, to a test that calls a same-module caller of
 it (`Version.__init__` reaching `_validate_epoch`), following bare-name calls
-for at most three hops in the helper's file. The relation is uncertain,
-carries no graded oracle, and never reaches `exposed`. In a `weakly_exposed`
+for at most twelve hops in the helper's file and at most 64 callers over
+every hop, nearest first; each caller is followed once, so mutually recursive
+callers end the walk (#18927: tomli's tests call `loads`, four calls above
+`parse_inline_table`). The relation is uncertain,
+carries no graded oracle, and never reaches `exposed`, however exact the test's
+assertion on the entry point is. In a `weakly_exposed`
 finding the row still shows its test's family-selected assertion and kind,
 with `oracle_strength: unknown` and miss `observation_unconfirmed`, and the
 evidence names the functions between the caller and the helper
-(`slugify calls _truncate through _modern`, #17855); a duplicate helper name, a
+(`slugify calls _truncate through _modern`, #17855).
+When either bound stops the walk with a
+caller left unfollowed and no test relates to the helper or to a followed
+caller, the finding is `static_unknown` with the limit
+`python_transitive_reach_unresolved` rather than `no_static_path`: a test may
+call the unfollowed caller. A chain followed to its end with no test on it
+stays `no_static_path`. A test the deeper walk relates also counts as a
+path to the owner for the call-variant and constant-arithmetic rules, which
+then leave an `exposed` reading earned by a direct test's oracle in place
+rather than withdrawing it; a walk a bound stopped, or more cross-module
+callers than are followed, counts the same way, while a related test that
+provably never runs (such as one under an unconditional skip) does not. A caller whose name its
+module binds more than once (a second `def`, a later assignment) is not
+followed further, since a call of that name may run the replacement; that
+names no limit, and it also counts as a path for those two rules. The 64-caller bound takes callers in hop order and,
+within a hop, in file order, so a helper with more direct callers than that
+loses the tests of the rest. Of the edges, a duplicate helper name, a
 parameter or local rebinding of the name, an attribute call, and comment or
 string text make no edge, nor does a caller wrapped by any decorator
 (including one whose name cannot be read, or a call form such as
@@ -715,6 +745,23 @@ Such a test does not hide the rows of tests that reach the owner through a
 same-module or cross-module caller; a test both reach keeps one row. Because a
 value-helper test reaches the owner from its own file, its row also keeps the
 reading weak where cross-module callers alone would read the edit as unresolved.
+The same weak relation holds for a value helper the test's own class defines
+as a method and the test body calls as `self.<name>(...)`
+(`def get_params(self, *argv): return parse_args(list(argv))`, #18924). The
+method follows the module-helper rules read on the class body (undecorated,
+synchronous, not named `test*`, the only binding of its name in the class
+body, the same straight-line body) with `self` as its first parameter and
+never rebound, and a body that calls no method on `self`; its class is a
+module-level, undecorated class without class keywords whose name the module
+binds once and that no other class in the file lists as a base. The helper
+does not relate when the file writes an attribute of its name
+(`self.get_params = ...`, `TestCli.get_params = ...`, an augmented, annotated
+or tuple-target write), ends a string with its name (a `setattr` or patch
+target) or passes it as a keyword (`patch.multiple(TestCli, get_params=...)`),
+when the test's text may rebind `self` after its receiver parameter (a tuple
+or loop target, a nested `def` or a `lambda` parameter), or when the test is
+defined in another class, a subclass included. A name assembled at run time,
+a write from another file and a `__getattribute__` hook are not seen.
 A top-level helper function that no test calls itself is related, with the
 weak `route_helper_call` relation, to a test that requests a route whose
 handler directly calls the helper (#14150). The handler must be a top-level
@@ -1494,7 +1541,9 @@ values defined in RIPR-SPEC-0026:
 - `unsupported_syntax`
 - `python_transitive_reach_unresolved` (RIPR-SPEC-0201: a test constructs or
   calls into the owner's class and a bounded same-class `self.` / `cls.` path
-  may reach the changed method; classification stays `no_static_path`)
+  may reach the changed method; classification stays `no_static_path`. Also a
+  changed top-level function whose caller walk a bound stopped with no test
+  related, #18927; that finding is `static_unknown`)
 
 ## Canonical Gap Identity
 
@@ -2429,7 +2478,7 @@ function of another module that imports it, no longer reads `no_static_path`.
 The first `helper_owner_call` hop may also enter from a top-level function of
 another module that binds the helper through `from <helper module> import
 <name>` (aliased or not) and bare-calls that binding; later hops stay in the
-file of the function they call, within the same three-hop bound, and past the
+file of the function they call, within the same hop and caller bounds, and past the
 module boundary only top-level functions are callers. A method of another
 module is never followed, because a test's bare call of its name is not shown
 to reach it. Such a
@@ -2843,6 +2892,59 @@ Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`
 `route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion`,
 `route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
 `route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
+
+## String Method Chain Amendment (#17798)
+
+A strong exact-value assertion on an owner does not establish that a changed
+string literal inside a chain of string methods affects that call.
+`value = name.lower().replace("_", "-")` changed to `.replace("_", "+")`
+returns the same text for every `name` without an underscore, so
+`assert canonicalize("Foo") == "foo"` passes before and after the edit.
+
+The Python adapter withholds `exposed` (the finding reads `weakly_exposed`)
+when all of the following hold. This is the string twin of the changed numeric
+literal rule (#16973) and uses the same gates.
+
+- The changed line is `return <expr>` or `<name> = <expr>`, at the same
+  indentation on both sides, and the old and new lines differ only in string
+  literal tokens.
+- `<expr>` is one owner parameter the body never rebinds, followed by one or
+  more of `.lower()`, `.upper()`, `.strip()`, `.lstrip()`, `.rstrip()` with no
+  argument and `.replace(old, new)` with two plain string literals and a
+  non-empty `old`.
+- Every string in the chain is an unprefixed literal whose decoded value is
+  printable ASCII (an escape that decodes to printable ASCII, such as `"\x5f"`,
+  is read as the text it decodes to). Every call input is printable ASCII with
+  no escape and no prefix. On that text the modeled methods have one meaning.
+- The owner is a function or method that does not call itself, every strong
+  related call binds the parameter to such a string literal, and every way a
+  test reaches the owner is a direct call the row reader enumerates.
+- Both chains give the same text for every one of those inputs.
+- The owner's module does not spell the owner's name followed by `(` anywhere
+  but its `def` (a mention in a docstring or comment counts), so no helper of
+  that module can re-enter the changed line with an input the rows do not
+  show.
+- Some string built from the strings the chains name (each searched string,
+  its upper-case form, and the string padded with spaces or set between two
+  letters) is transformed differently by the two versions. When a later step undoes the edit
+  (`.replace("_", "-").replace("+", "-")` against
+  `.replace("_", "+").replace("+", "-")`), no such string is found and the
+  rule does not apply.
+- Each chain has at most 32 steps, and the input and every intermediate text
+  stay within 64 KiB. The size of a replacement is computed before it is
+  built, so a chain of growing replacements is refused without building its
+  result. A chain past either limit is not evaluated and keeps the previous
+  verdict.
+
+When every call runs the changed line, the missing discriminator names an
+input the two chains transform differently, tried from the strings the chain
+itself names (`"_"` in the example).
+
+Any other shape keeps the existing oracle verdict: a keyword argument, a
+`count` argument, another method, an f-string or concatenation, a non-ASCII
+or escaped string, an argument the row reader cannot bind, or a test that
+reaches the owner through a helper. One call whose input the chains transform
+differently keeps `exposed`.
 
 ## Metrics
 
