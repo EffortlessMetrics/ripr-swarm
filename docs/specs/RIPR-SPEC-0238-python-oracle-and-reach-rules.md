@@ -1258,7 +1258,15 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `self.<field>` can reach the returned value: the read sits in a `return` or
    `yield` expression, or in the right side of the one assignment to a local
    name that such an expression reads (`t = self.total` then `return t`), or
-   the owner returns `self` (alone or inside a tuple or list). The `return`
+   the owner returns `self` (alone or inside a tuple or list). A read of
+   `self.<member>` in that position counts as a read of the field when the
+   owner's own class defines `<member>` once, as an exact `@property` read
+   bare or an undecorated method called (`self.doubled()`), and the member's
+   own `return` or `yield` expression reads `self.<field>` outside a nested
+   def or lambda (#18908 pins `return self.average` over a property returning
+   `self.total` as exposed). A member that reads the field only in a guard or
+   a log call, a bare reference to a plain method, a static, class or cached
+   member, and an inherited or conditionally defined member do not count. The `return`
    or `yield` (and, on the local path, the assignment) must start after the
    store in source order; a guard clause or earlier return
    (`if big: return self.total` before the store) cannot see it, nor can a

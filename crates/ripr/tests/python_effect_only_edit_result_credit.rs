@@ -445,6 +445,26 @@ fn a_returned_property_that_never_reads_the_stored_field_stays_weak() -> Result<
 }
 
 #[test]
+fn a_member_that_reads_the_stored_field_outside_its_result_stays_weak() -> Result<(), String> {
+    // A property that only logs the field returns a constant, a bare method
+    // reference is a bound method rather than the value, and a static method's
+    // `self` is a plain parameter: none of them carries the store.
+    let logs = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    @property\n    def label(self):\n        print(self.total)\n        return 0\n\n    def add(self, x):\n        self.total += x\n        return self.label\n";
+    let bare = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    def average(self):\n        return self.total\n\n    def add(self, x):\n        self.total += x\n        return self.average\n";
+    let static_member = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    @staticmethod\n    def average(self):\n        return self.total\n\n    def add(self, x):\n        self.total += x\n        return self.average(None)\n";
+    for (old, line) in [(logs, 11), (bare, 9), (static_member, 10)] {
+        reads_as(
+            old,
+            &old.replace("self.total += x", "self.total += 2 * x"),
+            "from m import Counter\n\n\ndef test_p():\n    counter = Counter()\n    assert counter.add(3) == 0\n",
+            line,
+            "weakly_exposed",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_builder_that_returns_self_keeps_exposed() -> Result<(), String> {
     let old =
         "class Builder:\n    def set(self, n):\n        self.value = n * 3\n        return self\n";

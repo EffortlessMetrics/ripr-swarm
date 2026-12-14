@@ -127,8 +127,9 @@ pub(super) fn unreturned_field_store(
     !fields.is_empty()
         && (store_is_dead(body, line, &line_of)
             || !fields.iter().any(|field| {
-                let member_reads =
-                    |member: &str| class_member_reads_field(owner_source, owner, member, field);
+                let member_reads = |member: &str, called: bool| {
+                    class_member_reads_field(owner_source, owner, member, called, field)
+                };
                 field_reaches_result(body, field, line, &line_of, &member_reads)
             }))
 }
@@ -575,7 +576,7 @@ fn field_reaches_result(
     field: &str,
     changed_line: usize,
     line_of: &dyn Fn(usize) -> usize,
-    member_reads: &dyn Fn(&str) -> bool,
+    member_reads: &dyn Fn(&str, bool) -> bool,
 ) -> bool {
     let mut flow = OwnerFlow::default();
     let mut returns_self = false;
@@ -710,10 +711,11 @@ fn field_reaches_result(
             continue;
         }
         returns_self |= hands_back_self(expr);
+        let called = called_attributes(expr);
         walk_expr(expr, &mut |inner| match inner {
             Expr::Attribute(attribute)
                 if reads_self_field(attribute, field)
-                    || reads_field_reading_member(attribute, member_reads) =>
+                    || reads_field_reading_member(attribute, &called, member_reads) =>
             {
                 result_names.insert(None);
             }
@@ -734,10 +736,11 @@ fn field_reaches_result(
             })
             && {
                 let mut read = false;
+                let called = called_attributes(value);
                 walk_expr(value, &mut |inner| {
                     if let Expr::Attribute(attribute) = inner {
                         read |= reads_self_field(attribute, field)
-                            || reads_field_reading_member(attribute, member_reads);
+                            || reads_field_reading_member(attribute, &called, member_reads);
                     }
                 });
                 read
@@ -752,27 +755,49 @@ fn reads_self_field(attribute: &ast::ExprAttribute, field: &str) -> bool {
 }
 
 /// `self.<member>` (a property read, or a method the expression calls) where
-/// `<member>` is a method of the owner's class whose own body reads the
+/// `<member>` is a member of the owner's class whose own result reads the
 /// stored field (#18908 pins `return self.average` over a `@property` that
 /// returns `self.total` as carrying the store).
 fn reads_field_reading_member(
     attribute: &ast::ExprAttribute,
-    member_reads: &dyn Fn(&str) -> bool,
+    called: &BTreeSet<usize>,
+    member_reads: &dyn Fn(&str, bool) -> bool,
 ) -> bool {
     matches!(attribute.ctx, ast::ExprContext::Load)
         && matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "self")
         && !attribute.attr.as_str().starts_with("__")
-        && member_reads(attribute.attr.as_str())
+        && member_reads(
+            attribute.attr.as_str(),
+            called.contains(&usize::from(attribute.range().start())),
+        )
 }
 
-/// Whether a method named `member` of the owner's class reads
-/// `self.<field>` in its own body. The class is the one in the owner's file
-/// whose body holds the owner's first line; a member defined more than once
-/// there, an unparsable file, or a class not found answers `false`.
+/// The start offsets of the attributes `expr` calls directly (`self.m` in
+/// `self.m(...)`).
+fn called_attributes(expr: &Expr) -> BTreeSet<usize> {
+    let mut called = BTreeSet::new();
+    walk_expr(expr, &mut |inner| {
+        if let Expr::Call(call) = inner
+            && let Expr::Attribute(attribute) = &*call.func
+        {
+            called.insert(usize::from(attribute.range().start()));
+        }
+    });
+    called
+}
+
+/// Whether the member `member` of the owner's class returns (or yields) a
+/// value that reads `self.<field>` in its own flow (not in a nested def or
+/// class). The class is the innermost one in the owner's file that directly
+/// defines the owner; the member must be defined exactly once there, as a
+/// plain method when `called` (no decorator, so not a static or class method
+/// or a cache) and as an exact `@property` otherwise. Anything else, an
+/// unparsable file, or a class not found answers `false`.
 fn class_member_reads_field(
     owner_source: &str,
     owner: &PythonOwner,
     member: &str,
+    called: bool,
     field: &str,
 ) -> bool {
     let Ok(Mod::Module(module)) =
@@ -793,31 +818,90 @@ fn class_member_reads_field(
             (line_of(usize::from(range.start()))..=line_of(usize::from(range.end())))
                 .contains(&owner.start_line)
         })
+        .filter(|class| {
+            class.body.iter().any(|statement| {
+                let (name, range) = match statement {
+                    Stmt::FunctionDef(function) => (function.name.as_str(), function.range()),
+                    Stmt::AsyncFunctionDef(function) => (function.name.as_str(), function.range()),
+                    _ => return false,
+                };
+                name == owner.name.as_str()
+                    && (line_of(usize::from(range.start()))..=line_of(usize::from(range.end())))
+                        .contains(&owner.start_line)
+            })
+        })
         .min_by_key(|class| usize::from(class.range().end()) - usize::from(class.range().start()))
     else {
         return false;
     };
-    let bodies: Vec<&[Stmt]> = class
+    let members: Vec<(&[Stmt], &[Expr])> = class
         .body
         .iter()
         .filter_map(|statement| match statement {
             Stmt::FunctionDef(function) if function.name.as_str() == member => {
-                Some(&function.body[..])
+                Some((&function.body[..], &function.decorator_list[..]))
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str() == member => {
-                Some(&function.body[..])
+                Some((&function.body[..], &function.decorator_list[..]))
             }
             _ => None,
         })
         .collect();
-    let [body] = bodies[..] else {
+    let [(body, decorators)] = members[..] else {
         return false;
     };
+    let shape_ok = if called {
+        decorators.is_empty()
+    } else {
+        matches!(decorators, [Expr::Name(name)] if name.id.as_str() == "property")
+    };
+    if !shape_ok {
+        return false;
+    }
+    // Only the member's own results count: a read in a guard, a log call or
+    // a nested def does not reach what the member hands back.
     let mut read = false;
-    super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
-        if let Expr::Attribute(attribute) = expr {
-            read |= reads_self_field(attribute, field);
+    for statement in leaf_statements(body) {
+        let mut results: Vec<&Expr> = Vec::new();
+        match statement {
+            Stmt::Return(stmt) => results.extend(stmt.value.as_deref()),
+            Stmt::Expr(stmt) => {
+                walk_expr(&stmt.value, &mut |inner| {
+                    if let Expr::Yield(yielded) = inner {
+                        read |= yielded
+                            .value
+                            .as_deref()
+                            .is_some_and(|value| expr_reads_self_field(value, field));
+                    }
+                });
+            }
+            _ => {}
         }
+        read |= results
+            .into_iter()
+            .any(|value| expr_reads_self_field(value, field));
+    }
+    read
+}
+
+/// Whether `expr` reads `self.<field>` anywhere outside a nested lambda.
+fn expr_reads_self_field(expr: &Expr, field: &str) -> bool {
+    let mut read = false;
+    let mut lambdas: Vec<(usize, usize)> = Vec::new();
+    walk_expr(expr, &mut |inner| match inner {
+        Expr::Lambda(lambda) => {
+            lambdas.push((
+                usize::from(lambda.range().start()),
+                usize::from(lambda.range().end()),
+            ));
+        }
+        Expr::Attribute(attribute) if reads_self_field(attribute, field) => {
+            let at = usize::from(attribute.range().start());
+            read |= !lambdas
+                .iter()
+                .any(|&(start, end)| (start..end).contains(&at));
+        }
+        _ => {}
     });
     read
 }
