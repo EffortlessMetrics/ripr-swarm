@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::agent::loop_commands::check_repo_exposure_command;
 use crate::analysis::seams::SeamGripClass;

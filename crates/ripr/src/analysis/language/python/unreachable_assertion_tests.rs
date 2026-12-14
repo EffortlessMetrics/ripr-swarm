@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Assertions that cannot fail do not credit (#9691): dead branches, swallowed
 //! `AssertionError`s, empty parametrize tables and module-level skips.
 
@@ -241,11 +242,142 @@ fn given_a_module_level_skip_then_every_test_in_the_file_is_activation_controlle
     }
 }
 
+#[test]
+fn an_import_error_skip_is_conditional_for_every_test_in_the_module() {
+    for (import, dependency, error, skip) in [
+        (
+            "import pytest",
+            "import optional_backend",
+            "ImportError",
+            "pytest.skip",
+        ),
+        (
+            "import pytest as pt",
+            "from backend import optional",
+            "ImportError",
+            "pt.skip",
+        ),
+        (
+            "from pytest import skip as omit",
+            "import backend",
+            "ModuleNotFoundError",
+            "omit",
+        ),
+    ] {
+        let source = format!(
+            "{import}\ntry:\n    {dependency}\nexcept {error}:\n    {skip}('off', allow_module_level=True)\n\ndef test_a():\n    assert 1\n\ndef test_b():\n    assert 2\n"
+        );
+        let tests = parse(&source);
+        assert_eq!(tests.len(), 2, "{source}");
+        for test in tests {
+            assert_eq!(
+                activation_control(&test),
+                Some("pytest.skip on optional import failure"),
+                "{source}"
+            );
+            assert_eq!(super::test_activation::never_runs(&test), None, "{source}");
+        }
+    }
+}
+
+#[test]
+fn only_a_direct_runner_skip_on_an_optional_import_controls_collection() {
+    let skip = "pytest.skip('off', allow_module_level=True)";
+    for (import, dependency, error, action) in [
+        ("import pytest", "import os", "ImportError", skip),
+        ("import pytest", "import backend", "ImportError", "pass"),
+        (
+            "import pytest",
+            "import backend",
+            "ImportError",
+            "if False:\n        pytest.skip('off', allow_module_level=True)",
+        ),
+        ("import pytest", "import backend", "KeyError", skip),
+        (
+            "import pytest",
+            "import backend",
+            "ImportError",
+            "pytest.skip('off', allow_module_level=False)",
+        ),
+        (
+            "import other as pytest",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        (
+            "import pytest\npytest = other",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        (
+            "import pytest\nImportError = OSError",
+            "import backend",
+            "ImportError",
+            skip,
+        ),
+        ("import pytest", "setup()", "ImportError", skip),
+    ] {
+        let source = format!(
+            "{import}\ntry:\n    {dependency}\nexcept {error}:\n    {action}\n\ndef test_price():\n    assert price(2) == 6\n"
+        );
+        assert_eq!(activation_control(&first(&source)), None, "{source}");
+    }
+}
+
 fn controlled(source: &str) -> Vec<bool> {
     parse(source)
         .iter()
         .map(|test| activation_control(test).is_some())
         .collect()
+}
+
+#[test]
+fn a_local_decorator_returning_a_stub_controls_only_the_replaced_test() {
+    for body in ["pass", "return", "return None"] {
+        let source = format!(
+            "def disabled(fn):\n    def inner():\n        {body}\n    return inner\n\n\n@disabled\ndef test_price():\n    assert price(2) == 6\n"
+        );
+        let test = first(&source);
+        assert_eq!(
+            activation_control(&test),
+            Some("local decorator returning a no-op function"),
+            "{body}"
+        );
+        // The replacement is collected. It is not an unconditional skip.
+        assert_eq!(super::test_activation::never_runs(&test), None);
+        let sibling = "\n\ndef test_active():\n    assert price(2) == 6\n";
+        assert_eq!(controlled(&(source + sibling)), vec![true, false]);
+    }
+}
+
+#[test]
+fn forwarding_identity_and_ambiguous_decorators_keep_the_existing_reading() {
+    let stub = "def wrap(fn):\n    def inner():\n        pass\n    return inner\n";
+    let test = "\n@wrap\ndef test_price():\n    assert price(2) == 6\n";
+    for prefix in [
+        stub.replace("pass", "return fn()"),
+        stub.replace("return inner", "return fn"),
+        stub.replace("inner()", "inner(value=fn())"),
+        stub.replace("inner()", "inner() -> fn()"),
+        stub.replace("def inner", "@register(fn)\n    def inner"),
+        format!("@register\n{stub}"),
+        format!("{stub}\nif enabled:\n    wrap = lambda fn: fn\n"),
+        format!("{stub}\nfrom other import wrap\n"),
+        "from helpers import wrap\n".to_string(),
+        "def wrap(fn):\n    return fn\n".to_string(),
+    ] {
+        assert_eq!(
+            controlled(&format!("{prefix}{test}")),
+            vec![false],
+            "{prefix}"
+        );
+    }
+    for decorator in ["@wrap()", "@module.wrap", "@other\n@wrap", "@other"] {
+        let source = format!("{stub}{}", test.replace("@wrap", decorator));
+        assert_eq!(controlled(&source), vec![false], "{decorator}");
+    }
 }
 
 #[test]

@@ -71,6 +71,7 @@ mod assertion_library_tests;
 mod assertion_selection;
 #[cfg(test)]
 mod assertion_selection_tests;
+mod assigned_field_return;
 mod boundary_arm_guard;
 mod boundary_input;
 #[cfg(test)]
@@ -100,6 +101,7 @@ mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
+mod constructor_message;
 mod custom_matcher_guard;
 mod declaration_bindings;
 mod decorated_entries;
@@ -112,7 +114,9 @@ mod dropped_operand_guard;
 mod dropped_term_guard;
 mod effect_owner_result;
 mod enum_member_guard;
+mod equal_partial_expected;
 mod error_payload_guard;
+mod exact_actual_guard;
 mod export_equals;
 mod export_value_alias;
 mod extraction_cache;
@@ -122,6 +126,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
+mod passed_closure_guard;
 mod push_argument_guard;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
@@ -145,6 +150,7 @@ mod helper_inline;
 #[cfg(test)]
 mod helper_inline_tests;
 mod hook_owner_guard;
+mod hook_require;
 #[cfg(test)]
 mod identifier_write_scale_tests;
 mod ignored_emit;
@@ -165,11 +171,14 @@ mod literal_arm_return_guard;
 mod literal_eval;
 mod literal_mask;
 mod literal_matcher_guard;
+mod loaded_module_prototype_writes;
 mod local_constant;
 #[cfg(test)]
 mod local_constant_tests;
+mod local_initializer;
 mod lookup_table_guard;
 mod loop_bound_guard;
+mod loose_literal_guard;
 mod match_object_guard;
 #[cfg(test)]
 mod method_receiver_witness_tests;
@@ -178,12 +187,15 @@ mod mock_payload_guard;
 mod mock_scope;
 mod module_class_nodes;
 mod module_entries;
+mod module_load_reach;
 mod module_value_reads;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
+mod nest_testing_module;
 mod nested_owner_call;
 #[cfg(test)]
 mod new_declaration_tests;
+mod node_test_selection;
 mod nullish_chain_guard;
 mod object_member_replacement;
 mod object_rows;
@@ -230,8 +242,13 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
+mod row_discriminator;
+#[cfg(test)]
+mod row_discriminator_tests;
+mod row_evidence;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;
@@ -325,6 +342,7 @@ pub(crate) use decorated_entries::*;
 pub(crate) use discovery::*;
 pub(crate) use dropped_operand_guard::*;
 pub(crate) use dropped_term_guard::*;
+pub(crate) use equal_partial_expected::*;
 pub(crate) use error_payload_guard::*;
 pub(crate) use field_update_guard::*;
 pub(crate) use instance_class_guard::*;
@@ -333,6 +351,7 @@ pub(crate) use literal_arm_return_guard::*;
 pub(crate) use literal_matcher_guard::*;
 pub(crate) use lookup_table_guard::*;
 pub(crate) use loop_bound_guard::*;
+pub(crate) use loose_literal_guard::*;
 pub(crate) use match_object_guard::*;
 pub(crate) use mock_payload_guard::*;
 pub(crate) use module_entries::*;
@@ -757,6 +776,7 @@ impl TypeScriptAdapter {
         // Tests registered under an unevaluated `if` (#10438): indexed for
         // reach, never credited; one gap per test file.
         let mut conditional_registration_gaps: Vec<TypeScriptConditionalCreditGap> = Vec::new();
+        let mut node_test_selection = node_test_selection::NodeTestSelection::default();
         // Owner shapes the extractor does not index, detected on CHANGED
         // production files only (#4104-A): their changed lines produce no
         // finding today, so the disclosure is the only honest signal.
@@ -1157,6 +1177,28 @@ impl TypeScriptAdapter {
                 if let Some(gap) = conditional_credit_gap {
                     conditional_credit_gaps.push(gap);
                 }
+                // #17986: tests of a file the package's `node --test` script
+                // does not select do not run; they keep their reach and lose
+                // their credit, like a conditionally registered test.
+                let loads_node_test = tests.iter().any(|test| {
+                    test.imports_in_file
+                        .iter()
+                        .any(|import| import.source == "node:test")
+                });
+                if loads_node_test
+                    && let Some(condition) =
+                        node_test_selection.unselected(&options.root, relative, &source_cache)
+                {
+                    for test in &mut tests {
+                        if test.conditional_registration.is_none() {
+                            test.conditional_registration = Some(condition.to_string());
+                        }
+                        // The same cap a guarded registration gets: reach
+                        // stays, no assertion can credit an oracle.
+                        test.assertions.clear();
+                        test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
+                    }
+                }
                 // One gap per guarded test, so a finding is marked partial only
                 // by the guarded tests it actually relates to (review on #10456).
                 for test in tests
@@ -1229,6 +1271,14 @@ impl TypeScriptAdapter {
         setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
+            &source_cache,
+            &mut all_tests,
+        );
+
+        // A prototype member a loaded module replaces on a class it imports
+        // is replaced for every test of the loading file, exactly like a
+        // replacement in the test's own file (#18873).
+        loaded_module_prototype_writes::apply_loaded_module_prototype_writes(
             &source_cache,
             &mut all_tests,
         );
@@ -2167,7 +2217,7 @@ impl TypeScriptAdapter {
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
                         AnalysisRecoveryKind::Retry,
-                        "Re-run analysis after the adapter learns to extract the disclosed owner shape.",
+                        static_limit::owner_extraction_partial_recovery(gap.shape),
                     )?,
                 )
                 .with_path(gap.file.to_string_lossy())?
@@ -2388,7 +2438,7 @@ fn test_extraction_partial_summary(
 ) -> Result<Option<AnalysisLimitation>, String> {
     let recovery = || {
         AnalysisRecovery::new(
-            AnalysisRecoveryKind::InspectFailure,
+            AnalysisRecoveryKind::InspectUnindexedTests,
             TEST_EXTRACTION_PARTIAL_RECOVERY,
         )
     };

@@ -23,6 +23,7 @@ mod panic_outcome;
 mod reach_limit;
 mod related_tests;
 pub(crate) mod shared_grips;
+mod smoke_owner_result;
 mod snapshot_owner_binding;
 pub(crate) mod summary;
 mod whole_value_field_pin;
@@ -33,6 +34,8 @@ pub(crate) use oracle_summary_reading::plain_strongest_oracle_reading;
 use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREFIX};
 mod value_contradiction;
 mod whole_body_match;
+
+pub(in crate::analysis) use value_contradiction::fold_integer_payload;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
@@ -58,6 +61,8 @@ use related_tests::{
     required_discriminator_text, sort_related_tests_for_seam, strip_comments_and_strings,
     test_assertion_mentions_any_target_token,
 };
+
+pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
 
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
@@ -5706,6 +5711,8 @@ fn oracles_match_sink(
                         | OracleKind::WholeObjectEquality
                         | OracleKind::Snapshot
                         | OracleKind::RelationalCheck
+                ) || smoke_owner_result::smoke_reads_owner_result(
+                    seam, oracle, owner_fn, test, index,
                 ) || (seam.kind() == SeamKind::ReturnValue
                     && matches!(oracle.kind, OracleKind::ExactErrorVariant)
                     && exact_err_return_matches_error_pin(seam, &oracle.text))
@@ -6112,7 +6119,7 @@ fn effective_oracle_strength(
             evaluated,
         } => (
             OracleStrength::Weak,
-            Some(contradiction_summary(&expected, evaluated)),
+            Some(contradiction_summary(&expected, &evaluated)),
         ),
         _ if boolean_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax)) => {
             (OracleStrength::Strong, None)
@@ -6287,7 +6294,16 @@ fn oracle_discriminates_seam_in_test(
                 );
         return direct_read
             || assertion_observes_collection_argument(
-                receiver, owner, index, test, oracle, pin_syntax,
+                receiver,
+                owner,
+                index,
+                test,
+                oracle,
+                pin_syntax,
+                Some(&crate::analysis::classify::VectorPushComparison::inventory(
+                    seam.display_line(),
+                    count_reads,
+                )),
             )
             || (count_reads
                 && assertion_pins_pushed_collection_count(

@@ -218,13 +218,16 @@ Test discovery:
 - a Vitest `test.for(rows)(title, fn)` / `it.for(rows)(title, fn)`
   registration whose root is a named `test` / `it` import from `vitest` and
   whose table is an inline literal table is indexed with one concrete case
-  per row (#10760). Vitest passes each row whole as the callback's first
-  argument, so the row binding is read from that parameter only: plain
+  per row (#10760). The native boundary fixture at
+  `crates/ripr/tests/fixtures/vitest_for_boundary` records the original and
+  changed Vitest outcomes. Its CLI/JSON/MCP regression checks the same
+  saved edit through each surface. Vitest passes each row whole as the
+  callback's first argument, so the row binding is read from that parameter only: plain
   array destructuring whose element count equals every row's length, a
   plain identifier over a table of literal scalars, a plain identifier read
   only as `row[<digit index>]` over array rows, or no parameter. The second
   parameter is the `TestContext`: exactly `{ expect }` supplies the runner
-  `expect` unless the body re-declares it, and a named context is accepted
+  `expect` unless the body re-declares it or writes to it. A named context is accepted
   only when the body never mentions it (so `ctx.skip()` withdraws the test).
   Any other `.for` registration (a global `test`, a variable, object or
   spread table, defaulted, rest or extra destructured parameters, an
@@ -387,6 +390,20 @@ owners may use a bounded direct class member relation only when the test calls
 `ClassName.method(...)` through the same-file class name or an unshadowed named
 import alias. Dependency injection, mocked modules, prototype aliases,
 namespace chains, and dynamic property access remain advisory or unsupported.
+
+A test file's `let`/`var` binding declared once with no initializer, and
+written only by plain `=` assignments of one literal `require('<path>')`
+(the Jest `beforeEach(() => { jest.resetModules(); P = require('../index'); })`
+pattern), is a namespace binding of that module like
+`const P = require('../index')`, so `P.check(...)` relates to the module's
+`check` (#17781). Any other write of the name (another module, a stub object,
+a computed path, `||=`, an update, a destructuring target, or a write through
+a type wrapper) leaves it unbound, and so does any second binding of the
+name anywhere in the file (a function or arrow parameter, an inner
+declaration, a catch parameter), because the write may land on that shadow
+and leave the top-level binding unset. Fixtures:
+`javascript_hook_require_binding_linked` and the control
+`javascript_hook_require_binding_restubbed`.
 
 A top-level function owner may also relate through a same-module entry: an
 exported name of the owner's module whose code reaches the owner within three
@@ -584,7 +601,11 @@ boundary without changing the guards (#4104 E):
   a nested helper's same-named `const`). A wrapper around the call, a
   derived value, a `let` reassigned after the call (plain or compound
   assignment, or an increment/decrement), or a twice-declared name stays
-  fail-closed.
+  fail-closed. This includes destructuring, loop writes and assignments
+  through a type assertion. Direct `eval` can also replace a mutable
+  result. A write to a different object's same-named property leaves
+  the binding intact. Comments inside a call do not change the input
+  that the assertion observes (#19354).
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a
@@ -653,6 +674,10 @@ boundary without changing the guards (#4104 E):
   reads its own argument position. When both operands name parameters, only
   equal arguments at those two positions witness the equality boundary. An
   empty array passed to the receiver parameter witnesses a length of zero.
+  For a stable receiver, a plain quoted string in that position witnesses
+  its length in UTF-16 code units (#11137). Escapes, interpolation, and
+  computed strings leave the boundary unconfirmed. The string rule also
+  abstains on parameter defaults or Unicode escapes in the owner.
 - **Boundary parameters evidence** (#4759): when both sides of that
   discriminator are distinct plain positional parameters of the owner
   (`amount == threshold`), the adapter instead emits
@@ -667,6 +692,15 @@ boundary without changing the guards (#4104 E):
   simple operands. A compound (`&&`, `||`) or arithmetic condition stays
   unparsed, and a line whose condition equals the removed line's condition
   (an edit to the statement) is not a predicate boundary change.
+  For a synchronous function's direct `if (condition) return [ ... ];`
+  (#18984), a single replacement that keeps the guard and changes the
+  length of a dense literal array reads `return_value` when a strong
+  `toEqual` or `toStrictEqual` compares a whole named-import call with the
+  old array as written. The call must supply literal scalar arguments and
+  must not be known to skip the arm. A second literal return of the old
+  length, an asynchronous modifier, a spread or a computed cell gives no
+  such credit. `crates/ripr/tests/typescript_inline_array_return.rs` checks
+  the braced control and the guarded form.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check
   folds the two branch returns of the changed `if` and withholds a boundary
   witness whose numeric expectation equals neither. When the changed line is a
