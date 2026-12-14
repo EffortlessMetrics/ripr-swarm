@@ -669,17 +669,19 @@ pub(crate) fn typescript_missing_discriminator_value(
 }
 
 pub(crate) fn typescript_boundary_discriminator(line_text: &str) -> Option<String> {
-    typescript_boundary_discriminator_with_shape(line_text).map(|(boundary, _)| boundary)
+    typescript_boundary_discriminator_with_shape(line_text).map(|(boundary, _, _)| boundary)
 }
 
 /// Like [`typescript_boundary_discriminator`], and reports whether the
-/// boundary came from a nullish-coalescing expression (`a ?? b`). A nullish
-/// boundary is the literal operand that changes the outcome when the left
-/// side is nullish (#4104-E2), so the caller may additionally accept the
-/// nullish boundary input at the left operand's read position.
+/// boundary came from a nullish-coalescing expression (`a ?? b`) plus the
+/// comparison operator. A nullish boundary is the literal operand that
+/// changes the outcome when the left side is nullish (#4104-E2), so the
+/// caller may additionally accept the nullish boundary input at the left
+/// operand's read position. The operator preserves numeric strict-equality
+/// semantics after the discriminator itself is normalized to `==`.
 pub(crate) fn typescript_boundary_discriminator_with_shape(
     line_text: &str,
-) -> Option<(String, bool)> {
+) -> Option<(String, bool, &'static str)> {
     // Only the condition of `return cond ? a : b` is the boundary; a
     // comparison inside an arm is not what selects the branch.
     let line_text = one_line_function_first_statement(line_text);
@@ -712,14 +714,14 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
     // `input == "function"` would name a value the guard never
     // compares (#11196). Name the kind test or name nothing.
     if let Some(kind_test) = typeof_kind_test(&expression, idx, operator) {
-        return kind_test.map(|boundary| (boundary, false));
+        return kind_test.map(|boundary| (boundary, false, operator));
     }
     let left = comparison_operand_before(&expression, idx)?;
     let right = comparison_operand_after(&expression, idx + operator.len())?;
     if is_simple_typescript_discriminator_operand(unsigned_operand(&left))
         && is_simple_typescript_discriminator_operand(unsigned_operand(&right))
     {
-        return Some((format!("{left} == {right}"), nullish));
+        return Some((format!("{left} == {right}"), nullish, operator));
     }
     None
 }

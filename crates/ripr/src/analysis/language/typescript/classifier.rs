@@ -4806,14 +4806,15 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         equality_negation,
         reexport_index,
     } = *context;
-    let (left, right, nullish_boundary) = match boundary {
+    let (left, right, nullish_boundary, operator) = match boundary {
         TsPredicateBoundary::NotPredicate => return TypeScriptPredicateActivation::NotApplicable,
         TsPredicateBoundary::Unparsed => return TypeScriptPredicateActivation::Unresolved,
         TsPredicateBoundary::Parsed {
             left,
             right,
             nullish,
-        } => (left.as_str(), right.as_str(), *nullish),
+            operator,
+        } => (left.as_str(), right.as_str(), *nullish, *operator),
     };
     if !candidate.relation.uses_oracle() {
         return TypeScriptPredicateActivation::Unresolved;
@@ -5060,6 +5061,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                         &effective_left,
                         &effective_right,
                         owner,
+                        operator,
                     )
                 })
             };
@@ -6472,12 +6474,13 @@ pub(crate) enum TsPredicateBoundary {
     /// An ambiguous fallback shape or a comparison the adapter cannot parse:
     /// nothing statically ties a test to the changed branch.
     Unparsed,
-    /// The `left == right` discriminator, and whether it is a nullish
-    /// coalesce.
+    /// The `left == right` discriminator, whether it is a nullish coalesce,
+    /// and the comparison operator before the discriminator was normalized.
     Parsed {
         left: String,
         right: String,
         nullish: bool,
+        operator: &'static str,
     },
 }
 
@@ -6496,7 +6499,9 @@ pub(crate) fn ts_predicate_boundary(
     if probe_shape.family != ProbeFamily::Predicate {
         return TsPredicateBoundary::NotPredicate;
     }
-    let Some((boundary, nullish)) = typescript_boundary_discriminator_with_shape(line_text) else {
+    let Some((boundary, nullish, operator)) =
+        typescript_boundary_discriminator_with_shape(line_text)
+    else {
         return TsPredicateBoundary::Unparsed;
     };
     let Some((left, right)) = boundary.split_once(" == ") else {
@@ -6506,6 +6511,7 @@ pub(crate) fn ts_predicate_boundary(
         left: left.to_string(),
         right: right.to_string(),
         nullish,
+        operator,
     }
 }
 
@@ -6563,9 +6569,11 @@ fn can_read_positional_argument(operand: &str, owner: &TypeScriptOwner) -> bool 
 
 /// The operand text a changed comparison reads, with constant-shaped operands
 /// replaced by their value when the OWNER's own module declares the name
-/// exactly once as an immutable integer `const` (#4104-E3). This mirrors the
-/// Rust `value_resolution::named_constant` strictness: `let`/`var`, computed
-/// initializers, non-integer literals, and repeated declarations all keep the
+/// exactly once as an immutable numeric-literal `const` (#4104-E3). The
+/// canonical spelling preserves a BigInt `n` suffix so strict equality can
+/// compare numeric kind. This mirrors the Rust
+/// `value_resolution::named_constant` strictness: `let`/`var`, computed
+/// initializers, non-numeric literals, and repeated declarations all keep the
 /// operand unresolved (fail closed). Constant-named ARGUMENTS resolve through
 /// the test's own scope in [`substitute_constant_arguments`].
 fn resolve_owner_module_boundary_constants(
@@ -6614,10 +6622,11 @@ fn ts_owner_module_folded_constant_value(
 
 /// #4104-E3: replace a bare constant-shaped owner-call argument with the
 /// constant's value when the test's own scope binds that name to a single
-/// immutable integer declaration — a `const` in the test body, or a named
-/// import resolved through the import record to a single immutable integer
-/// `const` in the owner's own module. Unresolved names pass through
-/// unchanged and fail the standalone-literal path exactly as before.
+/// immutable numeric declaration — a `const` in the test body, or a named
+/// import resolved through the import record to a single immutable numeric
+/// `const` in the owner's own module. Resolved spellings preserve BigInt
+/// numeric kind. Unresolved names pass through unchanged and fail the
+/// standalone-literal path exactly as before.
 pub(crate) fn substitute_constant_arguments(
     arguments: Vec<String>,
     test: &TypeScriptTest,
@@ -6653,10 +6662,11 @@ pub(crate) fn is_constant_shaped_operand(operand: &str) -> bool {
 }
 
 /// What the OWNER's own module says about the constant `name`: its canonical
-/// integer value when the module declares the name exactly once as an
-/// immutable `const` with a plain integer initializer (`[export ]const NAME
-/// [= :Type] = <int>;`). `let`/`var` declarations of the same name, computed
-/// initializers, and repeated declarations all fail closed to `None`.
+/// numeric value, with BigInt kind preserved, when the module declares the
+/// name exactly once as an immutable `const` with a plain numeric initializer
+/// (`[export ]const NAME [= :Type] = <number-or-bigint>;`). `let`/`var`
+/// declarations of the same name, computed initializers, and repeated
+/// declarations all fail closed to `None`.
 ///
 /// The recorded owner source covers only the owner's own span, so a
 /// module-level `const` above it is not in it: when the recorded text has no
@@ -6695,10 +6705,10 @@ pub(crate) fn ts_owner_module_constant_value(
 
 /// The outcome of scanning an owner module's text for one constant name.
 enum OwnerModuleConstant {
-    /// Declared exactly once as an immutable integer `const`.
+    /// Declared exactly once as an immutable numeric-literal `const`.
     Resolved(String),
     /// Declared more than once, shadowed by a `let`/`var`, declared once
-    /// with a non-integer initializer, or matched by a same-name declaration
+    /// with a non-numeric initializer, or matched by a same-name declaration
     /// at any non-top-level scope — a shadow the changed read may actually
     /// observe instead of the top-level value (#4213 review thread
     /// PRRT_kwDOSiSx0c6mVW3_).
@@ -6759,9 +6769,9 @@ fn scan_owner_module_constant(source: &str, name: &str) -> OwnerModuleConstant {
             }
             let initializer = initializer.trim().trim_end_matches(';').trim();
             declarations += 1;
-            match numeric_literal_value(initializer) {
+            match numeric_literal_value_preserving_kind(initializer) {
                 Some(literal) => value = Some(literal),
-                // A computed or non-integer initializer cannot resolve.
+                // A computed or non-numeric initializer cannot resolve.
                 None => unresolvable = true,
             }
             continue;
@@ -6866,11 +6876,12 @@ fn identifier_continues(after: &str) -> bool {
 }
 
 /// The value the TEST's scope binds `name` to, for constant-named owner-call
-/// arguments (#4104-E3): a single immutable `const NAME = <int>;` in the test
-/// body, or — when the body does not declare the name at all — a single named
-/// import whose module resolves to the owner's own file and whose declaration
-/// there is a single immutable integer `const`. Any `let`/`var`, a repeated
-/// declaration, or a non-integer initializer fails closed.
+/// arguments (#4104-E3): a single immutable `const NAME = <numeric>;` in the
+/// test body, or — when the body does not declare the name at all — a single
+/// named import whose module resolves to the owner's own file and whose
+/// declaration there is a single immutable numeric `const`. The resolved
+/// spelling preserves BigInt numeric kind. Any `let`/`var`, a repeated
+/// declaration, or a non-numeric initializer fails closed.
 fn ts_test_scope_constant_value(
     name: &str,
     test: &TypeScriptTest,
@@ -6918,9 +6929,10 @@ fn ts_test_scope_constant_value(
 }
 
 /// Scan the test body for declarations of `name`. Returns the single
-/// immutable `const` initializer's canonical value (when exactly one `const`
-/// declaration exists and no `let`/`var` shadows it) and whether any
-/// disqualifying shadow exists. Mirrors the #4095 one-hop conservatism:
+/// immutable `const` initializer's canonical numeric value, with BigInt kind
+/// preserved (when exactly one `const` declaration exists and no `let`/`var`
+/// shadows it) and whether any disqualifying shadow exists. Mirrors the #4095
+/// one-hop conservatism:
 /// whole-word identity, a single `=`, and an initializer read only up to the
 /// next `;` or newline.
 fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<String>, bool) {
@@ -6954,7 +6966,7 @@ fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<Strin
                         .trim_end_matches(';')
                         .trim();
                     const_count += 1;
-                    const_value = numeric_literal_value(initializer);
+                    const_value = numeric_literal_value_preserving_kind(initializer);
                 }
             }
             search_from = abs.max(search_from + 1);
@@ -7770,6 +7782,18 @@ pub(crate) fn numeric_literal_value(token: &str) -> Option<String> {
     } else {
         format!("{integer}.{fraction}")
     })
+}
+
+/// Canonical decimal text of a numeric literal with its JavaScript numeric
+/// kind preserved: Number literals stay plain canonical decimal text, while
+/// BigInt literals keep the `n` suffix. Constant resolution transports this
+/// spelling so strict-equality witness matching can still distinguish `4`
+/// from `4n`; ordering and loose-equality consumers continue to canonicalize
+/// through [`numeric_literal_value`].
+fn numeric_literal_value_preserving_kind(token: &str) -> Option<String> {
+    let bigint = decimal_numeric_literal_is_bigint(token)?;
+    let value = numeric_literal_value(token)?;
+    Some(if bigint { format!("{value}n") } else { value })
 }
 
 /// Matcher expected text that is a plain decimal, optionally with a leading
@@ -8888,6 +8912,7 @@ fn boundary_literal_reaches_read_argument(
     left: &str,
     right: &str,
     owner: &TypeScriptOwner,
+    operator: &str,
 ) -> bool {
     let operand = if is_boundary_literal(right) {
         left
@@ -8904,7 +8929,7 @@ fn boundary_literal_reaches_read_argument(
                 .position(|name| name == base)
                 .and_then(|index| arguments.get(index))
                 .is_some_and(|argument| {
-                    object_argument_pins_literal(argument, field, literal)
+                    object_argument_pins_literal(argument, field, literal, operator)
                         || (field == "length"
                             && argument_pins_length(owner, base, argument, literal))
                 });
@@ -8921,8 +8946,8 @@ fn boundary_literal_reaches_read_argument(
     };
     arguments.iter().enumerate().any(|(idx, argument)| {
         readable(idx)
-            && (argument_stands_alone_as_literal(argument, literal)
-                || object_argument_pins_literal(argument, operand, literal))
+            && (argument_stands_alone_as_literal(argument, literal, operator)
+                || object_argument_pins_literal(argument, operand, literal, operator))
     })
 }
 
@@ -8966,15 +8991,43 @@ fn argument_pins_length(
         })
 }
 
+/// Whether a decimal literal token is a BigInt (`4n`) rather than a Number
+/// (`4` or `4.0`). This keeps the token grammar aligned with
+/// [`numeric_literal_value`] while preserving the numeric kind that function
+/// intentionally erases for ordering and loose numeric comparisons.
+fn decimal_numeric_literal_is_bigint(token: &str) -> Option<bool> {
+    let token = token.trim().replace('_', "");
+    let (digits, bigint) = token
+        .strip_suffix('n')
+        .map_or((token.as_str(), false), |digits| (digits, true));
+    if digits.is_empty()
+        || !digits.starts_with(|ch: char| ch.is_ascii_digit())
+        || !digits.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+        || digits.matches('.').count() > 1
+        || (bigint && digits.contains('.'))
+    {
+        return None;
+    }
+    Some(bigint)
+}
+
 /// `true` when the whole argument is exactly the literal value: a plain
 /// decimal (`50`, `50.0`, `1_000`, `50n`), the same quoted string, or the
 /// bare token (`true` / `false` / `null` / `undefined` / an identifier
-/// operand).
-fn argument_stands_alone_as_literal(argument: &str, literal: &str) -> bool {
+/// operand). Strict numeric equality also requires the same numeric kind:
+/// JavaScript never equates a BigInt with a Number through `===` or `!==`,
+/// while ordering comparisons still compare their numeric values.
+fn argument_stands_alone_as_literal(argument: &str, literal: &str, operator: &str) -> bool {
     let argument = argument.trim();
     let literal = literal.trim();
     if let Some(expected) = numeric_literal_value(literal) {
-        return numeric_literal_value(argument).is_some_and(|value| value == expected);
+        let same_value = numeric_literal_value(argument).is_some_and(|value| value == expected);
+        if matches!(operator, "===" | "!==") {
+            return same_value
+                && decimal_numeric_literal_is_bigint(argument)
+                    == decimal_numeric_literal_is_bigint(literal);
+        }
+        return same_value;
     }
     if let Some(body) = literal
         .strip_prefix(['"', '\'', '`'])
@@ -8995,7 +9048,12 @@ fn argument_stands_alone_as_literal(argument: &str, literal: &str) -> bool {
 /// `applyDiscount({ total: 50 })` for `total >= 50`. A same-value field
 /// binding keeps the effective input known, unlike containment in a larger
 /// expression.
-fn object_argument_pins_literal(argument: &str, operand: &str, literal: &str) -> bool {
+fn object_argument_pins_literal(
+    argument: &str,
+    operand: &str,
+    literal: &str,
+    operator: &str,
+) -> bool {
     let key = last_identifier_segment(operand);
     if key.is_empty() {
         return false;
@@ -9015,7 +9073,7 @@ fn object_argument_pins_literal(argument: &str, operand: &str, literal: &str) ->
             return false;
         };
         name.trim().trim_matches(['"', '\'']) == key
-            && argument_stands_alone_as_literal(value.trim(), literal)
+            && argument_stands_alone_as_literal(value.trim(), literal, operator)
     })
 }
 
@@ -12267,6 +12325,7 @@ fn classify_resolved_owner_once(
                 left,
                 right,
                 nullish: false,
+                ..
             } => Some((left.clone(), right.clone())),
             _ => None,
         });

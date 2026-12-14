@@ -190,7 +190,7 @@ fn discriminator_sides(
     line_text: &str,
     owner: &TypeScriptOwner,
 ) -> Option<(DiscriminatorSide, DiscriminatorSide)> {
-    let (boundary, nullish) = typescript_boundary_discriminator_with_shape(line_text)?;
+    let (boundary, nullish, _) = typescript_boundary_discriminator_with_shape(line_text)?;
     if nullish {
         return None;
     }

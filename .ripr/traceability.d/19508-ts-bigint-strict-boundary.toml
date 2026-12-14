@@ -1,0 +1,32 @@
+# Registers the strict numeric-kind boundary witness controls (#19508) under RIPR-SPEC-0027 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/predicate_activation_tests.rs::numeric_kind_gates_only_strict_equality_boundary_witnesses",
+  "crates/ripr/src/analysis/language/typescript/predicate_activation_tests.rs::constant_mediated_numeric_kind_gates_strict_boundary_witnesses",
+]
+fixtures = [
+  "fixtures/typescript_bigint_strict_boundary",
+  "fixtures/typescript_number_strict_boundary_control",
+  "fixtures/typescript_bigint_ordering_boundary_control",
+  "fixtures/typescript_bigint_loose_boundary_control",
+  "fixtures/typescript_bigint_strict_constant_arguments",
+  "fixtures/typescript_bigint_strict_owner_constant_boundary",
+  "fixtures/typescript_bigint_strict_owner_constant_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/probe_shape.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_bigint_strict_boundary",
+  "fixtures/typescript_number_strict_boundary_control",
+  "fixtures/typescript_bigint_ordering_boundary_control",
+  "fixtures/typescript_bigint_loose_boundary_control",
+  "fixtures/typescript_bigint_strict_constant_arguments",
+  "fixtures/typescript_bigint_strict_owner_constant_boundary",
+  "fixtures/typescript_bigint_strict_owner_constant_control",
+]
