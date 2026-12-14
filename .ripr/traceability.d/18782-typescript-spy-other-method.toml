@@ -1,0 +1,22 @@
+# A spy on one method credits a side-effect edit only when the changed statement may call that method (#18782).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_spy_on_another_console_method_does_not_observe_the_deleted_call",
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_spy_on_the_deleted_call_method_still_observes_it",
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_same_file_helper_is_followed_to_the_method_it_calls",
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_callee_that_does_not_resolve_keeps_the_side_channel_reading",
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_file_that_rebinds_console_keeps_the_side_channel_reading",
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_spy_on_another_object_keeps_its_reading_for_that_objects_methods",
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_spy_whose_target_is_not_one_literal_method_keeps_its_reading",
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_statement_that_can_change_later_calls_keeps_the_side_channel_reading",
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_call_the_scanner_cannot_name_keeps_the_side_channel_reading",
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_shadowed_helper_name_keeps_the_side_channel_reading",
+  "crates/ripr/tests/typescript_spy_other_method.rs::an_assertion_over_two_spies_keeps_the_side_channel_reading",
+  "crates/ripr/tests/typescript_spy_other_method.rs::rewiring_a_console_method_keeps_the_side_channel_reading",
+  "crates/ripr/tests/typescript_spy_other_method.rs::a_helper_the_body_scan_cannot_fully_read_keeps_the_side_channel_reading",
+]
+fixtures = [
+  "fixtures/typescript_spy_other_method_call_record",
+  "fixtures/typescript_spy_same_method_call_record",
+]

@@ -1923,6 +1923,86 @@ StaticUnknown families always pass it.
   the relation kind. A same-named free export cannot stand for a method.
   Other effect confirmations and value-family rules stay unchanged (#7514).
 
+  **Effect target (#18059).** A strong assertion whose observed expression
+  is a plain state read (a name, member path or index path, optionally ending
+  in `.length`) confirms a changed side effect only when that state may be
+  written by the changed statement: the statement names the asserted root
+  identifier as the head of an access path (a property after a `.`, a string
+  or a comment is not the root; `this.<property>` counts when the asserted
+  root is the instance under test), or a call hands it the root as an
+  argument or receiver, or a bare, `this.` or `super.` callee that resolves
+  to exactly one declaration in the owner's file names it in its body (up to
+  three levels). A method call on another receiver may run test-supplied
+  code unless the receiver is sealed in the owner's file: declared once, not
+  exported, bound to an object literal or to `new C(..)` of a non-exported,
+  non-extending class named nowhere else, mentioned elsewhere only as a
+  method-call receiver (`sink.m(..)`), and with no `this` in its body. A
+  parameter, an import, a global such as `console`, `process`, `globalThis`
+  or `window`, an exported binding, and a private binding the file hands out
+  (an exported class, a mutator that writes `sink.m = f`, a getter that
+  returns it, a method that writes through `this`) can all have their methods
+  replaced by a test, a hook, a helper module or a setup file, so they keep
+  the reading. On a sealed receiver (or a `this`/`super` field), a method
+  declared in the owner's file (a class or object-literal member, resolved
+  by name to exactly one body) is read like a callee; with no declaration
+  there, only a builtin collection or string method, which writes nothing
+  but its receiver, is ruled out. A `new` construction reads the file's one
+  `constructor` body, and keeps the reading when there is not exactly one.
+  The asserted root is resolved only when it is an import or a `new X()`
+  instance. A test local initialized from a literal that names nothing and
+  that the test never mentions again outside the assertion cannot be written
+  by anything, so it never witnesses the change. Any other local (copied
+  from other state, built from another call, written or passed on after its
+  declaration) may hold what the statement writes. A bare name of a test-built instance (`const r = new X()`), a callee that does not
+  resolve to exactly one body (an import, a method inherited from an imported
+  base class, a name declared twice, a bare `super(...)`, an unreadable
+  file), a spy or mock call record (`spy.mock.calls`, a local made by
+  `vi.spyOn`, `mock.method` and the like), a changed line that is only part
+  of a statement (unbalanced brackets, or a line that starts or ends with a
+  continuation such as a call argument followed by `,`), and any observed
+  expression that is not a plain state read keep the existing side-channel
+  reading. Only credit is withdrawn:
+  an exact `expect(log)` cannot notice deleting `audit(..)` when `audit` never
+  touches `log`, so the finding reads `weakly_exposed`.
+
+  **Spied method (#18782).** A spy made in place on one method records only
+  calls of that method. The rule applies when the observed expression is a
+  plain state read rooted at a test local that the test body declares once
+  with `const` and initializes by `spyOn(receiver, 'method')`,
+  `mock.method(receiver, 'method')`, `sinon.spy(receiver, 'method')` or
+  `sinon.stub(receiver, 'method')` (a plain receiver path, a literal method
+  name, exactly two arguments, the factory call first in the initializer),
+  and the test body names the receiver's root identifier nowhere else. The
+  call record then confirms the changed side effect only when the changed
+  statement may move it. It cannot when the changed line is one whole call
+  statement (`callee.path(..)` and nothing else) that does not spell the
+  method name, is ASCII, holds no flow or loop word (`throw`, `await`,
+  `yield`, `delete`, `break`, `continue`, `for`, `while`, `do`, `of`, `in`,
+  `with`), assignment, update, template or generic, non-null or tagged call,
+  keeps each callee and its `(` on one line, and every call on it resolves: a `console.log`, `info`,
+  `debug`, `warn` or `error` call while the spy is on another `console`
+  method and the owner's file uses `console` only as the receiver of direct
+  calls; a value-only global (`String(..)`, `Number(..)` and the like); or a
+  bare callee declared exactly once in the owner's file as a `function` with
+  no parameter default, named there only by that declaration and by calls,
+  whose body, and the bodies of the helpers it calls one level down, meet the
+  same conditions (a `const name =` declaration is the one allowed write). So
+  a helper that may throw, or that writes state later code reads, keeps the
+  reading. A computed or call-result callee, a `new`, a method on any other
+  receiver (including `this` and `super`), any other `console` method
+  (`trace`, `assert`, `table` and the timers write through `error`, `warn` or
+  `log`), an imported, shadowed or twice-declared callee, an unreadable file,
+  an assertion that combines two records, a spy declared outside the test
+  body (a hook or module scope), and a spy whose target is not one literal
+  method keep the reading above, as does a helper that calls itself. A
+  chain after the factory call (`.mockImplementation(..)`) does not change
+  the target. Helper bodies are read from the changed file as it now is.
+  Getters, `toString` conversions and proxies
+  that run while arguments are evaluated are outside the static model. Only
+  credit is withdrawn: `expect(warn.mock.calls.length)` after
+  `vi.spyOn(console, 'warn')` cannot notice deleting `console.log(..)`, so
+  the finding reads `weakly_exposed`.
+
 **Rule 6. Value-family references match whole identifiers.** In the value
 branch, "references the owner" and "contains a changed token" mean a whole
 identifier occurrence: the characters on both sides are not `[A-Za-z0-9_$]`.
