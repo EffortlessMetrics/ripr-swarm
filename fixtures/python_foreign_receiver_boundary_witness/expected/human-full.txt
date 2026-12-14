@@ -45,8 +45,8 @@ Evidence
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: return x >= 3 (line 3) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_elig.py:4 test_check uses strong exact value oracle: assert Other().check(3) == True
-  - related test tests/test_elig.py:9 test_check_through_a_local uses strong exact value oracle: assert other.check(3) == True
+  - related test tests/test_elig.py:4 test_check uses strong exact value oracle: assert Eligible().check(5) == True
+  - related test tests/test_elig.py:9 test_check_through_a_local uses strong exact value oracle: assert Eligible().check(4) == True
   - source function argument value x = 5 at line 5
   - source function argument value x = 4 at line 11
 
@@ -63,7 +63,7 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: Eligible.check
   changed behavior: predicate_boundary changed at src/elig.py:3: `return x >= 3`
-  current test evidence: tests/test_elig.py:4 test_check currently has oracle_strength=strong, oracle_kind=exact_value: assert Other().check(3) == True
+  current test evidence: tests/test_elig.py:4 test_check currently has oracle_strength=strong, oracle_kind=exact_value: assert Eligible().check(5) == True
   missing discriminator: x == 3
   recommended test shape: Strengthen the existing pytest boundary assertion for `x == 3`. Keep the equality case as the minimum repair; optional pytest parameterization can add `2`, `3`, and `4` rows when expected values are clear.
   suggested assertion: Assert the owner result or effect at `x == 3` first. Optional pytest shape: @pytest.mark.parametrize("x, expected", [(2, ...), (3, ...), (4, ...)]); fill expected values from domain behavior only.

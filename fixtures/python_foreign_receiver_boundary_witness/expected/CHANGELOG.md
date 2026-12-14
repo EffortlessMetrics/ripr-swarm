@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_foreign_receiver_boundary_witness (3)
+
+Reason:
+RIPR-SPEC-0028: #19302 names the observing assertion on exact-check ties
+
+Command:
+`cargo xtask goldens bless python_foreign_receiver_boundary_witness --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
