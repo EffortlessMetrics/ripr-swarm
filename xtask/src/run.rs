@@ -663,17 +663,19 @@ pub(crate) fn capture_output_with_timeout_typed(
     error_context: &str,
 ) -> Result<TimedOutput, TimedCaptureError> {
     capture_output_sampled_owned(
-        program,
-        args,
-        None,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd: None,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&Some(timeout)),
         CaptureMode::Platform {
             sample_rss: false,
             require_complete_output: true,
         },
         &[],
-        error_context,
     )
     .map(|(output, _)| output)
 }
@@ -692,14 +694,16 @@ pub(crate) fn capture_output_measured(
 ) -> Result<MeasuredOutput, String> {
     let deadline = Some(timeout);
     let (output, peak_rss_bytes) = capture_output_sampled(
-        program,
-        args,
-        cwd,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&deadline),
         true,
         &[],
-        error_context,
     )?;
     Ok(MeasuredOutput {
         output,
@@ -731,14 +735,16 @@ pub(crate) fn capture_output_measured_forwarding(
 ) -> Result<MeasuredOutput, String> {
     let deadline = Some(timeout);
     let (output, peak_rss_bytes) = capture_output_sampled(
-        program,
-        args,
-        cwd,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&deadline),
         true,
         forwarded_prefixes,
-        error_context,
     )?;
     Ok(MeasuredOutput {
         output,
@@ -831,14 +837,16 @@ pub(crate) fn capture_output_measured_after_readiness(
 ) -> Result<(MeasuredOutput, Option<Duration>), String> {
     let mut deadline = CaptureDeadline::AfterReadiness(deadline);
     let (output, peak_rss_bytes) = capture_output_sampled(
-        program,
-        args,
-        cwd,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
         &mut deadline,
         true,
         &[],
-        error_context,
     )?;
     let elapsed_at_abort = match deadline {
         CaptureDeadline::AfterReadiness(phase) => phase.elapsed_at_abort,
@@ -884,40 +892,43 @@ fn capture_output_with_deadline(
     error_context: &str,
 ) -> Result<TimedOutput, String> {
     capture_output_sampled(
-        program,
-        args,
-        None,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd: None,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&deadline),
         false,
         &[],
-        error_context,
     )
     .map(|(output, _)| output)
 }
 
+/// Launch and diagnostic inputs shared by the sampled capture entry points.
+struct SampledCaptureRequest<'a> {
+    program: &'a str,
+    args: &'a [String],
+    cwd: Option<&'a Path>,
+    envs: &'a [(&'a str, &'a str)],
+    error_context: &'a str,
+}
+
 fn capture_output_sampled(
-    program: &str,
-    args: &[String],
-    cwd: Option<&Path>,
-    envs: &[(&str, &str)],
+    request: SampledCaptureRequest<'_>,
     deadline: &mut CaptureDeadline<'_>,
     sample_rss: bool,
     forwarded_prefixes: &[&str],
-    error_context: &str,
 ) -> Result<(TimedOutput, Option<u64>), String> {
     capture_output_sampled_owned(
-        program,
-        args,
-        cwd,
-        envs,
+        request,
         deadline,
         CaptureMode::Platform {
             sample_rss,
             require_complete_output: false,
         },
         forwarded_prefixes,
-        error_context,
     )
     .map_err(TimedCaptureError::into_message)
 }
@@ -935,14 +946,16 @@ pub(crate) fn capture_isolated_test(
     error_context: &str,
 ) -> Result<MeasuredOutput, String> {
     let (output, peak_rss_bytes) = capture_output_sampled_owned(
-        program,
-        args,
-        cwd,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&Some(timeout)),
         CaptureMode::TestSession,
         &[],
-        error_context,
     )
     .map_err(TimedCaptureError::into_message)?;
     Ok(MeasuredOutput {
@@ -962,15 +975,18 @@ enum CaptureMode {
 }
 
 fn capture_output_sampled_owned(
-    program: &str,
-    args: &[String],
-    cwd: Option<&Path>,
-    envs: &[(&str, &str)],
+    request: SampledCaptureRequest<'_>,
     deadline: &mut CaptureDeadline<'_>,
     mode: CaptureMode,
     forwarded_prefixes: &[&str],
-    error_context: &str,
 ) -> Result<(TimedOutput, Option<u64>), TimedCaptureError> {
+    let SampledCaptureRequest {
+        program,
+        args,
+        cwd,
+        envs,
+        error_context,
+    } = request;
     let started = Instant::now();
     let (sample_rss, isolated_test, require_complete_output) = match mode {
         CaptureMode::Platform {
