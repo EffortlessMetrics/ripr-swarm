@@ -9167,6 +9167,193 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
     Ok(())
 }
 
+/// #19582: a `format!("{:?}", ..)` or `.as_slice()` wrapper carried alike by
+/// both operands hides the field read, so the comparison is judged as the
+/// unwrapped operands. A wrapper on one side only, another format string, an
+/// unreadable format, a literal or helper-free operand and a module-qualified
+/// call keep the plain verdict (not dependent).
+#[test]
+fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
+    for (setup, assertion, dependent) in [
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c), format!("{:?}", make_bag(20)));"#,
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c), format!("{:?}", Bag { items: make_bag(20).items }));"#,
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), make_bag(20).items.as_slice());",
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{}", c.items), format!("{}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(make_bag(20).items.as_slice(), c.items.as_slice());",
+            true,
+        ),
+        (
+            "let mut d = Bag::new(); d.add(20);",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", d.items));"#,
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", vec![21]));"#,
+            false,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), "[21]");"#,
+            false,
+        ),
+        ("", "assert_eq!(c.items.as_slice(), &[21]);", false),
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), vec![21].as_slice());",
+            false,
+        ),
+        // Only one side wrapped, or wrapped differently: not read.
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), make_bag(20).items);",
+            false,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:#?}", make_bag(20).items));"#,
+            false,
+        ),
+        // An inline format argument cannot be read.
+        (
+            "",
+            r#"assert_eq!(format!("{c:?}"), format!("{:?}", make_bag(20)));"#,
+            false,
+        ),
+        // A module-qualified helper may be another function.
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", other::make_bag(20).items));"#,
+            false,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), other::make_bag(20).items.as_slice());",
+            false,
+        ),
+        // A helper that never reaches the owner is independent.
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", free_items(21)));"#,
+            false,
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+        let test = TestSummary {
+            start_line: 1,
+            ..test_with_body_assertions(
+                "t",
+                &body,
+                vec![OracleFact {
+                    line: 5,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        let bodies = |name: &str| {
+            if name == "free_items" {
+                return vec!["fn free_items(x: u32) -> Vec<u32> { vec![x] }".to_owned()];
+            }
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let owner =
+            OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+        assert_eq!(
+            field_collection_wrapped_side_owner_dependent(
+                "items",
+                FieldReadMode {
+                    count_reads: true,
+                    append_write: true,
+                },
+                owner,
+                &test,
+                &test.assertions[0],
+                &|_, _, _| false,
+                &bodies,
+            ),
+            dependent,
+            "{setup} {assertion}"
+        );
+    }
+    Ok(())
+}
+
+/// #19582: only an `assert_eq!` whose operands carry the same admitted wrapper
+/// is unwrapped, and a module-qualified call is told from a type-qualified one.
+#[test]
+fn wrapped_equality_unwrapping_reads_only_matching_wrappers() {
+    for (text, expected) in [
+        (
+            r#"assert_eq!(format!("{:?}", a), format!("{:?}", b));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{}", a.f(1, 2)), format!("{}", b), "msg");"#,
+            Some("assert_eq!(a.f(1, 2), b)"),
+        ),
+        (
+            "assert_eq!(a.as_slice(), b.as_slice());",
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", a.as_slice()), format!("{:?}", b.as_slice()));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (r#"assert_eq!(format!("{:?}", a), "[1]");"#, None),
+        ("assert_eq!(a.as_slice(), b);", None),
+        (r#"assert_eq!(format!("{:?}", a), format!("{}", b));"#, None),
+        (
+            r#"assert_ne!(format!("{:?}", a), format!("{:?}", b));"#,
+            None,
+        ),
+        (
+            r#"assert_eq!(format!("{:?} {}", a, 1), format!("{:?} {}", b, 1));"#,
+            None,
+        ),
+        ("assert_eq!(a, b);", None),
+    ] {
+        assert_eq!(
+            unwrap_identically_wrapped_equality(text).as_deref(),
+            expected,
+            "{text}"
+        );
+    }
+    assert!(has_module_qualified_call("other::make_bag(20).items"));
+    assert!(has_module_qualified_call("crate::util::build (1)"));
+    assert!(!has_module_qualified_call("Bag::new()"));
+    assert!(!has_module_qualified_call("Vec::<u8>::new()"));
+    assert!(!has_module_qualified_call(r#"format!("a::b(1)", c.items)"#));
+    assert!(!has_module_qualified_call("c.items"));
+}
+
 /// #19097: a turbofish generic list is one argument group, so its comma
 /// does not split an assertion operand; a `->` inside it does not close it.
 #[test]
