@@ -22,7 +22,7 @@ use super::builder_override::{
 };
 use super::owner_value_sink::{OwnerValueFlow, bool_field_assertion, owner_field_value_flow};
 use super::propagation_witness::{
-    assertion_field_collection_reads, assertion_keyed_getter_reads,
+    FieldCollectionRead, assertion_field_collection_reads, assertion_keyed_getter_reads,
     assertion_observes_direct_collection_in_test_for_probe, direct_collection_mutation_receiver,
     field_collection_insert_key, field_collection_write_appends, field_collection_write_path,
 };
@@ -822,6 +822,145 @@ fn collection_observer_confirms(
     ) && binding_reaches(test, assertion, receiver)
 }
 
+/// #19097: whether a side of a whole-collection comparison may have been
+/// written by the owner out of sight, so the comparison cannot tell the
+/// changed write apart: two equivalent owner-fed histories, a side built by
+/// chaining the owner, or an operand (inline helper call, wrapper call or
+/// struct-literal field initialiser) or binding that ripr cannot show is
+/// independent of the owner. Shared by the field-collection read and the
+/// whole-object effect observer, so neither credits what the other refuses.
+fn field_collection_compared_side_owner_dependent(
+    path: &str,
+    reads: &[FieldCollectionRead],
+    owner: OwnerCall<'_>,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    getter_reads_field: &dyn Fn(&str, &str, &str) -> bool,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> bool {
+    // #7135: `assert_eq!(c.items, d.items)` after both `c.add(..)` and
+    // `d.add(..)` compares two values the owner wrote, so a wrong owner
+    // moves both sides together. Two bindings that each ran the owner
+    // before the read observe nothing independent.
+    // Only equivalent histories are refused (same construction and same
+    // driving statements, arguments included). Differing arguments, call
+    // counts or seeding make the sides diverge when the owner changes, so
+    // the comparison can notice.
+    let mut owner_fed: std::collections::BTreeMap<&str, Option<&str>> =
+        std::collections::BTreeMap::new();
+    for read in reads {
+        if owner_call_reaches_read_unrewritten(
+            test,
+            &read.binding,
+            owner.name(),
+            assertion.line,
+            read.getter.as_deref(),
+            path,
+            owner.impl_type(),
+        ) && read.getter.as_deref().is_none_or(|getter| {
+            owner
+                .impl_type()
+                .is_some_and(|impl_type| getter_reads_field(impl_type, getter, path))
+        }) {
+            owner_fed
+                .entry(read.binding.as_str())
+                .or_insert(read.getter.as_deref());
+        }
+    }
+    // A whole receiver compared as one value (`assert_eq!(c, Bag { .. })`)
+    // carries the written field too; its other side is judged the same way.
+    let operands = assertion_comparison_operands(&assertion.text);
+    for side in operands.iter().flatten() {
+        let side = side.trim();
+        let side = side.strip_prefix('&').map_or(side, str::trim);
+        if whole_binding_operand(side)
+            && owner_call_reaches_read_unrewritten(
+                test,
+                side,
+                owner.name(),
+                assertion.line,
+                None,
+                path,
+                owner.impl_type(),
+            )
+        {
+            owner_fed.entry(side).or_insert(None);
+        }
+    }
+    // A compared side built by chaining the owner (`let d = Bag::new().add(20)`)
+    // is owner-fed too, but its history is not comparable statement by
+    // statement: refuse rather than credit a side the owner may have written.
+    let chain_built = reads.iter().any(|read| {
+        !owner_fed.contains_key(read.binding.as_str())
+            && binding_built_through_owner(test, &read.binding, owner.name(), assertion.line)
+    });
+    if !owner_fed.is_empty() && chain_built {
+        return true;
+    }
+    // #18003: a compared side built through a helper, builder, alias,
+    // reassignment or any other construction ripr cannot show is independent
+    // of the owner may have run the owner out of sight, so the comparison
+    // cannot be credited.
+    if !owner_fed.is_empty() {
+        let independence = TwinIndependence {
+            test,
+            owner: owner.name(),
+            path,
+            read_line: assertion.line,
+            callee_bodies,
+            owner_fed: &owner_fed,
+            body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+            visiting: std::cell::RefCell::new(Vec::new()),
+        };
+        if let Some([left, right]) = operands {
+            let owner_side = |side: &str| {
+                let bare = side.trim();
+                let bare = bare.strip_prefix('&').map_or(bare, str::trim);
+                (whole_binding_operand(bare) && owner_fed.get(bare) == Some(&None))
+                    || super::propagation_witness::whole_collection_read(side, path).is_some_and(
+                        |read| {
+                            owner_fed.get(read.binding.as_str()) == Some(&read.getter.as_deref())
+                        },
+                    )
+            };
+            // A plain field read of another binding (`d.items`) is judged
+            // below by that binding's own history, which sees a rewrite after
+            // the owner (`d.items.clear(); d.items.push(20)`); only an inline
+            // or bare-local operand needs the expression check.
+            let binding_read = |side: &str| {
+                super::propagation_witness::whole_collection_read(side, path)
+                    .is_some_and(|read| reads.iter().any(|seen| seen.binding == read.binding))
+            };
+            let other = match (owner_side(left), owner_side(right)) {
+                (true, false) => Some(right),
+                (false, true) => Some(left),
+                _ => None,
+            }
+            .filter(|operand| !binding_read(operand));
+            if other.is_some_and(|operand| !independence.compared_operand_independent(operand)) {
+                return true;
+            }
+        }
+        if reads
+            .iter()
+            .filter(|read| !owner_fed.contains_key(read.binding.as_str()))
+            .any(|read| !independence.binding_independent(read.binding.as_str(), 0))
+        {
+            return true;
+        }
+    }
+    owner_fed.len() > 1 && equivalent_owner_histories(test, &owner_fed, path, assertion.line)
+}
+
+/// A plain local name (`c`), the shape a whole-receiver comparison reads.
+fn whole_binding_operand(side: &str) -> bool {
+    side.chars()
+        .next()
+        .is_some_and(|ch| ch.is_lowercase() || ch == '_')
+        && side.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && side != "_"
+}
+
 /// RIPR-SPEC-0228: whether `assertion` observes the field collection `path`
 /// that the owner writes (`self.log.push(..)`). One compared side must read
 /// that field from the binding the test called the owner on, after that
@@ -853,93 +992,15 @@ fn field_collection_observer_confirms(
     }
     let plain_reads = assertion_field_collection_reads(&assertion.text, path, false, append_write);
     let reads = assertion_field_collection_reads(&assertion.text, path, count_reads, append_write);
-    // #7135: `assert_eq!(c.items, d.items)` after both `c.add(..)` and
-    // `d.add(..)` compares two values the owner wrote, so a wrong owner
-    // moves both sides together. Two bindings that each ran the owner
-    // before the read observe nothing independent.
-    // Only equivalent histories are refused (same construction and same
-    // driving statements, arguments included). Differing arguments, call
-    // counts or seeding make the sides diverge when the owner changes, so
-    // the comparison can notice.
-    let mut owner_fed: std::collections::BTreeMap<&str, Option<&str>> =
-        std::collections::BTreeMap::new();
-    for read in &reads {
-        if owner_call_reaches_read_unrewritten(
-            test,
-            &read.binding,
-            owner.name(),
-            assertion.line,
-            read.getter.as_deref(),
-            path,
-            owner.impl_type(),
-        ) && read.getter.as_deref().is_none_or(|getter| {
-            owner
-                .impl_type()
-                .is_some_and(|impl_type| getter_reads_field(impl_type, getter, path))
-        }) {
-            owner_fed
-                .entry(read.binding.as_str())
-                .or_insert(read.getter.as_deref());
-        }
-    }
-    // A compared side built by chaining the owner (`let d = Bag::new().add(20)`)
-    // is owner-fed too, but its history is not comparable statement by
-    // statement: refuse rather than credit a side the owner may have written.
-    let chain_built = reads.iter().any(|read| {
-        !owner_fed.contains_key(read.binding.as_str())
-            && binding_built_through_owner(test, &read.binding, owner.name(), assertion.line)
-    });
-    if !owner_fed.is_empty() && chain_built {
-        return false;
-    }
-    // #18003: a compared side built through a helper, builder, alias,
-    // reassignment or any other construction ripr cannot show is independent
-    // of the owner may have run the owner out of sight, so the comparison
-    // cannot be credited.
-    if !owner_fed.is_empty() {
-        let independence = TwinIndependence {
-            test,
-            owner: owner.name(),
-            path,
-            read_line: assertion.line,
-            callee_bodies,
-            owner_fed: &owner_fed,
-            body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
-            visiting: std::cell::RefCell::new(Vec::new()),
-        };
-        if let Some([left, right]) = assertion_comparison_operands(&assertion.text) {
-            let owner_side = |side: &str| {
-                super::propagation_witness::whole_collection_read(side, path).is_some_and(|read| {
-                    owner_fed.get(read.binding.as_str()) == Some(&read.getter.as_deref())
-                })
-            };
-            // A plain field read of another binding (`d.items`) is judged
-            // below by that binding's own history, which sees a rewrite after
-            // the owner (`d.items.clear(); d.items.push(20)`); only an inline
-            // or bare-local operand needs the expression check.
-            let binding_read = |side: &str| {
-                super::propagation_witness::whole_collection_read(side, path)
-                    .is_some_and(|read| reads.iter().any(|seen| seen.binding == read.binding))
-            };
-            let other = match (owner_side(left), owner_side(right)) {
-                (true, false) => Some(right),
-                (false, true) => Some(left),
-                _ => None,
-            }
-            .filter(|operand| !binding_read(operand));
-            if other.is_some_and(|operand| !independence.compared_operand_independent(operand)) {
-                return false;
-            }
-        }
-        if reads
-            .iter()
-            .filter(|read| !owner_fed.contains_key(read.binding.as_str()))
-            .any(|read| !independence.binding_independent(read.binding.as_str(), 0))
-        {
-            return false;
-        }
-    }
-    if owner_fed.len() > 1 && equivalent_owner_histories(test, &owner_fed, path, assertion.line) {
+    if field_collection_compared_side_owner_dependent(
+        path,
+        &reads,
+        owner,
+        test,
+        assertion,
+        getter_reads_field,
+        callee_bodies,
+    ) {
         return false;
     }
     reads.into_iter().any(|read| {
@@ -4694,6 +4755,30 @@ fn analyze_related_assertions(
                             },
                         ) == OwnerValueFlow::Masked
                     });
+                // #19097: the whole-object effect observer must refuse what
+                // the field-collection read refuses: a compared side the
+                // owner may have written through a helper inside a struct
+                // literal or wrapper call moves with the changed write.
+                let effect_side_owner_dependent =
+                    field_write
+                        .zip(override_owner)
+                        .is_some_and(|(path, owner)| {
+                            let reads = assertion_field_collection_reads(
+                                &assertion.text,
+                                path,
+                                matches!(probe.family, ProbeFamily::CallDeletion),
+                                field_collection_write_appends(&probe.expression),
+                            );
+                            field_collection_compared_side_owner_dependent(
+                                path,
+                                &reads,
+                                owner,
+                                test,
+                                assertion,
+                                return_admission.getter_reads_field,
+                                return_admission.callee_bodies,
+                            )
+                        });
                 let direct_collection_read = collection_observer_confirms(
                     &probe.expression,
                     collection_binding_reaches,
@@ -4732,6 +4817,7 @@ fn analyze_related_assertions(
                                         || (is_effect_family(&probe.family)
                                             && effect_kind_confirms
                                             && effect_observer_confirms(assertion)
+                                            && !effect_side_owner_dependent
                                             && (return_admission.effect_state_carried)(
                                                 test, assertion,
                                             )))))))
@@ -6117,6 +6203,16 @@ pub(super) fn split_top_level_arguments(text: &str) -> Option<Vec<&str>> {
 
         match ch {
             '(' | '[' | '{' => stack.push(ch),
+            // #19097: a turbofish's generic list (`Ok::<_, ()>(..)`) is one
+            // group, so its comma does not split the argument. Inside it,
+            // every `<` opens a nested list (`::<Vec<u8>, ()>`) and `->`
+            // is a return arrow, not a closer.
+            '<' if stack.last() == Some(&'<') || text[..index].trim_end().ends_with("::") => {
+                stack.push('<');
+            }
+            '>' if stack.last() == Some(&'<') && !text[..index].ends_with('-') => {
+                stack.pop();
+            }
             ')' if stack.pop() != Some('(') => return None,
             ']' if stack.pop() != Some('[') => return None,
             '}' if stack.pop() != Some('{') => return None,
