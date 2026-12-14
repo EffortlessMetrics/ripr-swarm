@@ -7690,13 +7690,13 @@ impl OwnerBindingMismatch {
 
 /// Where an import specifier resolves relative to the owner's module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ImportSourceResolution {
+pub(crate) enum ImportSourceResolution {
     OwnerModule,
     OtherModule,
     Unresolved,
 }
 
-fn import_source_resolution(
+pub(crate) fn import_source_resolution(
     test_file: &Path,
     source: &str,
     owner: &TypeScriptOwner,
