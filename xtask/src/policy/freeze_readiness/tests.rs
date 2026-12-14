@@ -825,21 +825,28 @@ fn cargo_deny_may_run_on_a_packet_only_control_tip() -> Result<(), String> {
 }
 
 /// `gh api --paginate` concatenates one JSON document per page with no
-/// separator. A capture over 100 runs must read every page, not only the first.
+/// separator. A capture over 100 runs must read every page: the runs the
+/// predicates need are split across the two pages, so reading only the first
+/// page or only the last page each leaves a predicate unmet.
 #[test]
 fn every_paginated_check_run_page_is_read() -> Result<(), String> {
     let cut = Cut::ready("paginated")?;
-    let first: Vec<Value> = (1000..1100)
+    // Page 1 carries the cargo-deny run; page 2 carries the skipped
+    // dependency-review of the same workflow run and the hard-cut watch.
+    let mut first: Vec<Value> = (1000..1100)
         .map(|id| check_run(id, "unrelated", &cut.candidate, "success", TODAY))
         .collect();
-    let mut second = deny_runs(&cut.candidate, "success", TODAY);
-    second.push(check_run(2, WATCH_CHECK, &cut.tip, "success", TODAY));
+    first.push(check_run(1, DENY_CHECK, &cut.candidate, "success", TODAY));
+    let second = vec![
+        check_run(4, DEPENDENCY_REVIEW_CHECK, &cut.candidate, "skipped", TODAY),
+        check_run(2, WATCH_CHECK, &cut.tip, "success", TODAY),
+    ];
     let pages = vec![
         json!({ "total_count": 103, "check_runs": first }),
         json!({ "total_count": 103, "check_runs": second }),
     ];
 
-    // The runs the predicates need are on the second page.
+    // Both pages concatenated as `gh api --paginate` writes them.
     let concatenated: String = pages.iter().map(Value::to_string).collect();
     let file = cut.hosted_text(&concatenated)?;
     let request = Request {
@@ -847,6 +854,26 @@ fn every_paginated_check_run_page_is_read() -> Result<(), String> {
         ..cut.request()
     };
     assert_states(&evaluate(&request)?, &[]);
+
+    // First page alone: the deny run has no dependency-review sibling and the
+    // watch result is absent.
+    let file = cut.hosted_text(&pages[0].to_string())?;
+    let request = Request {
+        hosted_checks: std::slice::from_ref(&file),
+        ..cut.request()
+    };
+    assert_states(
+        &evaluate(&request)?,
+        &[(6, State::NotEstablished), (8, State::NotEstablished)],
+    );
+
+    // Last page alone: cargo-deny itself is missing.
+    let file = cut.hosted_text(&pages[1].to_string())?;
+    let request = Request {
+        hosted_checks: std::slice::from_ref(&file),
+        ..cut.request()
+    };
+    assert_states(&evaluate(&request)?, &[(6, State::NotEstablished)]);
 
     // The same pages saved as one JSON array are read the same way.
     let file = cut.hosted_text(&Value::Array(pages).to_string())?;
