@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — invisible_change_module_const_clamp (3)
+
+Reason:
+RIPR-SPEC-0197: after #18209 the collapsing .min() step also leaves the owner pin weak; the module-const reading still marks infection weak (negative experiment: infection yes without it); verdict stays weakly_exposed
+
+Command:
+`cargo xtask goldens bless invisible_change_module_const_clamp --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
