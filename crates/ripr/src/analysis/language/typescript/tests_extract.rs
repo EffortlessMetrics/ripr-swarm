@@ -432,6 +432,11 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
+        if super::inline_require::file_binds_require(&ret.program) {
+            for test in &mut tests {
+                test.require_rebound_in_file = true;
+            }
+        }
         let mut loads = dynamic_load_specifiers(source);
         inline_loader::record(&ret.program.body, &imports, &mut loads);
         if !loads.is_empty() {
@@ -3994,6 +3999,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        require_rebound_in_file: false,
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),

@@ -211,7 +211,16 @@ The same all-rows-excluded rule covers two more branch shapes, in
 - An edit that changes only the literal default of `TABLE.get(key, default)`,
   where `TABLE` is one module-level dict literal of scalar keys that nothing
   in the file but `.get` reads touches and no related test mentions or
-  rebinds. A row is excluded when its literal key equals a table key.
+  rebinds. A row is excluded when its literal key equals a table key. A
+  related test with setup it does not name (a fixture or hook in a
+  `conftest.py` up its directory chain, an autouse fixture or setup hook in
+  its own module) can have the table emptied before the call, so the rule
+  does not read the table for it. The same holds when the test's file spells
+  the table's own name outside its test functions (a fixture the test
+  requests, a helper it calls), or when that code cannot be read for names
+  (an f-string field holding a quote). An alias of the table, its name in a
+  string (`getattr(m, "TABLE")`), a helper imported from another module and
+  an earlier test that changes the table are not seen (#19200).
 
 Both fail open exactly like the guard rule: an unbound call row, a `*args`
 unpack, a non-literal input or any unreadable structure keeps the existing

@@ -768,6 +768,8 @@ impl RustIndex {
         self.function_order.push(id);
     }
     pub fn push_test(&mut self, fact: TestFact) {
+        // Per-index memos read the test set (the production-caller tables).
+        self.call_identity_memos.clear();
         self.bump_membership_revision();
         let id = self.test_facts.allocate(fact);
         self.test_positions
@@ -1183,6 +1185,8 @@ impl RustIndex {
         flat_updates: impl IntoIterator<Item = (FactId<FunctionFact>, FunctionSourceRole)>,
         local_updates: impl IntoIterator<Item = (FactId<FunctionFact>, FunctionSourceRole)>,
     ) {
+        // Per-index memos read function roles (the production-caller tables).
+        self.call_identity_memos.clear();
         self.bump_membership_revision();
         let count = self.function_facts.len();
         let mut flat_roles = vec![None; count];

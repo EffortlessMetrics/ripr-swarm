@@ -310,6 +310,49 @@ pub(super) fn python_boundary_evidence(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
+    let mut evidence = boundary_evidence_from_test_calls(
+        line_text,
+        old_line_text,
+        owner,
+        owner_source,
+        related_candidates,
+        focus,
+    )?;
+    // "No test call sits on the boundary" covers the test calls only. An
+    // owner that runs again inside one of them (recursion, a function of its
+    // file calling it back) can meet the boundary with an argument no test
+    // spells, so the miss is unknown, not a gap (#19548). Only the miss that
+    // names an input to add is withdrawn: a call read on the boundary still
+    // credits, and a predicate or a test input the reader could not place
+    // (no input named) still fails closed.
+    // A changed `!=` is credited only on a read difference and stays as it
+    // is.
+    let condition = predicate_condition(line_text);
+    let changed_inequality =
+        relational_operators(&condition).is_empty() && condition.contains("!=");
+    if evidence.activation == BoundaryActivation::Missing
+        && evidence.discriminator.is_some()
+        && !changed_inequality
+        && owner.term_facts.runs_beyond_test_calls()
+    {
+        evidence.activation = BoundaryActivation::Unresolved;
+        evidence.discriminator = None;
+        evidence.reason = format!(
+            "`{}` may run again inside a test call (it calls itself, or a function of its file calls it back), so the arguments the tests pass may not be every value the changed condition `{}` sees",
+            owner.qualified_name, condition
+        );
+    }
+    Some(evidence)
+}
+
+fn boundary_evidence_from_test_calls(
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonBoundaryEvidence> {
     let condition = predicate_condition(line_text);
     let relational = relational_operators(&condition);
     let equality_gate = relational.is_empty();
@@ -2160,7 +2203,26 @@ pub(super) struct CallRow {
 /// that needs every strong input (`term_activation.rs`, `guard_activation.rs`)
 /// treats that as unresolved; the boundary rule also retains such gaps when
 /// deciding whether all calls miss a boundary.
+///
+/// An owner that runs again inside one test call (recursion, or a function
+/// of its file that calls it back) also reports a gap: the rows are then not
+/// every input the changed line sees (#19548).
 pub(super) fn strong_owner_call_rows_with_gaps(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> (Vec<CallRow>, bool) {
+    let (rows, gaps) =
+        strong_owner_call_rows_as_written(owner, constants, related_candidates, focus);
+    (rows, gaps || owner.term_facts.runs_beyond_test_calls())
+}
+
+/// The rows and gaps of the test calls alone, for a reading that credits on
+/// one witnessing row (`match_alternatives.rs`, `range_activation.rs`, the
+/// entered-guard credit of `guard_activation.rs`): a call back into the owner
+/// takes no witness away.
+pub(super) fn strong_owner_call_rows_as_written(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
     related_candidates: &[PythonRelatedCandidate<'_>],
@@ -2174,7 +2236,8 @@ pub(super) fn strong_owner_call_rows_with_gaps(
 /// naming a test `for` loop over a closed literal sequence into one row per
 /// value (#18201). The expanded rows are a superset of the inputs the loop
 /// runs, so it serves only a rule that proves EVERY input misses a guard;
-/// the credit-side readers keep the unexpanded rows.
+/// the credit-side readers keep the unexpanded rows. A call back into the
+/// owner runs inputs no test wrote, so it counts as a gap here too.
 pub(super) fn strong_owner_call_rows_expanding_loops(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
@@ -2182,7 +2245,10 @@ pub(super) fn strong_owner_call_rows_expanding_loops(
     focus: &PythonAssertionFocus,
 ) -> (Vec<CallRow>, bool) {
     let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus, true);
-    (detail.rows, detail.gaps)
+    (
+        detail.rows,
+        detail.gaps || owner.term_facts.runs_beyond_test_calls(),
+    )
 }
 
 /// [`strong_owner_call_rows_with_gaps`], also saying whether some strong
