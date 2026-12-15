@@ -296,3 +296,40 @@ fn only_a_line_that_decides_the_returned_value_feeds_the_result() -> Result<(), 
     }
     Ok(())
 }
+
+/// Review of #18759: one result local read on both sides of the equality
+/// (`out["a"] == out["b"]`) compares two parts of the same output, which a
+/// changed condition moves together.
+#[test]
+fn one_result_local_on_both_sides_is_not_credited() -> Result<(), String> {
+    let source = "class View:\n    def headers(self, code):\n        h = {}\n        if code >= 500:\n            h[\"a\"] = 1\n            h[\"b\"] = 1\n        else:\n            h[\"a\"] = 2\n            h[\"b\"] = 2\n        return h\n";
+    let finding = classify_in(
+        source,
+        "View",
+        4,
+        "        if code >= 500:",
+        "        if code > 500:",
+        "    out = View().headers(500)\n    assert out[\"a\"] == out[\"b\"]\n",
+    )?;
+    if finding.class == ExposureClass::Exposed {
+        return Err(format!(
+            "both operands read the owner's result, got {:?} {:?} {:?}",
+            finding.class, finding.oracle_alignment, finding.alignment_reason
+        ));
+    }
+    let control = classify_in(
+        source,
+        "View",
+        4,
+        "        if code >= 500:",
+        "        if code > 500:",
+        "    out = View().headers(500)\n    assert out[\"a\"] == 1\n",
+    )?;
+    if control.class != ExposureClass::Exposed {
+        return Err(format!(
+            "control: one operand reads the result and is expected exposed, got {:?} {:?} {:?}",
+            control.class, control.oracle_alignment, control.alignment_reason
+        ));
+    }
+    Ok(())
+}

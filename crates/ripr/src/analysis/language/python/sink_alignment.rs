@@ -9,8 +9,9 @@ use super::probe_shape::classify_probe_shape;
 use super::related_tests::TestLookup;
 use super::related_tests::{
     exception_body_calls, exception_body_observes_token, oracle_operand_calls,
-    oracle_operand_names, oracle_operand_protocol_entry, owner_method_bound_locals,
-    owner_method_result_locals, owner_module_callees, owner_result_locals, setup_bound_receivers,
+    oracle_operand_name_count, oracle_operand_names, oracle_operand_protocol_entry,
+    owner_method_bound_locals, owner_method_result_locals, owner_module_callees,
+    owner_result_locals, setup_bound_receivers,
 };
 use super::source_facts::parse_module_result;
 use super::wrapped_call::owner_call_only_inside_opaque_wrapper;
@@ -1664,12 +1665,6 @@ pub(super) fn sink_alignment_and_rows(
                     let (parameters, others): (Vec<String>, Vec<String>) = change_only
                         .iter()
                         .filter(|token| local_target != Some(token.as_str()))
-                        .filter(|token| {
-                            !owner
-                                .parameters
-                                .iter()
-                                .any(|parameter| parameter.name == **token)
-                        })
                         .cloned()
                         .partition(|token| {
                             owner
@@ -1784,10 +1779,11 @@ pub(super) fn sink_alignment_and_rows(
             // Both sides holding the owner's output (`first == second`, or
             // `out == v.m(..)`) change together, so the comparison cannot
             // notice a changed result (#18849).
-            let owner_operands = locals
+            // Count every operand read, so `out["a"] == out["b"]` is two.
+            let owner_operands: usize = locals
                 .iter()
-                .filter(|local| oracle_operand_names(&unit.text, local))
-                .count();
+                .map(|local| oracle_operand_name_count(&unit.text, local))
+                .sum();
             matches!(unit.kind, OracleKind::ExactValue)
                 && owner_operands == 1
                 && !blank_quoted_strings(&unit.text).contains(&format!(".{method}("))

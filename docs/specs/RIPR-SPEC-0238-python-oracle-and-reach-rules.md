@@ -1313,9 +1313,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
    parse counts every call argument; and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
-   body, #17865; the assertion must name exactly one such local and must
-   not call the method itself, since `first == second` or
-   `out == v.m(..)` compares two outputs of the same change, #18849; the
+   body, #17865; the assertion must read such a local exactly once and
+   must not call the method itself, since `first == second`,
+   `out["a"] == out["b"]` or `out == v.m(..)` compares two outputs of the
+   same change, #18849; the
    class name must still be the imported one: a test
    module that rebinds it after the import (`Cls = Other`, a later
    `class Cls` or `def Cls`, a `global` write, a star import,

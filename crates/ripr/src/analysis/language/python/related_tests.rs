@@ -3676,11 +3676,20 @@ fn reaches_operand_depth(
 /// (`assert rate == 0.15`), not as an argument of another call or an
 /// attribute of something else.
 pub(super) fn oracle_operand_names(text: &str, name: &str) -> bool {
+    oracle_operand_name_count(text, name) > 0
+}
+
+/// How many times [`oracle_operand_names`] finds `name` as an operand.
+pub(super) fn oracle_operand_name_count(text: &str, name: &str) -> usize {
     let Some(depth) = oracle_operand_depth(text) else {
-        return false;
+        return 0;
     };
-    !name.is_empty()
-        && text.match_indices(name).any(|(idx, _)| {
+    if name.is_empty() {
+        return 0;
+    }
+    text.match_indices(name)
+        .filter(|(idx, _)| {
+            let idx = *idx;
             let end = idx + name.len();
             !text[..idx]
                 .chars()
@@ -3690,6 +3699,7 @@ pub(super) fn oracle_operand_names(text: &str, name: &str) -> bool {
                 && !python_text_hides_code(text, idx)
                 && bracket_depth_at(text, idx) == depth
         })
+        .count()
 }
 
 /// Receivers that reach the owner's module through an import, by its full

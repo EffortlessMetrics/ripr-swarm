@@ -1068,7 +1068,15 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
-    let feeds_return = owner_source.is_some_and(|source| {
+    // Only the owner-result branch reads this, for a method owner's changed
+    // predicate; skip the parse for every other line.
+    let feeds_return = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    ) && matches!(
+        super::probe_shape::classify_probe_shape(line_text).0,
+        ProbeFamily::Predicate
+    ) && owner_source.is_some_and(|source| {
         super::owner_method_result::changed_line_feeds_return(source, owner, line)
     });
     let result_unread_effect = owner_source.is_some_and(|source| {
