@@ -1031,6 +1031,34 @@ fn freshness_state(session: &WorkspaceSession) -> &'static str {
     }
 }
 
+/// Marks a retained last-good summary or scope as unverified when the latest
+/// attempt failed (#17007), on the fields an agent reads first. Additive: the
+/// retained data keeps its shape; `stale`, `freshness_state`, `retained_from`
+/// and `failed_request_base` say it does not answer the latest request. A
+/// null value stays null. The one marker owner for every document served from
+/// the retained snapshot: refresh and status, and at the document root of the
+/// gap list, gap, limitation, snapshot resource, repair card and prepare
+/// reads (#18296), so no read of the same snapshot looks fresher than status.
+pub(crate) fn mark_stale_after_failure(value: &mut Value, session: &WorkspaceSession) {
+    if session.last_failure.is_none() || session.last_good.is_none() {
+        return;
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.insert("stale".to_string(), json!(true));
+        object.insert(
+            "freshness_state".to_string(),
+            json!(freshness_state(session)),
+        );
+        object.insert("retained_from".to_string(), json!("last_good"));
+        // The base the FAILED request named, recorded on the failure itself so
+        // a newer in-flight request cannot relabel it; `default` when none.
+        object.insert(
+            "failed_request_base".to_string(),
+            json!(session.last_failure_base.as_deref().unwrap_or("default")),
+        );
+    }
+}
+
 /// Mutable session state. `in_flight` marks a running attempt; `last_good`
 /// is the last-known-good completed snapshot; `last_failure` is the most
 /// recent terminal failure. A failure never replaces `last_good`.
@@ -1042,6 +1070,10 @@ pub(crate) struct WorkspaceSession {
     pub(crate) in_flight: bool,
     pub(crate) last_good: Option<Arc<Snapshot>>,
     pub(crate) last_failure: Option<AttemptFailure>,
+    /// The explicit base revision of the request that produced `last_failure`
+    /// (`None` for a default-base request), captured when the failure is
+    /// recorded so a later request cannot relabel it (#17007).
+    pub(crate) last_failure_base: Option<String>,
     /// The explicit base revision of the most recent refresh request, `None`
     /// when it asked for the default branch (or none was requested yet).
     pub(crate) desired_base: Option<String>,
@@ -1069,6 +1101,162 @@ pub(crate) struct WorkspaceSession {
     /// tombstone is oldest; the queue makes cap eviction drop the oldest
     /// tombstone first and never a recent one (#6291).
     pub(crate) superseded_order: std::collections::VecDeque<String>,
+    /// Compact per-item facts of the snapshot the latest successful refresh
+    /// replaced (#18063), so the refresh document can say what a re-check
+    /// changed. `None` until a second refresh succeeds.
+    pub(crate) previous_good: Option<SnapshotDigest>,
+}
+
+/// The per-item facts a re-check compares (#18063): class, related-test count
+/// and the producer static limitation, keyed by canonical id. Kept instead of
+/// the whole previous snapshot so the session holds one snapshot's evidence.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SnapshotDigest {
+    pub(crate) snapshot_id: String,
+    /// The analyzed base (a later refresh over another base is a different
+    /// subject, not a re-check) and the capture source, reported beside it.
+    pub(crate) base: Option<String>,
+    pub(crate) source: RefreshSource,
+    pub(crate) items: std::collections::BTreeMap<String, ItemDigest>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ItemDigest {
+    pub(crate) class: String,
+    pub(crate) related_tests_total: Option<u64>,
+    pub(crate) static_limitation: Option<String>,
+}
+
+impl SnapshotDigest {
+    pub(crate) fn of(snapshot: &Snapshot) -> Self {
+        let items = snapshot
+            .items
+            .iter()
+            .map(|item| {
+                let core = &item.evidence_core;
+                (
+                    item.canonical_id.clone(),
+                    ItemDigest {
+                        class: item.class.clone(),
+                        related_tests_total: core["related_tests_total"].as_u64(),
+                        static_limitation: core["static_limitation"].as_str().map(str::to_string),
+                    },
+                )
+            })
+            .collect();
+        Self {
+            snapshot_id: snapshot.snapshot_id.clone(),
+            base: snapshot.base.clone(),
+            source: snapshot.source,
+            items,
+        }
+    }
+}
+
+/// Most entries each `since_previous` list carries; the totals stay exact.
+const SINCE_PREVIOUS_LIST_LIMIT: usize = 20;
+
+/// What a successful refresh changed relative to the snapshot it replaced
+/// (#18063): items added or removed, class changes and related-test count
+/// changes, plus how many items kept their class. Agents re-check after a
+/// test edit; without this the only visible change was the snapshot id, so
+/// an unchanged verdict could not be told from an edit ripr never saw.
+/// Static facts only: it never says a test catches the change.
+fn since_previous(previous: &SnapshotDigest, current: &Snapshot) -> Value {
+    since_previous_digests(previous, &SnapshotDigest::of(current))
+}
+
+/// The comparison itself, over two digests, so it is testable without
+/// building whole snapshots.
+fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Value {
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut class_changed = Vec::new();
+    let mut related_changed = Vec::new();
+    let mut unchanged = 0_usize;
+    let mut unchanged_limited = Vec::new();
+    for (id, item) in &now.items {
+        match previous.items.get(id) {
+            None => added.push(json!(id)),
+            Some(before) => {
+                if before.class != item.class {
+                    class_changed.push(json!({
+                        "canonical_id": id,
+                        "before": before.class,
+                        "after": item.class,
+                    }));
+                } else {
+                    unchanged += 1;
+                    if let Some(limit) = &item.static_limitation {
+                        unchanged_limited.push(json!({
+                            "canonical_id": id,
+                            "static_limitation": limit,
+                        }));
+                    }
+                }
+                if before.related_tests_total != item.related_tests_total {
+                    related_changed.push(json!({
+                        "canonical_id": id,
+                        "before": before.related_tests_total,
+                        "after": item.related_tests_total,
+                    }));
+                }
+            }
+        }
+    }
+    for id in previous.items.keys() {
+        if !now.items.contains_key(id) {
+            removed.push(json!(id));
+        }
+    }
+    let capped = |mut list: Vec<Value>| {
+        let total = list.len();
+        list.truncate(SINCE_PREVIOUS_LIST_LIMIT);
+        (list, total)
+    };
+    // A worktree capture analyzes the same base diff plus saved edits, so a
+    // committed-then-worktree pair is the ordinary re-check; only another base
+    // makes it a different subject.
+    let comparable = previous.base == now.base;
+    let moved = !(class_changed.is_empty()
+        && added.is_empty()
+        && removed.is_empty()
+        && related_changed.is_empty());
+    let note = if !comparable {
+        "the previous refresh analyzed a different base (see previous_base), so these differences compare two subjects, not a re-check of one"
+    } else if previous.snapshot_id == now.snapshot_id {
+        "the snapshot is identical to the previous refresh: no item's evidence changed. Either the edit was outside what this refresh read (an untracked or unsaved file, or a committed-source refresh over a worktree edit; check requested_source and captured_source), or ripr read it and related no new test to the changed code"
+    } else if !moved {
+        "no item changed class, appeared, disappeared or changed its related-test count; the snapshot differs only in facts this summary does not compare, such as other item evidence, the capture source or the analyzed scope (read an item with ripr_get_gap). An item with a static_limitation keeps its class while that limitation holds. ripr reads tests statically: this is not evidence that a test fails or passes"
+    } else if class_changed.is_empty() && added.is_empty() && removed.is_empty() {
+        "no item changed class since the previous refresh. An item with a static_limitation keeps its class while that limitation holds, whatever a test does. ripr reads tests statically: this is not evidence that a test fails or passes"
+    } else {
+        "class changes are static readings of the new snapshot, not test results; ripr reads tests statically and executes nothing"
+    };
+    let (added, added_total) = capped(added);
+    let (removed, removed_total) = capped(removed);
+    let (class_changed, class_changed_total) = capped(class_changed);
+    let (related_changed, related_changed_total) = capped(related_changed);
+    let (unchanged_limited, unchanged_limited_total) = capped(unchanged_limited);
+    json!({
+        "previous_snapshot_id": previous.snapshot_id,
+        "previous_base": previous.base,
+        "previous_source": previous.source.as_str(),
+        "comparable": comparable,
+        "identical": previous.snapshot_id == now.snapshot_id,
+        "added": added,
+        "added_total": added_total,
+        "removed": removed,
+        "removed_total": removed_total,
+        "class_changed": class_changed,
+        "class_changed_total": class_changed_total,
+        "related_tests_changed": related_changed,
+        "related_tests_changed_total": related_changed_total,
+        "unchanged": unchanged,
+        "unchanged_with_static_limitation": unchanged_limited,
+        "unchanged_with_static_limitation_total": unchanged_limited_total,
+        "note": note,
+    })
 }
 
 impl WorkspaceSession {
@@ -1580,6 +1768,8 @@ impl WorkspaceSession {
         if let Some(disclosure) = owner_opt_outs {
             document["owner_opt_outs"] = disclosure;
         }
+        // #18296: in the shell too, so the page budget measures the marker.
+        mark_stale_after_failure(&mut document, self);
         // Additive (#14327): with no `class` filter the list leaves out
         // `exposed` items refused as `seam_already_gripped`. Disclose the
         // count and the route; absent when zero or when `class` was named.
@@ -1602,6 +1792,7 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
+        mark_stale_after_failure(&mut document, self);
         // A live session transaction binds the reserved repair-attempt link;
         // without one the link stays the explicit null the projection sets.
         if let Some(attempt_id) =
@@ -1670,10 +1861,9 @@ impl WorkspaceSession {
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
-        bounded_document(
-            item.limitation_document(&snapshot.snapshot_id),
-            RECOVERY_LIMITATION_TOO_LARGE,
-        )
+        let mut document = item.limitation_document(&snapshot.snapshot_id);
+        mark_stale_after_failure(&mut document, self);
+        bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)
     }
 
     /// The `ripr://snapshot/{snapshot_id}` evidence resource: snapshot
@@ -1732,6 +1922,7 @@ impl WorkspaceSession {
         if let Some(disclosure) = owner_opt_outs {
             document["owner_opt_outs"] = disclosure;
         }
+        mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_SNAPSHOT_TOO_LARGE)
     }
 
@@ -1756,6 +1947,10 @@ impl WorkspaceSession {
             }
             disclose_owner_opt_outs(&mut summary, snapshot);
             tag_source(summary, snapshot)
+        });
+        let last_completed = last_completed.map(|mut summary| {
+            mark_stale_after_failure(&mut summary, self);
+            summary
         });
         let analysis_outcome = self
             .last_good
@@ -1788,6 +1983,12 @@ impl WorkspaceSession {
         if self.desired_source == RefreshSource::Worktree {
             desired_input["source"] = json!(RefreshSource::WORKTREE_NAME);
         }
+        let mut scope = self
+            .last_good
+            .as_ref()
+            .and_then(|snapshot| scope_disclosure(snapshot))
+            .unwrap_or(Value::Null);
+        mark_stale_after_failure(&mut scope, self);
         let mut document = json!({
             "schema_version": SESSION_SCHEMA_VERSION,
             "attempt_state": self.attempt_state(),
@@ -1800,11 +2001,7 @@ impl WorkspaceSession {
             "last_completed_snapshot": last_completed,
             "last_known_good": last_known_good,
             "last_failure": last_failure,
-            "scope": self
-                .last_good
-                .as_ref()
-                .and_then(|snapshot| scope_disclosure(snapshot))
-                .unwrap_or(Value::Null),
+            "scope": scope,
             "freshness": {
                 "state": freshness_state(self),
                 "note": "the server does not watch the worktree; the snapshot is current as of its last completed ripr_refresh, a later failed attempt leaves it unverified for that attempt, so refresh again after edits",
@@ -2303,6 +2500,16 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
         disclose_owner_opt_outs(&mut summary, snapshot);
         tag_source(summary, snapshot)
     });
+    let snapshot = snapshot.map(|mut summary| {
+        mark_stale_after_failure(&mut summary, session);
+        summary
+    });
+    let mut scope = session
+        .last_good
+        .as_ref()
+        .and_then(|snapshot| scope_disclosure(snapshot))
+        .unwrap_or(Value::Null);
+    mark_stale_after_failure(&mut scope, session);
     // `requested_base` appears only when the request named one, so a base-less
     // refresh keeps the unchanged v1 shape.
     let mut document = json!({
@@ -2316,11 +2523,7 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
                 .unwrap_or(Value::Null),
         },
         "snapshot": snapshot,
-        "scope": session
-            .last_good
-            .as_ref()
-            .and_then(|snapshot| scope_disclosure(snapshot))
-            .unwrap_or(Value::Null),
+        "scope": scope,
         "last_known_good": session
             .last_good
             .as_ref()
@@ -2376,6 +2579,13 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     }
     if let Some(hint) = worktree_base_hint(session) {
         document["worktree_base_hint"] = hint;
+    }
+    // #18063: only after a successful refresh that replaced a snapshot; a
+    // failed attempt leaves the earlier comparison out rather than restating it.
+    if session.last_failure.is_none()
+        && let (Some(previous), Some(current)) = (&session.previous_good, &session.last_good)
+    {
+        document["since_previous"] = since_previous(previous, current);
     }
     // #7357: requested and captured source are distinct facts. Both appear
     // only once a worktree source is involved, so source-less callers keep

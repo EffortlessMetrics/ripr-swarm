@@ -270,9 +270,13 @@ Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>)
                  [--check]
 
 Options:
-  --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).
-  --gap-ledger <path>             Compose the receipt from a gap decision ledger (ledger-only composition; no repo scan).
-  --check                         Require established zero; incomplete evidence exits 2.
+  --repo-exposure-summary <path>  Compose the receipt from a
+                                  repo-exposure-summary-json artifact (pure
+                                  composition).
+  --gap-ledger <path>             Compose the receipt from a gap decision ledger
+                                  (ledger-only composition; no repo scan).
+  --check                         Require established zero; incomplete evidence
+                                  exits 2.
 
 Exit status: 0 when the receipt was composed; 2 when the named artifact
 cannot be read or composed, or --check cannot establish zero (an
@@ -386,7 +390,7 @@ fn ripr_plus_receipt_from_options(options: &RiprPlusOptions, head: &str) -> Resu
 /// scan). The resulting basis is `gap_decision_ledger`, which is a valid
 /// RIPR+ basis.
 fn render_gap_ledger_repo_badge_json(gap_ledger: &Path) -> Result<String, String> {
-    let text = crate::bounded_input::read_artifact_text(gap_ledger)
+    let text = crate::bounded_input::read_regular_artifact_text(gap_ledger)
         .map_err(|err| format!("failed to read gap ledger {}: {}; check the file is readable or pass another with `--gap-ledger`", gap_ledger.display(), crate::bounded_input::read_failure_detail(&err)))?;
     let policy = output::badge::BadgePolicy {
         suppressions_path: RiprConfig::default().suppressions().display_path(),
@@ -409,7 +413,7 @@ fn render_gap_ledger_repo_badge_json(gap_ledger: &Path) -> Result<String, String
 }
 
 fn read_repo_exposure_summary_artifact(path: &Path) -> Result<String, String> {
-    let json = crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    let json = crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         format!(
             "failed to read {}: {err}; check the file exists and is readable",
             normalize_path(path)

@@ -640,6 +640,7 @@ struct ProjectedCollectionWorkspaceMemo {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ProjectedCollectionWorkspaceKey {
     StandardRoots,
+    IntegerVector(PathBuf, String),
     Constructor(PathBuf, String),
 }
 
@@ -2329,6 +2330,12 @@ impl OwnerPinSyntax {
     pub(in crate::analysis) fn prime_workspace_macro_scan(&self, index: &RustIndex) {
         let _fan_out = PrimedScanFanOut::enter();
         self.complete_workspace_site_scan(index);
+        // #18222: the owner-side non-returning macro scan has the same shape.
+        // Its first consumer (a classify worker asking whether an owner's
+        // `vec!`/`format!` may be rebound) otherwise parsed every candidate
+        // file in line while its siblings slept on the memo: about a second
+        // on polkadot-sdk. The memo holds what that consumer would compute.
+        owner_macro_binding_sites(index);
     }
 
     /// #8255 test witness: how many full-index macro-site passes this run
@@ -5228,8 +5235,16 @@ impl Drop for PrimedScanFanOut {
 }
 
 /// Whether a production macro-site scan on this thread maps over the pool.
-fn scan_fans_out() -> bool {
+pub(in crate::analysis) fn scan_fans_out() -> bool {
     nested_parallelism_allowed() || PRIMED_SCAN_FAN_OUT.with(std::cell::Cell::get)
+}
+
+/// Runs `prime` as a priming scan: a whole-index scan paid on a classify-pool
+/// thread before any probe is queued may fan out over that pool, for the
+/// reason [`PrimedScanFanOut`] gives.
+pub(in crate::analysis) fn with_primed_scan_fan_out<R>(prime: impl FnOnce() -> R) -> R {
+    let _fan_out = PrimedScanFanOut::enter();
+    prime()
 }
 
 /// Test witness (#9211): the `(source hash, fanned out)` of every file a
@@ -5576,8 +5591,97 @@ struct WholeValueField {
     string_from_may_be_rebound: bool,
     /// #12394 item 5: the changed field's initializer before and after the
     /// diff, when both read as the closed integer subset. A pinned field value
-    /// that neither computes for the call fails on both versions.
+    /// that neither computes for the call fails on both versions. When the
+    /// diff changes the owner beyond the field line, #19190 replaces main's
+    /// mixed reading here with the exact one (or `None`), and keeps the mixed
+    /// one in [`Self::closed_mixed`].
     closed: Option<Box<super::owner_value::ClosedChange>>,
+    /// What [`Self::closed`] was read from, kept so a diff that changes the
+    /// owner beyond the field line can read the old version from the owner's
+    /// old text instead (#19190).
+    closed_input: Option<ClosedFieldInput>,
+    /// #19190: the diff changes the owner beyond the field line and the exact
+    /// old reading cannot be formed (the diff shows no exact old owner, or
+    /// the old field line is not whole there) while a reading of some version
+    /// would have been. The pin is then not credited at all.
+    old_owner_unknown: bool,
+    /// #19190: the diff's exact old owner, when [`Self::closed`] was read
+    /// from it (not the mixed or sole-change reading), so an old version that
+    /// cannot run the call is a real fact about the old code.
+    closed_exact_old: Option<String>,
+    /// #19190: main's mixed reading (the old field line through the new
+    /// owner's `let`s), kept when the exact one replaces it. Its refusal is
+    /// kept too: the exact reading only adds refusals. Crediting a pin the
+    /// mixed reading refuses would need a proof that the whole old version
+    /// passes the test, which twelve review rounds could not make sound
+    /// (sibling fields, statements and `let`s the reader does not model), so
+    /// such an honest old-value pin stays refused: a missed credit.
+    closed_mixed: Option<Box<super::owner_value::ClosedChange>>,
+}
+
+/// The inputs of the field's closed readings: main's mixed
+/// [`super::owner_value::ClosedChange::read_field`] and #19190's exact
+/// [`super::owner_value::ClosedChange::read_field_from_old_owner`].
+struct ClosedFieldInput {
+    definition: String,
+    name: String,
+    changed_line: usize,
+    before: String,
+    field: String,
+    field_ty: String,
+}
+
+impl ClosedFieldInput {
+    /// The field's two versions, main's mixed reading: the old field line
+    /// reads its earlier statements from the new owner.
+    fn read(&self) -> Option<Box<super::owner_value::ClosedChange>> {
+        super::owner_value::ClosedChange::read_field(
+            &self.definition,
+            &self.name,
+            self.changed_line,
+            &self.before,
+            &self.field,
+            &self.field_ty,
+        )
+        .map(Box::new)
+    }
+
+    /// The field's two versions against the old owner rebuilt from the diff:
+    /// the old field line is that owner's own line, which must end the
+    /// initializer (#19190 review: a wrapped old initializer is not read).
+    fn read_old_owner(&self, old_owner: &str) -> Option<Box<super::owner_value::ClosedChange>> {
+        super::owner_value::ClosedChange::read_field_from_old_owner(
+            &self.definition,
+            old_owner,
+            &self.name,
+            self.changed_line,
+            &self.before,
+            &self.field,
+            &self.field_ty,
+        )
+        .map(Box::new)
+    }
+
+    /// Whether `old_owner`'s field line holds the whole old initializer.
+    fn old_line_is_whole(&self, old_owner: &str) -> bool {
+        super::owner_value::ClosedChange::old_field_line_is_whole(
+            old_owner,
+            self.changed_line,
+            &self.before,
+            &self.field,
+        )
+    }
+
+    /// Whether the field's new version reads in the closed subset.
+    fn after_reads(&self) -> bool {
+        super::owner_value::ClosedChange::field_after_reads(
+            &self.definition,
+            &self.name,
+            self.changed_line,
+            &self.field,
+            &self.field_ty,
+        )
+    }
 }
 
 /// #8480: records constructed in exit positions of `body`: the block
@@ -5905,6 +6009,60 @@ impl OwnerReturnPin {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
     }
 
+    /// #19190: a whole-value field pin's closed reading takes the old field
+    /// line from the diff but its earlier `let`s from the new owner, which
+    /// is one version only when the field line is the owner's only change.
+    /// When the diff changes the owner elsewhere (`sole_change` is false) the
+    /// old statements come from `old_owner`, the owner with every changed
+    /// line up to the field line restored. When that old owner is not shown (`None`) and the new
+    /// field line reads in the closed subset, or the old owner is shown but
+    /// does not read where the mixed reading did, the pin is refused outright
+    /// (`old_owner_unknown`): the reading is the gate's only refusal, so
+    /// dropping it would turn a refusal into a credit. Every other gate is
+    /// unchanged.
+    pub(in crate::analysis) fn reading_old_owner(
+        mut self,
+        sole_change: bool,
+        old_owner: Option<&str>,
+    ) -> Self {
+        if sole_change {
+            return self;
+        }
+        if let ReturnPathGate::WholeValueField(gate) = &mut self.path {
+            let had_reading = gate.closed.is_some();
+            gate.closed_mixed = gate.closed.take();
+            gate.closed = old_owner
+                .zip(gate.closed_input.as_ref())
+                .and_then(|(old, input)| input.read_old_owner(old));
+            gate.closed_exact_old = gate.closed.as_ref().and(old_owner).map(str::to_string);
+            gate.old_owner_unknown = gate.closed.is_none()
+                && match old_owner {
+                    // The old owner is shown. A pin whose mixed reading
+                    // existed (and could have refused) loses its credit; so
+                    // does one whose rebuilt old field line does not hold the
+                    // whole old initializer (wrapped, or paired with another
+                    // line) while the new side reads, since the mixed reading
+                    // may be missing only because that line names a `let`
+                    // the new owner lacks (#19190 review round 5).
+                    Some(old) => {
+                        had_reading
+                            || gate.closed_input.as_ref().is_some_and(|input| {
+                                input.after_reads() && !input.old_line_is_whole(old)
+                            })
+                    }
+                    // Not shown: any field whose new side reads could have
+                    // had a reading, including one whose old line names a
+                    // `let` only the old owner has (the mixed reading then
+                    // fails too, so `had_reading` cannot tell).
+                    None => gate
+                        .closed_input
+                        .as_ref()
+                        .is_some_and(ClosedFieldInput::after_reads),
+                };
+        }
+        self
+    }
+
     /// #14387: bind a guard-return pin to the diff's real old owner. The
     /// ordinary case accepts the rebuilt old line; #17440 also rebuilds a
     /// one-line tail `if` when its condition changed beside the arm. Every
@@ -5996,6 +6154,15 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
+        Self::establish_for_diff(probe, owner, index, None)
+    }
+
+    pub(in crate::analysis) fn establish_for_diff(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+        paired_old_function: Option<&str>,
+    ) -> Option<Self> {
         // #6900: a crate's own binding of a trusted macro name the owner
         // invokes may hide a `return`, so no return path is established.
         if owner_trusted_macro_may_be_rebound(owner, index) {
@@ -6059,6 +6226,15 @@ impl OwnerReturnPin {
             probe.before.as_deref(),
             changed_line,
         ) {
+            _ if let Some(old_line) = paired_old_function => ReturnPathGate::ClosedGuardReturn {
+                change: super::owner_value::ClosedChange::read(
+                    &owner.body,
+                    name,
+                    changed_line,
+                    old_line,
+                )?,
+                old_line: old_line.to_owned(),
+            },
             Some(path) => path,
             // #9870: an exact Result.map rewrite needs an Ok pin, which
             // establishes that its callback ran. SPEC-0265's iterator tail
@@ -6349,6 +6525,7 @@ impl OwnerReturnPin {
         let FunctionContainer::TraitImpl {
             trait_path,
             self_ty,
+            ..
         } = &owner.item.container
         else {
             return None;
@@ -6508,22 +6685,20 @@ impl OwnerReturnPin {
                 .find(|candidate| candidate.name.as_deref() == Some(field))
                 .map(|candidate| candidate.ty.clone())
         });
-        let closed = probe
+        let closed_input = probe
             .before
             .as_deref()
             .zip(field_ty.as_deref())
             .filter(|_| owner_file_keeps_integer_names(owner, index))
-            .and_then(|(before, field_ty)| {
-                super::owner_value::ClosedChange::read_field(
-                    &owner.body,
-                    &owner.name,
-                    changed_line,
-                    before,
-                    field,
-                    field_ty,
-                )
-                .map(Box::new)
+            .map(|(before, field_ty)| ClosedFieldInput {
+                definition: owner.body.to_string(),
+                name: owner.name.clone(),
+                changed_line,
+                before: before.to_string(),
+                field: field.to_string(),
+                field_ty: field_ty.to_string(),
             });
+        let closed = closed_input.as_ref().and_then(ClosedFieldInput::read);
         let call = pin_call(owner, index)?;
         // #15345: an associated constructor (`Cfg::new()`) pins its fields
         // through the same `T::name(..)` call identity a return value uses
@@ -6543,6 +6718,10 @@ impl OwnerReturnPin {
                 constructor_names: declared_constructor_names(index),
                 string_from_may_be_rebound: wrapper_may_be_rebound("String", index),
                 closed,
+                closed_input,
+                old_owner_unknown: false,
+                closed_exact_old: None,
+                closed_mixed: None,
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -7854,6 +8033,15 @@ impl OwnerReturnPin {
         {
             return false;
         }
+        // #19190: the diff changes this owner beyond the field line and shows
+        // no exact old owner, so neither version's value can be read for the
+        // pin. The gate refuses only on a closed reading, so an unread one
+        // must not credit: fail closed, for every pinned value.
+        if let ReturnPathGate::WholeValueField(gate) = &self.path
+            && gate.old_owner_unknown
+        {
+            return false;
+        }
         // #12394 item 5: the same for a whole-value field pin. The field's
         // pinned value is read against both versions of the changed field's
         // initializer; a value neither computes for the call's literal
@@ -7869,7 +8057,25 @@ impl OwnerReturnPin {
             // An awaited call evaluates like its bare call, as in the
             // #12716 check above, and so does a verified polling helper's
             // `helper(owner(..))` (#7894 review).
-            && closed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
+            && (closed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
+                || gate
+                    .closed_exact_old
+                    .as_deref()
+                    .zip(gate.closed_input.as_ref())
+                    .is_some_and(|(old_owner, input)| {
+                        closed.exact_old_cannot_pass(
+                            old_owner,
+                            &self.name,
+                            input.changed_line,
+                            &input.field_ty,
+                            self.polled_call_text(&call),
+                            &pinned,
+                        )
+                    })
+                // Main's own refusal stands (see `closed_mixed`).
+                || gate.closed_mixed.as_deref().is_some_and(|mixed| {
+                    mixed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
+                }))
         {
             return false;
         }
@@ -9498,6 +9704,7 @@ fn pin_call(owner: &FunctionSummary, index: &RustIndex) -> Option<PinCall> {
             FunctionContainer::TraitImpl {
                 trait_path,
                 self_ty,
+                ..
             },
             true,
         ) => PinCall::Method {
@@ -11190,6 +11397,7 @@ fn owner_trusted_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex
 /// One workspace binding site of a trusted non-returning macro name, with
 /// the crate roots of its file's module context (`None` when the context is
 /// not established), resolved once per index.
+#[derive(Debug)]
 pub(super) struct OwnerMacroBindingSite {
     file: PathBuf,
     name: String,
@@ -11391,7 +11599,7 @@ fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<Sy
     }
     let mut fallback = None;
     for (ancestor, child) in span.enclosing() {
-        if evaluates_every_operand(&ancestor) {
+        if evaluates_every_operand(&ancestor) || receiver_always_flows(&ancestor, &child) {
             continue;
         }
         if fallback.is_none()
@@ -11404,6 +11612,37 @@ fn changed_part_reading(changed: &str, before: Option<&str>) -> Option<Option<Sy
         return None;
     }
     Some(fallback)
+}
+
+/// #19471: a method call evaluates its receiver first on every call. A
+/// method that is not a conditional combinator (`collect`, `to_vec`), or an
+/// element-wise `map` through a named function (`map(String::from)`),
+/// returns a value built from that receiver, so a change inside the receiver
+/// runs on every input and reaches the result. Its own arguments must hold no
+/// closure: a value that flows through a closure beside it may be dropped
+/// there (#6578 keeps `lines[..1].iter().map(|l| ..)` unread). A combinator
+/// that may return something other than the receiver's contents
+/// (`unwrap_or`, `and`, `or_else`) stays conditional, which keeps the
+/// `.unwrap_or(..)` fallback reading (#17345) its own.
+fn receiver_always_flows(ancestor: &SyntaxNode, child: &SyntaxNode) -> bool {
+    let Some(method) = ast::MethodCallExpr::cast(ancestor.clone()) else {
+        return false;
+    };
+    let receives = method
+        .receiver()
+        .is_some_and(|receiver| receiver.syntax() == child);
+    let closure_argument = method.arg_list().is_some_and(|arguments| {
+        arguments
+            .syntax()
+            .descendants()
+            .any(|node| ast::ClosureExpr::can_cast(node.kind()))
+    });
+    receives
+        && !closure_argument
+        && method.name_ref().is_some_and(|name| {
+            let name = name.text().to_string();
+            name == "map" || !CONDITIONAL_COMBINATORS.contains(&name.as_str())
+        })
 }
 
 /// Whether `text` holds one of `keywords` as a whole word.
@@ -12518,19 +12757,7 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
     else {
         return false;
     };
-    if !index
-        .drop_in_manifests
-        .unbound_standard_root(&test.file, "std")
-        || !index
-            .drop_in_manifests
-            .unbound_standard_root(&test.file, "core")
-        || ProjectedCollectionWorkspaceMemo::verdict(
-            &syntax.projected_collection_workspace,
-            index,
-            ProjectedCollectionWorkspaceKey::StandardRoots,
-            || projected_standard_roots_shadowed(index),
-        )
-    {
+    if !collection_has_standard_roots(&test.file, index, syntax) {
         return false;
     }
     let scope = OwnerScope::new(&owner.name, owner.start_line, &owner.file);
@@ -12606,40 +12833,83 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
     // Raw type bindings denote the same names. Give the existing lexical
     // equality authority their normalized spelling, without changing source.
     let declaring = mask_comments_and_strings(source).replace("r#", "");
-    let standard_vec = |ty: &str| {
-        let ty = collapse_whitespace(ty);
-        let (path, arguments) = ty.split_once('<')?;
-        let arguments = arguments.strip_suffix('>')?;
-        let elements = top_level_arguments(arguments);
-        let [element] = elements.as_slice() else {
-            return None;
-        };
-        (matches!(path, "Vec" | "std::vec::Vec" | "::std::vec::Vec")
-            && INTEGER_TYPES.contains(element)
-            && !index.files().values().any(|facts| {
-                let masked = mask_comments_and_strings(&facts.source).replace("r#", "");
-                ["Vec", *element].iter().any(|name| {
-                    declares_type(&masked, name)
-                        || file_aliases_type(&masked, name)
-                        || file_renames_to(&masked, name)
-                        || flattened_use_paths(&masked).iter().any(|import| {
-                            let segments: Vec<_> =
-                                import.path.trim_start_matches("::").split("::").collect();
-                            segments.first() == Some(&"alloc")
-                                && segments
-                                    .last()
-                                    .is_some_and(|last| *last == *name || *last == "*")
-                        })
-                })
-            })
-            && !declares_type(&declaring, "Vec")
-            && !type_declared_in_workspace("Vec", index)
-            && type_compares_by_value(&ty, &declaring, index, 0))
-        .then_some(collapse_whitespace(arguments))
-    };
-    standard_vec(&selected.ty)
-        .zip(standard_vec(receiver_type))
+    standard_integer_vec_element(&selected.ty, &declaring, index)
+        .zip(standard_integer_vec_element(
+            receiver_type,
+            &declaring,
+            index,
+        ))
         .is_some_and(|(field, receiver)| field == receiver)
+}
+
+/// Verify that the bare vector and its element comparison have their
+/// standard meanings, as for a vector projected from a fixture field.
+pub(in crate::analysis::classify) fn integer_vec_compares_by_value(
+    ty: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let Some(file) = index.files().get(&owner.file) else {
+        return false;
+    };
+    collection_has_standard_roots(&owner.file, index, syntax)
+        && ProjectedCollectionWorkspaceMemo::verdict(
+            &syntax.projected_collection_workspace,
+            index,
+            ProjectedCollectionWorkspaceKey::IntegerVector(owner.file.clone(), ty.to_string()),
+            || {
+                standard_integer_vec_element(
+                    ty,
+                    &mask_comments_and_strings(&file.source).replace("r#", ""),
+                    index,
+                )
+                .is_some()
+            },
+        )
+}
+
+fn collection_has_standard_roots(file: &Path, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
+    index.drop_in_manifests.unbound_standard_root(file, "std")
+        && index.drop_in_manifests.unbound_standard_root(file, "core")
+        && !ProjectedCollectionWorkspaceMemo::verdict(
+            &syntax.projected_collection_workspace,
+            index,
+            ProjectedCollectionWorkspaceKey::StandardRoots,
+            || projected_standard_roots_shadowed(index),
+        )
+}
+
+fn standard_integer_vec_element(ty: &str, declaring: &str, index: &RustIndex) -> Option<String> {
+    let ty = collapse_whitespace(ty);
+    let (path, arguments) = ty.split_once('<')?;
+    let arguments = arguments.strip_suffix('>')?;
+    let elements = top_level_arguments(arguments);
+    let [element] = elements.as_slice() else {
+        return None;
+    };
+    (matches!(path, "Vec" | "std::vec::Vec" | "::std::vec::Vec")
+        && INTEGER_TYPES.contains(element)
+        && !index.files().values().any(|facts| {
+            let masked = mask_comments_and_strings(&facts.source).replace("r#", "");
+            ["Vec", *element].iter().any(|name| {
+                declares_type(&masked, name)
+                    || file_aliases_type(&masked, name)
+                    || file_renames_to(&masked, name)
+                    || flattened_use_paths(&masked).iter().any(|import| {
+                        let segments: Vec<_> =
+                            import.path.trim_start_matches("::").split("::").collect();
+                        segments.first() == Some(&"alloc")
+                            && segments
+                                .last()
+                                .is_some_and(|last| *last == *name || *last == "*")
+                    })
+            })
+        })
+        && !declares_type(declaring, "Vec")
+        && !type_declared_in_workspace("Vec", index)
+        && type_compares_by_value(&ty, declaring, index, 0))
+    .then_some(collapse_whitespace(arguments))
 }
 
 fn projected_standard_roots_shadowed(index: &RustIndex) -> bool {
@@ -19566,6 +19836,8 @@ fn workspace_module_names(index: &RustIndex) -> BTreeSet<String> {
         let masked = mask_comments_and_strings(&facts.source);
         for offset in whole_word_offsets(&masked, "mod") {
             let rest = masked[offset + "mod".len()..].trim_start();
+            // `mod r#nested` declares `nested`.
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
             let end = rest
                 .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
                 .unwrap_or(rest.len());
@@ -19749,6 +20021,12 @@ fn named_or_slice(
     // module scope — in its own file (#6905) or in an out-of-line parent
     // module (#6950) — binds a different type than the workspace declaration.
     let source = test_source?;
+    // #19560: a multi-segment annotation whose qualifier is shown foreign
+    // (`std::path::Path`) is not the workspace's `Path` that shares its last
+    // segment.
+    if annotation_qualifier_is_foreign(type_text, source, index) {
+        return None;
+    }
     // `r#Window` denotes `Window`: a raw-identifier alias rebinds the name
     // too (#7067, mirroring the #7051 parent-root check).
     let raw = format!("r#{base}");
@@ -19762,6 +20040,165 @@ fn named_or_slice(
         return None;
     }
     Some(ReceiverType::Named(base.to_string()))
+}
+
+/// #19560: the first path segment of a multi-segment type annotation, after
+/// an optional `&`, lifetime, `mut` and leading `::`. `None` for a path with no
+/// qualifier (a single segment has none; the import and shadow gates of
+/// `named_or_slice` own it).
+fn annotation_first_segment(type_text: &str) -> Option<&str> {
+    let mut path = type_text.split('<').next().unwrap_or(type_text).trim();
+    // Peel every reference layer (`& &'a mut std::path::Path`), each with an
+    // optional lifetime and `mut`.
+    while let Some(rest) = path.strip_prefix('&') {
+        let rest = rest.trim_start();
+        let rest = match rest.strip_prefix('\'') {
+            Some(lifetime) => lifetime
+                .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+                .trim_start(),
+            None => rest,
+        };
+        path = rest
+            .strip_prefix("mut")
+            .filter(|after| after.starts_with(char::is_whitespace))
+            .map_or(rest, str::trim_start);
+    }
+    let path = path.strip_prefix("::").map_or(path, str::trim_start);
+    let (first, _) = path.split_once("::")?;
+    let first = first.trim();
+    // `r#std` denotes `std`.
+    Some(first.strip_prefix("r#").unwrap_or(first))
+}
+
+/// #19560: whether a multi-segment type annotation's path qualifier is SHOWN
+/// foreign, so the annotation cannot name a workspace type that merely shares
+/// its last segment. Anything not shown foreign keeps the last-segment
+/// reading. With FIRST the qualifier's first segment, it is shown foreign when
+/// (a) FIRST is `std`, `core` or `alloc` and the file neither binds nor
+/// declares that name; (b) the test's file binds FIRST by a
+/// `use` or `extern crate` whose path root (through `as` aliases and brace
+/// groups, and an optional leading `::`) is itself shown foreign, and no
+/// `mod FIRST` declares it; or (c) FIRST is bound by nothing in the file, is
+/// not `crate`/`self`/`super`/`Self` or a workspace crate name, and the file
+/// has no glob import that could bring a module of that name into scope, so
+/// only the extern prelude can supply it. A binding anywhere in the file counts
+/// (a nested module's bindings err toward "not shown foreign").
+fn annotation_qualifier_is_foreign(type_text: &str, source: &str, index: &RustIndex) -> bool {
+    let Some(first) = annotation_first_segment(type_text) else {
+        return false;
+    };
+    if !is_plain_identifier(first) {
+        return false;
+    }
+    FileNameBindings::read(source).is_foreign(first, index, 0)
+}
+
+/// What a test file's `use`, `extern crate` and `mod` items bind, read once
+/// for [`annotation_qualifier_is_foreign`].
+struct FileNameBindings {
+    /// Bound name -> the root segment of each `use`/`extern crate` that binds it.
+    roots: BTreeMap<String, Vec<String>>,
+    /// Names declared by a `mod` item.
+    modules: BTreeSet<String>,
+    /// Whether any `use` imports a glob (`use super::*`, `use mycrate::*`).
+    has_glob: bool,
+}
+
+impl FileNameBindings {
+    fn read(source: &str) -> Self {
+        let mut bindings = Self {
+            roots: BTreeMap::new(),
+            modules: BTreeSet::new(),
+            has_glob: false,
+        };
+        for import in super::reveal::flattened_use_paths(source) {
+            let path = import.path.trim_start_matches("::");
+            if path.ends_with('*') {
+                bindings.has_glob = true;
+                continue;
+            }
+            let segments: Vec<&str> = path.split("::").collect();
+            let bound = match import.alias.as_deref() {
+                Some("_") => continue,
+                Some(alias) => alias,
+                None => match segments.as_slice() {
+                    [.., previous, "self"] => previous,
+                    [.., last] => last,
+                    [] => continue,
+                },
+            };
+            let root = segments.first().copied().unwrap_or_default();
+            bindings
+                .roots
+                .entry(bound.strip_prefix("r#").unwrap_or(bound).to_string())
+                .or_default()
+                .push(root.to_string());
+        }
+        let masked = mask_comments_and_strings(source);
+        for offset in whole_word_offsets(&masked, "extern") {
+            let rest = &masked[offset + "extern".len()..];
+            let statement = &rest[..rest.find(';').unwrap_or(rest.len())];
+            let mut words = statement.split_whitespace();
+            if words.next() != Some("crate") {
+                continue;
+            }
+            let Some(name) = words.next() else {
+                continue;
+            };
+            let bound = match (words.next(), words.next()) {
+                (Some("as"), Some(alias)) if alias != "_" => alias,
+                (Some("as"), Some(_)) => continue,
+                _ => name,
+            };
+            bindings
+                .roots
+                .entry(bound.strip_prefix("r#").unwrap_or(bound).to_string())
+                .or_default()
+                .push(name.to_string());
+        }
+        for offset in whole_word_offsets(&masked, "mod") {
+            let rest = masked[offset + "mod".len()..].trim_start();
+            // `mod r#nested` declares `nested`.
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            if end > 0 {
+                bindings.modules.insert(rest[..end].to_string());
+            }
+        }
+        bindings
+    }
+
+    fn is_foreign(&self, name: &str, index: &RustIndex, depth: usize) -> bool {
+        let name = name.strip_prefix("r#").unwrap_or(name);
+        if matches!(name, "" | "crate" | "self" | "super" | "Self")
+            || index.root_library_name.as_deref() == Some(name)
+            || index
+                .workspace_member_crates()
+                .iter()
+                .any(|member| member == name || member.replace('-', "_") == name)
+            || self.modules.contains(name)
+        {
+            return false;
+        }
+        match self.roots.get(name) {
+            // Every binding must lead to a foreign root; a cycle or a deep
+            // chain is not shown foreign.
+            Some(roots) => {
+                depth < 8
+                    && roots
+                        .iter()
+                        .all(|root| self.is_foreign(root, index, depth + 1))
+            }
+            // The sysroot crates are foreign unless the file itself binds or
+            // declares that name (`use mycrate::core;`, `mod core;`); a glob
+            // does not rebind them here, so `use mycrate::*;` beside
+            // `std::path::Path` stays foreign.
+            None if matches!(name, "std" | "core" | "alloc") => true,
+            None => name.starts_with(|c: char| c.is_ascii_lowercase()) && !self.has_glob,
+        }
+    }
 }
 
 /// #9638: the workspace type name a test's receiver expression is established to
@@ -19820,6 +20257,59 @@ pub(in crate::analysis) fn test_receiver_named_type(
     }
 }
 
+/// #19010: [`test_receiver_named_type`] for a same-file assertion helper's
+/// body (`helper` is the helper read as a test-shaped fact). The helper's own
+/// `let` bindings and by-value parameter type the receiver as for a test; a
+/// parameter declared exactly `&T` or `&mut T` is typed as `T` through the
+/// same import, alias and shadow checks (`fn assert_match(req: &Req, ..)`).
+/// A rebound name, a generic or `impl`/`dyn` type, a foreign or aliased
+/// import and an ambiguous type name answer `None`.
+pub(in crate::analysis) fn helper_receiver_named_type(
+    helper: &TestSummary,
+    receiver: &str,
+    owner: OwnerScope<'_>,
+    index: &RustIndex,
+) -> Option<String> {
+    // A parameter types the receiver only when its declared type is one
+    // plain identifier after one optional borrow. The shared reader below
+    // reads a path by its last segment, so `p: &std::path::Path` would name a
+    // workspace `Path` the helper never receives; a qualified, generic or
+    // otherwise compound parameter type is refused before either reader.
+    let plain_receiver = receiver.trim();
+    let parameter = is_plain_identifier(plain_receiver)
+        .then(|| parameter_annotation(helper, plain_receiver))
+        .flatten();
+    let bare = parameter.as_deref().map(|annotation| {
+        let annotation = annotation.trim();
+        annotation.strip_prefix('&').map_or(annotation, |rest| {
+            let rest = rest.trim_start();
+            rest.strip_prefix("mut")
+                .filter(|after| after.starts_with(char::is_whitespace))
+                .map_or(rest, str::trim_start)
+        })
+    });
+    if bare.is_some_and(|bare| !is_plain_identifier(bare)) {
+        return None;
+    }
+    if let Some(named) = test_receiver_named_type(helper, receiver, owner, index) {
+        return Some(named);
+    }
+    let bare = bare?;
+    let files = index.files();
+    let source: Option<&str> = files
+        .get(&helper.file)
+        .map(|facts| facts.data().source.as_ref());
+    let imports_foreign = |_: &Path, name: &str| {
+        source.is_none_or(|source| {
+            super::reveal::file_imports_foreign_callee_name(source, name, &index.package_names)
+        })
+    };
+    match named_or_slice(bare, helper, source, index, &imports_foreign, owner)? {
+        ReceiverType::Named(name) if workspace_type_name_count(&name, index) == 1 => Some(name),
+        ReceiverType::Named(_) | ReceiverType::ByteSlice => None,
+    }
+}
+
 /// How many `struct`, `enum`, `union` or `type` items named `name` the
 /// workspace declares, across every module and file. The per-name table is
 /// built once per index (every file masked once), then looked up.
@@ -19838,6 +20328,10 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
                             .unwrap_or(rest.len());
                         if end > 0 {
                             *counts.entry(rest[..end].to_string()).or_default() += 1;
+                        } else if rest.starts_with('$') {
+                            // `type $n = ..;` in a macro body: the generated
+                            // name is unknown, counted under `$` (#7666).
+                            *counts.entry("$".to_string()).or_default() += 1;
                         }
                     }
                 }

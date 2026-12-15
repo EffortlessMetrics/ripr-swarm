@@ -8,6 +8,10 @@ use crate::agent::command_specs::{command_display_is_nonblank, command_displays_
 use crate::agent::loop_commands::shell_arg_for;
 use crate::domain::{CommandRole, CommandSpec, EvidenceState};
 use crate::output::gap_source_subject::{self, GapSourceSubject};
+use crate::output::receipt_lifecycle::{
+    RECEIPT_MOVEMENT_IMPROVED, RECEIPT_MOVEMENT_UNCHANGED, receipt_movement_is_recognized,
+    recognized_receipt_movement_lifecycle,
+};
 use crate::output::receipt_write::receipt_write_command;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -636,6 +640,15 @@ fn repo_exposure_analysis_coverage(
         "analysis_inputs".to_string(),
         source.get("analysis_inputs")?.clone(),
     );
+    // #10166: the checkout-path independent workspace identity, when the
+    // producer could describe the tree by itself. Absent otherwise.
+    if let Some(identity) = source.get("portable_workspace_identity")
+        && identity.as_str().is_some_and(|text| !text.is_empty())
+    {
+        corpus
+            .as_object_mut()?
+            .insert("portable_workspace_identity".to_string(), identity.clone());
+    }
     let corpus = &corpus;
     if !corpus_identity_is_well_formed(corpus)
         || crate::output::gap_source_subject::analyzed_production_files(corpus).is_none()
@@ -1526,10 +1539,6 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
             })
         })
         .map(ToString::to_string);
-    let receipt_command = string_at(canonical_item, &["receipt_command"])
-        .or_else(|| string_at(evidence, &["receipt_command"]))
-        .filter(|command| command_display_is_nonblank(command))
-        .map(ToString::to_string);
     let command_specs = match command_specs_from_value(Some(canonical_item)) {
         // FIX (round-1 review): producer-supplied regeneration specs are
         // preserved beside verify/receipt instead of being discarded.
@@ -1555,6 +1564,41 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
         .map(ToString::to_string)
         .unwrap_or_else(|| format!("gap:rust:{seam_id}"));
     let gap_id = format!("gap:repo:{canonical_gap_id}");
+    // #16329: the Rust packet's `receipt_command` writes the agent workflow
+    // document, which `ripr receipt check --ledger` refuses (no `kind`). The
+    // ledger instead prints the canonical writer, keyed by this record's
+    // `canonical_gap_id` (the key the ledger cross-reference matches), and
+    // replaces the typed spec of the legacy writer with the canonical one so
+    // the string and typed routes name the same command.
+    let receipt_route = (repairability == "repairable")
+        .then_some(verify_command)
+        .flatten()
+        .map(|verify| {
+            let display = receipt_write_command(&canonical_gap_id, verify, None);
+            let expected_write = crate::app::receipt::receipt_default_path(&canonical_gap_id)
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            let spec = crate::agent::command_specs::receipt_write_command_spec(
+                &canonical_gap_id,
+                verify,
+                expected_write,
+                display.clone(),
+            );
+            (display, spec)
+        });
+    let receipt_command = receipt_route.as_ref().map(|(display, _)| display.clone());
+    // A typed route that fails validation (for example a display past the
+    // command-spec length cap) would make the written ledger unreadable, so
+    // the row keeps only the printed string route.
+    let receipt_spec = receipt_route
+        .map(|(_, spec)| spec)
+        .filter(|spec| spec.validate().is_ok());
+    let command_specs = command_specs.and_then(|mut specs| {
+        specs.receipt = receipt_spec.into_iter().collect();
+        (!specs.verify.is_empty() || !specs.regeneration.is_empty()).then_some(specs)
+    });
     let file = string_at(evidence, &["location", "file"])
         .or_else(|| string_at(seam, &["file"]))
         .map(ToString::to_string);
@@ -3689,7 +3733,14 @@ fn parse_record_array(records: &[Value]) -> Result<Vec<GapRecord>, String> {
 }
 
 fn parse_record(record: &Value) -> Result<GapRecord, String> {
-    serde_json::from_value(record.clone()).map_err(|err| format!("invalid GapRecord: {err}; regenerate the input with the command that wrote it, then rerun"))
+    let mut record: GapRecord = serde_json::from_value(record.clone()).map_err(|err| format!("invalid GapRecord: {err}; regenerate the input with the command that wrote it, then rerun"))?;
+    // Saved ledgers used the gap-state spelling for this receipt movement.
+    if let Some(receipt) = &mut record.receipt
+        && receipt.movement.as_deref() == Some("unchanged_after_attempt")
+    {
+        receipt.movement = Some("unchanged".to_string());
+    }
+    Ok(record)
 }
 
 /// The one displayed summary bucket a record belongs to. Precedence is
@@ -3763,21 +3814,15 @@ fn summarize_records(records: &[GapRecord]) -> GapDecisionLedgerSummary {
         if record.kind == "MissingOutputContract" {
             summary.missing_output_contract_total += 1;
         }
-        if record
+        match record
             .receipt
             .as_ref()
             .and_then(|receipt| receipt.movement.as_deref())
-            == Some("improved")
+            .and_then(recognized_receipt_movement_lifecycle)
         {
-            summary.receipt_improved_total += 1;
-        }
-        if record
-            .receipt
-            .as_ref()
-            .and_then(|receipt| receipt.movement.as_deref())
-            == Some("unchanged_after_attempt")
-        {
-            summary.receipt_unchanged_after_attempt_total += 1;
+            Some(RECEIPT_MOVEMENT_IMPROVED) => summary.receipt_improved_total += 1,
+            Some(RECEIPT_MOVEMENT_UNCHANGED) => summary.receipt_unchanged_after_attempt_total += 1,
+            _ => {}
         }
     }
     summary
@@ -3838,6 +3883,17 @@ fn validate_record(record: &GapRecord, warnings: &mut Vec<String>) {
     if record.scope == "artifact_missing" && record.regeneration_commands.is_empty() {
         warnings.push(format!(
             "gap record {} has artifact_missing scope but no regeneration_commands",
+            fallback_gap_id(record)
+        ));
+    }
+    if let Some(movement) = record
+        .receipt
+        .as_ref()
+        .and_then(|receipt| receipt.movement.as_deref())
+        && !receipt_movement_is_recognized(movement)
+    {
+        warnings.push(format!(
+            "gap record {} has unknown receipt movement `{movement}`",
             fallback_gap_id(record)
         ));
     }

@@ -64,15 +64,20 @@ pub(crate) struct RepoExposureArtifactContext {
     /// computed by artifact serialization or inferred from these seams.
     pub(crate) corpus_key: Option<crate::analysis::seam_cache::RepoSeamCacheKey>,
     pub(crate) analyzed_production_files: Option<Vec<PathBuf>>,
+    /// The checkout-path independent workspace identity (#10166), captured by
+    /// the analysis beside `corpus_key`; never computed by serialization.
+    pub(crate) portable_workspace_identity: Option<String>,
 }
 
 impl RepoExposureArtifactContext {
     pub(crate) fn with_rust_inventory(
         mut self,
         key: Option<&crate::analysis::seam_cache::RepoSeamCacheKey>,
+        portable_workspace_identity: Option<&str>,
         analyzed_production_files: &[PathBuf],
     ) -> Self {
         self.corpus_key = key.cloned();
+        self.portable_workspace_identity = portable_workspace_identity.map(str::to_string);
         self.analyzed_production_files = Some(analyzed_production_files.to_vec());
         self
     }
@@ -199,6 +204,7 @@ impl RepoExposureArtifactContext {
             base_revision,
             input_identity,
             corpus_key: None,
+            portable_workspace_identity: None,
             analyzed_production_files: None,
         })
     }
