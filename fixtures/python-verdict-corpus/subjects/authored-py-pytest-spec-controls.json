@@ -1,0 +1,49 @@
+{
+  "subject_id": "authored-py-pytest-spec-controls",
+  "origin": "authored",
+  "version_label": "authored@8f379ea2af5a",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "demo/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "demo/chain.py",
+      "sha256": "c8500c55f26d9cedd1b8b7995f670c4974c111228c653146635992e57971d89c"
+    },
+    {
+      "path": "demo/checkout_route.py",
+      "sha256": "d52a2c385153add63690fd589bce998485acee99061128572090fa30f52864bf"
+    },
+    {
+      "path": "demo/ledger.py",
+      "sha256": "5688640aa1a0f699e063c37660ed77d608c44a320a642f16cbb2c3d7bd3d1403"
+    },
+    {
+      "path": "demo/prepared.py",
+      "sha256": "e111dcf156712bc9d8646d8b615b7e30a8d894ac96b553caa2ae00126fa976ca"
+    },
+    {
+      "path": "pyproject.toml",
+      "sha256": "903808ce0622c86953f59089b4379c0b855ca02e8f4d8439da697f4316be1338"
+    },
+    {
+      "path": "tests/test_chain.py",
+      "sha256": "7241ac500926566013200d3c04c974e941c8cdd7a62155f09fed7537b7670649"
+    },
+    {
+      "path": "tests/test_checkout_route.py",
+      "sha256": "594e819fd50ea7a89579bf1b748da32216686158ba3ea049007b0d15fc033c70"
+    },
+    {
+      "path": "tests/test_ledger.py",
+      "sha256": "21ea51387d03e95ed0e43bd3b2b5cc617b6f7e6c1172064e49b09764c84466de"
+    },
+    {
+      "path": "tests/test_prepared.py",
+      "sha256": "9d759d1ac3b3761c66f3ae594cfbc16bfd1db1d55d6357626aa03f0822b11dd5"
+    }
+  ]
+}

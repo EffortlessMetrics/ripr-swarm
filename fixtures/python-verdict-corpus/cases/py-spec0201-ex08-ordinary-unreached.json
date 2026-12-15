@@ -1,0 +1,49 @@
+{
+  "case_id": "py-spec0201-ex08-ordinary-unreached",
+  "subject_id": "authored-py-pytest-dunder-helper",
+  "diff": "cases/py-spec0201-ex08-ordinary-unreached.diff",
+  "anchor": {
+    "file": "mapping.py",
+    "line": 13
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "return_value",
+  "test_shape": "pytest_unused_helper_beside_dunder",
+  "hard_case": null,
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.5, pytest 9.1.1, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return value + 4",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "The helper returns a different value for each integer input, but no test calls it."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The test exercises the cache and never calls `plain_helper`. RIPR-SPEC-0201 example 8 keeps reach at no with zero related tests and no named limit for an ordinary untested owner.",
+  "labeling_observation": {
+    "ripr_commit": "8f379ea2af5a",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "no_static_path"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "spec_examples": [
+    "RIPR-SPEC-0201#8"
+  ],
+  "record_evidence": true,
+  "record_reach": true
+}

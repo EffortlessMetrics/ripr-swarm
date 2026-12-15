@@ -1,0 +1,48 @@
+{
+  "case_id": "unnum-0028-ex6-route-status-gap",
+  "subject_id": "authored-py-pytest-spec-controls",
+  "diff": "cases/unnum-0028-ex6-route-status-gap.diff",
+  "anchor": {
+    "file": "demo/checkout_route.py",
+    "line": 18
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "side_effect_field_write",
+  "test_shape": "pytest_call_route_without_status_assertion",
+  "hard_case": "a route decorator registers the owner and the test calls it without observing the changed field",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.5, pytest 9.1.1, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "response.status_code = 422",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "The route sets a different status on the shared response, which the test never reads."
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "RIPR-SPEC-0028 example 6 keeps the `@api.post` owner. The test calls `checkout(coupon_expired=True)` and passes for both 400 and 422. The repair card asks for `response.status_code == 422`.",
+  "labeling_observation": {
+    "ripr_commit": "8f379ea2af5a",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  },
+  "spec_examples": [
+    "RIPR-SPEC-0028#6"
+  ],
+  "record_evidence": true
+}
