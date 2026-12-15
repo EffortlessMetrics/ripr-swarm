@@ -190,6 +190,7 @@ pub(crate) fn plain_static_limit(token: &str) -> String {
         "metaprogramming" => "code generated at run time",
         "missing_import_graph" => "imports not followed",
         "decorator_indirection" => "a decorator or framework wrapper in between",
+        "test_activation_unresolved" => "a skip mark or collection setting on the test",
         "dynamic_route_registration" => "route registered at run time",
         "mocked_module" => "a test mocks or replaces the module",
         "opaque_custom_assertion_helper" => "a custom assertion helper ripr cannot read",

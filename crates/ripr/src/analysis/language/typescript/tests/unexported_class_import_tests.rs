@@ -182,6 +182,142 @@ fn a_require_of_an_exported_class_name_stays_related() -> Result<(), String> {
     Ok(())
 }
 
+/// Importing a constructor follows the class value actually assigned to the
+/// export slot, even when the file declares another class named like the slot.
+#[test]
+fn a_named_commonjs_class_import_follows_the_exported_value() -> Result<(), String> {
+    let decoy = "class Other { total() { return 45; } }";
+    for (label, export, exposed) in [
+        ("assigned-other", "exports.Cart = Other;", false),
+        ("assigned-class", "exports.Cart = Cart;", true),
+        ("object-other", "module.exports = { Cart: Other };", false),
+        ("object-class", "module.exports = { Cart };", true),
+    ] {
+        let source = format!("{decoy}\n{export}\n");
+        for (route, entry, binding) in [
+            ("direct", "", "const { Cart } = require('../src/cart');"),
+            (
+                "named-forward",
+                "exports.Cart = require('./cart').Cart;",
+                "const { Cart } = require('../src/index');",
+            ),
+        ] {
+            let finding = finding_with_files(
+                &format!("{label}-{route}"),
+                &source,
+                &test_file(binding, "Cart"),
+                &[("src/index.js", entry)],
+            )?;
+            assert_eq!(
+                finding.related_tests.len(),
+                usize::from(exposed),
+                "{label} {route}"
+            );
+            assert_eq!(
+                finding.class,
+                if exposed {
+                    ExposureClass::Exposed
+                } else {
+                    ExposureClass::NoStaticPath
+                },
+                "{label} {route}"
+            );
+        }
+    }
+    for (label, constructor, exposed) in [
+        (
+            "field-initializer",
+            "constructor(n) { this._n = n; }",
+            false,
+        ),
+        (
+            "return-original",
+            "constructor() { return new Cart(); }",
+            true,
+        ),
+        (
+            "restore-original-prototype",
+            "constructor() { Object.setPrototypeOf(this, Cart.prototype); }",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "class Other {{ {constructor} total() {{ return 45; }} }}\nexports.Cart = Other;"
+        );
+        let finding = finding(
+            label,
+            &source,
+            &test_file("const { Cart } = require('../src/cart');", "Cart"),
+        )?;
+        assert_eq!(finding.related_tests.len(), usize::from(exposed), "{label}");
+        assert_eq!(
+            finding.class,
+            if exposed {
+                ExposureClass::Exposed
+            } else {
+                ExposureClass::NoStaticPath
+            },
+            "{label}"
+        );
+    }
+    for (label, entry) in [
+        ("wrong-class-whole", "module.exports = require('./cart');"),
+        (
+            "wrong-class-rebound",
+            "const { Cart } = require('./cart'); exports = module.exports = {}; exports.Cart = Cart;",
+        ),
+    ] {
+        let finding = finding_with_files(
+            label,
+            &format!("{decoy}\nexports.Cart = Other;"),
+            &test_file("const { Cart } = require('../src/index');", "Cart"),
+            &[("src/index.js", entry)],
+        )?;
+        assert!(
+            finding.related_tests.is_empty(),
+            "{label}: {:?}",
+            finding.related_tests
+        );
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_proxy_entry_does_not_establish_a_class_property() -> Result<(), String> {
+    for (label, entry) in [
+        (
+            "rebound",
+            "exports = module.exports = new Proxy({}, { get: () => Fake }); exports.Cart = Cart;",
+        ),
+        (
+            "assigned",
+            "module.exports = Object.assign(new Proxy({}, { set: () => true, get: () => Fake }), { Cart });",
+        ),
+        (
+            "direct-overlay",
+            "module.exports = new Proxy({}, { get: () => Fake }); module.exports.Cart = Cart;",
+        ),
+    ] {
+        let entry = format!(
+            "const {{Cart}} = require('./cart');\nclass Fake {{ total() {{ return 45; }} }}\n{entry}"
+        );
+        let finding = finding_with_files(
+            label,
+            "exports.Cart = Cart;",
+            &test_file("const { Cart } = require('../src/index');", "Cart"),
+            &[("src/index.js", &entry)],
+        )?;
+        assert!(
+            finding.related_tests.is_empty(),
+            "{label}: {:?}",
+            finding.related_tests
+        );
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
 /// When the module's own exports cannot be read in full, its absence of
 /// `Cart` is not established, so the relation stays as it was.
 #[test]

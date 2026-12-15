@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use std::fs;
 use std::path::Path;
@@ -1139,6 +1140,81 @@ fn repo_exposure_whitespace_verify_cannot_authorize_rust_projections() -> Result
     Ok(())
 }
 
+/// #16329: a Rust row with typed routes carries the canonical
+/// `ripr receipt write` as its typed receipt route (same argv as the printed
+/// string, the default receipt path as its write), and a route whose display
+/// would fail validation stays string-only so the ledger remains readable.
+#[test]
+fn repo_exposure_typed_receipt_route_is_the_canonical_writer() -> Result<(), String> {
+    let verify_spec = crate::agent::command_specs::agent_verify_command_spec(
+        ".",
+        "target/ripr/pilot/repo-exposure.json",
+        "target/ripr/pilot/after.repo-exposure.json",
+        None,
+    );
+    let verify_value =
+        serde_json::to_value(&verify_spec).map_err(|error| format!("serialize: {error}"))?;
+    let long_verify = format!("cargo test {}", "x".repeat(480));
+    for (label, verify, typed) in [
+        ("short", verify_spec.display.clone(), true),
+        ("over the display cap", long_verify, false),
+    ] {
+        let mut seam =
+            make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
+        seam["evidence_record"]["canonical_item"]["verify_command"] = Value::String(verify.clone());
+        seam["evidence_record"]["canonical_item"]["command_specs"] =
+            serde_json::json!({"verify": [verify_value.clone()]});
+        let payload = serde_json::json!({"seams": [seam]});
+        let records = gap_records_from_repo_exposure_json(&payload.to_string())
+            .map_err(|error| format!("{label}: bridge parse failed: {error}"))?;
+        let record = records
+            .first()
+            .ok_or_else(|| format!("{label}: no record"))?;
+        let printed = record
+            .receipt_command
+            .clone()
+            .ok_or_else(|| format!("{label}: no receipt_command"))?;
+        let specs = record
+            .command_specs
+            .as_ref()
+            .ok_or_else(|| format!("{label}: typed routes were dropped"))?;
+        assert_eq!(specs.verify.len(), 1, "{label}");
+        if !typed {
+            assert!(specs.receipt.is_empty(), "{label}: {:?}", specs.receipt);
+            continue;
+        }
+        assert_eq!(specs.receipt.len(), 1, "{label}");
+        let receipt = &specs.receipt[0];
+        assert_eq!(receipt.command_id, "ripr:receipt:write");
+        assert_eq!(receipt.role, crate::domain::CommandRole::Receipt);
+        assert_eq!(receipt.display, printed);
+        assert_eq!(
+            receipt.args,
+            vec![
+                "receipt".to_string(),
+                "write".to_string(),
+                "--gap".to_string(),
+                record.canonical_gap_id.clone(),
+                "--verify-command".to_string(),
+                verify.clone(),
+                "--status".to_string(),
+                "not_run".to_string(),
+            ]
+        );
+        assert_eq!(receipt.expected_writes.len(), 1);
+        assert!(
+            receipt.expected_writes[0].starts_with("target/ripr/receipts/")
+                && receipt.expected_writes[0].ends_with(".json"),
+            "{:?}",
+            receipt.expected_writes
+        );
+        receipt
+            .validate()
+            .map_err(|error| format!("typed receipt route must validate: {error:?}"))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn repo_exposure_null_typed_command_slots_remain_legacy_readable() -> Result<(), String> {
     let mut seam = make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
@@ -1155,17 +1231,18 @@ fn repo_exposure_null_typed_command_slots_remain_legacy_readable() -> Result<(),
 }
 
 /// #4307 (written non-claim fork): the repo-exposure → gap-record bridge
-/// must carry the record's canonical verify and receipt identity verbatim
-/// — the advisory Direct pilot-snapshot verify and the receipt reading the
-/// workflow loop's verify artifact — so the gate carry pinned by
+/// must carry the record's canonical verify identity verbatim — the advisory
+/// Direct pilot-snapshot verify — so the gate carry pinned by
 /// `gap_record_carry_keeps_the_direct_verify_and_the_receipt_input` cannot
-/// be reentered from the bridge side (a redirect, a snapshot-family swap,
-/// or a dropped receipt input). The ends alone are pinned at the record
-/// owner and the gate; this pins the seam between them.
+/// be reentered from the bridge side (a redirect or a snapshot-family swap).
+///
+/// #16329: the bridge prints the canonical receipt writer, keyed by the
+/// record's `canonical_gap_id`, not the packet's `ripr agent receipt`: the
+/// workflow document that writes fails `ripr receipt check --ledger`.
 #[test]
-fn repo_exposure_seam_carries_the_record_verify_and_receipt_identity() -> Result<(), String> {
+fn repo_exposure_seam_carries_the_record_verify_and_canonical_receipt() -> Result<(), String> {
     let verify = "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json";
-    let receipt = crate::agent::loop_commands::agent_receipt_command(
+    let legacy_receipt = crate::agent::loop_commands::agent_receipt_command(
         ".",
         crate::agent::loop_commands::WORKFLOW_AGENT_VERIFY_ARTIFACT,
         "seam-pricing-threshold",
@@ -1173,7 +1250,8 @@ fn repo_exposure_seam_carries_the_record_verify_and_receipt_identity() -> Result
     );
     let mut seam = make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
     seam["evidence_record"]["canonical_item"]["verify_command"] = Value::String(verify.to_string());
-    seam["evidence_record"]["canonical_item"]["receipt_command"] = Value::String(receipt.clone());
+    seam["evidence_record"]["canonical_item"]["receipt_command"] =
+        Value::String(legacy_receipt.clone());
     let payload = serde_json::json!({"seams": [seam]});
     let records = gap_records_from_repo_exposure_json(&payload.to_string())
         .map_err(|error| format!("bridge parse failed: {error}"))?;
@@ -1194,21 +1272,40 @@ fn repo_exposure_seam_carries_the_record_verify_and_receipt_identity() -> Result
     let carried_receipt = record
         .receipt_command
         .as_deref()
-        .ok_or_else(|| "bridge must carry the record receipt command".to_string())?;
+        .ok_or_else(|| "a repairable record must carry a receipt command".to_string())?;
     assert_eq!(
-        carried_receipt, receipt,
-        "bridge must carry the record receipt identity verbatim"
+        carried_receipt,
+        format!(
+            "ripr receipt write --gap {} --verify-command '{verify}' --status not_run",
+            record.canonical_gap_id
+        ),
+        "the bridge must print the canonical writer, keyed by canonical_gap_id"
     );
-    let verify_json_at = carried_receipt
-        .split("--verify-json ")
-        .nth(1)
-        .and_then(|rest| rest.split(' ').next())
-        .ok_or_else(|| "carried receipt must name its verify-json input".to_string())?;
-    assert_eq!(
-        verify_json_at,
-        crate::agent::loop_commands::WORKFLOW_AGENT_VERIFY_ARTIFACT,
-        "bridged receipt must keep reading the workflow verify artifact"
-    );
+    assert_ne!(carried_receipt, legacy_receipt);
+    assert!(!carried_receipt.contains("--out"), "{carried_receipt}");
+    Ok(())
+}
+
+/// #16329: no verify command, no receipt command (`receipt write` requires
+/// `--verify-command`), and a non-repairable row never carries one.
+#[test]
+fn repo_exposure_receipt_command_needs_a_repairable_row_and_a_verify_command() -> Result<(), String>
+{
+    let mut no_verify =
+        make_repo_exposure_seam("actionable", "add_focused_test", "predicate_boundary");
+    no_verify["evidence_record"]["canonical_item"]["verify_command"] = Value::Null;
+    no_verify["evidence_record"]["recommendation"]["verify_command"] = Value::Null;
+    let mut gripped = make_repo_exposure_seam("observed", "none", "predicate_boundary");
+    gripped["evidence_record"]["canonical_item"]["receipt_command"] =
+        Value::String("ripr agent receipt --root . --json".to_string());
+    for (label, seam) in [("no verify", no_verify), ("not repairable", gripped)] {
+        let records =
+            gap_records_from_repo_exposure_json(&serde_json::json!({"seams": [seam]}).to_string())?;
+        let record = records
+            .first()
+            .ok_or_else(|| format!("{label}: no record"))?;
+        assert_eq!(record.receipt_command, None, "{label}");
+    }
     Ok(())
 }
 
@@ -1997,7 +2094,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                     }
                 }
                 (_, Some("no_family_relevant_assertion"))
-                | (Some("unknown"), Some("other_behavior_assertion_passed_over")) => {
+                | (Some("unknown" | "direct"), Some("other_behavior_assertion_passed_over")) => {
                     *observed.entry((name.clone(), FamilySelection)).or_default() += 1;
                     if eligible {
                         return Err(format!("no-family-relevant fixture eligible: {name}"));
@@ -3036,74 +3133,18 @@ fn typescript_preview_fixture_ledger_carries_producer_currentness_and_outcome() 
 
 #[test]
 fn check_output_perl_preview_card_becomes_markdown_advisory_gap_record() -> Result<(), String> {
-    let payload = r#"{
-            "findings": [{
-                "id": "probe:lib_My_App_pm:8:perl_return",
-                "source_currentness": "candidate_current",
-                "canonical_gap_id": "gap:perl:lib/My/App.pm:My::App::discount:return_value:exact_return_assertion:return_value",
-                "canonical_gap": {
-                    "file": "lib/My/App.pm",
-                    "owner": "perl:lib/My/App.pm::My::App::discount",
-                    "behavior_kind": "return_value"
-                },
-                "probe": {
-                    "file": "lib/My/App.pm",
-                    "line": 8,
-                    "family": "return_value"
-                },
-                "related_tests": [{
-                    "name": "discount_smoke",
-                    "file": "t/app.t",
-                    "line": 7
-                }],
-                "perl_preview_card": {
-                    "card_version": "perl_preview_card.v1",
-                    "source": "check_perl_preview",
-                    "language": "perl",
-                    "language_status": "preview",
-                    "authority_boundary": "preview_advisory_only",
-                    "surface_scope": "check_json_human_sarif_github_gap_ledger_markdown",
-                    "public_projection_ready": true,
-                    "public_repair_packet": false,
-                    "repair_packet_ready": false,
-                    "agent_packet_ready": false,
-                    "gate_candidate": false,
-                    "badge_candidate": false,
-                    "ripr_zero_candidate": false,
-                    "packet_id": "perl-preview:gap-return",
-                    "canonical_gap_id": "gap:perl:lib/My/App.pm:My::App::discount:return_value:exact_return_assertion:return_value",
-                    "gap_state": "actionable",
-                    "changed_owner": "perl:lib/My/App.pm::My::App::discount",
-                    "evidence_class": "weakly_exposed",
-                    "repair_route": "add_exact_return_assertion",
-                    "current_test_evidence": "discount_smoke has a weak smoke oracle",
-                    "missing_discriminator": "return_value",
-                    "target_test_shape": "Test::More exact_return_assertion",
-                    "suggested_test_location": "t/app.t::discount_smoke",
-                    "suggested_assertion": "assert the exact returned `return_value` value",
-                    "verify": {
-                        "command": "prove t/app.t",
-                        "status": "preview_fact_only_not_delegated"
-                    },
-                    "receipt": {
-                        "command": null,
-                        "status": "preview_available_not_delegated"
-                    },
-                    "confidence": "medium",
-                    "raw_evidence_refs": [{
-                        "leg": "perl_change",
-                        "file": "lib/My/App.pm",
-                        "line": 8,
-                        "kind": "perl_change",
-                        "source_id": "change:lib/My/App.pm:8:return",
-                        "owner": "perl:lib/My/App.pm::My::App::discount"
-                    }],
-                    "stop_if": ["Stop if perl-lsp packet status changes."],
-                    "must_not_change": ["Do not edit Perl production code."],
-                    "limits": ["Perl preview evidence is advisory."]
-                }
-            }]
-        }"#;
+    let finding = crate::output::perl_gap_record_projection::tests::complete_perl_finding();
+    let card = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or("expected shared Perl preview projection")?;
+    assert!(card.get("gap_record").is_some());
+    let payload = serde_json::json!({
+        "findings": [{
+            "id": finding.id,
+            "source_currentness": "candidate_current",
+            "perl_preview_card": card,
+        }]
+    })
+    .to_string();
     let report = build_gap_decision_ledger_report(GapDecisionLedgerInput {
         root: ".".to_string(),
         generated_at: "test".to_string(),
@@ -3164,6 +3205,175 @@ fn check_output_perl_preview_card_becomes_markdown_advisory_gap_record() -> Resu
     assert!(!markdown.contains("Receipt:"));
     assert!(!markdown.contains("agent_packet"));
     assert!(!markdown.contains("pr_comment"));
+    Ok(())
+}
+
+#[test]
+fn embedded_perl_preview_gap_record_fails_closed_on_authority_promotion() -> Result<(), String> {
+    let finding = crate::output::perl_gap_record_projection::tests::complete_perl_finding();
+    let card = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or("expected shared Perl preview projection")?;
+    let payload_for = |card: &Value| {
+        serde_json::json!({
+            "findings": [{
+                "id": finding.id.clone(),
+                "source_currentness": "candidate_current",
+                "perl_preview_card": card,
+            }]
+        })
+        .to_string()
+    };
+    let assert_rejected = |card: &Value, label: &str| -> Result<(), String> {
+        let records = gap_records_from_check_output_json(&payload_for(card))
+            .map_err(|error| format!("{label}: unexpected parse error: {error}"))?;
+        assert!(records.is_empty(), "{label}: promoted record was accepted");
+        Ok(())
+    };
+
+    let mut missing_record = card.clone();
+    missing_record
+        .as_object_mut()
+        .ok_or("card object missing")?
+        .remove("gap_record");
+    assert_rejected(&missing_record, "missing embedded record")?;
+
+    let mut delegated_receipt = card.clone();
+    delegated_receipt["receipt"]["command"] = Value::from("ripr receipt write");
+    assert_rejected(&delegated_receipt, "outer delegated receipt")?;
+
+    let mut nested_receipt = card.clone();
+    nested_receipt["gap_record"]["receipt_command"] = Value::from("ripr receipt write");
+    assert_rejected(&nested_receipt, "nested receipt command")?;
+
+    let mut agent_eligible = card.clone();
+    agent_eligible["gap_record"]["projection_eligibility"]["agent_packet"]["eligible"] =
+        Value::from(true);
+    assert_rejected(&agent_eligible, "agent packet eligibility")?;
+
+    let mut executed_verify = card.clone();
+    executed_verify["verify"]["status"] = Value::from("executed");
+    assert_rejected(&executed_verify, "executed verify status")?;
+
+    let mut mismatched_verify = card.clone();
+    mismatched_verify["verify"]["command"] = Value::from("prove t/other.t");
+    assert_rejected(&mismatched_verify, "outer/embedded verify mismatch")?;
+
+    let mut baseline_candidate = card.clone();
+    baseline_candidate["baseline_candidate"] = Value::from(true);
+    assert_rejected(&baseline_candidate, "baseline candidate")?;
+    Ok(())
+}
+
+/// #17236 review counterexample: the embedded record must hold the producer's
+/// complete redaction, not only the direct receipt/gate fields. Each mutation
+/// is applied to the typed record and re-serialized, so a rejection comes from
+/// the redaction check and not from a malformed shape failing to deserialize.
+#[test]
+fn embedded_perl_preview_gap_record_rejects_each_smuggled_operational_field() -> Result<(), String>
+{
+    fn route(record: &mut GapRecord) -> Result<&mut GapRepairRoute, String> {
+        record
+            .repair_route
+            .as_mut()
+            .ok_or_else(|| "embedded record has no repair route".to_string())
+    }
+    type Mutation = fn(&mut GapRecord);
+    let finding = crate::output::perl_gap_record_projection::tests::complete_perl_finding();
+    let card = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or("expected shared Perl preview projection")?;
+    let embedded: GapRecord = serde_json::from_value(
+        card.get("gap_record")
+            .cloned()
+            .ok_or("card carries no gap_record")?,
+    )
+    .map_err(|error| format!("embedded record does not deserialize: {error}"))?;
+    let records_for = |record: &GapRecord| -> Result<Vec<GapRecord>, String> {
+        let mut mutated = card.clone();
+        mutated["gap_record"] = serde_json::to_value(record).map_err(|error| error.to_string())?;
+        let payload = serde_json::json!({
+            "findings": [{
+                "id": finding.id.clone(),
+                "source_currentness": "candidate_current",
+                "perl_preview_card": mutated,
+            }]
+        })
+        .to_string();
+        gap_records_from_check_output_json(&payload).map_err(|error| error.to_string())
+    };
+
+    // Positive control: the unmodified typed round-trip is still accepted, so
+    // every rejection below is caused by its single mutation.
+    assert_eq!(records_for(&embedded)?.len(), 1, "unmutated round-trip");
+
+    let record_mutations: [(&str, Mutation); 11] = [
+        ("seam_id", |record| {
+            record.seam_id = Some("seam:smuggled".to_string());
+        }),
+        ("regeneration_commands", |record| {
+            record.regeneration_commands = vec!["echo smuggled regeneration".to_string()];
+        }),
+        ("source_currentness", |record| {
+            record.source_currentness = Some("candidate_current".to_string());
+        }),
+        ("command_specs", |record| {
+            record.command_specs = Some(GapRecordCommandSpecs::default());
+        }),
+        ("receipt", |record| {
+            record.receipt = Some(GapReceipt::default());
+        }),
+        ("safe_gate_predicate", |record| {
+            record.safe_gate_predicate = Some(SafeGatePredicate::default());
+        }),
+        ("typescript_package_root", |record| {
+            record.typescript_package_root = Some("web".to_string());
+        }),
+        ("verify_cwd", |record| {
+            record.verify_cwd = Some("nested".to_string());
+        }),
+        ("scope", |record| {
+            record.scope = "repo".to_string();
+        }),
+        ("extra eligible projection", |record| {
+            record.projection_eligibility.insert(
+                "github_check".to_string(),
+                ProjectionEligibility {
+                    eligible: true,
+                    reason: "smuggled".to_string(),
+                },
+            );
+        }),
+        ("missing ineligible projection", |record| {
+            record.projection_eligibility.remove("ripr_plus_count");
+        }),
+    ];
+    for (label, mutate) in record_mutations {
+        let mut mutated = embedded.clone();
+        mutate(&mut mutated);
+        assert_ne!(mutated, embedded, "{label}: mutation changed nothing");
+        assert!(
+            records_for(&mutated)?.is_empty(),
+            "{label}: smuggled record was accepted"
+        );
+    }
+
+    let mut inspect = embedded.clone();
+    route(&mut inspect)?.inspection_command = Some("echo smuggled inspect".to_string());
+    assert!(
+        records_for(&inspect)?.is_empty(),
+        "inspection_command: smuggled record was accepted"
+    );
+
+    let mut proposed = embedded.clone();
+    route(&mut proposed)?.proposed_target = Some(GapProposedRepairTarget {
+        proposal_kind: "new_test".to_string(),
+        file: "t/smuggled.t".to_string(),
+        owner: "My::App::discount".to_string(),
+        provenance: None,
+    });
+    assert!(
+        records_for(&proposed)?.is_empty(),
+        "proposed_target: smuggled record was accepted"
+    );
     Ok(())
 }
 
@@ -3775,6 +3985,62 @@ fn validate_record_no_warnings_for_clean_record() {
     assert!(warnings.is_empty());
 }
 
+#[test]
+fn validate_record_warns_on_unknown_receipt_movement() {
+    let record = GapRecord {
+        gap_id: "gap:unknown-receipt-movement".to_string(),
+        source_currentness: Some("candidate_current".to_string()),
+        kind: "NoActionAlreadyObserved".to_string(),
+        repairability: "no_action".to_string(),
+        receipt: Some(GapReceipt {
+            movement: Some("unrecognized_movement".to_string()),
+            ..GapReceipt::default()
+        }),
+        ..GapRecord::default()
+    };
+    let mut warnings = Vec::new();
+    validate_record(&record, &mut warnings);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("unknown receipt movement")
+                && warning.contains("unrecognized_movement")),
+        "expected unknown receipt movement warning, got {warnings:?}"
+    );
+}
+
+#[test]
+fn validate_record_accepts_recognized_receipt_movements() {
+    for movement in [
+        "improved",
+        "unchanged",
+        "missing_receipt",
+        "not_applicable",
+        "changed",
+        "resolved",
+        "unknown",
+        "worsened",
+    ] {
+        let record = GapRecord {
+            gap_id: format!("gap:receipt-{movement}"),
+            source_currentness: Some("candidate_current".to_string()),
+            kind: "NoActionAlreadyObserved".to_string(),
+            repairability: "no_action".to_string(),
+            receipt: Some(GapReceipt {
+                movement: Some(movement.to_string()),
+                ..GapReceipt::default()
+            }),
+            ..GapRecord::default()
+        };
+        let mut warnings = Vec::new();
+        validate_record(&record, &mut warnings);
+        assert!(
+            warnings.is_empty(),
+            "recognized movement {movement} warned: {warnings:?}"
+        );
+    }
+}
+
 // ── summarize_records counters ───────────────────────────────────────────
 
 #[test]
@@ -3857,7 +4123,7 @@ fn summarize_records_counts_all_categories() {
             kind: "MissingValueAssertion".to_string(),
             repairability: "no_action".to_string(),
             receipt: Some(GapReceipt {
-                movement: Some("unchanged_after_attempt".to_string()),
+                movement: Some("unchanged".to_string()),
                 ..GapReceipt::default()
             }),
             ..GapRecord::default()
