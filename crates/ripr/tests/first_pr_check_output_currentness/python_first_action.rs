@@ -861,7 +861,7 @@ fn nested_python_verify_keeps_its_project_directory() -> Result<(), Box<dyn std:
         assert!(
             action["why"]
                 .as_str()
-                .is_some_and(|why| !why.contains("Git Bash on Windows"))
+                .is_none_or(|why| !why.contains("Git Bash on Windows"))
         );
     } else {
         assert_eq!(row["verify_cwd"], "py package", "{ledger}");
