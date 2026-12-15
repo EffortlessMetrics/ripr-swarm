@@ -225,3 +225,20 @@ fn a_bare_input_under_a_module_glob_with_an_unknown_scrutinee_is_not_read() -> R
     }
     Ok(())
 }
+
+/// #19656 review: a constant named like a real variant that reaches the
+/// test only through a module glob (`use demo::consts::*` with `pub const
+/// Beta: Kind = Kind::Alpha`) is not read as the variant; importing the
+/// variant itself (`use demo::Kind::*`) keeps the reading.
+#[test]
+fn a_variant_named_input_under_a_module_glob_is_not_read_as_the_variant() -> Result<(), String> {
+    let lib = format!(
+        "{KIND_LIB}\npub mod consts {{\n    use super::Kind;\n    #[allow(non_upper_case_globals)]\n    pub const Beta: Kind = Kind::Alpha;\n}}\n"
+    );
+    let test = "use demo::pick;\nuse demo::consts::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    let classes = changed_arm_classes(&lib, KIND_DIFF, 9, test)?;
+    if classes.iter().any(|class| class == "exposed") {
+        return Err("pick(Beta) under `use demo::consts::*` credited the changed arm".to_string());
+    }
+    Ok(())
+}

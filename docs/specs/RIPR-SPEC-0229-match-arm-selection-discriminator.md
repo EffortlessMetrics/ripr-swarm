@@ -550,7 +550,12 @@ implies but does not spell out:
   owner's file does not declare, or an alias such as `type Opt =
   Option<u32>`), a bare input keeps the earlier reading unless the test's
   file has a glob import of a module (`use common::*`, `use super::*`),
-  which may bring in a constant of that name from another file;
+  which may bring in a constant of that name from another file. A name of
+  a known variant is read as one only when the test's file imports it as a
+  variant (`use demo::Kind::*`, `use demo::Kind::Beta`) or has no module
+  glob other than `use super::*`: `use demo::consts::*` may bring `pub const
+  Beta: Kind = Kind::Alpha` instead. A CamelCase module name (`mod Consts`)
+  is read as a type, a known limit;
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);

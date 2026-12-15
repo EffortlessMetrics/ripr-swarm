@@ -942,6 +942,36 @@ impl ArmSelector {
         {
             return true;
         }
+        // A known variant name the test file does not import as one
+        // (`use demo::Kind::*`, `use demo::Kind::Beta`) reaches it through a
+        // module glob, which may bring a constant of that name instead
+        // (`use demo::consts::*` with `pub const Beta: Kind = Kind::Alpha`).
+        // The owner's own module (`use super::*`) is read above.
+        if bare
+            && self.declared_variants.is_some()
+            && self.bare_input_is_variant(&name) == Some(true)
+            && test_imports.get(&test.file).is_some_and(|paths| {
+                let scrutinee_type = self.bare_scrutinee_type.as_deref();
+                let as_variant = paths.iter().any(|import| {
+                    let mut segments = import.path.rsplit("::");
+                    let last = segments.next().unwrap_or("");
+                    import.alias.is_none()
+                        && (last == "*" || last == name)
+                        && scrutinee_type.is_some()
+                        && segments.next() == scrutinee_type
+                });
+                let module_glob = paths.iter().any(|import| {
+                    let mut segments = import.path.rsplit("::");
+                    segments.next() == Some("*")
+                        && import.alias.is_none()
+                        && import.path != "super::*"
+                        && !segments.next().is_some_and(is_variant_name)
+                });
+                module_glob && !as_variant
+            })
+        {
+            return true;
+        }
         let lead = match input_qualifier(input) {
             Some(_) if input_path_root(input).is_some() => return false,
             Some(qualifier) => qualifier.to_string(),
