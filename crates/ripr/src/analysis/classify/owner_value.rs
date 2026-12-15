@@ -685,6 +685,20 @@ impl ClosedChange {
         })
     }
 
+    /// The two versions of `name` when the diff shows the whole old owner:
+    /// `old_definition` is the old text of `definition`, so neither version
+    /// borrows a line from the other.
+    pub(super) fn read_versions(
+        definition: &str,
+        old_definition: &str,
+        name: &str,
+    ) -> Option<Self> {
+        Some(Self {
+            after: ClosedOwner::read_current(definition, name)?,
+            before: ClosedOwner::read(old_definition, name)?,
+        })
+    }
+
     /// #12394 item 5: the two versions of one struct field's initializer,
     /// each read as a scalar owner over the same integer parameters, so a
     /// pinned value for `field` that neither version computes for `call` is
@@ -693,6 +707,10 @@ impl ClosedChange {
     /// in one type. The initializer is the text after `field:` on the changed
     /// line (`before` for the old version); anything outside the closed subset
     /// answers `None` and keeps today's reading.
+    /// Main's (mixed) reading: the old field line `before` reads its earlier
+    /// statements from the new `definition`. When the diff also changes a
+    /// `let` above the field this mixes versions; #19190 keeps its refusal
+    /// and adds [`Self::read_field_from_old_owner`]'s exact reading.
     pub(super) fn read_field(
         definition: &str,
         name: &str,
@@ -704,6 +722,88 @@ impl ClosedChange {
         if before.trim().is_empty() || before.contains('\n') {
             return None;
         }
+        Self::read_field_pair(
+            definition,
+            definition,
+            name,
+            changed_line,
+            (before, false),
+            field,
+            field_ty,
+        )
+    }
+
+    /// [`Self::read_field`] with the old version read from `old_definition`,
+    /// the owner's old text rebuilt from the diff (#19190). The old field line is the rebuilt owner's own line at
+    /// `changed_line`, held like a source line to ending its initializer on
+    /// that line: the probe's `before` arrives with its trailing comma
+    /// stripped, so the first line of a wrapped old initializer (`minor: k`
+    /// over `+ 4,`) would otherwise read as a whole value. The rebuilt line
+    /// must also be `before` itself, or the positional pairing and the
+    /// probe disagree on which old line the field had.
+    pub(super) fn read_field_from_old_owner(
+        definition: &str,
+        old_definition: &str,
+        name: &str,
+        changed_line: usize,
+        before: &str,
+        field: &str,
+        field_ty: &str,
+    ) -> Option<Self> {
+        let old_line = old_definition.lines().nth(changed_line)?;
+        if before.contains('\n')
+            || !Self::old_field_line_is_whole(old_definition, changed_line, before, field)
+            || definition.lines().count() != old_definition.lines().count()
+        {
+            return None;
+        }
+        Self::read_field_pair(
+            definition,
+            old_definition,
+            name,
+            changed_line,
+            (old_line, true),
+            field,
+            field_ty,
+        )
+    }
+
+    /// Whether the rebuilt `old_definition`'s line at `changed_line` is the
+    /// probe's `before` (modulo surrounding space and a trailing comma) and
+    /// holds `field`'s whole initializer, ending on that line. When it is not,
+    /// the old value is not on that line at all (a wrapped initializer, or a
+    /// pairing that disagrees with the probe), whatever the closed subset
+    /// would make of it (#19190 review).
+    pub(super) fn old_field_line_is_whole(
+        old_definition: &str,
+        changed_line: usize,
+        before: &str,
+        field: &str,
+    ) -> bool {
+        let bare = |line: &str| line.trim().trim_end_matches(',').trim_end().to_string();
+        old_definition
+            .lines()
+            .nth(changed_line)
+            .is_some_and(|old_line| {
+                !before.trim().is_empty()
+                    && bare(old_line) == bare(before)
+                    && field_initializer(old_line, field, false).is_some()
+            })
+    }
+
+    /// Both versions of the field: the new one from `definition`'s
+    /// `changed_line`, the old one from `old_line` read through
+    /// `old_definition`'s earlier statements (`old_line.1`: whether that
+    /// line is a source line that must end its initializer).
+    fn read_field_pair(
+        definition: &str,
+        old_definition: &str,
+        name: &str,
+        changed_line: usize,
+        old_line: (&str, bool),
+        field: &str,
+        field_ty: &str,
+    ) -> Option<Self> {
         let after_line = definition.lines().nth(changed_line)?;
         Some(Self {
             after: scalar_field_owner(
@@ -716,15 +816,44 @@ impl ClosedChange {
                 field_ty,
             )?,
             before: scalar_field_owner(
-                definition,
+                old_definition,
                 name,
                 changed_line,
-                before,
-                false,
+                old_line.0,
+                old_line.1,
                 field,
                 field_ty,
             )?,
         })
+    }
+
+    /// #19190: whether the new version of the changed field line reads in the
+    /// closed subset, the half of [`Self::read_field`] that needs no old
+    /// owner. A field whose new side reads could have had a closed reading,
+    /// so a caller that cannot form the old side must not treat the missing
+    /// reading as no refusal.
+    pub(super) fn field_after_reads(
+        definition: &str,
+        name: &str,
+        changed_line: usize,
+        field: &str,
+        field_ty: &str,
+    ) -> bool {
+        definition
+            .lines()
+            .nth(changed_line)
+            .is_some_and(|after_line| {
+                scalar_field_owner(
+                    definition,
+                    name,
+                    changed_line,
+                    after_line,
+                    true,
+                    field,
+                    field_ty,
+                )
+                .is_some()
+            })
     }
 
     /// #12808: both versions of a one-field integer tuple struct owner whose
@@ -907,6 +1036,92 @@ impl ClosedChange {
         };
         misses(&self.after) && misses(&self.before)
     }
+
+    /// #19190 review round 6: for an old version read exactly from the
+    /// diff's old owner, a call the new version evaluates but the old one
+    /// does not (a parameter count the call does not match, so the test
+    /// cannot compile against it, or a step that leaves the field's integer
+    /// range, so it panics) cannot pass on the old version. A pin the new
+    /// version provably misses then fails on both. Only an exact old owner
+    /// may say this: a mixed reading's failure to run says nothing about
+    /// the real old version.
+    ///
+    /// `old_definition` is that old owner: any straight-line `let` above the
+    /// field that reads in the closed subset and fails for the call (round 7:
+    /// `let j = minor - 5;` that the field never names) panics the old
+    /// version too, though the field's own reading skips it.
+    pub(super) fn exact_old_cannot_pass(
+        &self,
+        old_definition: &str,
+        name: &str,
+        changed_line: usize,
+        field_ty: &str,
+        call: &str,
+        expected: &str,
+    ) -> bool {
+        let Some(arguments) = call_arguments(call, name) else {
+            return false;
+        };
+        self.after.run(&arguments).is_some()
+            && (self.before.run(&arguments).is_none()
+                || prefix_let_fails(old_definition, name, changed_line, field_ty, &arguments))
+            && self.after.provably_differs(name, call, expected)
+    }
+}
+
+/// #19190 review round 7: whether a straight-line `let` above `changed_line`
+/// in `definition` reads in the closed subset (as the field type, with the
+/// earlier `let`s substituted) and evaluates to nothing for `arguments`: the
+/// owner then panics (overflow, division by zero) before the field is built.
+/// A `let` outside the subset, or any other statement, ends the scan with no
+/// claim.
+fn prefix_let_fails(
+    definition: &str,
+    name: &str,
+    changed_line: usize,
+    field_ty: &str,
+    arguments: &[i128],
+) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(definition);
+    let Some(item) = masked.find(&format!("fn {name}")) else {
+        return false;
+    };
+    let Some(signature_end) = masked[item..].find(')').map(|at| at + item) else {
+        return false;
+    };
+    let lines: Vec<&str> = masked.lines().collect();
+    let signature_line = masked[..item].matches('\n').count();
+    let Some(open_line) = (signature_line..lines.len()).find(|at| lines[*at].contains('{')) else {
+        return false;
+    };
+    let mut bindings: Vec<(String, String)> = Vec::new();
+    for text in lines.get(open_line + 1..changed_line).unwrap_or_default() {
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let Some((bound, expr)) = text
+            .strip_prefix("let ")
+            .and_then(|binding| binding.split_once('='))
+            .and_then(|(bound, expr)| Some((bound.trim(), expr.trim().strip_suffix(';')?.trim())))
+        else {
+            return false;
+        };
+        if !is_identifier(bound) || expr.is_empty() || expr.contains(['=', '{', ';']) {
+            return false;
+        }
+        let expr = substitute(expr, &bindings);
+        let source = format!(
+            "{} ) -> {field_ty} {{ {expr} }}",
+            masked[item..signature_end].trim_end()
+        );
+        if ClosedOwner::read(&source, name).is_some_and(|owner| owner.run(arguments).is_none()) {
+            return true;
+        }
+        bindings.retain(|(known, _)| known != bound);
+        bindings.push((bound.to_string(), expr));
+    }
+    false
 }
 
 /// The owner `fn name(<its parameters>) -> field_ty { <initializer of field on

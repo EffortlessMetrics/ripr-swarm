@@ -2056,7 +2056,9 @@ change.
    parentheses, in `Ok(..)`, `Some(..)`, `Err(..)`, `None` or bare. Every
    intermediate value is checked in the parameter type; an overflow or division
    by zero is not evaluable. The old version is the owner with the changed line
-   replaced by the diff's old text; a diff with no old line is not evaluable.
+   replaced by the diff's old text when that line is the owner's only changed
+   line, and otherwise the owner rebuilt as rule 7 says; a diff with no old
+   line is not evaluable.
 2. The call. Its arguments are plain decimal literals (optionally negated) and
    it is spelled exactly as the owner call: single-line or multi-line, bare, or
    followed by `.unwrap()` when the pin unwraps.
@@ -2108,6 +2110,29 @@ change.
    not credit. A rewrite equal on every probed vector (`a + b` to `b + a`)
    and anything outside the subset keep their current result. This is a
    bounded static check, not a proof of equivalence.
+7. The old owner is the diff's old owner (#19562, sibling of #19190). Pairing
+   the changed line's old text with the rest of the new owner is the old
+   owner only when that line is the owner's sole change. When the diff also
+   changes another line of the owner (a guard's condition beside the tail),
+   the mixture is neither version: `if a > 5 { return Err(1); } Ok(a + 1)` to
+   `if a > 20 { return Err(1); } Ok(a - 1)`, called as `owner(9)`, returns
+   `Err(1)` before and `Ok(8)` after, but the old tail read through the new
+   guard is `Ok(10)`, so a pin of `Ok(10)`, which fails on both versions, read
+   `exposed`, and the mirror edit (old `Ok(10)`, new `Err(1)`) refused the pin
+   of the old value `Ok(10)` that does notice the change. The old owner is
+   rebuilt by putting every added line of the owner back to the removed line
+   it positionally replaces. When the diff does not show the whole old owner
+   (an added or removed line with no replacement, including an added or
+   removed comment or blank line inside the owner, a paired old line outside
+   the owner, a removed owner line left unpaired, or an old owner the subset
+   does not read; a removed line the diff places at the owner's first line
+   with nothing paired, such as a doc comment deleted above an unchanged
+   signature, is not an owner line and is not counted) the neither-version check, the gate's only refusal, cannot
+   be formed, and dropping it would turn a refusal into a credit, so the
+   pin is refused for every pinned value, even an honest one. This
+   over-refuses by design; a missed credit is the safe direction. The
+   single-changed-line reading is unchanged, and the guard-return pin
+   (#14387) already refuses an owner with another changed line.
 
 ### Bool-owner pins
 
@@ -3980,6 +4005,11 @@ assertions. This repair shares the existing callback without that larger migrati
 
 ## Test Mapping
 
+- The old owner of a bare-call pin (rule 7):
+  `crates/ripr/tests/closed_reader_siblings.rs` (a pin neither real version
+  returns, a pin of the old value, an owner the diff does not show whole, the
+  single-line control and the guard-return refusal) with the fixture
+  `fixtures/owner_pin_guard_and_tail_mixed_pin`.
 - Tuple-struct owners and agreeing operands (#12808):
   `crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs`
   (agreeing operands withheld, distinguishing and unreadable operands kept,

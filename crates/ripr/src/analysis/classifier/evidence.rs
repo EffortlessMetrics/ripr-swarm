@@ -1256,6 +1256,26 @@ impl ClassifiedProbeEvidence {
                     context.probe.location.line,
                 )
             })
+            // #19190: a whole-value field pin's old reading takes the owner's
+            // earlier statements from the old owner, not the new one.
+            .map(|pin| {
+                pin.reading_old_owner(
+                    context.owner_sole_change.is_some(),
+                    context.owner_old_body.as_deref(),
+                )
+            })
+            // A bare-call closed reading takes the owner's other lines from
+            // the old owner, not the new one.
+            .map(|pin| match context.owner_fn {
+                Some(owner) => pin.reading_closed_old_owner(
+                    context.owner_sole_change.is_some(),
+                    context.owner_old_whole_body.as_deref(),
+                    context.probe.before.is_some(),
+                    owner,
+                    context.index,
+                ),
+                None => pin,
+            })
             .filter(|pin| {
                 // #17305: the new text of the owner's only changed line.
                 let sole_change = context
