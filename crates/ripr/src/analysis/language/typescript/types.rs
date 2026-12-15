@@ -1110,6 +1110,8 @@ impl TypeScriptChangedSinkObservation {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TypeScriptRelatedCandidate<'a> {
     pub(crate) test: &'a TypeScriptTest,
+    /// Prefix registered in the test file. The remaining mocks come from runner setup.
+    pub(super) local_mock_count: usize,
     pub(crate) relation: TypeScriptRelationKind,
     /// Set only by `related_tests::related_candidate`, from the same gates
     /// that assigned `relation`.
@@ -1137,6 +1139,7 @@ impl<'a> TypeScriptRelatedCandidate<'a> {
             test,
             relation,
             owner_path,
+            local_mock_count: test.mocks_in_file.len(),
             reached_entries: None,
         }
     }

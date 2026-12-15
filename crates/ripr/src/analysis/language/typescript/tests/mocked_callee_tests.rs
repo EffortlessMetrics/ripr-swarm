@@ -236,7 +236,7 @@ fn spec0243_rule8_reads_every_exposing_test_file() -> Result<(), String> {
     assert_evidence_lacks(&finding, "static_limit mocked_module");
     assert_evidence_contains(
         &finding,
-        "typescript_mock_scope: exposed by related test file(s) that mock no module",
+        "typescript_mock_scope: exposed by related test file(s) that declare no local module mock",
     );
 
     let also_mocked = test_file(
@@ -379,7 +379,7 @@ fn mock_names_import_module_resolves_each_specifier_from_its_own_file() {
         (UNRESOLVED_MOCK_SPECIFIER, "./anything", true),
     ] {
         assert_eq!(
-            mock_names_import_module(mock, test, &import(source), owner, None, None),
+            mock_names_import_module(mock, test, &import(source), owner, None, None, true),
             expected,
             "mock {mock} against owner import {source}"
         );
