@@ -81,12 +81,6 @@ pub(crate) fn execute_ripr_plus(options: RiprPlusOptions) -> Result<(), String> 
         Some(root) => root,
         None => invocation_repo_root_with_directory_hint()?,
     };
-    // #18180: the receipt is written under a root that can differ from the
-    // current directory, so judge `target/ripr/reports` against that root before
-    // anything is written. A root of `.` keeps its existing behaviour.
-    if options.root.is_some() && repo != Path::new(".") {
-        crate::atomic_file::ensure_relative_output_contained_in(&repo, Path::new(RIPR_PLUS_JSON))?;
-    }
     let head = git_head(&repo);
     compose_and_write_receipt(&repo, &options, &head).map_err(|err| {
         // The failure text names receipt files by their path under the

@@ -580,6 +580,12 @@ fn a_root_that_is_not_a_directory_is_refused_before_writing() -> Result<(), Stri
                 "{args:?}: an unusable root must be refused without creating it"
             ));
         }
+        // The refusal is the root check's own, which says what to pass, not
+        // the output guard's.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.contains("is not a directory") {
+            return Err(format!("{args:?}: expected the root refusal, got {stderr}"));
+        }
     }
     fixture.assert_untouched(&fixture.foreign, "unusable root")?;
     Ok(())
