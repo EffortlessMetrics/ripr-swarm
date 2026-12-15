@@ -5905,7 +5905,7 @@ fn test_file_names_owner_only_outside(
 ) -> bool {
     // The test bodies come from the analyzed snapshot, so the file text is
     // read from the same one (a committed-history diff reads HEAD).
-    let Some(mut source) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
+    let Some(file_text) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
         .ok()
         .flatten()
         .and_then(super::decode_source_bytes)
@@ -5913,7 +5913,6 @@ fn test_file_names_owner_only_outside(
     else {
         return false;
     };
-    let file_text = source.clone();
     let bodies: Vec<&str> = sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
@@ -5940,11 +5939,14 @@ fn test_file_names_owner_only_outside(
     };
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding an owner reference there; refuse instead.
-    if source.matches(test.body_text.as_str()).count() != 1
-        || bodies.iter().any(|body| source.matches(body).count() != 1)
+    if file_text.matches(test.body_text.as_str()).count() != 1
+        || bodies
+            .iter()
+            .any(|body| file_text.matches(body).count() != 1)
     {
         return false;
     }
+    let mut source = super::static_require_binding::after_strict_directive(&file_text).to_owned();
     for body in bodies {
         source = source.replace(body, "");
     }
