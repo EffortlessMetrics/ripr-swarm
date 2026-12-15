@@ -30406,6 +30406,13 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
         .map_err(|err| format!("exclude ignored file: {err}"))?;
     std::fs::write(root.join("src/ignored.rs"), "pub fn ignored() {}\n")
         .map_err(|err| format!("write ignored file: {err}"))?;
+    // #19403: an ignored file gets the force-add note only when a module
+    // declares it, so the crate root declares it here.
+    std::fs::write(
+        root.join("src/lib.rs"),
+        format!("pub mod new;\npub mod ignored;\n{base_lib}"),
+    )
+    .map_err(|err| format!("declare ignored module: {err}"))?;
     let committed = human(&["check", "--root", &root_str, "--committed"]);
     if committed.matches("git add -N").count() != 1
         || !committed.contains("any staged or unstaged tracked edits")
