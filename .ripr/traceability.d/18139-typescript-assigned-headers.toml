@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_function_header_tests.rs::chained_default_header_keeps_the_owners_and_body_shapes",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_function_header_tests.rs::block_arrow_header_starts_at_the_assigned_value",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_function_header_tests.rs::callback_arguments_and_value_assignments_keep_the_field_shape",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+  "crates/ripr/src/analysis/language/typescript/probe_shape.rs",
+]

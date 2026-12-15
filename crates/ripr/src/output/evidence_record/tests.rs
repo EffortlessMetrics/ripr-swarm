@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis::is_test_surface_path;
 use crate::domain::DiscriminatorShape;
@@ -1123,7 +1124,7 @@ fn evidence_record_carries_identity_path_guidance_and_calibration_placeholder() 
     );
     assert_eq!(
         json["canonical_item"]["recommended_repair"],
-        "Add or strengthen `assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)` for `discount_threshold (equality boundary)` in `tests/pricing_tests.rs` as `discounted_total_boundary_discriminator`."
+        "Add or strengthen `assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)` for `discount_threshold (equality boundary)` in `tests/pricing_tests.rs` as `discounted_total_boundary_test`."
     );
     assert_eq!(
         json["canonical_item"]["related_test"]["name"],
@@ -2941,4 +2942,36 @@ fn evidence_record_carries_supplied_canonical_gap_identity() {
         json["canonical_item"]["raw_spans"][0]["file"],
         "src/pricing.rs"
     );
+}
+
+/// #17620: human surfaces show the public `ripr repair` spelling of the exact
+/// seam-bound start, and leave every other command as it is.
+#[test]
+fn public_repair_start_spelling_rewrites_only_the_seam_bound_template() {
+    assert_eq!(
+        public_repair_start_spelling(
+            "ripr agent repair --root . --seam-id e29865ec602d0f36 --phase before"
+        )
+        .as_deref(),
+        Some("ripr repair e29865ec602d0f36 --root .")
+    );
+    assert_eq!(
+        public_repair_start_spelling(
+            "ripr agent repair --root 'my repo' --seam-id seam-b --phase before"
+        )
+        .as_deref(),
+        Some("ripr repair seam-b --root 'my repo'")
+    );
+    for unchanged in [
+        "ripr agent repair --gap-id gap:ts:x --base main --root . --phase before",
+        "ripr agent repair --root . --store s --seam-id abc --phase before",
+        "ripr agent repair --root . --seam-id abc --phase after",
+        "ripr agent repair --root . --seam-id 'a b' --phase before",
+        "ripr agent repair --root  --seam-id abc --phase before",
+        "ripr check --root .",
+        "",
+    ] {
+        assert_eq!(public_repair_start_spelling(unchanged), None, "{unchanged}");
+        assert_eq!(displayed_repair_start(unchanged), unchanged);
+    }
 }
