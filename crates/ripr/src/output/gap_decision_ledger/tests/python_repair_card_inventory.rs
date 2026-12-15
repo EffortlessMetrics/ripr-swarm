@@ -137,6 +137,8 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         Direct,
         1,
     ),
+    ("python_dropped_next_default", Direct, 1),
+    ("python_dropped_next_default_tee_mismatch", Direct, 1),
     ("python_effect_order_guarded_before_call", Orthogonal, 1),
     ("python_effect_order_module_before_call", Orthogonal, 1),
     ("python_else_arm_no_exposed_credit", Direct, 1),
@@ -176,6 +178,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_get_fallback_no_exposed_credit", Direct, 1),
+    ("python_guard_body_loop_input", Direct, 1),
     ("python_guarded_field_value_untaken", Direct, 1),
     (
         "python_guarded_statement_unreached_arm_no_exposed_credit",
