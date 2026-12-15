@@ -157,6 +157,79 @@ mod literal_payload;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 
+/// #18663: the guard a test's input must enter to run the owner's changed
+/// unconditional `return Err(..)` line, for a free or inherent owner whose
+/// name no other indexed function shares. `old_line` is the whole removed
+/// line of the owner's sole change. `None` is "not established".
+pub(in crate::analysis) fn removed_exit_guard(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    old_line: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<GuardEntry> {
+    if !matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Free
+            | crate::analysis::facts::FunctionContainer::Inherent { .. }
+    ) || !super::helper_transfer::callee_is_unique(&owner.name, index)
+    {
+        return None;
+    }
+    if !removed_exit_variants_declared(probe, owner, old_line, index) {
+        return None;
+    }
+    GuardEntry::establish_exit(probe, owner, old_line, |name| {
+        named_integer_bound(index, owner, name)
+    })
+}
+
+/// #18663: whether the removed and the new variant names are both declared
+/// variants of the one enum `<qualifier>` that the owner's own file declares
+/// (`declared_enum_variants`: no second item, import, glob or item macro
+/// that may rebind the name), and no `const` of either name exists in the
+/// file (an associated const `E::Legacy` aliasing `E::Other` is not a
+/// different variant). An enum declared in another file earns no credit.
+fn removed_exit_variants_declared(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    old_line: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let split = |text: &str| {
+        let path = super::text::changed_error_variant(text)?;
+        let mut segments = path.rsplit("::");
+        let variant = segments.next()?.to_string();
+        let qualifier = segments.next()?.to_string();
+        Some((qualifier, variant))
+    };
+    let (Some((qualifier, new)), Some((old_qualifier, removed))) =
+        (split(&probe.expression), split(old_line))
+    else {
+        return false;
+    };
+    if qualifier != old_qualifier || new == removed {
+        return false;
+    }
+    let Some(source) = index
+        .files()
+        .get(&owner.file)
+        .filter(|facts| !facts.used_lexical_fallback)
+        .map(|facts| facts.source.clone())
+    else {
+        return false;
+    };
+    let Some(variants) = declared_enum_variants(&source, &qualifier, &owner.name) else {
+        return false;
+    };
+    let masked = mask_comments_and_strings(&source);
+    let aliased = |name: &str| {
+        whole_word_offsets(&masked, name)
+            .into_iter()
+            .any(|offset| masked[..offset].trim_end().ends_with("const"))
+    };
+    variants.contains(&new) && variants.contains(&removed) && !aliased(&new) && !aliased(&removed)
+}
+
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its
 /// parameter by one division or remainder by a positive integer literal
 /// (`match status / 100`). An integer input is evaluated as Rust does, so
@@ -2826,6 +2899,10 @@ fn integer_value(text: &str) -> Option<i128> {
     } else {
         (10, digits)
     };
+    // A decimal literal starts with a digit: `_1` is an identifier.
+    if radix == 10 && !digits.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return None;
+    }
     let digits = strip_integer_suffix(digits, radix);
     let cleaned = digits.replace('_', "");
     if cleaned.is_empty() || !cleaned.chars().all(|ch| ch.is_digit(radix)) {

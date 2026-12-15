@@ -20,8 +20,8 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence_with_diff, returned_array_construction_plain, reveal_outcome,
-    same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
+    reach_evidence_with_diff, removed_exit_guard, returned_array_construction_plain,
+    reveal_outcome, same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
     wrapper_return_boundary_pinned,
 };
@@ -1809,6 +1809,18 @@ impl ClassifiedProbeEvidence {
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             owner_pin_admits(test, assertion) || inline_arm_reached_pin(test, assertion)
         };
+        // #18663: only a workspace the index read completely, and an owner
+        // whose sole change is a plain `return Err(..)` line, can name the
+        // guard whose entry makes a pin of the removed variant observe it.
+        let removed_exit_guard = context
+            .owner_fn
+            .zip(context.owner_sole_change.as_deref())
+            .filter(|_| {
+                context.workspace_complete && matches!(context.probe.family, ProbeFamily::ErrorPath)
+            })
+            .and_then(|(owner, old_line)| {
+                removed_exit_guard(context.probe, owner, old_line, context.index)
+            });
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2174,6 +2186,11 @@ impl ClassifiedProbeEvidence {
                 },
                 call_cannot_store: &|impl_type, method, field, expected| {
                     method_cannot_store(context.index, impl_type, method, field, expected)
+                },
+                removed_exit_entered: &|test| {
+                    removed_exit_guard
+                        .as_ref()
+                        .is_some_and(|guard| guard.enters_on_every_call(test))
                 },
                 captured_log_exact_membership_confirms: &|test, assertion| {
                     let Some(owner_id) = context.probe.owner.as_ref() else {
