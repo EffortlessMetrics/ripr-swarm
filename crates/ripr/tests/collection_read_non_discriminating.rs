@@ -427,6 +427,15 @@ fn twin_history_edges_getter_chain_guard_and_same_line() -> Result<(), String> {
         "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
         true,
     )];
+    // A constructor whose literal is followed by a seeding call
+    // (`Bag { .. }.seeded()`) is not one literal, so a clear does not
+    // restart the history.
+    let chained_seed = "#[derive(Clone)]\npub struct Bag { pub items: Vec<u32> }\nimpl Bag {\n    pub fn new() -> Self { Bag { items: Vec::new() }.seeded() }\n    pub fn seeded(mut self) -> Self { self.items.push(9); self }\n    pub fn add(&mut self, x: u32) -> &mut Self {\n        self.items.push(x);\n        self\n    }\n}\n";
+    let chained_seed_cases = [(
+        "constructor_seeding_after_its_literal_does_not_restart",
+        "let mut c = Bag::new();\nc.add(20);\nlet mut d = Bag::new();\nd.add(20);\nd.items.clear();\nd.add(20);\nassert_eq!(c.items, d.items);",
+        true,
+    )];
     // An owner that touches only the field, beside a method that changes
     // other state. A chained call after the owner (`d.add(20).bump()`) runs
     // that method, so the statement is not erased by the clear.
@@ -469,6 +478,11 @@ fn twin_history_edges_getter_chain_guard_and_same_line() -> Result<(), String> {
             bumping_cases
                 .into_iter()
                 .map(|(name, body, credited)| (bumping, diff, name, body, credited)),
+        )
+        .chain(
+            chained_seed_cases
+                .into_iter()
+                .map(|(name, body, credited)| (chained_seed, diff, name, body, credited)),
         );
     for (production, diff, name, body, credited) in all_cases {
         let source = format!(
