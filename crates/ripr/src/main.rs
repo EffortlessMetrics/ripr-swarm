@@ -20,9 +20,43 @@ fn main() {
     run_startup(startup::run);
 }
 
-fn run_startup(startup_run: impl FnOnce() -> Result<(), CommandError>) {
+/// Stack for the startup thread (#19665). The process main thread's stack is
+/// set by the platform (1 MiB on Windows, 8 MiB typical on Linux), and
+/// recursive source parsing (`rustpython_parser`, f-string field re-parsing)
+/// overflowed it on Windows for a one-line `raise`. The commands run on a
+/// thread with the same stack the check analysis worker already uses; the
+/// reservation is address space, committed only as the stack is touched.
+const STARTUP_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+type StartupOutcome = std::thread::Result<Result<(), CommandError>>;
+
+fn run_startup(startup_run: impl FnOnce() -> Result<(), CommandError> + Send + 'static) {
     install_panic_hook();
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(startup_run)) {
+    // The closure lives in a shared slot so a failed thread spawn can still
+    // run it inline on the main thread instead of losing the command.
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(startup_run)));
+    let worker_slot = std::sync::Arc::clone(&slot);
+    let spawned = std::thread::Builder::new()
+        .name("ripr-main".to_string())
+        .stack_size(STARTUP_STACK_BYTES)
+        .spawn(move || -> StartupOutcome {
+            let run = worker_slot.lock().ok().and_then(|mut slot| slot.take());
+            match run {
+                Some(run) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)),
+                None => Ok(Ok(())),
+            }
+        });
+    let outcome = match spawned {
+        Ok(handle) => handle.join().unwrap_or_else(Err),
+        Err(_) => {
+            let run = slot.lock().ok().and_then(|mut slot| slot.take());
+            match run {
+                Some(run) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)),
+                None => Ok(Ok(())),
+            }
+        }
+    };
+    match outcome {
         Ok(Ok(())) => {}
         Ok(Err(err)) => {
             report_failure(&err);
