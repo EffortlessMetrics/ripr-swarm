@@ -304,3 +304,178 @@ fn a_return_value_probe_with_an_asserted_boundary_stays_exposed() -> Result<(), 
         other => Err(format!("expected exposed, found {other}: {finding}")),
     }
 }
+
+/// The repo-exposure `grip_class` of the `return_value` seam owned by
+/// `owner_suffix` in the `is_at_least_mib` crate with `smoke` as its smoke
+/// test body (#19151).
+fn repo_seam_grip(owner_suffix: &str, smoke: &str) -> Result<String, String> {
+    let lib = format!(
+        "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {{\n    pub const fn mib(n: u64) -> Size {{\n        Size(n * MIB)\n    }}\n\n    pub const fn is_at_least_mib(&self) -> bool {{\n        self.0 >= MIB\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn mib_constant() {{\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }}\n\n    #[test]\n    fn is_at_least_mib_smoke() {{\n        {smoke}\n    }}\n}}\n"
+    );
+    repo_seam_grip_in(owner_suffix, &lib)
+}
+
+/// The repo-exposure `grip_class` of the one `return_value` seam whose owner
+/// ends with `owner_suffix`, over a one-file crate whose `src/lib.rs` is `lib`.
+fn repo_seam_grip_in(owner_suffix: &str, lib: &str) -> Result<String, String> {
+    let scratch = Scratch::create()?;
+    let manifest =
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+    std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    let output = ripr::app::repo_seam_inventory_input(CheckInput {
+        root: scratch.0.clone(),
+        ..CheckInput::default()
+    });
+    let rendered = render_check(&output, &OutputFormat::RepoExposureJson)?;
+    let report: Value = serde_json::from_str(&rendered).map_err(|error| error.to_string())?;
+    let seams = report["seams"]
+        .as_array()
+        .ok_or_else(|| format!("missing seams in {report}"))?;
+    let mut matching = seams.iter().filter(|seam| {
+        seam["kind"] == "return_value"
+            && seam["owner"]
+                .as_str()
+                .is_some_and(|owner| owner.ends_with(owner_suffix))
+    });
+    let seam = matching
+        .next()
+        .ok_or_else(|| format!("no return_value seam for `{owner_suffix}`: {report}"))?;
+    if matching.next().is_some() {
+        return Err(format!("several return_value seams for `{owner_suffix}`"));
+    }
+    seam["grip_class"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("seam without grip_class: {seam}"))
+}
+
+/// #19151: repo mode agrees with `check`. `mib_constant` shares the file and
+/// the constant name and calls nothing that reaches either owner, so its
+/// strong oracle cannot grade the `is_at_least_mib` or `Size::mib` seam while
+/// the only test that calls them asserts nothing.
+#[test]
+fn a_proximity_test_naming_a_constant_does_not_grip_the_repo_seam() -> Result<(), String> {
+    let smoke = "let _ = Size::mib(2).is_at_least_mib();";
+    for owner in ["Size::is_at_least_mib", "Size::mib"] {
+        let grip = repo_seam_grip(owner, smoke)?;
+        // Nothing else asserts on either seam, so with `mib_constant`'s
+        // oracle withheld the seam has no oracle at all.
+        if grip != "reachable_unrevealed" {
+            return Err(format!(
+                "{owner} read {grip} through mib_constant, want reachable_unrevealed"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Control: a test that calls `is_at_least_mib` and pins its result with exact
+/// values still grips that seam strongly. (Repo mode grades a bare boolean
+/// `assert!` of the result `weakly_gripped`, before and after this change.)
+#[test]
+fn an_owner_calling_test_asserting_the_result_still_grips_the_boolean_return_seam()
+-> Result<(), String> {
+    let smoke = "assert_eq!(Size::mib(2).is_at_least_mib(), true);\n        assert_eq!(Size(1).is_at_least_mib(), false);";
+    match repo_seam_grip("Size::is_at_least_mib", smoke)?.as_str() {
+        "strongly_gripped" => Ok(()),
+        other => Err(format!("expected strongly_gripped, found {other}")),
+    }
+}
+
+/// Control: a test comparing `Size::mib(2).0` with `2 * MIB` still grips the
+/// `Size::mib` seam strongly.
+#[test]
+fn an_owner_calling_test_comparing_with_the_constant_still_grips_the_constructor_seam()
+-> Result<(), String> {
+    let smoke = "assert_eq!(Size::mib(2).0, 2 * MIB);";
+    match repo_seam_grip("Size::mib", smoke)?.as_str() {
+        "strongly_gripped" => Ok(()),
+        other => Err(format!("expected strongly_gripped, found {other}")),
+    }
+}
+
+/// The repo `grip_class` of the `clamp` seam (`x.min(LIMIT)`) with `helpers`
+/// beside it, a `direct` test that calls the owner and asserts nothing, and a
+/// `beside` test with body `body`.
+fn repo_clamp_grip(helpers: &str, body: &str) -> Result<String, String> {
+    let lib = format!(
+        "pub const LIMIT: u32 = 10;\n\npub fn clamp(x: u32) -> u32 {{\n    x.min(LIMIT)\n}}\n\n{helpers}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn direct() {{\n        let _ = clamp(30);\n    }}\n\n    #[test]\n    fn beside() {{\n        {body}\n    }}\n}}\n"
+    );
+    repo_seam_grip_in("clamp", &lib)
+}
+
+/// #19151 on the #18943 review's allowance: a same-file test that runs the
+/// owner through an indexed helper has a named call path to it, so the repo
+/// seam keeps the grip its assertion on the helper's result gave it, as the
+/// `check` finding keeps `exposed`.
+#[test]
+fn a_same_file_test_reaching_the_owner_through_a_helper_keeps_the_repo_grip() -> Result<(), String>
+{
+    let helpers = "fn capped(x: u32) -> u32 {\n    clamp(x)\n}\n";
+    match repo_clamp_grip(helpers, "assert_eq!(capped(30), LIMIT);")?.as_str() {
+        "strongly_gripped" => Ok(()),
+        other => Err(format!("expected strongly_gripped, found {other}")),
+    }
+}
+
+/// The discriminating negative: a helper with no name path to the owner is not
+/// a call path, so the same constant assertion beside it cannot grip the seam.
+#[test]
+fn a_same_file_helper_that_does_not_reach_the_owner_does_not_grip_the_repo_seam()
+-> Result<(), String> {
+    let helpers = "fn doubled(x: u32) -> u32 {\n    x * 2\n}\n";
+    match repo_clamp_grip(helpers, "assert_eq!(doubled(5), LIMIT);")?.as_str() {
+        "reachable_unrevealed" => Ok(()),
+        other => Err(format!(
+            "a helper that never runs the owner read {other}, want reachable_unrevealed"
+        )),
+    }
+}
+
+/// The owner's parameters never confirm for a proximity-only test, whatever
+/// the signature's layout: a rustfmt-wrapped signature reads like the one-line
+/// one (#19151 review). `count_times_mib` rebinds the parameter's name in its
+/// own body and compares it with the constant, calling nothing.
+#[test]
+fn a_wrapped_signature_exempts_the_owner_parameters_too() -> Result<(), String> {
+    let signatures = [
+        "pub const fn mib(count: u64, extra: u64) -> Size {",
+        "pub const fn mib(\n        count: u64,\n        extra: u64,\n    ) -> Size {",
+    ];
+    for signature in signatures {
+        let lib = format!(
+            "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {{\n    {signature}\n        Size(count * MIB + extra)\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn count_times_mib() {{\n        let count = 2u64;\n        assert_eq!(count * MIB, 2_097_152);\n    }}\n\n    #[test]\n    fn smoke() {{\n        let _ = Size::mib(2, 0);\n    }}\n}}\n"
+        );
+        let grip = repo_seam_grip_in("Size::mib", &lib)?;
+        if grip != "reachable_unrevealed" {
+            return Err(format!(
+                "{grip} through count_times_mib for `{signature}`, want reachable_unrevealed"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A `From::from` owner runs through `.into()`, which names no call the walk
+/// can follow. The rule leaves such an owner alone, so the test that observes
+/// it through the conversion keeps the seam's grip (#19151 review).
+#[test]
+fn a_conversion_owner_observed_through_into_keeps_the_repo_grip() -> Result<(), String> {
+    let lib = "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl From<u64> for Size {\n    fn from(n: u64) -> Size {\n        Size(n * MIB)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn smoke() {\n        let _ = Size::from(1);\n    }\n\n    #[test]\n    fn via_into() {\n        let s: Size = 2u64.into();\n        assert_eq!(s.0, 2 * MIB);\n    }\n}\n";
+    match repo_seam_grip_in("Size::from", lib)?.as_str() {
+        "strongly_gripped" => Ok(()),
+        other => Err(format!("expected strongly_gripped, found {other}")),
+    }
+}
+
+/// A constant named with two characters (`MB`) is the same tie as `MIB`: the
+/// proximity-only assertion cannot grip the constructor seam (#19151 review).
+#[test]
+fn a_two_character_constant_name_is_read_like_a_longer_one() -> Result<(), String> {
+    let lib = "pub const MB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\nimpl Size {\n    pub const fn mib(n: u64) -> Size {\n        Size(n * MB)\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn mb_constant() {\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MB, 2_097_152);\n    }\n\n    #[test]\n    fn smoke() {\n        let _ = Size::mib(2);\n    }\n}\n";
+    match repo_seam_grip_in("Size::mib", lib)?.as_str() {
+        "reachable_unrevealed" => Ok(()),
+        other => Err(format!("expected reachable_unrevealed, found {other}")),
+    }
+}
