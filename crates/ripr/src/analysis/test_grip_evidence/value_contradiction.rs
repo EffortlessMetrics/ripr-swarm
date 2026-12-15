@@ -733,25 +733,36 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
             let Some((receiver, call_arguments)) = read else {
                 return false;
             };
-            // #14840: each version flattens a record literal argument into
-            // the fields it reads.
-            let (Some(current_values), Some(baseline_values)) = (
-                current_fold.call_values(&call_arguments),
-                baseline_fold.call_values(&call_arguments),
-            ) else {
+            // #19523: a call whose arguments are columns of a constant-row
+            // table runs once per row, so the versions are invisible only
+            // when every row folds equal (`for (q, e) in [(0, 0)] {
+            // assert_eq!(dbl(q), e) }`).
+            let Some(runs) = table_runs(test, &call_arguments) else {
                 return false;
             };
-            match (
-                current_fold.at(receiver.as_ref(), &current_values),
-                baseline_fold.at(receiver.as_ref(), &baseline_values),
-            ) {
-                // A bare boolean result stays unread here, as before; a
-                // peeled boolean payload is read only under its parameters'
-                // shared width guard (#16400).
-                (Some(Folded::Scalar(Value::Bool(_))), _) if bool_operand_range.is_none() => false,
-                (Some(changed), Some(unchanged)) => changed == unchanged,
-                _ => false,
-            }
+            runs.iter().all(|call_arguments| {
+                // #14840: each version flattens a record literal argument
+                // into the fields it reads.
+                let (Some(current_values), Some(baseline_values)) = (
+                    current_fold.call_values(call_arguments),
+                    baseline_fold.call_values(call_arguments),
+                ) else {
+                    return false;
+                };
+                match (
+                    current_fold.at(receiver.as_ref(), &current_values),
+                    baseline_fold.at(receiver.as_ref(), &baseline_values),
+                ) {
+                    // A bare boolean result stays unread here, as before; a
+                    // peeled boolean payload is read only under its
+                    // parameters' shared width guard (#16400).
+                    (Some(Folded::Scalar(Value::Bool(_))), _) if bool_operand_range.is_none() => {
+                        false
+                    }
+                    (Some(changed), Some(unchanged)) => changed == unchanged,
+                    _ => false,
+                }
+            })
         });
         if !all_fold_equal {
             return None;
@@ -762,6 +773,42 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     } else {
         InvisibilityReason::SameValueAtEveryAssertedInput
     })
+}
+
+/// The argument lists a call runs with (#19523): the call's own arguments
+/// when none is a column of a constant-row table, otherwise one list per row
+/// with each table column replaced by its cell. `None` when the columns
+/// disagree on the row count or no row runs.
+fn table_runs(test: &TestSummary, arguments: &[String]) -> Option<Vec<Vec<String>>> {
+    let columns: Vec<Option<Vec<String>>> = arguments
+        .iter()
+        .map(|argument| {
+            crate::analysis::syntax::constant_table_column(
+                test.body.as_str(),
+                crate::analysis::syntax::dereferenced_identifier(argument),
+            )
+        })
+        .collect();
+    let Some(rows) = columns.iter().flatten().map(Vec::len).max() else {
+        return Some(vec![arguments.to_vec()]);
+    };
+    if rows == 0 || columns.iter().flatten().any(|column| column.len() != rows) {
+        return None;
+    }
+    Some(
+        (0..rows)
+            .map(|row| {
+                arguments
+                    .iter()
+                    .zip(&columns)
+                    .map(|(argument, column)| match column {
+                        Some(column) => column[row].clone(),
+                        None => argument.clone(),
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
 }
 
 /// What the related tests' asserted inputs say about a changed range bound

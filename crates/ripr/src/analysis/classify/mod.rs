@@ -121,10 +121,10 @@ pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, evaluate_binding_return_flow, same_file_binding_helpers,
 };
 pub(in crate::analysis) use boundary_pairing::{
-    WrapperEntryPairing, assertion_is_discriminating, has_same_test_boundary_oracle_pairing,
-    helper_argument_is_boundary_call, observed_owner_call_rows_on_line,
-    same_test_pairing_missing_summary, test_helper_call_arguments, unpaired_return_gate,
-    wrapper_return_boundary_pinned,
+    WrapperEntryPairing, assertion_is_discriminating, every_owner_call_casts_an_argument,
+    has_same_test_boundary_oracle_pairing, helper_argument_is_boundary_call,
+    observed_owner_call_rows_on_line, same_test_pairing_missing_summary,
+    test_helper_call_arguments, unpaired_return_gate, wrapper_return_boundary_pinned,
 };
 pub(in crate::analysis) use builder_override::{
     constructor_starts_empty, function_returns_value, getter_plainly_reads,
