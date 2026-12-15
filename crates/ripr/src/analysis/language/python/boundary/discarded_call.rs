@@ -82,14 +82,41 @@ fn is_strong(assertion: &PythonAssertion) -> bool {
     assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
 }
 
+/// The statement text without a trailing comment: the text up to the end of
+/// its last parsed statement (`f(x)  # see (note)` reads `f(x)`), or the
+/// trimmed text when it does not parse alone.
+fn code_of(text: &str) -> &str {
+    let text = text.trim();
+    let end = match parse_module_result(Path::new("<call-row>"), text) {
+        Ok(Mod::Module(module)) => module
+            .body
+            .last()
+            .map(|stmt| usize::from(stmt.range().end())),
+        _ => None,
+    };
+    end.and_then(|end| text.get(..end))
+        .unwrap_or(text)
+        .trim_end()
+}
+
 fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) -> bool {
+    let statement = code_of(statement);
+    // A strong assertion recorded on the line observes the call, whatever
+    // the line's text looks like beside it.
+    if test
+        .assertions
+        .iter()
+        .any(|assertion| assertion.line == line && is_strong(assertion))
+    {
+        return false;
+    }
     // The statement is one of the test's assertions, or the call a
     // callable-form exception assertion makes (`assertRaises(E, owner, 20)`):
     // that assertion's own strength decides.
     if let Some(assertion) = test.assertions.iter().find(|assertion| {
         assertion.line == line
-            && (assertion.text.trim() == statement
-                || assertion.callable_call.as_deref().map(str::trim) == Some(statement))
+            && (code_of(&assertion.text) == statement
+                || assertion.callable_call.as_deref().map(code_of) == Some(statement))
     }) {
         // A helper whose kind the facts could not classify (`assert_is_empty`
         // records `OracleKind::Unknown`) may still observe the call, so only
@@ -103,16 +130,16 @@ fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) ->
         return false;
     };
     // A bound name is unread only when no other line of the test mentions
-    // it. `y = x`, a helper call or an assertion the test facts do not
+    // it outside a comment line. `y = x`, a helper call or an assertion the test facts do not
     // record (one that names no owner, such as `assertEqual([], y)`) can
     // carry the result to an observer, and the facts give no strength for
     // such a line, so any mention keeps the call as a witness.
     let unread = |name: &str| {
-        !test
-            .body_text
-            .lines()
-            .enumerate()
-            .any(|(offset, text)| test.line + offset != line && mentions_word(text, name))
+        !test.body_text.lines().enumerate().any(|(offset, text)| {
+            test.line + offset != line
+                && !text.trim_start().starts_with('#')
+                && mentions_word(text, name)
+        })
     };
     match stmt {
         // A bare call statement throws its result away. When the owner call

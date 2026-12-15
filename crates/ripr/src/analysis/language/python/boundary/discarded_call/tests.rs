@@ -35,6 +35,7 @@ fn a_boundary_call_whose_result_is_discarded_does_not_activate_the_boundary() ->
     for boundary_call in [
         "        cache.expire(3, 3)\n",
         "        x = cache.expire(3, 3)\n",
+        "        x = cache.expire(3, 3)\n        # x is ignored\n",
         "        self.assertIsNotNone(cache.expire(3, 3))\n",
     ] {
         let finding = classify(&format!("{boundary_call}{OFF_BOUNDARY}"))?;
@@ -57,6 +58,20 @@ fn a_boundary_call_a_strong_assertion_reads_keeps_the_credit() -> Result<(), Str
         "        self.assertEqual([], cache.expire(3, 3))\n",
         // A call nested in a block keeps its earlier reading.
         "        with self.subTest():\n            cache.expire(3, 3)\n        self.assertEqual([], cache.expire(1, 3))\n",
+        // A trailing comment does not hide the strong assertion (#18757
+        // review), with or without a parenthesis in it.
+        "        self.assertEqual([], cache.expire(3, 3))  # boundary\n        self.assertEqual([], cache.expire(1, 3))\n",
+        "        self.assertEqual([], cache.expire(3, 3))  # see (note)\n        self.assertEqual([], cache.expire(1, 3))\n",
+        "        self.assertEqual([], cache.expire(1, 3))\n        self.assertEqual([], cache.expire(3, 3))  # boundary\n",
+        "        assert cache.expire(3, 3) == []  # boundary\n        self.assertEqual([], cache.expire(1, 3))\n",
+        "        self.assertEqual([], cache.expire(3, 3))  # boundary\n",
+        "        assert cache.expire(3, 3) == []  # c\n",
+        // Other strong spellings and layouts.
+        "        self.assertEqual([], cache.expire(3, 3))\n        self.assertEqual([], cache.expire(1, 3))\n",
+        "        self.assertEqual(\n            [], cache.expire(3, 3)\n        )\n",
+        "        self.assertEqual([], cache.expire(3, 3)); x = 1\n",
+        "        assert cache.expire(3, 3) == []\n",
+        "        x = cache.expire(3, 3)\n        assert x == []\n",
         // Beside a discarded off-boundary call.
         "        cache.expire(1, 3)\n        self.assertEqual([], cache.expire(3, 3))\n",
         // Passed to another call as an argument.
