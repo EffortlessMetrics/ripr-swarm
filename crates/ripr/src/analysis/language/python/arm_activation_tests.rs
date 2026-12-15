@@ -461,8 +461,9 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
         ExposureClass::WeaklyExposed
     );
     // A parameter beside the parametrized name is a requested fixture, and
-    // so is one routed to a fixture by `indirect=` (its value is then not a
-    // readable row, so the finding is not settled either way).
+    // so is one routed to a fixture by `indirect=`. The fixture then turns
+    // the row into the value the test sees, so the input is not read and the
+    // finding is `static_unknown` rather than either reading.
     assert_eq!(
         classify(
             RATES,
@@ -479,7 +480,7 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
             pytest_import,
             &parametrized.replace("[\"gold\"])", "[\"gold\"], indirect=True)")
         )?,
-        ExposureClass::Exposed
+        ExposureClass::StaticUnknown
     );
     Ok(())
 }
