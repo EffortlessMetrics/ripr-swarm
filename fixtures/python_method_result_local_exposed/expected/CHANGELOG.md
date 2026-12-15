@@ -24,3 +24,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — python_method_result_local_exposed (3)
+
+Reason:
+RIPR-SPEC-0238: the #11044 boundary witness does not pair a result-local assertion; class stays exposed, the observer row reads missing (#18849)
+
+Command:
+`cargo xtask goldens bless python_method_result_local_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

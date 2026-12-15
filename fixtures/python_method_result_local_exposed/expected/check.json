@@ -59,7 +59,7 @@
       "flow_sinks": [
         {"kind":"unknown","text":"if now <= ttl:","line":14}
       ],
-      "evidence": ["owner: Queue.expire", "owner_kind: method", "test_framework: unittest (test_expire)", "test_verify_command: python -m unittest tests.test_queue.QueueTest.test_expire (test_expire)", "related_test_relation: syntactic_call (test_expire)", "test_oracle: exact_value strong (test_expire)"],
+      "evidence": ["owner: Queue.expire", "owner_kind: method", "related_test_observer_missing: no credited assertion paired with the changed boundary", "test_framework: unittest (test_expire)", "test_verify_command: python -m unittest tests.test_queue.QueueTest.test_expire (test_expire)", "related_test_relation: syntactic_call (test_expire)", "test_oracle: exact_value strong (test_expire)"],
       "missing": ["Related Python test reaches `expire` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
       "assertion_texts": {
         "12": "items = queue.expire(2)",
@@ -119,8 +119,8 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_value",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
       "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
       "language": "python",
