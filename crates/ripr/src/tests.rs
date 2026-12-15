@@ -182,6 +182,8 @@ fn startup_runs_commands_on_a_stack_larger_than_the_main_thread() -> Result<(), 
             "--nocapture",
         ])
         .env("RIPR_STARTUP_STACK_CHILD", "1")
+        // A larger libtest thread would let the probe pass without the fix.
+        .env_remove("RUST_MIN_STACK")
         .output()
         .map_err(|err| format!("failed to run stack child: {err}"))?;
     if !output.status.success() {
