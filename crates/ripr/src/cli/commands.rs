@@ -108,6 +108,22 @@ pub(super) fn cache(args: &[String]) -> Result<(), String> {
 
 pub(super) use config_command::config;
 
+/// Anchor a typed default-or-relative output under the resolved command root
+/// (#18180) after judging it against that root. The cwd guard in
+/// [`write_text_file`] never sees an anchored (absolute) path, so a committed
+/// `.ripr -> /elsewhere` or `target -> /elsewhere` link under a root found from
+/// a subdirectory would otherwise redirect the write. A root of `.` keeps the
+/// typed spelling and the cwd guard; an absolute output is the caller's choice.
+/// A root that is not a directory is left for the command's own root check,
+/// which names it and says what to pass.
+fn anchor_contained_output(root: &Path, out: &Path) -> Result<PathBuf, String> {
+    let at_cwd = root.as_os_str().is_empty() || root == Path::new(".");
+    if !out.is_absolute() && !at_cwd && root.is_dir() {
+        crate::atomic_file::ensure_relative_output_contained_in(root, out)?;
+    }
+    Ok(output::path::anchor_under_root(root, out))
+}
+
 fn write_text_file(path: &Path, rendered: &str) -> Result<(), String> {
     crate::atomic_file::ensure_relative_output_contained(path)?;
     output::file_write::write(path, rendered.as_bytes()).map_err(|err| {
@@ -478,8 +494,8 @@ fn ripr_zero_status(args: &[String]) -> Result<(), String> {
     // `--root` is kept) and write the default and relative report paths under
     // it. Supplied input paths are read as typed from the current directory.
     resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
-    options.out = output::path::anchor_under_root(&options.root, &options.out);
-    options.out_md = output::path::anchor_under_root(&options.root, &options.out_md);
+    options.out = anchor_contained_output(&options.root, &options.out)?;
+    options.out_md = anchor_contained_output(&options.root, &options.out_md)?;
     // Compare the destinations as anchored: the typed spellings are not the
     // files the command opens and writes.
     refuse_output_naming_input(
@@ -586,12 +602,13 @@ fn pr_evidence_ledger_record(args: &[String]) -> Result<(), String> {
     // `--root` is kept) and write the default and relative report paths under
     // it. Supplied input paths are read as typed from the current directory.
     resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
-    options.out = output::path::anchor_under_root(&options.root, &options.out);
-    options.out_md = output::path::anchor_under_root(&options.root, &options.out_md);
+    options.out = anchor_contained_output(&options.root, &options.out)?;
+    options.out_md = anchor_contained_output(&options.root, &options.out_md)?;
     options.out_jsonl = options
         .out_jsonl
         .as_ref()
-        .map(|path| output::path::anchor_under_root(&options.root, path));
+        .map(|path| anchor_contained_output(&options.root, path))
+        .transpose()?;
     // `--history` is an input like the evidence files and is read as typed.
     refuse_pr_ledger_output_naming_input(&options)?;
     crate::cli::commands_context::ensure_command_root(&options.root, "pr-ledger record")?;
@@ -1607,16 +1624,9 @@ fn parse_pr_evidence_ledger_options(args: &[String]) -> Result<PrEvidenceLedgerO
         );
     }
 
-    // The two outputs anchor to the same root, so their spellings compare the
-    // same before and after anchoring; the input comparison waits for it.
-    if let Some(jsonl) = out_jsonl.as_ref()
-        && [&out, &out_md].iter().any(|path| {
-            output::path::same_output_leaf(jsonl, path)
-                || output::path::output_replaces_input(jsonl, path)
-        })
-    {
-        return Err(PR_LEDGER_JSONL_COLLISION.to_string());
-    }
+    // The `--out-jsonl` collision checks wait for root anchoring
+    // (`refuse_pr_ledger_output_naming_input`): typed spellings are not the
+    // files written when `--root` moves relative outputs.
 
     Ok(PrEvidenceLedgerOptions {
         root,

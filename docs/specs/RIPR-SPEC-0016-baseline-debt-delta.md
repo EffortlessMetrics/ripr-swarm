@@ -52,7 +52,11 @@ relative `--out` / `--out-md` paths are written under that root, never the
 invocation directory. Supplied input paths, `--baseline` included, are read as
 typed from the invocation directory, so one spelling names one file across the
 three commands; `baseline update` without `--out` rewrites the `--baseline` file
-it read.
+it read. A default or relative `--out` is judged against that root before
+anything is written, so a committed `.ripr` or `target` link under the root is
+refused; an absolute `--out` is the caller's choice, and `--dry-run` writes
+nothing and is not judged. The "already exists" retry
+command repeats a typed `--root` and the typed `--from` and `--out` spellings.
 
 When a relative input is absent as typed but the same relative path exists
 under the resolved root (the usual case after an earlier command wrote it

@@ -499,7 +499,7 @@ fn read_repo_exposure_summary_artifact(path: &Path, check_command: &str) -> Resu
     if value.get("run_status").and_then(Value::as_str) == Some("refused") {
         return Err(format!(
             "repo exposure summary artifact {} records a refused run, not an observed zero ({}); \
-             fix that cause, then rerun `ripr check --root . --format repo-exposure-summary-json`",
+             fix that cause, then rerun `{check_command} --format repo-exposure-summary-json`",
             normalize_path(path),
             refused_summary_causes(&value)
         ));

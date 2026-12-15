@@ -82,8 +82,10 @@ an imported runtime calibration artifact explicitly supplies that vocabulary.
 Without `--root`, `ripr pr-ledger record` resolves the workspace root the way
 `ripr check` does (#18180); the default and relative `--out`, `--out-md` and
 `--out-jsonl` paths are written under that root, never the invocation
-directory. Supplied input paths, `--history` included, are read as typed from
-the invocation directory.
+directory, after being judged against that root so a committed `.ripr` or
+`target` link is refused. Supplied input paths, `--history` included, are read
+as typed from the invocation directory. `--out-jsonl` is compared with the
+reports and inputs by its anchored destination, not its typed spelling.
 
 The PR evidence ledger reads existing artifacts and writes one advisory PR
 record. It should:

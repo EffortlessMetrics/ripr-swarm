@@ -77,7 +77,8 @@ The report must:
 
 Without `--root`, `ripr zero status` resolves the workspace root the way
 `ripr check` does (#18180); the default and relative `--out` / `--out-md` paths
-are written under that root, never the invocation directory. Supplied input
+are written under that root, never the invocation directory, and are first
+judged against that root so a committed `target` link is refused. Supplied input
 paths are read as typed.
 
 The report reads existing artifacts and writes a repo-level RIPR Zero status
