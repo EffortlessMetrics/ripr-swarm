@@ -5313,11 +5313,13 @@ impl PortableKeyInputs {
 /// #19616: whether an in-root Cargo manifest or in-root Cargo configuration
 /// names a path that resolves outside `root`. Such a path (a `path`
 /// dependency, a `[patch]`/`[replace]` path, a target path, `package.build`,
-/// or a configuration `paths`/`directory`/`local-registry`/`include` value, or
+/// or a configuration `paths`/`directory`/`local-registry` value, or
 /// a `file:` registry `index`/`registry` URL) brings sources the
 /// portable identity never hashes, and at another checkout path it can name a
 /// different crate entirely, so the identity is withheld (like an
-/// out-of-root member). The check is lexical and fails closed: an absolute
+/// out-of-root member). Any configuration `include` also withholds it: the
+/// included file is neither scanned here nor hashed by the in-root
+/// configuration identity. The check is lexical and fails closed: an absolute
 /// path, a path that climbs above the root, or a manifest or configuration
 /// file that cannot be read or parsed all count as leaving the root.
 fn names_a_path_outside_root(root: &Path) -> bool {
@@ -5349,8 +5351,9 @@ fn names_a_path_outside_root(root: &Path) -> bool {
         return true;
     }
     // Cargo resolves configuration `paths` and source directories against the
-    // directory that holds `.cargo/` (the root itself) and `include` against
-    // the including file's own directory (`.cargo/`).
+    // directory that holds `.cargo/` (the root itself). An `include` brings in
+    // another configuration file that neither this scan nor the in-root
+    // configuration identity reads, so any `include` withholds the identity.
     [".cargo/config", ".cargo/config.toml"].iter().any(|name| {
         let path = root.join(name);
         match std::fs::symlink_metadata(&path) {
@@ -5360,15 +5363,12 @@ fn names_a_path_outside_root(root: &Path) -> bool {
                 .ok()
                 .and_then(|bytes| parse_toml_bytes(&bytes))
                 .is_none_or(|table| {
-                    // `include` (strings or `{ path = .. }` tables) resolves
-                    // from `.cargo/`, so the root-relative pass leaves it out.
-                    let mut rooted = table.clone();
-                    rooted.remove("include");
-                    toml_paths_leave_root(
-                        &rooted,
-                        Path::new(""),
-                        &["path", "paths", "directory", "local-registry"],
-                    ) || toml_paths_leave_root(&table, Path::new(".cargo"), &["include"])
+                    table.contains_key("include")
+                        || toml_paths_leave_root(
+                            &table,
+                            Path::new(""),
+                            &["path", "paths", "directory", "local-registry"],
+                        )
                         || toml_names_a_file_url(&table, &["index", "registry"])
                 }),
         }
@@ -5423,6 +5423,11 @@ fn relative_path_leaves_root(directory: &Path, path: &str) -> bool {
     // A `\` is a separator on Windows only; read it as one everywhere, so a
     // manifest written on Windows withholds the same way on every host.
     let path = path.replace('\\', "/");
+    // A drive-letter path (`D:\x`, `D:x`) is absolute or drive-relative on
+    // Windows and is a plain name on Unix; read it as leaving everywhere.
+    if matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic()) {
+        return true;
+    }
     let mut depth = 0usize;
     for component in directory.components().chain(Path::new(&path).components()) {
         match component {

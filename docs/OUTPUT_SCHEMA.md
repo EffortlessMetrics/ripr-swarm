@@ -6235,7 +6235,8 @@ not compare parent-directory Cargo configuration, Cargo home, `PATH`,
 metadata (the dependency information Cargo reports for this machine), and it also binds whether Cargo configuration may select a build
 target. Line endings are compared as bytes (a CRLF checkout refuses). It is
 absent (route closed) for a workspace member outside the root, an in-root
-manifest or Cargo configuration naming a path outside the root (#19616), a link leaving
+manifest or Cargo configuration naming a path outside the root or Cargo
+configuration using `include` (#19616), a link leaving
 the root, a root nested under a parent `[workspace]` or parent `Cargo.lock` or naming
 another workspace through `package.workspace`, an unreadable in-root Cargo
 configuration, and for older ledgers. Admission through it adds
@@ -22032,7 +22033,8 @@ top-level `source_subject`:
   A top-level `portable_workspace_identity` string (#10166) sits beside them
   when the tree can be described without machine-bound inputs; it is absent for
   a workspace member outside the root, an in-root manifest or Cargo configuration
-  naming a path outside the root (#19616), a link leaving the root, a root nested
+  naming a path outside the root or using `include` (#19616), a link leaving the
+  root, a root nested
   under a parent `[workspace]` or `Cargo.lock`, a root `Cargo.toml` that is
   missing, unparseable or sets `package.workspace` elsewhere, and an unreadable
   in-root Cargo configuration. A gate recomputes them to admit baseline

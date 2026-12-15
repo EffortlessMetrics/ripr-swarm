@@ -3,18 +3,26 @@
 use super::{PortableKeyInputs, portable_workspace_identity};
 use crate::config::RustLanguageConfig;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn scratch(name: &str) -> Result<PathBuf, String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
-    let allocation = ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "ripr-portable-identity-{name}-{}-{allocation}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-    Ok(path)
+/// A scratch directory removed when the test drops it, so a later run never
+/// reads a tree left behind under a reused process id.
+struct Scratch(tempfile::TempDir);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+fn scratch(name: &str) -> Result<Scratch, String> {
+    tempfile::Builder::new()
+        .prefix(&format!("ripr-portable-identity-{name}-"))
+        .tempdir()
+        .map(Scratch)
+        .map_err(|error| error.to_string())
 }
 
 fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
@@ -234,8 +242,8 @@ fn producer_fold_equals_the_standalone_identity() -> Result<(), String> {
     )?;
     write(&outside, "sibling/Cargo.toml", MANIFEST)?;
     for (name, root, present) in [
-        ("plain", &plain, true),
-        ("outside member", &checkout, false),
+        ("plain", &*plain, true),
+        ("outside member", checkout.as_path(), false),
     ] {
         let standalone = portable_workspace_identity(root, &config);
         assert_eq!(standalone.is_some(), present, "{name}");
@@ -394,6 +402,18 @@ fn a_path_leaving_the_root_withholds_the_identity() -> Result<(), String> {
             false,
         ),
         (
+            "drive-letter path dependency",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = 'D:\\helper' }}\n"),
+            false,
+        ),
+        (
+            "drive-relative path dependency",
+            "Cargo.toml",
+            format!("{WITH_DEPENDENCY}h = {{ path = \"d:helper\" }}\n"),
+            false,
+        ),
+        (
             "absolute path dependency",
             "Cargo.toml",
             format!("{WITH_DEPENDENCY}h = {{ path = \"/opt/helper\" }}\n"),
@@ -483,10 +503,10 @@ fn a_path_leaving_the_root_withholds_the_identity() -> Result<(), String> {
             true,
         ),
         (
-            "configuration include table inside",
+            "configuration include table inside (an included file is not read)",
             ".cargo/config.toml",
             "include = [{ path = \"../shared.toml\" }]\n".to_string(),
-            true,
+            false,
         ),
         (
             "configuration include table outside",
@@ -519,10 +539,10 @@ fn a_path_leaving_the_root_withholds_the_identity() -> Result<(), String> {
             false,
         ),
         (
-            "configuration include inside",
+            "configuration include inside (an included file is not read)",
             ".cargo/config.toml",
             "include = [\"extra.toml\", \"../shared.toml\"]\n".to_string(),
-            true,
+            false,
         ),
     ] {
         let root = scratch("outside-path")?;

@@ -370,8 +370,9 @@ bucket:
   refusal stays named, for a workspace member outside the root, an in-root
   `Cargo.toml` (a `path` dependency, `[patch]`/`[replace]` path, target path or
   `package.build`) or in-root `.cargo/config*` (`paths`, a source `directory`
-  or `local-registry`, `include`, a `file:` registry `index`/`registry` URL) naming a path that resolves outside the root or is absolute, or
-  one that cannot be parsed (#19616), a symlink that
+  or `local-registry`, a `file:` registry `index`/`registry` URL) naming a path that resolves outside the root or is absolute,
+  in-root `.cargo/config*` with any `include` (the included file is neither
+  scanned nor hashed), or one that cannot be parsed (#19616), a symlink that
   leaves the root, an incomplete symlink listing, an unreadable in-root
   configuration file, and a root that reads a `Cargo.lock` or `[workspace]`
   manifest from a parent directory (the root has no lockfile of its own but a
