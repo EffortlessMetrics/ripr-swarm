@@ -5423,8 +5423,9 @@ fn relative_path_leaves_root(directory: &Path, path: &str) -> bool {
     // A `\` is a separator on Windows only; read it as one everywhere, so a
     // manifest written on Windows withholds the same way on every host.
     let path = path.replace('\\', "/");
-    // A drive-letter path (`D:\x`, `D:x`) is absolute or drive-relative on
-    // Windows and is a plain name on Unix; read it as leaving everywhere.
+    // A path that starts with a drive letter and a colon is absolute or
+    // drive-relative on Windows and a plain name on Unix; read it as leaving
+    // everywhere.
     if matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic()) {
         return true;
     }

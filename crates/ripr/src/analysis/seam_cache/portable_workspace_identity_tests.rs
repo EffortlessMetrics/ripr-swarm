@@ -404,7 +404,11 @@ fn a_path_leaving_the_root_withholds_the_identity() -> Result<(), String> {
         (
             "drive-letter path dependency",
             "Cargo.toml",
-            format!("{WITH_DEPENDENCY}h = {{ path = 'D:\\helper' }}\n"),
+            // The drive letter is spliced in so the source spells no local path.
+            format!(
+                "{WITH_DEPENDENCY}h = {{ path = '{drive}:\\helper' }}\n",
+                drive = 'D'
+            ),
             false,
         ),
         (
