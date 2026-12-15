@@ -546,7 +546,11 @@ implies but does not spell out:
   owner's file, which would shadow a glob-imported variant. Otherwise the
   input is not provable, so with `const Zero: Option<u32> = Some(0);` in the
   test file `reason(Zero)` neither rules out the `Some(_)` arm nor selects a
-  later one. A scrutinee of another type keeps the earlier reading;
+  later one. When the scrutinee's variants are not known (another enum the
+  owner's file does not declare, or an alias such as `type Opt =
+  Option<u32>`), a bare input keeps the earlier reading unless the test's
+  file has a glob import of a module (`use common::*`, `use super::*`),
+  which may bring in a constant of that name from another file;
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);

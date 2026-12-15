@@ -60,12 +60,26 @@ fn changed_arm_classes(
     line: u64,
     test: &str,
 ) -> Result<Vec<String>, String> {
+    changed_arm_classes_with(lib, diff, line, test, &[])
+}
+
+/// [`changed_arm_classes`] with `extra` files (path, text) written too.
+fn changed_arm_classes_with(
+    lib: &str,
+    diff: &str,
+    line: u64,
+    test: &str,
+    extra: &[(&str, &str)],
+) -> Result<Vec<String>, String> {
     let scratch = Scratch::create()?;
     let manifest =
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("tests/t.rs"), test).map_err(|error| error.to_string())?;
+    for (path, text) in extra {
+        std::fs::write(scratch.0.join(path), text).map_err(|error| error.to_string())?;
+    }
     let diff_file = scratch.0.join("change.diff");
     std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
@@ -174,6 +188,40 @@ fn a_variant_input_keeps_its_reading() -> Result<(), String> {
         return Err(format!(
             "None read {none:?}, Beta read {beta:?} (want exposed); Some(0) read {some:?}"
         ));
+    }
+    Ok(())
+}
+
+/// #19656 review: when the scrutinee's variants are unknown (an alias
+/// `type Opt = Option<u32>`), a module glob in the test file may bring a
+/// constant of the input's name from another file, so `reason(Zero)` with
+/// `Zero` in `tests/common.rs` does not credit the changed arm.
+#[test]
+fn a_bare_input_under_a_module_glob_with_an_unknown_scrutinee_is_not_read() -> Result<(), String> {
+    let lib = OPTION_LIB.replace(
+        "pub fn reason(value: Option<u32>) -> u32 {",
+        "pub type Opt = Option<u32>;\npub fn reason(value: Opt) -> u32 {",
+    );
+    let diff = OPTION_DIFF.replace(
+        "@@ -1,6 +1,6 @@\n pub fn reason(value: Option<u32>) -> u32 {",
+        "@@ -1,7 +1,7 @@\n pub type Opt = Option<u32>;\n pub fn reason(value: Opt) -> u32 {",
+    );
+    let test = option_test(
+        "mod common;\nuse common::*;\n",
+        "assert_eq!(reason(Zero), 1);",
+    );
+    let classes = changed_arm_classes_with(
+        &lib,
+        &diff,
+        5,
+        &test,
+        &[(
+            "tests/common.rs",
+            "#[allow(non_upper_case_globals)]\npub const Zero: Option<u32> = Some(0);\n",
+        )],
+    )?;
+    if classes.iter().any(|class| class == "exposed") {
+        return Err("reason(Zero) under `use common::*` credited the changed arm".to_string());
     }
     Ok(())
 }

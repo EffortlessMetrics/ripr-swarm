@@ -925,12 +925,28 @@ impl ArmSelector {
         {
             return true;
         }
+        let bare = input_qualifier(input).is_none();
+        // When the scrutinee's variants are not known (an alias such as
+        // `type Opt = Option<u32>`), a glob of a module may bring in a
+        // constant of the input's name from any file (#19656 review).
+        if bare
+            && self.bare_input_is_variant(&name).is_none()
+            && test_imports.get(&test.file).is_some_and(|paths| {
+                paths.iter().any(|import| {
+                    let mut segments = import.path.rsplit("::");
+                    segments.next() == Some("*")
+                        && import.alias.is_none()
+                        && !segments.next().is_some_and(is_variant_name)
+                })
+            })
+        {
+            return true;
+        }
         let lead = match input_qualifier(input) {
             Some(_) if input_path_root(input).is_some() => return false,
             Some(qualifier) => qualifier.to_string(),
             None => name,
         };
-        let bare = input_qualifier(input).is_none();
         let Some(paths) = test_imports.get(&test.file) else {
             return true;
         };
@@ -1426,7 +1442,7 @@ impl ArmSelector {
                 ref name,
                 bare: true,
                 ..
-            } if !self.bare_input_may_be_variant(name) => PatternHead::Opaque,
+            } if self.bare_input_is_variant(name) == Some(false) => PatternHead::Opaque,
             head => self.resolve_head(head),
         };
         let input = match (self.arithmetic, input) {
@@ -1458,22 +1474,35 @@ impl ArmSelector {
         }
     }
 
-    /// Whether a bare input name (`Zero`, `None`) may be a variant of the
+    /// Whether a bare input name (`Zero`, `None`) is a variant of the
     /// scrutinee's type (#19656): one of the enum the owner's file declares
-    /// for it, or a prelude variant of an `Option`/`Result` scrutinee. Any
-    /// other scrutinee type keeps the earlier reading.
-    fn bare_input_may_be_variant(&self, name: &str) -> bool {
+    /// for it, or a prelude variant of an `Option`/`Result` scrutinee
+    /// (`&Option<u32>` and `std::option::Option<u32>` too). `None` when the
+    /// scrutinee's variants are not known (another type, an alias).
+    fn bare_input_is_variant(&self, name: &str) -> Option<bool> {
         if let Some(variants) = &self.declared_variants {
-            return variants.contains(name);
+            return Some(variants.contains(name));
         }
-        let base = self.scrutinee_type.as_deref().map(|scrutinee| {
-            let head = scrutinee.split('<').next().unwrap_or(scrutinee).trim();
-            head.rsplit("::").next().unwrap_or(head)
-        });
-        match base {
-            Some("Option") => matches!(name, "Some" | "None"),
-            Some("Result") => matches!(name, "Ok" | "Err"),
-            _ => true,
+        let scrutinee = self.scrutinee_type.as_deref()?;
+        let mut head = scrutinee.split('<').next().unwrap_or(scrutinee).trim();
+        loop {
+            let rest = head.trim_start_matches('&').trim_start();
+            let rest = match rest.strip_prefix('\'') {
+                Some(lifetime) => lifetime
+                    .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+                    .trim_start(),
+                None => rest,
+            };
+            let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+            if rest == head {
+                break;
+            }
+            head = rest;
+        }
+        match head.rsplit("::").next().unwrap_or(head) {
+            "Option" => Some(matches!(name, "Some" | "None")),
+            "Result" => Some(matches!(name, "Ok" | "Err")),
+            _ => None,
         }
     }
 
