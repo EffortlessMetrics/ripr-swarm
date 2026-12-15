@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/python_method_result_local_guarded_assert_weak/input
 config: <cwd>/fixtures/python_method_result_local_guarded_assert_weak/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 1 found, 0 suppressed by your settings
 
 Changed file(s) by language: python = 1
 
@@ -12,34 +12,30 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (static evidence names no concrete missing check), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: an analysis limit (a decorator or framework wrapper in between) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: app/view.py:5
   Language: python
   Language status: preview
-  Static exposure: weak (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:python:app/view.py:View.headers_for:predicate_boundary:predicate:headers[cache-control]=no-cache
+  Static exposure: unknown (severity: note, confidence 0.20)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+  Why unknown: the analysis could not determine a static exposure state
   Changed behavior: headers["Cache-Control"] = "no-cache"
-  Missing check: A strong Python oracle reaches `headers_for`, but its assertion does not observe
-    the changed owner's output; static evidence cannot confirm the changed behavior is
-    discriminated. Add an assertion on the changed owner's output
-  Related test: tests/test_view.py:6 test_headers_for
-  Suggested test file: tests/test_view.py
-  Suggested test: test_headers_for
-  Test node: tests/test_view.py::test_headers_for
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_guarded_assert_weak/input && python -m pytest tests/test_view.py::test_headers_for) (high)
-  Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
+  Analyzer limit: a decorator or framework wrapper in between; every assertion of related test
+    `test_headers_for` is behind `if sys.platform == "plan9":` (line 8), which may not hold. Nothing
+    in the test sets that condition, so static evidence does not establish that an assertion runs.
+    Add an independent test without the guard, or inspect when the condition holds
+  No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
+  Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: 1 related Python test(s) found for owner `headers_for`
-    - infection yes: Changed Python expression can alter preview-classified predicate behavior: `headers["Cache-Control"] = "no-cache"`
-    - 5 more detail line(s) in --format human-full
+    - reach weak: 1 heuristic Python test link(s) found for owner `headers_for`; relation is uncertain
+    - infection unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python infection claim
+    - 4 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_method_result_local_guarded_assert_weak/input --diff <cwd>/fixtures/python_method_result_local_guarded_assert_weak/diff.patch --mode fast probe:app_view.py:python_preview:e7c8c065
   ripr context --root <cwd>/fixtures/python_method_result_local_guarded_assert_weak/input --diff <cwd>/fixtures/python_method_result_local_guarded_assert_weak/diff.patch --mode fast --at probe:app_view.py:python_preview:e7c8c065
-  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `app/view.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
+  no repair start offered: ripr has no complete repair packet for this Python finding (analysis limit: a decorator or framework wrapper in between); follow the Safe next action above, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -56,5 +52,11 @@ Next: drill into the top finding:
 More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
+
+Note: ripr could not classify any of the 1 changed expression(s) in this diff well enough to
+  establish a static test path. Scope analyzed: 1 changed expression(s) and 1 statically linked
+  related test(s). This is not a coverage assessment. A test may already exercise these changes
+  through macros, helper-call chains, or integration tests that ripr's static model does not yet
+  trace; if none does, add co-located tests that observe the changed behavior.
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
