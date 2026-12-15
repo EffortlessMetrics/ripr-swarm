@@ -647,7 +647,12 @@ fn refusal_without_a_calling_test_keeps_the_layout_reason() -> Result<(), String
     let text = combined(&output);
     assert!(!output.status.success(), "{text}");
     assert!(text.contains(NO_TEST_ROUTE_CODE), "{text}");
-    assert!(text.contains(NO_SAFE_TEST_REASON), "{text}");
+    // Since #18665 the layout sentence for a library whose owner `tests/`
+    // cannot be shown to import is this one, not `NO_SAFE_TEST_REASON`.
+    assert!(
+        text.contains("cannot confirm that a file in `tests/` can import its owner"),
+        "{text}"
+    );
     assert!(!text.contains("it still needs"), "{text}");
     assert!(!text.contains("which already calls this code"), "{text}");
     Ok(())
