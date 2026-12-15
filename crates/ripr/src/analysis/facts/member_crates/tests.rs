@@ -1768,3 +1768,27 @@ fn a_relative_root_refuses_a_directory_that_escapes_it() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&outer);
     Ok(())
 }
+
+#[test]
+fn listing_root_matches_the_forward_slashed_spelling_of_listed_directories() {
+    // #19665: `target_manifest_directories` lists normalized directories, so
+    // the root they are made relative to must be normalized the same way.
+    let root = listing_root(Path::new(r"\\?\C:\Users\ci\Temp\repo"));
+    let listed = lexical(Path::new("//?/C:/Users/ci/Temp/repo/member"));
+    assert_eq!(below_root(&listed, &root), Some(Path::new("member")));
+}
+
+#[cfg(windows)]
+#[test]
+fn listing_root_keeps_a_canonical_windows_root_comparable() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("ripr-19665-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("member")).map_err(|e| e.to_string())?;
+    let canonical = dir.canonicalize().map_err(|e| e.to_string())?;
+    let listed = lexical(Path::new(
+        &canonical.join("member").to_string_lossy().replace('\\', "/"),
+    ));
+    let relative = below_root(&listed, &listing_root(&canonical)).map(Path::to_path_buf);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(relative, Some(PathBuf::from("member")));
+    Ok(())
+}
