@@ -1846,6 +1846,11 @@ fn a_root_with_a_literal_backslash_leaves_the_inventory_unknown() -> Result<(), 
     let odd = base.join("a\\b");
     std::fs::create_dir_all(&odd).map_err(|error| error.to_string())?;
     std::fs::write(odd.join("Cargo.toml"), PRICING).map_err(|error| error.to_string())?;
+    // The forward-slashed spelling names a different, real package; without
+    // the refusal the listing would silently read it instead of `a\b`.
+    let other = base.join("a/b");
+    std::fs::create_dir_all(&other).map_err(|error| error.to_string())?;
+    std::fs::write(other.join("Cargo.toml"), PRICING).map_err(|error| error.to_string())?;
     assert!(crate::analysis::workspace::target_manifest_directories(&odd).is_none());
     assert!(read_tree_manifests(&odd).is_none());
     assert!(selected_library_roots(&odd).is_none());
