@@ -234,8 +234,8 @@ The same all-rows-excluded rule covers two more branch shapes, in
   `map(_wipe, rows)`, a module list of hooks), so either also leaves the
   table unread. Such helpers are read at module and class level and inside
   their `if`, `try`, `with`, loop and `match` blocks, `for` targets
-  included. A parametrized test whose rows are not all certain literals can
-  receive a helper as a row, so it is not read either. A helper the test
+  included. A parametrized test can receive a helper as a row, so a test whose
+  rows are not read, or whose rows name such a helper, is not read either. A helper the test
   does not mention, even one that calls the owner, leaves the rule in place. An alias of the table, its name in a
   string (`getattr(m, "TABLE")`), a helper imported from another module and
   an earlier test that changes the table are not seen (#19200).

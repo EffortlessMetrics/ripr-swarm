@@ -881,10 +881,21 @@ fn default_site(
                 .decorators
                 .iter()
                 .any(|decorator| decorator != "pytest.mark.parametrize")
-            // Parametrize rows that are not all certain literals can pass a
-            // helper the test then calls (`[_wipe]`); the row text is not in
-            // the body (#19567 review).
+            // A parametrize row can pass a helper the test then calls
+            // (`[_wipe]`), and the row text is not in the body: rows that are
+            // not read, or a read row naming a helper the file binds, withhold
+            // the rule (#19567 review).
             || (test.parametrized && test.parametrize.is_none())
+            || test.parametrize.as_ref().is_some_and(|parametrize| {
+                parametrize.cases.iter().any(|case| {
+                    case.values().any(|value| {
+                        test.constant_rebinding
+                            .helper_names
+                            .iter()
+                            .any(|name| mentions_identifier(value, name))
+                    })
+                })
+            })
             // A fixture the test requests or a helper it calls, defined in its
             // own file, can do the same; an unread file counts as naming it.
             || test
