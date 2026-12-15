@@ -30,31 +30,24 @@ const STARTUP_STACK_BYTES: usize = 16 * 1024 * 1024;
 
 type StartupOutcome = std::thread::Result<Result<(), CommandError>>;
 
-fn run_startup(startup_run: impl FnOnce() -> Result<(), CommandError> + Send + 'static) {
+/// Run `f`, turning a panic into the `Err` payload of the outcome.
+fn run_caught(f: fn() -> Result<(), CommandError>) -> StartupOutcome {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+}
+
+/// A fn pointer is `Copy + Send + 'static`, so the spawned thread gets a copy
+/// and a failed spawn can still run the same command inline on the main
+/// thread. The spawn-failure fallback is not exercised by a test: forcing
+/// `Builder::spawn` to fail needs resource exhaustion.
+fn run_startup(startup_run: fn() -> Result<(), CommandError>) {
     install_panic_hook();
-    // The closure lives in a shared slot so a failed thread spawn can still
-    // run it inline on the main thread instead of losing the command.
-    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(startup_run)));
-    let worker_slot = std::sync::Arc::clone(&slot);
     let spawned = std::thread::Builder::new()
         .name("ripr-main".to_string())
         .stack_size(STARTUP_STACK_BYTES)
-        .spawn(move || -> StartupOutcome {
-            let run = worker_slot.lock().ok().and_then(|mut slot| slot.take());
-            match run {
-                Some(run) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)),
-                None => Ok(Ok(())),
-            }
-        });
+        .spawn(move || run_caught(startup_run));
     let outcome = match spawned {
         Ok(handle) => handle.join().unwrap_or_else(Err),
-        Err(_) => {
-            let run = slot.lock().ok().and_then(|mut slot| slot.take());
-            match run {
-                Some(run) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)),
-                None => Ok(Ok(())),
-            }
-        }
+        Err(_) => run_caught(startup_run),
     };
     match outcome {
         Ok(Ok(())) => {}
@@ -67,8 +60,9 @@ fn run_startup(startup_run: impl FnOnce() -> Result<(), CommandError> + Send + '
 }
 
 /// Install a panic hook so an unexpected panic produces a recognizable
-/// `ripr:` error message. The top-level startup boundary maps a main-thread
-/// panic to code 2; worker panics remain available to their joiners (#2660).
+/// `ripr:` error message. The startup boundary (the `ripr-main` thread, or the
+/// main thread if that thread cannot be spawned) maps a panic escaping the
+/// command to code 2; worker panics remain available to their joiners (#2660).
 /// A typed command error keeps its own contract instead: failures exit 2 and
 /// blocking decisions / typed refusals exit 3 (docs/EXIT_CODES.md).
 fn install_panic_hook() {
@@ -176,7 +170,7 @@ fn write_stderr_report(report: std::fmt::Arguments<'_>) {
     let _ = writeln!(std::io::stderr().lock(), "{report}");
 }
 
-/// The panic-boundary exit code. A main-thread panic is an internal error,
+/// The panic-boundary exit code. A panic escaping the startup thread is an internal error,
 /// indistinguishable operationally from any other "could not complete"
 /// condition, so it stays on code 2. Blocking decisions and typed refusals
 /// take the dedicated code 3 through `CommandError::exit_code` instead.
