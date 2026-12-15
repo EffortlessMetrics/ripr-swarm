@@ -95,7 +95,7 @@ RECORD_LIMIT = 65536
 def read_record(path):
     # One bounded read: the bytes checked are the bytes parsed.
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         require(False, "missing regular custody record")
     with os.fdopen(descriptor, "rb") as stream:

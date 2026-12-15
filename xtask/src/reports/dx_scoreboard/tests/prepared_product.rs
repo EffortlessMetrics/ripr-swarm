@@ -116,7 +116,7 @@ fn native_scoreboard_product_controls_preserve_source_and_scope() -> Result<(), 
         Duration::from_mins(2),
         "native scoreboard product controls",
     )?;
-    assert!(output.contains("Ran 16 tests in"), "{output}");
+    assert!(output.contains("Ran 17 tests in"), "{output}");
     assert!(output.contains("\nOK\n"), "{output}");
     Ok(())
 }

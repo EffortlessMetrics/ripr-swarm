@@ -4626,7 +4626,8 @@ mod tests {
                 &envs,
             )
             .map_err(|err| format!("{parent}: {}", err.message))?;
-            assert!(private.join("debug/probe").is_file(), "{parent}");
+            let probe = format!("probe{}", std::env::consts::EXE_SUFFIX);
+            assert!(private.join("debug").join(probe).is_file(), "{parent}");
         }
         Ok(())
     }

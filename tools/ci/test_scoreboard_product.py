@@ -99,6 +99,11 @@ class ScoreboardProduct(unittest.TestCase):
                     or (key.startswith("CARGO_TARGET_") and
                         key.endswith(("_RUSTFLAGS", "_LINKER", "_RUNNER")))):
                 del os.environ[key]
+        # Cargo and the custody helper also invoke Git in this fixture.
+        for key in list(os.environ):
+            if key.startswith("GIT_"):
+                del os.environ[key]
+        os.environ.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         cls.native("git", "init", "-q")
         cls.native(cls.cargo, "generate-lockfile", "--offline")
         cls.native("git", "add", ".")
@@ -197,6 +202,12 @@ class ScoreboardProduct(unittest.TestCase):
             record = directory / "record.json"
             record.write_text('{"a": 1}\n')
             self.assertEqual(LEASE.read_record(record), {"a": 1})
+            # Exercise the descriptor check on a harmless regular file.
+            with mock.patch.object(os, "open", wraps=os.open) as opened, \
+                    mock.patch.object(os, "fstat", return_value=mock.Mock(st_mode=stat.S_IFIFO)):
+                with self.assertRaisesRegex(ValueError, "missing regular custody record"):
+                    LEASE.read_record(record)
+                self.assertTrue(opened.call_args.args[1] & os.O_NONBLOCK)
             record.write_bytes(b"{" + b" " * LEASE.RECORD_LIMIT + b"}")
             with self.assertRaises(ValueError):
                 LEASE.read_record(record)
