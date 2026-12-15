@@ -386,7 +386,7 @@ jobs:
       # relaxation of the summarizer.
       #
       # Since the split (#3922, #12668) these two steps run the unit targets
-      # only: `--lib --bins` plus the one example with `test = true`. On
+      # only: `--lib --bins` plus the examples with `test = true`. On
       # 2026-11-21 those took about 40 minutes in run 1 and 25 in run 2 of the
       # 107 and 90+ the whole workspace took. The deadlines are unchanged.
       - name: Run workspace tests (advisory, run 1)
@@ -398,7 +398,7 @@ jobs:
           # recompiles `ripr` after a `--no-run` here) in the retained log.
           CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 110 --log target/windows-run1.log --status target/windows-run1.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 110 --log target/windows-run1.log --status target/windows-run1.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       - name: Run workspace tests (advisory, run 2)
         if: ${{ !cancelled() }}
@@ -409,7 +409,7 @@ jobs:
           # recompiles `ripr` after a `--no-run` here) in the retained log.
           CARGO_LOG: cargo::core::compiler::fingerprint=info
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 90 --log target/windows-run2.log --status target/windows-run2.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 90 --log target/windows-run2.log --status target/windows-run2.status -- cargo test --workspace --no-fail-fast --lib --bins --example contabo_product_proof --example resident_session -- $ACL_SKIPS || echo "windows-advisory-run failed ($?); the missing status is reported by the summarizer"; exit 0
 
       # Doctests cannot share an invocation with `--lib --bins`, so each
       # sample's doctests are a part of their own (about 20 seconds).

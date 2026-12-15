@@ -157,7 +157,7 @@ A test keeps this table, the schema, and the parser's accepted keys identical.
 | `oracles.snapshot_strength` | one of `strong`, `medium`, `weak`, `smoke`, `none`, `unknown` | Assumed strength of snapshot assertions. |
 | `oracles.mock_expectation_strength` | one of `strong`, `medium`, `weak`, `smoke`, `none`, `unknown` | Assumed strength of mock expectations. |
 | `oracles.broad_error_strength` | one of `strong`, `medium`, `weak`, `smoke`, `none`, `unknown` | Assumed strength of broad error assertions. |
-| `severity.findings.exposed` | one of `info`, `warning`, `note` | Severity for `exposed` findings. |
+| `severity.findings.exposed` | one of `info`, `warning`, `note`, `off` | Severity for `exposed` findings. `off` drops them from SARIF, GitHub annotations and editor diagnostics. |
 | `severity.findings.weakly_exposed` | one of `info`, `warning`, `note` | Severity for `weakly_exposed` findings. |
 | `severity.findings.reachable_unrevealed` | one of `info`, `warning`, `note` | Severity for `reachable_unrevealed` findings. |
 | `severity.findings.no_static_path` | one of `info`, `warning`, `note` | Severity for `no_static_path` findings. |
@@ -196,7 +196,7 @@ A test keeps this table, the schema, and the parser's accepted keys identical.
 | `overrides[]` | array of tables | Per-crate or per-path severity and oracle overrides. Each row sets exactly one of `crate` or `path`, plus a severity or oracles block. |
 | `overrides[].crate` | string | Cargo package name. |
 | `overrides[].path` | string | Repository-relative glob. |
-| `overrides[].severity.findings.exposed` | one of `info`, `warning`, `note` | Severity for `exposed` findings. |
+| `overrides[].severity.findings.exposed` | one of `info`, `warning`, `note`, `off` | Severity for `exposed` findings. |
 | `overrides[].severity.findings.weakly_exposed` | one of `info`, `warning`, `note` | Severity for `weakly_exposed` findings. |
 | `overrides[].severity.findings.reachable_unrevealed` | one of `info`, `warning`, `note` | Severity for `reachable_unrevealed` findings. |
 | `overrides[].severity.findings.no_static_path` | one of `info`, `warning`, `note` | Severity for `no_static_path` findings. |
@@ -349,7 +349,7 @@ Runs the static exposure analysis and renders findings.
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--root PATH` | current directory | Workspace root used for diff and source discovery. Without `--root`, walks up to a `Cargo.toml` containing `[workspace]`; when there is none, to the nearest `Cargo.toml`, `pnpm-workspace.yaml`, `package.json` with an array or object `workspaces` field, or `pyproject.toml` with `[tool.uv.workspace]`, else a verified git top level. Scalar `workspaces` values (string, number, Boolean, or `null`) do not mark a workspace. Arrays and objects, including Yarn object forms, are structural markers without member/glob/schema validation or package-manager execution. An unverified `.git` entry bounds the walk without selecting that directory; absent a local manifest, the current directory stays selected. A moved root and its reason are printed on stderr. When that move skips a closer `ripr.toml` from the invocation directory (the file `ripr doctor` and `ripr pilot` would load from that cwd), stderr names the skipped directory entry and which file governed. The warning's recovery passes `--root` at the directory that holds the closer file, spelled relative to the invocation directory (`.` there, `..` or `../..` from below it), and notes that the narrower root no longer reads tests outside it (#17530). |
-| `--base REV` | resolved per repository | Git revision used as the diff base when `--diff` is not given. With no `--base`, ripr resolves the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists; when none does, it says so rather than analyzing nothing. `ripr.toml` `analysis.base_ref` replaces that search when set (see [Default base](#default-base)). An explicit `--base` is used as given and is never substituted. In a GitHub Actions pull-request job (`GITHUB_ACTIONS=true`, non-empty `GITHUB_BASE_REF`), the default base is unchanged, but when it is not the branch the pull request merges into, stderr names that branch and the `ripr check --base origin/<branch>` to use, and an unresolved default base names `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`, which also works in a `--single-branch` checkout (#17756). |
+| `--base REV` | resolved per repository | Git revision used as the diff base when `--diff` is not given. With no `--base`, ripr resolves the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists; when none does, it says so rather than analyzing nothing. `ripr.toml` `analysis.base_ref` replaces that search when set (see [Default base](#default-base)). An explicit `--base` is used as given and is never substituted. In a GitHub Actions pull-request job (`GITHUB_ACTIONS=true`, non-empty `GITHUB_BASE_REF`) or a GitLab merge-request pipeline (`GITLAB_CI=true`, non-empty `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, #18115), the default base is unchanged, but when it is not the branch the request merges into, stderr names that branch and the `ripr check --base origin/<branch>` to use, and an unresolved default base names `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`, which also works in a `--single-branch` checkout (#17756). |
 | `--diff PATH` | _(unset)_ | Path to a unified diff file. Overrides `--base`. `--diff -` reads from stdin. |
 | `--candidate-tree TREE` | _(unset)_ | Analyze exactly this immutable Git tree object, deriving the diff from Git objects alone. Mutually exclusive with `--diff` and `--base`. |
 | `--candidate-base BASE` | repository's empty tree | Base treeish for `--candidate-tree` (a commit, tag, or tree OID). |
@@ -1454,7 +1454,12 @@ Finding severities affect human output, JSON `severity`, GitHub annotations,
 SARIF finding result levels, the `severity` field of `ripr context` packets,
 `missed-txt` output, and LSP Finding diagnostics. Valid values are `info`,
 `warning`, and `note`. Use suppressions for accepted debt; Finding severities
-cannot be `off`.
+cannot be `off`, except `exposed` (#17602): an exposed finding is positive
+evidence, not debt, so `exposed = "off"` keeps exposed findings out of SARIF
+results, GitHub annotations, `missed-txt` and LSP diagnostics (where code
+scanning would otherwise open a `note` alert for each). Human output, JSON
+and `ripr context` still list the finding, with `severity` `off`. The same
+rule applies inside `[[overrides]]`.
 
 `warning` is the only stronger level. `info` and `note` render the same way
 everywhere a level is shown: a GitHub `notice` annotation, a SARIF `note`

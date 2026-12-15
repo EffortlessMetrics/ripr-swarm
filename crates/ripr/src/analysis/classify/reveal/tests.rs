@@ -7123,6 +7123,46 @@ fn proximity_constant_token_withholding_covers_qualified_names_and_keeps_its_exe
     );
 }
 
+/// #19151: the repo reading of the constant-name withholding. Only an
+/// assertion whose shared names are all constant-like is refused; the owner's
+/// own parameters do not confirm, any other shared name keeps the credit, and
+/// an assertion sharing nothing is not this rule's to refuse.
+#[test]
+fn assertion_shares_only_constant_names_reads_the_shared_names() {
+    let parameters = vec!["count".to_string()];
+    let shares = |expression: &str, assertion: &str| {
+        assertion_shares_only_constant_names(expression, assertion, &parameters)
+    };
+    assert!(shares(
+        "self.0 >= MIB",
+        "assert_eq!(units.len() as u64 * MIB, 2_097_152);"
+    ));
+    assert!(shares(
+        "Size(count * MIB)",
+        "assert_eq!(count * Self::MIB, 2_097_152);"
+    ));
+    // A shared type name is not constant-like and keeps the credit, as in
+    // `ripr check` (#18943: a documented limit).
+    assert!(!shares(
+        "Size(count * MIB)",
+        "assert_eq!(count * Size::MIB, 2_097_152);"
+    ));
+    // A non-constant name the owner does not bind confirms.
+    assert!(!shares(
+        "self.limit >= MIB",
+        "assert_eq!(units.limit * MIB, 2_097_152);"
+    ));
+    // Nothing shared: not a constant-name tie.
+    assert!(!shares("self.0 >= MIB", "assert_eq!(units.len(), 2);"));
+    // A constant of one or two characters is the same tie (#19151 review).
+    assert!(shares(
+        "Size(count * MB)",
+        "assert_eq!(units.len() as u64 * MB, 2_097_152);"
+    ));
+    // A short lower-case name is not a constant and is not read at all.
+    assert!(!shares("Size(count * kb)", "assert_eq!(kb * 2, 2048);"));
+}
+
 fn probe_named_lower() -> Probe {
     probe(ProbeFamily::ReturnValue, "self.0 >= limit")
 }
@@ -9004,6 +9044,68 @@ const TWIN_LIB: &[(&str, &str)] = &[
     ("fill", "fn fill(b: &mut Bag) { b.add(1); }"),
     ("touch", "fn touch(b: &mut Bag) { b.items.clear(); }"),
 ];
+
+/// #18413: a compared block, `if` or `match` side is read as a whole-object
+/// operand by the extractor but builds values ripr does not follow.
+#[test]
+fn a_block_if_or_match_compared_side_cannot_confirm_an_effect() {
+    let blocked = |side: &str| compares_block_expression(&format!("assert_eq!(c.items, {side});"));
+    assert!(blocked("{ make_bag(20).items }"));
+    assert!(blocked("{ let b = make_bag(20);\nb.items }"));
+    assert!(blocked("if true { make_bag(20).items } else { vec![] }"));
+    assert!(blocked("match 1 { _ => make_bag(20).items }"));
+    assert!(blocked("&{ make_bag(20).items }"));
+    assert!(blocked("({ make_bag(20).items })"));
+    assert!(blocked("(if true { make_bag(20).items } else { vec![] })"));
+    assert!(blocked("(match 1 { _ => make_bag(20).items })"));
+    assert!(blocked("(unsafe { make_bag(20).items })"));
+    assert!(blocked("(({ make_bag(20).items }))"));
+    assert!(blocked(
+        "*&(if true { make_bag(20).items } else { vec![] })"
+    ));
+    assert!(blocked("std::convert::identity({ make_bag(20).items })"));
+    assert!(blocked("Vec::from({ make_bag(20).items })"));
+    assert!(blocked("vec!{make_bag(20).items}.concat()"));
+    // Identifier lookalikes are not keywords.
+    assert!(!blocked("iffy"));
+    assert!(!blocked("matcher.items"));
+    assert!(!blocked("format_it()"));
+    assert!(compares_block_expression(
+        "assert_eq!({ make_bag(20).items }, c.items);"
+    ));
+    // Struct literals, literals, paths and calls are not block expressions.
+    assert!(!blocked("Bag { items: vec![21] }.items"));
+    assert!(!blocked("vec![21]"));
+    assert!(!blocked("Vec::from([21])"));
+    assert!(!blocked("EXPECTED"));
+    assert!(!blocked("expected()"));
+    assert!(!compares_block_expression(
+        "assert_eq!(c, Bag { items: vec![21] });"
+    ));
+    // Macros the side splitter does not know, generic commas and `const`
+    // blocks still refuse.
+    for text in [
+        "debug_assert_eq!(c.items, { make_bag(20).items });",
+        "pretty_assertions::assert_eq!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items.iter().copied().collect::<HashMap<_, _>>(), { make_bag(20).items });",
+        "assert_ne!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items, const { make_bag(20).items });",
+        "assert_eq!(c.items, 'a: { make_bag(20).items });",
+        "assert_eq!(\n    c.items,\n    {\n        make_bag(20).items\n    }\n);",
+    ] {
+        assert!(compares_block_expression(text), "{text}");
+    }
+    // Braces inside strings, comments and format messages are not blocks.
+    for text in [
+        r#"assert_eq!(c.items, vec![20], "{x} {}", "{");"#,
+        "assert_eq!(c.items, vec![20]); // { make_bag(20).items }",
+        r#"assert_eq!(c.items, vec![20], "if { match }");"#,
+        r##"assert_eq!(c.items, vec![20], r#"{"#);"##,
+        "assert_eq!(c.first, Some('{'));",
+    ] {
+        assert!(!compares_block_expression(text), "{text}");
+    }
+}
 
 #[test]
 fn a_twin_built_without_the_owner_is_independent() {

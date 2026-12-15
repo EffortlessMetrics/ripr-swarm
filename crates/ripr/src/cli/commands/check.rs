@@ -2140,13 +2140,13 @@ fn check_inner(
         && !input_diff_file_is_some
         && candidate_tree.is_none()
         && !format.is_repo_scope())
-    .then(|| super::check_pr_target::github_pull_request_target(|name| std::env::var(name).ok()))
+    .then(|| super::check_pr_target::ci_review_target(|name| std::env::var(name).ok()))
     .flatten();
     let mut output = match output_result {
         Ok(output) => output,
         Err(err) => {
-            // #17756: in a pull-request job, name the branch it merges into.
-            let err = match (err, pr_target.as_deref()) {
+            // #17756/#18115: in a CI review job, name the branch it merges into.
+            let err = match (err, pr_target.as_ref()) {
                 (
                     crate::core_error::CoreError::CheckFailure {
                         kind: crate::core_error::CheckFailureKind::BaseUnresolvable,
@@ -2267,14 +2267,14 @@ fn check_inner(
             limited_check_input.base = Some(app::diff_source::LAST_COMMIT_BASE.to_string());
         }
     }
-    // #17756: a pull-request job whose default base is not the branch it
+    // #17756/#18115: a CI review job whose default base is not the branch it
     // merges into. The base is unchanged; stderr names the `--base` to use.
-    if let (Some(target), Some(base)) = (pr_target.as_deref(), output.base.as_deref())
+    if let (Some(target), Some(base)) = (pr_target.as_ref(), output.base.as_deref())
         && base != app::diff_source::LAST_COMMIT_BASE
     {
         let root = &limited_check_input.root;
         let timeout = limited_check_input.git_timeout;
-        let target_ref = format!("origin/{target}");
+        let target_ref = format!("origin/{}", target.branch);
         let target_fetched =
             analysis::resolve_base_commit(root, Some(&target_ref), timeout).is_some();
         // Only a clone that tracks `origin` can be on the wrong remote
@@ -2867,6 +2867,25 @@ fn render_check_gap_ledger_badge(
     format: &OutputFormat,
     config: &RiprConfig,
 ) -> Result<String, String> {
+    // #19227: refuse a FIFO, device or socket before the read below opens it.
+    // Only for the badge formats, so a non-badge format keeps its own refusal.
+    if matches!(
+        format,
+        OutputFormat::RepoBadgeJson
+            | OutputFormat::RepoBadgeShields
+            | OutputFormat::RepoBadgePlusJson
+            | OutputFormat::RepoBadgePlusShields
+    ) {
+        // A missing or unreadable path falls through to the read, which names it.
+        if crate::bounded_input::refuse_non_regular_input(gap_ledger)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::InvalidInput)
+        {
+            return Err(format!(
+                "failed to read gap ledger {}: it is not a regular file (FIFO, device or socket); pass a regular file to `--gap-ledger`",
+                gap_ledger.display()
+            ));
+        }
+    }
     let (kind, shields) = match format {
         OutputFormat::RepoBadgeJson => (output::badge::BadgeKind::Ripr, false),
         OutputFormat::RepoBadgeShields => (output::badge::BadgeKind::Ripr, true),

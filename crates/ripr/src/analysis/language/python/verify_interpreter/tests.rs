@@ -375,7 +375,7 @@ fn windows_keeps_a_nested_project_route_at_the_root_below_high() -> std::io::Res
     ];
     let run = |windows: bool, lines: &[&str]| {
         let mut findings = vec![python_finding(evidence(lines))];
-        apply_at_on(dir.path(), &mut findings, windows);
+        apply_at_on(dir.path(), &mut findings, &[], windows);
         findings.remove(0).evidence
     };
 

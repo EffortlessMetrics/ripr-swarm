@@ -761,6 +761,25 @@ fn may_be_unreached(
             )
         });
     }
+    // A file below `tests/<name>/` whose `tests/<name>/main.rs` an explicit
+    // `[[test]]` shadows: the mention that would keep it may come only from
+    // that unbuilt root, so the walk decides (#19212). A built target that
+    // declares the file still reaches it there.
+    let below_shadowed_main = path.ancestors().skip(1).any(|dir| {
+        let Some(tests_dir) = dir.parent() else {
+            return false;
+        };
+        if tests_dir.file_name().and_then(|name| name.to_str()) != Some("tests") {
+            return false;
+        }
+        let package_dir = tests_dir.parent().unwrap_or(Path::new(""));
+        manifest_at(package_dir).flatten().is_some_and(|manifest| {
+            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, &dir.join("main.rs"))
+        })
+    });
+    if below_shadowed_main {
+        return true;
+    }
     let module_name = match file_name {
         "lib.rs" | "main.rs" | "build.rs" => return false,
         "mod.rs" => parent_name.unwrap_or_default(),
@@ -3736,6 +3755,7 @@ impl RustAdapter {
                                             &transitive_reach,
                                             seeded.propagation_origin.as_ref(),
                                             Some(&value_origins),
+                                            seeded.whole_function_arm,
                                             Some(changed),
                                         )
                                     }));
@@ -3771,6 +3791,13 @@ impl RustAdapter {
                                 #[cfg(test)]
                                 injected_classify_panic::fire(&options.root, &options.root);
                                 related_test_candidate_index.prime_workspace_macro_scan(&index);
+                                // The call-identity shape scan has the same
+                                // shape: one worker scans, the rest wait. A
+                                // run cancelled by now drops every probe, so
+                                // it skips the scan.
+                                if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                                    classify::prime_call_identity_shapes(&index);
+                                }
                             });
                         });
                     }));

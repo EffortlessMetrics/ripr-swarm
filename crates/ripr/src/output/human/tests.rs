@@ -2222,6 +2222,47 @@ fn unconfirmed_reach_finding_renders_at_note_severity() {
     ));
 }
 
+/// #19531: a weak finding the TypeScript producer marked strong-but-untied
+/// renders `note`, not a configured `warning`; the same marker on any other
+/// class is ignored, an unmarked weak finding keeps `warning`, and a
+/// configured `off` passes through.
+#[test]
+fn untied_strong_oracle_finding_renders_at_note_severity() {
+    use crate::config::ConfigSeverity;
+    let default = RiprConfig::default();
+    let digest = |finding: &Finding, config: &RiprConfig| {
+        super::sections::render_finding_digest_with_config(finding, config, Path::new("."))
+    };
+    let mut plain = sample_finding();
+    plain.class = ExposureClass::WeaklyExposed;
+    assert_eq!(plain.ripr.reach.state, StageState::Yes, "fixture subject");
+    assert!(digest(&plain, &default).contains("severity: warning,"));
+
+    for reason in ["line_shape_unrecognised", "boundary_unwitnessed"] {
+        let mut untied = plain.clone();
+        untied.evidence.push(format!(
+            "{}{reason}",
+            crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+        ));
+        let rendered = digest(&untied, &default);
+        assert!(rendered.contains("severity: note,"), "{reason}: {rendered}");
+        assert!(render_finding(&untied).starts_with("NOTE "), "{reason}");
+        let mut config = RiprConfig::default();
+        config.severity.findings.weakly_exposed = ConfigSeverity::Off;
+        assert!(
+            digest(&untied, &config).contains("severity: off,"),
+            "{reason}"
+        );
+        // The marker only demotes a weak finding.
+        let mut other = untied.clone();
+        other.class = ExposureClass::ReachableUnrevealed;
+        assert!(
+            digest(&other, &default).contains("severity: warning,"),
+            "{reason}"
+        );
+    }
+}
+
 /// #15336: the `State:` words follow the selected finding's reach, and
 /// the first-run legend (the same render `--legend` forces), the repeat
 /// pointer and the `human-full` `Terms:` line never say these buckets
