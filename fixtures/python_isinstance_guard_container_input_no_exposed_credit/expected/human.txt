@@ -32,7 +32,6 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_isinstance_guard_container_input_no_exposed_credit/input && python -m pytest tests/test_convert.py::test_unhashable) (high)
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `isinstance(val, str)`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `to_bool`
     - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed…
     - 6 more detail line(s) in --format human-full

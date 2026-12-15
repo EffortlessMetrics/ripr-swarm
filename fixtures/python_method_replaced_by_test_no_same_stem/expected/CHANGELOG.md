@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_method_replaced_by_test_no_same_stem (3)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_method_replaced_by_test_no_same_stem --reason "..."`
+
+Updated:
+- `expected/human.txt`

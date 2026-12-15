@@ -27,7 +27,6 @@ Start here:
     changed value; add a direct pytest or unittest call to `_clamp` with an exact-value assertion
   No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
   Evidence: reach weak · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 2 heuristic Python test link(s) found for owner `_clamp`; relation is uncertain
     - infection yes: Changed Python predicate can alter branch selection: `if value >= self.limit:`
     - 6 more detail line(s) in --format human-full

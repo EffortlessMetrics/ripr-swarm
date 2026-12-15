@@ -24,7 +24,6 @@ Start here:
     tests/weight_tests.rs:11; the "not credited" note says why. Remove or fix the statement that
     fails on every run so the test can pass when the owner is right
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach weight: pin_then_assert_false, pin_then_panic, pin_then_unequal_literals
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 17 more detail line(s) in --format human-full

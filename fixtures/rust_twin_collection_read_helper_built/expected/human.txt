@@ -22,7 +22,6 @@ Start here:
     the changed call. If it does, the assertion may already notice this change, which ripr could not
     confirm from the source. If it does not, assert the effect the call produces
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach add: expected_side_is_a_block_with_a_helper_field, expected_side_is_a_block_with_a_let, expected_side_is_a_match_expression
     - infection yes: Reachable tests can plausibly activate this changed behavior
     - 19 more detail line(s) in --format human-full

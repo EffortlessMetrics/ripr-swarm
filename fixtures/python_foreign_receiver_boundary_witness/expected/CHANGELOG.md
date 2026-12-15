@@ -34,3 +34,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — python_foreign_receiver_boundary_witness (4)
+
+Reason:
+RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_foreign_receiver_boundary_witness --reason "..."`
+
+Updated:
+- `expected/human.txt`

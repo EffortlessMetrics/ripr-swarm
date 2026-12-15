@@ -23,3 +23,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_bound_receiver_field_store_returned_control (3)
+
+Reason:
+RIPR-SPEC-0238: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless python_bound_receiver_field_store_returned_control --reason "..."`
+
+Updated:
+- `expected/human.txt`

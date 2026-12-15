@@ -24,3 +24,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_jest_testmatch_excluded_test_name (3)
+
+Reason:
+RIPR-SPEC-0085: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+
+Command:
+`cargo xtask goldens bless typescript_jest_testmatch_excluded_test_name --reason "..."`
+
+Updated:
+- `expected/human.txt`

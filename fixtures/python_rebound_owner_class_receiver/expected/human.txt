@@ -30,7 +30,6 @@ Start here:
   Test node: tests/test_stats.py::test_record
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_rebound_owner_class_receiver/input && python -m pytest tests/test_stats.py::test_record) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `record`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `self.writes += 2`
     - 5 more detail line(s) in --format human-full
