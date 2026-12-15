@@ -778,7 +778,34 @@ wrong credits.
      match-arm pattern, a destructuring `let`, a nested `fn`, the test's
      parameters, a macro that mentions it) leaves the type unestablished. A
      named type must be a struct, enum or union declared in the workspace,
-     and the test's file must not import it from outside the workspace,
+     and a multi-segment annotation (`let q: T`, `q: &T`, a test parameter)
+     is read by its last segment unless its qualifier is shown foreign
+     (#19560). With FIRST the first path segment (after every `&` layer with
+     its optional lifetime and `mut`, and an optional leading `::`; a raw
+     `r#` spelling of FIRST, a `mod` name or a binding denotes the same
+     name), the qualifier is shown foreign when FIRST
+     is `std`, `core` or `alloc` and the file neither binds nor declares
+     that name; when the test's file binds FIRST by a `use`
+     or `extern crate` whose path root (through `as` aliases and brace groups)
+     is itself shown foreign, and no `mod FIRST` declares it; or when nothing
+     in the file binds FIRST, it is not `crate`, `self`, `super`, `Self`, a
+     workspace crate name (package or `[lib]` name, hyphens folded to
+     underscores) or the root library name, and the file has no glob import
+     that could bring a module of that name into scope, so only the extern
+     prelude can supply it. A module or alias bound to the workspace
+     (`use mycrate::models;`, `use mycrate as mc;`), a `mod` declared in the
+     file, a possible glob, `crate`/`self`/`super` and a workspace crate name
+     are not shown foreign and keep the last-segment reading, so
+     `let q: std::path::Path` is not a call on a workspace `Path` that shares
+     its last segment while `let q: models::Path` after
+     `use mycrate::models;` is; a single-segment annotation is unchanged.
+     Two limits follow from reading only the file's own items: a glob does
+     not rebind `std`, `core` or `alloc`, so a workspace module of such a
+     name reached only through `use mycrate::*;` is read as the sysroot
+     crate; and a crate bound to itself (`extern crate alloc;`,
+     `use std::{self};`) is not shown foreign and keeps the last-segment
+     reading.
+     The test's file must not import it from outside the workspace,
      rename another item to it, or declare a `type` alias of it. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a
      raw-identifier alias rebinds the same name (#7067). Related-test
@@ -2036,7 +2063,8 @@ change.
 3. Withhold. When both versions, run on those arguments, return a bare
    integer `a`, `Ok(a)` or `Some(a)` and the pin names the same shape with
    another integer, or take an `Err(..)` or `None` exit that the pin names as
-   `Ok(..)` or `Some(..)`, the pin does not credit. This applies to `assert_eq!`, `matches!` and the
+   `Ok(..)` or `Some(..)`, or return `Ok(a)` where the pin names `Err(..)` or
+   `Some(a)` where it names `None` (#19590), the pin does not credit. This applies to `assert_eq!`, `matches!` and the
    claims `assert_ok_eq!` / `assert_some_eq!` alike.
 4. Whole-value field pins (#12394 item 5). For a RIPR-SPEC-0225 whole-value
    field pin the same question is asked of the changed field alone: the text
@@ -2050,6 +2078,21 @@ change.
    neither version computes for the call's literal arguments, the pin does not
    credit; the other fields of the literal are not read. This applies to
    `assert_eq!` and the claims `assert_ok_eq!` / `assert_some_eq!` alike.
+   Both-version arithmetic panics (#19571). A zero divisor, and the signed
+   minimum of a fixed-width parameter type divided by `-1` (`/` or `%`),
+   panic in Rust under every overflow-check setting. A call no version
+   returns from is not evaluable as a value: `i32::MIN % -1` is not `0`.
+   When both versions stop on the same one of those four panics for the
+   call's arguments, with `&&` and `||` skipping their right side as Rust
+   does, the test has one outcome on either version and the pin does not
+   credit, whatever literal it names. An admitted pin sits in a test
+   without `should_panic`, where any panic fails it, so a version that stops
+   on one of those panics also counts as not returning the pin: a pin that
+   neither version returns does not credit when one version panics, or both
+   panic differently (#19591 review). The pin of the value the returning
+   version computes still credits. An overflow that panics only with
+   overflow checks on, and the 32-bit minimum of an `isize` owner (not that
+   type's minimum on a 64-bit target), keep their current result.
 5. Fail open to today's reading. A call or owner outside the subset, an
    `Err(..)` payload, a wrapper mismatch the compiler would reject and every
    pin either version agrees with keep their current result.

@@ -2867,6 +2867,25 @@ fn render_check_gap_ledger_badge(
     format: &OutputFormat,
     config: &RiprConfig,
 ) -> Result<String, String> {
+    // #19227: refuse a FIFO, device or socket before the read below opens it.
+    // Only for the badge formats, so a non-badge format keeps its own refusal.
+    if matches!(
+        format,
+        OutputFormat::RepoBadgeJson
+            | OutputFormat::RepoBadgeShields
+            | OutputFormat::RepoBadgePlusJson
+            | OutputFormat::RepoBadgePlusShields
+    ) {
+        // A missing or unreadable path falls through to the read, which names it.
+        if crate::bounded_input::refuse_non_regular_input(gap_ledger)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::InvalidInput)
+        {
+            return Err(format!(
+                "failed to read gap ledger {}: it is not a regular file (FIFO, device or socket); pass a regular file to `--gap-ledger`",
+                gap_ledger.display()
+            ));
+        }
+    }
     let (kind, shields) = match format {
         OutputFormat::RepoBadgeJson => (output::badge::BadgeKind::Ripr, false),
         OutputFormat::RepoBadgeShields => (output::badge::BadgeKind::Ripr, true),

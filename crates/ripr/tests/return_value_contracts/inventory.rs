@@ -1,4 +1,4 @@
-//! Retain the 123 old-layout cases from Linux run 46574452185/1 and six later main cases.
+//! Retain the 123 old-layout cases from Linux run 46574452185/1 and ten later main cases.
 //! Baseline: 140146205b60355a20a6d9ee269c0bcedf48871b; the group was accepted.
 //! Each `return_value_contracts::<module>::<name>` entry maps old binary
 //! `ripr::<module>`, test `<name>`, to binary `ripr::return_value_contracts`.
@@ -37,10 +37,14 @@ const EXPECTED_CASES: &[&str] = &[
     "return_value_contracts::early_return_scalar_literal_credit::sibling_exit_pin_does_not_confirm_the_early_return_probe",
     "return_value_contracts::early_return_scalar_literal_credit::single_digit_early_return_literal_is_credited",
     "return_value_contracts::early_return_scalar_literal_credit::tier_literal_controls_never_borrow_observation",
+    "return_value_contracts::guard_return_closed_pin::a_call_beside_the_signed_minimum_keeps_its_pin",
+    "return_value_contracts::guard_return_closed_pin::a_call_both_versions_panic_on_credits_no_pin",
+    "return_value_contracts::guard_return_closed_pin::a_call_one_version_panics_on_credits_only_the_returned_value",
     "return_value_contracts::guard_return_closed_pin::a_diff_that_also_changes_the_guard_keeps_the_pin_unproven",
     "return_value_contracts::guard_return_closed_pin::a_file_that_may_rebind_an_integer_type_keeps_the_pin_unproven",
     "return_value_contracts::guard_return_closed_pin::a_file_that_rebinds_a_prelude_variant_keeps_the_pin_unproven",
     "return_value_contracts::guard_return_closed_pin::a_one_line_condition_and_arm_edit_credits_only_the_arm_pin",
+    "return_value_contracts::guard_return_closed_pin::a_pin_on_the_variant_neither_version_returns_is_not_exposed",
     "return_value_contracts::guard_return_closed_pin::a_pin_that_cannot_tell_the_versions_apart_stays_below_exposed",
     "return_value_contracts::guard_return_closed_pin::a_single_line_owner_credits_only_a_reached_arm",
     "return_value_contracts::guard_return_closed_pin::an_exact_pin_on_a_changed_tail_branch_value_is_exposed_only_where_it_runs",

@@ -1,4 +1,4 @@
-//! Retain the 123 old-layout cases from Linux run 46574452185/1 and six later main cases.
+//! Retain the 123 old-layout cases from Linux run 46574452185/1 and eight later main cases.
 //! Baseline: 140146205b60355a20a6d9ee269c0bcedf48871b; the group was accepted.
 //! Each `assertion_contracts::<module>::<name>` entry maps old binary
 //! `ripr::<module>`, test `<name>`, to binary `ripr::assertion_contracts`.
@@ -32,6 +32,8 @@ const EXPECTED_CASES: &[&str] = &[
     "assertion_contracts::assertion_helper_credit::returned_helper_keeps_execution_binding_and_value_refusals",
     "assertion_contracts::assertion_helper_credit::returned_helper_panic_assertion_exposes_even_when_result_is_discarded",
     "assertion_contracts::assertion_helper_credit::src_tests_module_check_helper_does_not_expose",
+    "assertion_contracts::assertion_helper_credit::submodule_of_a_built_integration_root_still_exposes",
+    "assertion_contracts::assertion_helper_credit::submodule_of_a_shadowed_integration_root_does_not_expose",
     "assertion_contracts::assertion_helper_credit::test_false_integration_helper_does_not_expose",
     "assertion_contracts::assertion_helper_credit::test_false_parent_path_spelling_helper_does_not_expose",
     "assertion_contracts::assertion_helper_credit::undeclared_integration_helper_with_autotests_false_does_not_expose",
