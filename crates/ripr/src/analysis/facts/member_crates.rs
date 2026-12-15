@@ -1112,7 +1112,7 @@ impl MemberCrates {
 /// on disk, the entry limit) or a manifest cannot be read or parsed; a
 /// manifest absent at the analyzed commit is left out.
 fn read_tree_manifests(read_root: &Path) -> Option<TreeManifests> {
-    let canonical = listing_root(read_root);
+    let canonical = lexical(read_root);
     let mut manifests = Vec::new();
     for directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
         let relative = below_root(&directory, &canonical)?.to_path_buf();
@@ -1126,22 +1126,12 @@ fn read_tree_manifests(read_root: &Path) -> Option<TreeManifests> {
     Some(manifests)
 }
 
-/// `read_root` spelled as `target_manifest_directories` spells the
-/// directories it lists: forward-slashed (`normalize`) and lexical. The
-/// listing's spelling is the one `below_root` must compare against. On
-/// Windows a canonical root is verbatim (`\\?\C:\..`); normalizing only the
-/// listed side turns its prefix into a UNC one that no longer matches, which
-/// made every manifest read as outside the root (#19665).
-fn listing_root(read_root: &Path) -> PathBuf {
-    lexical(Path::new(&read_root.to_string_lossy().replace('\\', "/")))
-}
-
 /// A negative inventory: extra roots only retain the conservative refusal.
 /// An absent overlay entry is not a manifest in this source epoch; an unread
 /// or malformed manifest leaves the inventory unknown. Library paths may
 /// leave their declaring package, unlike the binary paths certified above.
 fn selected_library_roots(read_root: &Path) -> Option<BTreeSet<PathBuf>> {
-    let root = listing_root(read_root);
+    let root = lexical(read_root);
     let mut roots = BTreeSet::new();
     for directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
         let relative = below_root(&directory, &root)?.join("Cargo.toml");
