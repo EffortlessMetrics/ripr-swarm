@@ -98,6 +98,13 @@ asserts both sides of the edge (`gate(10) == true`, `gate(9) == false`) keeps
 also pairs through an admitted oracle whose own owner call passes a literal
 that separates the old and new comparison (`assert!(!thr(101))`), since no
 `==` boundary exists there; the literal and the asserted call are one text.
+A test that names the owner exactly once, as `let got = gate(10);`, pairs
+through that call when every later read of `got` sits on the lines of one
+admitted owner pin (`assert_eq!(got, true)`, or a check helper's call
+`check(got, true)?` whose helper never names the owner) and the binding is
+never reassigned or lent `&mut`: the pin can observe only that call. Only a
+`!=` counts as a comparison operator, so a macro tail such as
+`write!(f, "{:{<3}F", self.0)` keeps its return-value reading.
 Compound (`&&`/`||`) returns keep the RIPR-SPEC-0197 short-circuit reading.
 
 Pairing also retains the individual call's definition identity. A test that
@@ -373,6 +380,7 @@ boundary credit.
 - `fixtures/split_test_boundary_oracle` (the `return_value` probe too, #16114)
 - `fixtures/returned_comparison_same_test_boundary_pin`
 - `crates/ripr/tests/returned_comparison_boundary.rs`
+- `crates/ripr/tests/check_helper_argument_pins.rs`
 - `fixtures/predicate_boundary_oracle_refused`
 - `fixtures/predicate_boundary_oracle_admitted`
 - `fixtures/predicate_pairing_reassigned_binding`

@@ -12,3 +12,7 @@
   `exposed` on both findings. A field the owner overwrites (`p.age = 30;`)
   or touches through `&mut` or a method call (`p.age.add_assign(12)`) no
   longer counts as an input from the literal (#16114).
+- Rust: a returned comparison still reads `exposed` when the test binds its
+  only owner call (`let got = score(2);`) and pins that binding through a
+  check helper (`check(got, true)?`), and a `write!(..)` tail is no longer
+  mistaken for a returned comparison (#16114).
