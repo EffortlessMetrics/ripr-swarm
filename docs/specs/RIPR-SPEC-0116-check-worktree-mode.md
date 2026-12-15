@@ -117,6 +117,9 @@ head it analyzed.
   general guidance about the comparison base. A working-tree read can rerun
   plain `ripr check` after intent-to-add. For committed history the command
   names `ripr check --worktree`, which includes any tracked edits as well.
+  When the same empty run also deleted files, that safe next action keeps the
+  deleted-files disclosure: it is not an all-clear for the deleted behavior
+  (#17931).
   Gitignored files keep their separate force intent-to-add recovery.
   Human-full retains the detailed disclosure and committed-history header
   introduced by #11159.
@@ -477,6 +480,8 @@ that untracked source was analyzed.
   - renders the `untracked:` header line (plural, singular, capped listing)
     and omits it when nothing was left out.
 - `crates/ripr/src/output/human.rs::tests::empty_working_tree_read_describes_the_working_tree_and_names_untracked_files`
+- `crates/ripr/src/output/human.rs::tests::explicit_empty_range_puts_the_untracked_repair_under_start_here_once`
+- `crates/ripr/tests/check_deletion_only_scope_17931.rs::deletion_with_untracked_file_keeps_both_repairs`
 - `crates/ripr/src/output/human.rs::tests::candidate_tree_header_names_base_and_candidate_trees`
 - `crates/ripr/src/output/github.rs::tests::render_leads_with_analyzed_base_and_head_notice`
 - `crates/ripr/src/output/github.rs::tests::working_tree_read_warns_on_untracked_files_and_describes_its_range`

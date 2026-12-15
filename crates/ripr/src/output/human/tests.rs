@@ -10894,3 +10894,34 @@ fn untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it() {
         "{plain}"
     );
 }
+
+/// #17440: an explicit `--base` whose range is empty puts the untracked
+/// repair under Start here, once, and leaves the header line as a plain
+/// disclosure (the `no_scope_provided` case is covered above).
+#[test]
+fn explicit_empty_range_puts_the_untracked_repair_under_start_here_once() -> Result<(), String> {
+    let mut output = empty_range_output(
+        Some("main"),
+        crate::analysis_outcome::AnalysisOutcomeKind::NoScope,
+        0,
+    )?;
+    output.unanalyzed_working_tree = true;
+    output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("untracked: 1 file not analyzed (src/new.rs)\n"),
+        "the header must not carry the repair here:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "Safe next action: run `git add -N <paths>` for the new files, then `ripr check --worktree`"
+        ),
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered.matches("git add -N <paths>").count(),
+        1,
+        "{rendered}"
+    );
+    Ok(())
+}

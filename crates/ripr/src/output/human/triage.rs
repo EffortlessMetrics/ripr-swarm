@@ -669,8 +669,23 @@ pub(crate) fn render_human_triage(
                     super::escape_terminal_display(&changes.command())
                 ));
             } else if super::untracked_repair_in_start_here(output) {
+                // #17931: the untracked repair owns this line, but a deletion
+                // in the same run keeps its not-an-all-clear disclosure.
+                let deleted = output
+                    .base
+                    .as_deref()
+                    .and_then(|base| {
+                        crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref())
+                            .map(|deleted| {
+                                format!(
+                                    ". Also, against `{base}`, {}; this is not an all-clear for the deleted behavior or the tests it held; review them by hand",
+                                    super::escape_terminal_display(&deleted)
+                                )
+                            })
+                    })
+                    .unwrap_or_default();
                 out.push_str(&format!(
-                    "  Safe next action: {}\n",
+                    "  Safe next action: {}{deleted}\n",
                     super::untracked_repair(output)
                 ));
             } else if let Some(base) = output.base.as_deref()
