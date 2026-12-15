@@ -53,7 +53,9 @@
 //!   `macro_use`, no `macro_rules!` named like an assertion macro, no
 //!   macro-built `mod $n;` or `#[$a]`, and no out-of-line `mod name;` named
 //!   like the file's stem (or, for `mod.rs` and `main.rs`, its directory;
-//!   case ignored). A mounting file brings its own macros (`macro_rules!
+//!   case ignored), and no file that may mount another (one that spells
+//!   `mod`, `include`, `path` or `macro`) sits in an edition 2015 package.
+//!   A mounting file brings its own macros (`macro_rules!
 //!   assert` before `mod x;`), crate and edition. A file the index skips
 //!   (`// @generated`, a default-ignored directory such as `fixtures/`) is
 //!   not read: such a file mounting the test file is a known limit;
@@ -916,7 +918,7 @@ pub(in crate::analysis) struct Mounts {
     /// means: a `#[path]`, the word `include` (`include!`, `use std::include
     /// as inc;`, a macro argument), a `macro_use`, a `macro_rules!` named
     /// like an assertion macro, or a `mod $name;` / `#[$meta]` a macro
-    /// builds.
+    /// builds; or a file that may mount others in an edition 2015 package.
     any_path_or_include: bool,
     /// Every name an out-of-line `mod name;` declares, anywhere, lowercased
     /// (a case-insensitive file system opens `tests/x.rs` for `mod X;`).
@@ -926,13 +928,23 @@ pub(in crate::analysis) struct Mounts {
 impl Mounts {
     fn build(index: &RustIndex) -> Self {
         let mut mounts = Self::default();
-        for (_, file) in index.files().iter() {
+        for (path, file) in index.files().iter() {
             let source: &str = &file.source;
             if !["mod", "include", "path", "macro"]
                 .iter()
                 .any(|word| source.contains(word))
             {
                 continue;
+            }
+            // A file that may mount another reads it under its own package's
+            // edition; edition 2015 reads `use a::C` from the crate root.
+            if !index
+                .member_crates
+                .foreign_dependency_names(path)
+                .extern_prelude_paths
+            {
+                mounts.any_path_or_include = true;
+                return mounts;
             }
             let masked = mask_comments_and_strings(source);
             if has_path_attribute(source)
@@ -960,10 +972,12 @@ impl Mounts {
             .file_stem()
             .and_then(|stem| stem.to_str())
             .map(|stem| stem.trim_start_matches("r#"));
+        // `mod x;` opens `x/mod.rs`; a `main.rs` is read the same way.
         let directory = file
             .parent()
             .and_then(std::path::Path::file_name)
-            .and_then(|name| name.to_str());
+            .and_then(|name| name.to_str())
+            .filter(|_| matches!(stem, Some("mod" | "main")));
         [stem, directory]
             .into_iter()
             .flatten()

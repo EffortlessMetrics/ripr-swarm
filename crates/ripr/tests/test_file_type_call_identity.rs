@@ -648,6 +648,15 @@ fn a_test_file_another_file_may_mount_keeps_the_credit() -> Result<(), String> {
             "a macro-built path attribute",
             "macro_rules! at {\n    ($a:meta) => {\n        #[$a]\n        mod q;\n    };\n}\n\nat!(path = \"t.rs\");\n",
         ),
+        ("a `macro_use` anywhere", "#[macro_use]\nmod helpers {}\n"),
+        (
+            "an assertion-named `macro_rules!` anywhere",
+            "macro_rules! assert_ne {\n    ($a:expr, $b:expr) => {\n        ::std::assert!(!::demo::C::check(10))\n    };\n}\n",
+        ),
+        (
+            "a `mod T;` on a case-insensitive file system",
+            "#[allow(non_snake_case)]\nmod T;\n",
+        ),
         (
             "an include! of the file",
             "mod inner {\n    include!(\"t.rs\");\n}\n",
@@ -660,6 +669,18 @@ fn a_test_file_another_file_may_mount_keeps_the_credit() -> Result<(), String> {
                 "{name}: a mounted test file lost its credit ({class:?})"
             ));
         }
+    }
+    // A `mod tests;` elsewhere names `tests/` only as a directory: a file
+    // there is mounted by it only as `tests/mod.rs`.
+    let class = predicate_class_files(
+        LIB,
+        &[
+            ("tests/t.rs", &test),
+            ("tests/y.rs", "#[cfg(test)]\nmod tests;\n"),
+        ],
+    )?;
+    if class == ExposureClass::Exposed {
+        return Err("a `mod tests;` elsewhere switched the reader off".to_string());
     }
     // `include_str!` reads data, not items: the reader still withholds.
     let class = predicate_class_files(
@@ -690,6 +711,24 @@ fn an_edition_2015_package_keeps_the_credit() -> Result<(), String> {
     if class != ExposureClass::Exposed {
         return Err(format!(
             "an edition 2015 package lost its credit ({class:?})"
+        ));
+    }
+    // An edition 2015 member that may mount files (it spells `mod`) reads a
+    // mounted copy from its own crate root, so the reader stands down too.
+    let root = "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\nmembers = [\"old\"]\n";
+    let old = "[package]\nname = \"old\"\nversion = \"0.0.0\"\nedition = \"2015\"\n";
+    let class = predicate_class_files(
+        LIB,
+        &[
+            ("Cargo.toml", root),
+            ("old/Cargo.toml", old),
+            ("old/src/lib.rs", "pub mod a {}\n"),
+            ("tests/t.rs", &test),
+        ],
+    )?;
+    if class != ExposureClass::Exposed {
+        return Err(format!(
+            "an edition 2015 member lost the credit ({class:?})"
         ));
     }
     Ok(())
