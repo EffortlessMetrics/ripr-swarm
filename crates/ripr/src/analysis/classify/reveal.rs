@@ -1555,6 +1555,7 @@ fn twin_keyword_before_paren(word: &str) -> bool {
             | "mut"
             | "unsafe"
             | "dyn"
+            | "fn"
     )
 }
 
@@ -1793,7 +1794,10 @@ impl TwinIndependence<'_> {
                         // scanned as part of this statement.
                         // A local closure bound to an uppercase name is
                         // still judged.
+                        // An all-caps name (`MAKE`) is a const or static,
+                        // possibly a fn pointer, not a constructor.
                         && !(word.starts_with(char::is_uppercase)
+                            && word.contains(char::is_lowercase)
                             && self.bodies(word).is_empty()
                             && !self.is_local(word))
                     {

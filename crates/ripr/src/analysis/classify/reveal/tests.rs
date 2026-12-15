@@ -9378,6 +9378,8 @@ fn a_helper_call_inline_in_a_twin_method_argument_is_judged() {
             "    let n = 20;\n{head}    d.items.extend(make_bag(n).items);"
         )));
         assert!(bad(&format!("{head}    d.items.extend(unresolved(20));")));
+        // An all-caps static fn pointer is not a constructor.
+        assert!(bad(&format!("{head}    d.items.extend(MAKE(20).items);")));
         // A local closure bound to an uppercase name is judged like any
         // local closure.
         assert!(bad(&format!(
