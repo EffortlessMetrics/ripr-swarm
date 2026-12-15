@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+fixtures = [
+  "fixtures/python_inherited_mark_skip",
+  "fixtures/python_inherited_mark_inert",
+]
