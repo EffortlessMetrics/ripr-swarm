@@ -304,6 +304,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_sort_direction_no_exposed_credit", Direct, 1),
     ("python_src_layout_package_import", Direct, 1),
     ("python_src_layout_repair_gap", NoStrongOracle, 1),
+    ("python_star_import_rival_binding", Orthogonal, 1),
     (
         "python_string_transform_far_input_no_exposed_credit",
         Direct,
