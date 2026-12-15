@@ -232,11 +232,16 @@ The same all-rows-excluded rule covers two more branch shapes, in
   `class`, or an assignment whose value is not a plain literal) can reach the
   table through another module when the test mentions it (`self.empty()`,
   `map(_wipe, rows)`, a module list of hooks), so either also leaves the
-  table unread. Such helpers are read at module and class level and inside
-  their `if`, `try`, `with`, loop and `match` blocks, `for` targets
-  included. A parametrized test can receive a helper as a row, so a test whose
-  rows are not read, or whose rows name such a helper, is not read either. A helper the test
-  does not mention, even one that calls the owner, leaves the rule in place. An alias of the table, its name in a
+  table unread. So does a function the file defines that is named anywhere
+  outside a function body (`pytest_generate_tests = check_gen`,
+  `ids=check_ids`, a module list of hooks), since the runner can call it
+  without the test naming it. Such helpers are read at module and class
+  level and inside their `if`, `try`, `with`, loop and `match` blocks, `for`
+  targets included. A parametrized test can receive a helper as a row, so a
+  test whose rows are not read, or whose rows name such a helper, is not read
+  either. A helper the test does not mention, even one that calls the owner,
+  leaves the rule in place. A helper reached by a name built at run time
+  (`getattr(self, f"_prep_{k}")`), an alias of the table, its name in a
   string (`getattr(m, "TABLE")`), a helper imported from another module and
   an earlier test that changes the table are not seen (#19200).
 
