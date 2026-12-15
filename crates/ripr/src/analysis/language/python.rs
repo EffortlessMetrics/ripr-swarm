@@ -354,6 +354,7 @@ use classify::{
     classify_change, classify_change_with_context, classify_change_with_old,
     classify_change_with_source,
 };
+mod bound_receiver_guard;
 mod call_variant;
 mod closure_argument;
 mod connective_swap;
@@ -704,6 +705,13 @@ struct PythonOwner {
     /// `async def` helper only through an awaited one (#15882 review). Empty
     /// for other owners.
     route_scope_awaited_callees: Vec<String>,
+    /// `receiver.name` spellings this function/method body calls as
+    /// `receiver.name(`, where `receiver` is one bare name that is not a
+    /// parameter and that the body does not rebind. Read only to follow a
+    /// helper of another module called through an imported module object
+    /// (`from pkg import matrix` then `matrix.delta(...)`, #17854). Empty
+    /// where `module_callees` is.
+    module_attribute_callees: Vec<String>,
     /// Dotted path of the enclosing classes of a method owner, outermost
     /// first (`Outer.Inner` for `Outer.Inner.__init__`). Empty for other
     /// owners. `qualified_name` keeps only the innermost class.

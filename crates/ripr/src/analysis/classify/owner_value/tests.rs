@@ -554,6 +554,36 @@ fn a_tail_if_else_chain_reads_as_guards_and_a_tail() {
     }
 }
 
+/// #19190: the old field line reads through the old `let`, not the new one.
+#[test]
+fn an_old_field_line_reads_through_the_old_let() -> Result<(), String> {
+    let new = "pub fn config(n: u32) -> Config {\n    let k = 2;\n    Config {\n        retries: k,\n    }\n}\n";
+    let old = "pub fn config(n: u32) -> Config {\n    let k = 1;\n    Config {\n        retries: k + 1,\n    }\n}\n";
+    let before = "        retries: k + 1";
+    // Mixed (new `let k = 2` with the old `k + 1`) reads 3 for the old
+    // version, so it treats a pin of 3 as the old value and does not refuse
+    // it; the real old value is 2 (as is the new one), so the exact reading
+    // refuses 3 and keeps 2.
+    let mixed = ClosedChange::read_field(new, "config", 3, before, "retries", "u32")
+        .ok_or("the mixed reading builds")?;
+    let exact =
+        ClosedChange::read_field_from_old_owner(new, old, "config", 3, before, "retries", "u32")
+            .ok_or("the exact reading builds")?;
+    assert!(!mixed.provably_unpinned("config", "config(0)", "3"));
+    assert!(exact.provably_unpinned("config", "config(0)", "3"));
+    assert!(!exact.provably_unpinned("config", "config(0)", "2"));
+    // A different line count is not the same owner, even with a whole old
+    // field line at the changed line.
+    let shorter = "pub fn config(n: u32) -> Config {\n    let k = 1;\n    Config {\n        retries: k + 1,\n    }}\n";
+    assert!(
+        ClosedChange::read_field_from_old_owner(
+            new, shorter, "config", 3, before, "retries", "u32"
+        )
+        .is_none()
+    );
+    Ok(())
+}
+
 /// #19611: a version whose arithmetic leaves the declared range wraps under
 /// `--release` and panics otherwise; a pin neither version returns, in range
 /// or wrapped, is unpinned, and a pin of a wrapped value is not.
