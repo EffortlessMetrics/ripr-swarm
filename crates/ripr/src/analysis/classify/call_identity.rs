@@ -3728,42 +3728,71 @@ pub(in crate::analysis) fn text_calls_owner(
 ) -> bool {
     call_sites(text, &owner.name, true)
         .into_iter()
-        .any(|(qualifier, is_method)| match qualifier {
-            None => false,
-            // A method call reaches only a method, a bare call a free function.
-            Some(segments) if segments.is_empty() => match owner.item.container {
-                FunctionContainer::Inherent { .. }
-                | FunctionContainer::TraitImpl { .. }
-                | FunctionContainer::Trait { .. } => is_method,
-                FunctionContainer::Free | FunctionContainer::Local => {
-                    !is_method && !test_file_defines_fn(index, test, owner)
-                }
-                FunctionContainer::Unknown => false,
-            },
-            // A method is reached as `Type::name(..)` only through its own
-            // self type; when another type of that name defines a method of
-            // that name, the module path must also resolve to the owner.
-            Some(segments) if owner.item.container != FunctionContainer::Free => {
-                match (&owner.impl_context, segments.last()) {
-                    (FunctionImplContext::Impl { self_type }, Some(last)) if self_type == last => {
-                        let rival = index.functions().iter().any(|other| {
+        .any(|(qualifier, is_method)| site_calls_owner(index, owner, test, qualifier, is_method))
+}
+
+/// #19638: whether `text` spells at least one call of the owner's name and
+/// every such call settles on the owner under [`text_calls_owner`]'s rules.
+/// A line that also calls a same-named rival (`C::check(50) && check(10)`)
+/// is refused: the single-site argument readers cannot tell which call's
+/// arguments they read.
+pub(in crate::analysis) fn text_calls_only_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    text: &str,
+) -> bool {
+    let sites = call_sites(text, &owner.name, true);
+    !sites.is_empty()
+        && sites.into_iter().all(|(qualifier, is_method)| {
+            site_calls_owner(index, owner, test, qualifier, is_method)
+        })
+}
+
+/// One call site of [`text_calls_owner`].
+fn site_calls_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    qualifier: Option<Vec<String>>,
+    is_method: bool,
+) -> bool {
+    match qualifier {
+        None => false,
+        // A method call reaches only a method, a bare call a free function.
+        Some(segments) if segments.is_empty() => match owner.item.container {
+            FunctionContainer::Inherent { .. }
+            | FunctionContainer::TraitImpl { .. }
+            | FunctionContainer::Trait { .. } => is_method,
+            FunctionContainer::Free | FunctionContainer::Local => {
+                !is_method && !test_file_defines_fn(index, test, owner)
+            }
+            FunctionContainer::Unknown => false,
+        },
+        // A method is reached as `Type::name(..)` only through its own
+        // self type; when another type of that name defines a method of
+        // that name, the module path must also resolve to the owner.
+        Some(segments) if owner.item.container != FunctionContainer::Free => {
+            match (&owner.impl_context, segments.last()) {
+                (FunctionImplContext::Impl { self_type }, Some(last)) if self_type == last => {
+                    let rival = index.functions().iter().any(|other| {
                             other.name == owner.name
                                 && other.id != owner.id
                                 && matches!(&other.impl_context,
                                     FunctionImplContext::Impl { self_type: own } if own == self_type)
                         });
-                        let module = &segments[..segments.len() - 1];
-                        !rival
-                            || (!module.is_empty()
-                                && module_path_of(owner, true).is_some_and(|path| {
-                                    anchored_rest(index, owner, test, module) == Some(&path[..])
-                                }))
-                    }
-                    _ => false,
+                    let module = &segments[..segments.len() - 1];
+                    !rival
+                        || (!module.is_empty()
+                            && module_path_of(owner, true).is_some_and(|path| {
+                                anchored_rest(index, owner, test, module) == Some(&path[..])
+                            }))
                 }
+                _ => false,
             }
-            Some(segments) => qualified_call_names_owner(index, owner, test, &segments),
-        })
+        }
+        Some(segments) => qualified_call_names_owner(index, owner, test, &segments),
+    }
 }
 
 /// Like [`text_calls_owner`], but resolves bare production calls through

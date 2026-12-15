@@ -23,6 +23,8 @@ Linked issues:
 - #7042 item 4 (newline-split reassignment still voids)
 - #7042 items 1–3 (assertion-position liveness, whole-body comment mask,
   nested-block scope for voiding)
+- #19638 (a same-named rival's call supplies no boundary input of an
+  associated owner)
 
 Linked PRs:
 
@@ -110,6 +112,19 @@ Projected block tails do not borrow coarse line-level activation; unresolved
 arguments stay unconfirmed. Labelled, deferred, early-exit or locally rebound
 bare-call block forms remain outside this bounded proof. Inherent-owner binding
 analysis retains its separate existing authority; this rule adds no receiver proof.
+
+For an owner declared in an `impl` or `trait` block, activation reads a call of
+the owner's name as an owner input only when every spelling of that name on
+the call's line settles on the owner: a method call, or a type path whose last
+segment is the owner's self type (anchored to the owner's module when another
+type of that name has a same-named method) (#19638). A bare `check(10)` of the
+test file's own `fn check`, `L::check(10)` on a test-file type, and a line that
+also holds such a call (`C::check(50) && !check(10)`) supply no boundary input,
+whether they sit in the test that runs the owner, another test or another test
+file. A test with no such call reads as before. A type path the reader cannot
+settle (a renaming import of the type, `<C as Tr>::check`, `Tr::check`) also
+supplies none, so it can only withhold. Free-function owners keep their own
+bare and module-path identity rules above.
 
 An owner-call argument is a boundary input only when it is the literal itself
 (including a type suffix such as `10u32`), a named local bound to that literal,
@@ -333,6 +348,7 @@ relation are out of scope.
 ## Test Mapping
 
 - `crates/ripr/tests/owner_pin_execution/boundary_call_identity.rs`
+- `crates/ripr/tests/rival_name_boundary_input.rs` (#19638)
 - `fixtures/boundary_pairing_sibling_owner`
 - `fixtures/boundary_pairing_sibling_element`
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`
@@ -358,6 +374,9 @@ relation are out of scope.
 
 - `crates/ripr/src/analysis/classify/call_identity.rs`: shared definition
   identity used by direct and let-bound boundary-call pairing.
+- `crates/ripr/src/analysis/classify/activation.rs`:
+  `settled_owner_call_views`, the per-call owner identity activation reads
+  for `impl` and `trait` owners (#19638).
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`: pairing authority,
   including `loan_pairs_boundary_call` for borrowed check-helper assertions.
 - `crates/ripr/src/analysis/classify/helper_transfer.rs`: the hop forwarding
