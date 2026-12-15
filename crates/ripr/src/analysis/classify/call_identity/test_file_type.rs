@@ -53,12 +53,15 @@
 //!   `macro_use`, no `macro_rules!` named like an assertion macro, no
 //!   macro-built `mod $n;` or `#[$a]`, and no out-of-line `mod name;` named
 //!   like the file's stem (or, for `mod.rs` and `main.rs`, its directory;
-//!   case ignored), and no file that may mount another (one that spells
-//!   `mod`, `include`, `path` or `macro`) sits in an edition 2015 package.
+//!   case ignored), and every indexed file sits in an edition 2018+
+//!   package (a 2015 file can mount the test file through an unindexed
+//!   crate's macro).
 //!   A mounting file brings its own macros (`macro_rules!
 //!   assert` before `mod x;`), crate and edition. A file the index skips
 //!   (`// @generated`, a default-ignored directory such as `fixtures/`) is
 //!   not read: such a file mounting the test file is a known limit;
+//! - the rival `impl` sits directly in modules (not a fn body or `const`
+//!   block) whose attributes, and its own, are inert (no `cfg`);
 //! - the package reads paths as edition 2018 or later (own or inherited
 //!   edition, no target overriding it): edition 2015 reads `use a::C` from
 //!   the crate root;
@@ -426,7 +429,7 @@ fn impl_fact(item: &ast::Impl, masked: &str) -> ImplFact {
         self_last,
         plain,
         trait_impl: item.trait_().is_some(),
-        inert: attributes_are_inert(item.syntax()),
+        inert: attributes_are_inert(item.syntax()) && enclosing_items_are_inert(item.syntax()),
         has_macro_item,
         functions,
     }
@@ -930,14 +933,10 @@ impl Mounts {
         let mut mounts = Self::default();
         for (path, file) in index.files().iter() {
             let source: &str = &file.source;
-            if !["mod", "include", "path", "macro"]
-                .iter()
-                .any(|word| source.contains(word))
-            {
-                continue;
-            }
-            // A file that may mount another reads it under its own package's
-            // edition; edition 2015 reads `use a::C` from the crate root.
+            // A file can mount another through a macro of an unindexed crate
+            // and reads it under its own package's edition; edition 2015
+            // reads `use a::C` from the crate root. Any indexed file outside
+            // an edition 2018+ package switches the reader off.
             if !index
                 .member_crates
                 .foreign_dependency_names(path)
@@ -945,6 +944,12 @@ impl Mounts {
             {
                 mounts.any_path_or_include = true;
                 return mounts;
+            }
+            if !["mod", "include", "path", "macro"]
+                .iter()
+                .any(|word| source.contains(word))
+            {
+                continue;
             }
             let masked = mask_comments_and_strings(source);
             if has_path_attribute(source)
@@ -1134,6 +1139,22 @@ fn inner_attribute_may_remove_items(node: &SyntaxNode) -> bool {
         || !attr
             .simple_name()
             .is_some_and(|name| INERT_ATTRIBUTES.contains(&name.as_str()))
+}
+
+/// Whether the `impl` at `node` sits directly in module scopes whose modules
+/// all carry only inert attributes: a `#[cfg(..)]` module, or an `impl` in a
+/// fn body or `const _` block, may be compiled away (or never run), leaving a
+/// trait method of the name to answer the call.
+fn enclosing_items_are_inert(node: &SyntaxNode) -> bool {
+    node.ancestors().skip(1).all(|up| {
+        if is_module_scope(&up) {
+            true
+        } else if ast::Module::can_cast(up.kind()) {
+            attributes_are_inert(&up)
+        } else {
+            false
+        }
+    })
 }
 
 /// An item's attributes are all plain inert ones.

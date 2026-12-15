@@ -826,11 +826,12 @@ wrong credits.
      and holds no `macro_use` or `extern crate`. A path through `crate::` is not
      read, because the same file text can be compiled under another root
      (`mod x;`, `#[path]` from `src/`, `include!`), and the package must read
-     paths as edition 2018 or later. No indexed file may mount the test
+     paths as edition 2018 or later. The rival `impl` sits directly in
+     modules (not a fn body or `const` block) with only inert attributes. No indexed file may mount the test
      file again or change its meaning (no `#[path]`, word `include`,
      `macro_use`, assertion-named `macro_rules!`, macro-built `mod $n;` or
      `#[$a]` in the workspace, no out-of-line `mod` named like the file,
-     case ignored, and no such file in an edition 2015 package), because the
+     case ignored, and no indexed file in an edition 2015 package), because the
      mounting file brings its own macros, crate and edition. A file the index skips is not read (a known limit). The rival method is plainly `pub`, because method
      resolution skips a method the test cannot see for a trait method.
      Any other shape keeps its earlier reading: a body with an operator on a

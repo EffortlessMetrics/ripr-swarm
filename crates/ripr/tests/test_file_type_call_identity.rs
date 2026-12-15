@@ -569,6 +569,16 @@ fn a_rival_the_compiler_may_not_see_keeps_the_credit() -> Result<(), String> {
                 .to_string(),
         ),
         (
+            "a cfg-gated module holding the rival impl; a trait default forwards",
+            "pub struct C;\n\n#[cfg(any())]\nmod extra {\n    use super::C;\n\n    impl C {\n        pub fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\npub trait Tr {\n    fn check(q: u32) -> bool {\n        demo::C::check(q)\n    }\n}\n\nimpl Tr for C {}\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n"
+                .to_string(),
+        ),
+        (
+            "the rival impl inside a const block",
+            "pub struct C;\n\nconst _: () = {\n    impl C {\n        pub fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n};\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n"
+                .to_string(),
+        ),
+        (
             "an imported `derive` attribute may rewrite the rival module",
             "use other::derive;\n\n#[derive(Debug)]\nmod inner {\n    pub struct C;\n\n    impl C {\n        pub fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\nuse inner::C;\n\n#[test]\nfn t() {\n    assert_eq!(C::check(10), false);\n}\n"
                 .to_string(),
@@ -713,8 +723,9 @@ fn an_edition_2015_package_keeps_the_credit() -> Result<(), String> {
             "an edition 2015 package lost its credit ({class:?})"
         ));
     }
-    // An edition 2015 member that may mount files (it spells `mod`) reads a
-    // mounted copy from its own crate root, so the reader stands down too.
+    // An edition 2015 member can mount the file (even through a macro of an
+    // unindexed crate) and read it from its own crate root, so any indexed
+    // file in such a package stands the reader down.
     let root = "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\nmembers = [\"old\"]\n";
     let old = "[package]\nname = \"old\"\nversion = \"0.0.0\"\nedition = \"2015\"\n";
     let class = predicate_class_files(
@@ -722,7 +733,7 @@ fn an_edition_2015_package_keeps_the_credit() -> Result<(), String> {
         &[
             ("Cargo.toml", root),
             ("old/Cargo.toml", old),
-            ("old/src/lib.rs", "pub mod a {}\n"),
+            ("old/src/lib.rs", "pub fn f() {}\n"),
             ("tests/t.rs", &test),
         ],
     )?;
