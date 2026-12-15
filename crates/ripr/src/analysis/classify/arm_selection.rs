@@ -926,51 +926,43 @@ impl ArmSelector {
             return true;
         }
         let bare = input_qualifier(input).is_none();
-        // When the scrutinee's variants are not known (an alias such as
-        // `type Opt = Option<u32>`), a glob of a module may bring in a
-        // constant of the input's name from any file (#19656 review).
-        if bare
-            && self.bare_input_is_variant(&name).is_none()
-            && test_imports.get(&test.file).is_some_and(|paths| {
+        if bare && let Some(paths) = test_imports.get(&test.file) {
+            // The file imports the name as a variant of the scrutinee's type
+            // (`use demo::Kind::*`, `use demo::Kind::Beta`): a module glob
+            // bringing a same-named constant too would not compile.
+            let scrutinee_type = self.bare_scrutinee_type.as_deref();
+            let as_variant = paths.iter().any(|import| {
+                let mut segments = import.path.rsplit("::");
+                let last = segments.next().unwrap_or("");
+                import.alias.is_none()
+                    && (last == "*" || last == name)
+                    && scrutinee_type.is_some()
+                    && segments.next() == scrutinee_type
+            });
+            let module_glob = |with_super: bool| {
                 paths.iter().any(|import| {
                     let mut segments = import.path.rsplit("::");
                     segments.next() == Some("*")
                         && import.alias.is_none()
+                        && (with_super || import.path != "super::*")
                         && !segments.next().is_some_and(is_variant_name)
                 })
-            })
-        {
-            return true;
-        }
-        // A known variant name the test file does not import as one
-        // (`use demo::Kind::*`, `use demo::Kind::Beta`) reaches it through a
-        // module glob, which may bring a constant of that name instead
-        // (`use demo::consts::*` with `pub const Beta: Kind = Kind::Alpha`).
-        // The owner's own module (`use super::*`) is read above.
-        if bare
-            && self.declared_variants.is_some()
-            && self.bare_input_is_variant(&name) == Some(true)
-            && test_imports.get(&test.file).is_some_and(|paths| {
-                let scrutinee_type = self.bare_scrutinee_type.as_deref();
-                let as_variant = paths.iter().any(|import| {
-                    let mut segments = import.path.rsplit("::");
-                    let last = segments.next().unwrap_or("");
-                    import.alias.is_none()
-                        && (last == "*" || last == name)
-                        && scrutinee_type.is_some()
-                        && segments.next() == scrutinee_type
-                });
-                let module_glob = paths.iter().any(|import| {
-                    let mut segments = import.path.rsplit("::");
-                    segments.next() == Some("*")
-                        && import.alias.is_none()
-                        && import.path != "super::*"
-                        && !segments.next().is_some_and(is_variant_name)
-                });
-                module_glob && !as_variant
-            })
-        {
-            return true;
+            };
+            let refused = match self.bare_input_is_variant(&name) {
+                // Unknown variants (an alias such as `type Opt =
+                // Option<u32>`): a module glob may bring a constant of the
+                // input's name from any file (#19656 review).
+                None => module_glob(true),
+                // A known variant name reaching the test through a module
+                // glob may be a constant instead (`use demo::consts::*` with
+                // `pub const Beta: Kind = Kind::Alpha`). The owner's own
+                // module (`use super::*`) is read above.
+                Some(true) => self.declared_variants.is_some() && module_glob(false),
+                Some(false) => false,
+            };
+            if refused && !as_variant {
+                return true;
+            }
         }
         let lead = match input_qualifier(input) {
             Some(_) if input_path_root(input).is_some() => return false,
