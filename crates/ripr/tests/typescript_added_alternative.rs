@@ -48,8 +48,20 @@ fn owner_finding(
     test: &str,
 ) -> Result<OwnerFinding, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    // Row labels may hold characters Windows refuses in a file name (`<` in
+    // `class-a<b`, os error 123), so the directory uses a portable spelling.
+    let portable: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let root = std::env::temp_dir().join(format!(
-        "ripr-ts-added-alternative-{label}-{}-{}",
+        "ripr-ts-added-alternative-{portable}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
