@@ -3604,8 +3604,11 @@ fn analyze_related_assertions(
     let removed_variant_exit_payload = removed_variant_exit
         .as_ref()
         .zip(probe.before.as_deref())
-        .and_then(|((qualifier, variant), before)| variant_payload(before, qualifier, variant))
-        .flatten();
+        .and_then(|((qualifier, variant), before)| {
+            // An unreadable payload (a string, a char, a comment inside it) is
+            // kept as text no pin can equal, so only a wildcard pin reads it.
+            variant_payload(before, qualifier, variant).unwrap_or_else(|| Some("?".to_string()))
+        });
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
         effect_literals: &effect_literals,
@@ -4171,6 +4174,7 @@ fn analyze_related_assertions(
                         .removed_variant_exit
                         .is_some_and(|(qualifier, variant)| {
                             test_negates_variant(test, qualifier, variant)
+                                || !test_holds_one_assertion(test)
                         })
                     || match_context
                         .removed_variant_arm
@@ -5011,11 +5015,19 @@ fn removed_variant_exit_pinned(
     };
     // An or-pattern or guard (`Err(E::Other | E::Code(_))`) also accepts the
     // new variant, so it does not pin the removed one.
+    // The payload is read from the unmasked operand: masking blanks a string
+    // or char payload, which would then read as an empty one.
+    let raw_expected = (expected.as_ptr() as usize)
+        .checked_sub(masked.as_ptr() as usize)
+        .and_then(|from| operands.get(from..from + expected.len()));
+    let Some(raw_expected) = raw_expected else {
+        return false;
+    };
     !expected.contains('|')
         && !contains_as_whole_word(expected, "if")
         && spells_variant_path(expected, qualifier, variant)
         && pinned_payload_matches(
-            variant_payload(expected, qualifier, variant),
+            variant_payload(raw_expected, qualifier, variant),
             context.removed_variant_exit_payload,
         )
 }
@@ -5055,11 +5067,15 @@ fn variant_payload(text: &str, qualifier: &str, variant: &str) -> Option<Option<
             } else if ch == close {
                 depth = depth.checked_sub(1)?;
                 if depth == 0 {
-                    let payload: String = rest
-                        .get(..=index)?
-                        .chars()
-                        .filter(|ch| !ch.is_whitespace())
-                        .collect();
+                    // Masking blanks a string, a char or a comment to spaces,
+                    // so a payload that held one would read as empty. Such a
+                    // payload is not read at all.
+                    let from = masked.len().checked_sub(rest.len())?;
+                    let span = rest.get(..=index)?;
+                    if text.get(from..from + span.len()) != Some(span) {
+                        return None;
+                    }
+                    let payload: String = span.chars().filter(|ch| !ch.is_whitespace()).collect();
                     return Some(Some(payload));
                 }
             }
@@ -5078,9 +5094,10 @@ fn pinned_payload_matches(pinned: Option<Option<String>>, removed: Option<&str>)
     match (pinned, removed) {
         (Some(None), None) => true,
         (Some(Some(pinned)), Some(removed)) => {
-            let wildcard = pinned
-                .chars()
-                .all(|ch| matches!(ch, '(' | ')' | '_' | '.' | ','));
+            let wildcard = pinned.contains(['_', '.'])
+                && pinned
+                    .chars()
+                    .all(|ch| matches!(ch, '(' | ')' | '_' | '.' | ','));
             let literal = |text: &str| {
                 text.split(['(', ')', ',']).all(|part| {
                     part.is_empty()
@@ -5092,6 +5109,16 @@ fn pinned_payload_matches(pinned: Option<Option<String>>, removed: Option<&str>)
         }
         _ => false,
     }
+}
+
+/// #18663: whether the test's body spells exactly one assertion. A second
+/// assertion may fail on the old owner too (a wrong payload, an unrelated
+/// comparison), and then the pin beside it does not discriminate.
+fn test_holds_one_assertion(test: &TestSummary) -> bool {
+    crate::analysis::extract::mask_comments_and_strings(&test.body)
+        .matches("assert")
+        .count()
+        == 1
 }
 
 /// #18663: whether a test also holds an inequality or negation naming the

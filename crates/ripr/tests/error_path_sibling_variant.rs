@@ -1131,6 +1131,80 @@ fn issue_18663_a_payload_that_may_disagree_with_the_removed_exit_stays_below_exp
 }
 
 #[test]
+fn issue_18663_a_string_or_char_payload_is_not_read_as_a_wildcard() -> Result<(), String> {
+    // The removed exit built `Name("a")` or `Ch('a')`. A pin of another
+    // string or char fails on the old owner too.
+    let source = r#"#[derive(Debug, PartialEq)]
+pub enum PayError {
+    Other,
+    Name(&'static str),
+    Ch(char),
+}
+
+pub fn pay(amount: u64) -> Result<u64, PayError> {
+    if amount == 0 {
+        return Err(PayError::Other);
+    }
+    Ok(amount)
+}
+"#;
+    for (old_line, assertion) in [
+        (
+            "        return Err(PayError::Name(\"a\"));",
+            "assert_eq!(pay(0), Err(PayError::Name(\"b\")))",
+        ),
+        (
+            "        return Err(PayError::Name(\"a\"));",
+            "assert!(matches!(pay(0), Err(PayError::Name(\"\"))))",
+        ),
+        (
+            "        return Err(PayError::Ch('a'));",
+            "assert_eq!(pay(0), Err(PayError::Ch('b')))",
+        ),
+        (
+            "        return Err(PayError::Ch('a'));",
+            "assert_eq!(pay(0).unwrap_err(), PayError::Ch('b'))",
+        ),
+    ] {
+        let (class, oracles, exposed) =
+            swap_reading(source, 10, old_line, "PayError::Other", assertion)?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    // A wildcard pin of the removed string payload still discriminates.
+    let (class, oracles, _) = swap_reading(
+        source,
+        10,
+        "        return Err(PayError::Name(\"a\"));",
+        "PayError::Other",
+        "assert!(matches!(pay(0), Err(PayError::Name(_))))",
+    )?;
+    assert_eq!(class, ExposureClass::Exposed, "wildcard: {oracles:?}");
+    Ok(())
+}
+
+#[test]
+fn issue_18663_a_second_assertion_in_the_test_withholds_the_removed_pin() -> Result<(), String> {
+    // The second assertion fails on the old owner as well, so the test does
+    // not discriminate even though its first assertion pins the removed exit.
+    for assertion in [
+        "assert_eq!(pay(0), Err(PayError::Code(8)));\n    assert_eq!(pay(0), Err(PayError::Code(9)))",
+        "assert_eq!(1, 2);\n    assert!(matches!(pay(0), Err(PayError::Code(_))))",
+    ] {
+        let (class, oracles, exposed) = swap_reading(
+            SWAP_TO_UNIT_SOURCE,
+            SWAP_CHANGED_LINE,
+            SWAP_TO_UNIT_OLD_LINE,
+            "PayError::Other",
+            assertion,
+        )?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn issue_18663_an_underscore_named_input_is_not_an_integer_literal() -> Result<(), String> {
     // `_0` is a binding, not the literal `0`: its value (5) misses the guard.
     let (class, oracles, exposed) =

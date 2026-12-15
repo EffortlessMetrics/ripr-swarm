@@ -382,7 +382,10 @@ sibling pin. It now reads like a pin of the new variant when all of these hold:
   unit exit, a wildcard-only payload (`Code(_)`, `Code(..)`), or the removed
   payload itself when it is spelled from integer literals only (`Code(8)`
   for a removed `Code(8)`). A different value, a name or an expression may
-  fail on the old exit too and is not read.
+  fail on the old exit too and is not read, and neither is a payload that
+  holds a string, a char or a comment;
+- the test's body spells exactly one assertion, since a second one may fail on
+  the old owner too.
 
 Known limits, each needing a test that already fails on the old owner or an
 equality the diff itself rewrites: a guard bound read from a `const` that the
