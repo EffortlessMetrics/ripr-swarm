@@ -40,7 +40,7 @@ use super::probe_shape::{
 };
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
-    cross_module_callers_exceed_cap, helper_owner_call_candidates,
+    cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
     prefer_candidates_passing_changed_parameters, python_repair_placement, related_test_candidates,
     related_tests_for_candidates, sort_related_candidates, verify_command_for_test,
 };
@@ -51,7 +51,7 @@ use super::sink_alignment::{
     classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
 };
 use super::static_limits::{
-    IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit,
+    IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
     contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
     heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
     module_object_rebind_limit, removed_decorator_limit, static_limit_for_focused_change,
@@ -743,6 +743,14 @@ fn classify_change_for_owner_inner<'a>(
             Some(memo) => memo.cross_module_over_cap(owner, owners),
             None => cross_module_callers_exceed_cap(owner, owners),
         };
+    // #18927: likewise, whether the caller walk stopped at its bound with a
+    // caller left unfollowed.
+    let caller_chain_cut = related_candidates.is_empty()
+        && helper_callers.is_empty()
+        && match related.as_deref_mut() {
+            Some(memo) => memo.caller_chain_cut(owner, owners),
+            None => helper_caller_chain_cut(owner, owners),
+        };
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
     // #16975: an edit inside a module-level data table is reached through the
     // same-file functions that read the table, as reach only.
@@ -1074,6 +1082,12 @@ fn classify_change_for_owner_inner<'a>(
         line_text,
         old_line_text,
     );
+    // A changed `self.<field>` store whose field no `return`/`yield` that can
+    // follow it reads cannot reach the returned value, so a bound-receiver
+    // assertion on the result observes nothing of it (#19409).
+    let unreturned_field_store = owner_source.is_some_and(|source| {
+        super::bound_receiver_guard::unreturned_field_store(source, owner, line, line_text)
+    });
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -1094,6 +1108,7 @@ fn classify_change_for_owner_inner<'a>(
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            unreturned_field_store,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -1258,6 +1273,7 @@ fn classify_change_for_owner_inner<'a>(
             &helper_callers,
             cross_module_over_cap,
         )
+        .or_else(|| caller_chain_cut_limit(owner, &related_candidates, caller_chain_cut))
         .or_else(|| {
             module_object_rebind_limit(
                 line_text,
@@ -2674,6 +2690,7 @@ fn classify_change_for_owner_inner<'a>(
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
+                unreturned_field_store,
             },
         );
         let reason = strength_only.alignment_reason;
@@ -3308,6 +3325,7 @@ fn classify_change_for_owner_inner<'a>(
             line_facts,
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            unreturned_field_store,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

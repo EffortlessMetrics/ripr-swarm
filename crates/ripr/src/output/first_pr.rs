@@ -1005,17 +1005,18 @@ fn materialize_check_output_gap_ledger(
         return Ok(None);
     };
     let check_output_path = resolve_path(root, check_output);
-    let contents = crate::bounded_input::read_artifact_text(&check_output_path).map_err(|err| {
-        format!(
-            "{} --check-output {} {}",
-            options.command,
-            check_output_path.display(),
-            crate::bounded_input::unreadable_input_phrase(
-                &err,
-                "pass the file written by `ripr check --json`"
+    let contents =
+        crate::bounded_input::read_regular_artifact_text(&check_output_path).map_err(|err| {
+            format!(
+                "{} --check-output {} {}",
+                options.command,
+                check_output_path.display(),
+                crate::bounded_input::unreadable_input_phrase(
+                    &err,
+                    "pass the file written by `ripr check --json`"
+                )
             )
-        )
-    })?;
+        })?;
     let digest = text_digest(&contents);
     let mut report = crate::output::gap_decision_ledger::build_gap_decision_ledger_report(
         crate::output::gap_decision_ledger::GapDecisionLedgerInput {

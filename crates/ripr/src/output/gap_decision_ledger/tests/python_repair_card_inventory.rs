@@ -98,6 +98,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_bool_owner_mock_result_escape", NoStrongOracle, 1),
     ("python_bool_owner_parameter_patch", NoStrongOracle, 1),
     ("python_bool_owner_patched_callee", NoStrongOracle, 1),
+    (
+        "python_bound_receiver_replaced_method_no_exposed_credit",
+        Orthogonal,
+        1,
+    ),
     ("python_boundary_float_coercion", Direct, 1),
     ("python_boundary_gap", NoStrongOracle, 1),
     ("python_broad_boolean_assertion", NoStrongOracle, 1),
@@ -156,6 +161,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_fallthrough_return_early_exit", Direct, 1),
     (
         "python_family_selection_passed_over_card",
+        FamilySelection,
+        1,
+    ),
+    (
+        "python_foreign_receiver_boundary_witness",
         FamilySelection,
         1,
     ),

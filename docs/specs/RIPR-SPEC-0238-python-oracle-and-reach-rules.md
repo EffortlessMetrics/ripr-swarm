@@ -1127,7 +1127,8 @@ This order is the existing behavior and is normative:
 - L11: `unsupported_syntax` for `lambda`;
 - L12: the implicit dunder dispatch limit (RIPR-SPEC-0028), then
   `python_transitive_reach_unresolved` on `no_static_path`
-  (RIPR-SPEC-0201).
+  (RIPR-SPEC-0201), or as `static_unknown` for a top-level function whose
+  caller walk a bound stopped (RIPR-SPEC-0028, #18927).
 
 8. **Detection is token-shaped.** Every line check above reads tokens
    outside string literals and comments, never raw substrings:
@@ -1211,7 +1212,12 @@ else `orthogonal`. When the token delta is empty and the changed line is
 control flow, the delta falls back to the line's tokens without the plain name
 a function or method owner's line assigns (`code = 200 if ok else 503`): that
 name is the owner's local, which no test reads, so `response.code` in an
-assertion is another object's field (#17644). A free-function owner's identity, delta-token and
+assertion is another object's field (#17644). The fallback also leaves out the
+owner's parameter names: a test local or a pass-through field such as `e.doc`
+for `self.doc = doc` matches a parameter name without observing which branch
+ran (#17434). An exact error-variant assertion still reads the parameter
+names, because it observes whether the guarded raise fired; the argument-raise
+gate (#18850) then checks the message it expects. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
@@ -1291,6 +1297,64 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
    removed only).
+   The bound-receiver credit reads the method's return value, so two shapes
+   withhold it (#19409). A changed `self.<field>` store (`self.f = v`,
+   `self.f += v`, `self.f: T = v`, `self.f[k] = v`, `self.f.g = v`, a tuple
+   or list target holding one) is credited only when a read of
+   `self.<field>` can reach the returned value: the read sits in a `return` or
+   `yield` expression, or in the right side of the one assignment to a local
+   name that such an expression reads (`t = self.total` then `return t`), or
+   the owner returns `self` (alone or inside a tuple or list). A read of
+   `self.<member>` in that position counts as a read of the field when the
+   owner's own class defines `<member>` once, as an exact `@property` read
+   bare or an undecorated method called (`self.doubled()`), and the member's
+   own `return` or `yield` expression reads `self.<field>` outside a nested
+   def or lambda (#18908 pins `return self.average` over a property returning
+   `self.total` as exposed). A member that reads the field only in a guard or
+   a log call, a bare reference to a plain method, a static, class or cached
+   member, and an inherited or conditionally defined member do not count. The `return`
+   or `yield` (and, on the local path, the assignment) must start after the
+   store in source order; a guard clause or earlier return
+   (`if big: return self.total` before the store) cannot see it, nor can a
+   read past a statement after the store that returns or raises on every
+   path (`self.misses += 1` then `return False` inside an `if`, before a
+   later `return self.total`) unless the read sits in the `finally` of a
+   `try` holding the store, or the exit raises and the read sits in a
+   handler of a `try` whose body holds the store, nor a read in an `except` handler of a `try`
+   whose body runs nothing after the store. A read
+   above the store in a loop body is not credited either, even where a later
+   iteration could see the store: whether the loop iterates again after the
+   store depends on exits anywhere after it, so the rule fails closed (an
+   over-withhold). A store placed after a statement that returns or raises on
+   every path (a `return`, `raise` or `assert False`, an `if` whose branches
+   all exit, a `match` with an irrefutable case, a `with` or `try` around an
+   exit, a `while True:` with no `break`) never runs and is withheld. A read in
+   another branch of an `if` that holds the store (its `else` or an
+   `elif`), another `case` of a `match`, or another handler or the `else`
+   of a `try` does not carry either, since one call runs one of them. The
+   statement holding the changed line decides whether it is a store, so a
+   continuation line of a wrapped store (`self.total += (` / `amount * 3` /
+   `)`) or a one-line `if x: self.f = v` is one too. The owner is
+   parsed, so a mention in a string or comment, a read on any other line (a
+   call argument, a branch condition), an augmented store of the field, and a
+   flow through a second local or a rebound local (bound twice, by an
+   augmented or non-plain target, a `for` or `with` header, an
+   `except ... as` name, a `case` capture, or a walrus) do not count. The credit is
+   then withheld: `self.total += amount * 2` before `return amount` is not
+   observed by `assert ledger.add(3) == 3`, while `return self.total` keeps
+   it, and a test that reads the field back is judged by the side-effect rule
+   (17). A test that replaces the method on an object never runs the owner
+   through that call, so its assertion earns no bound-receiver credit: the
+   test body is parsed, and an assignment whose target holds `<recv>.<method>`
+   (a plain, augmented, annotated, tuple, list or starred target), or a call
+   whose callee names `setattr`, `patch` or `monkeypatch` with a string
+   constant whose last dotted segment is the method
+   (`patch.object(c, "add")` over several lines, `mocker.patch("pkg.C.add")`),
+   or a `@patch(...)` decorator naming it, withholds. A test body that cannot
+   be parsed withholds; an owner that cannot be parsed withholds when the
+   changed line's own text is a field store (credit removed only). A store
+   line with several targets keeps its credit when any of their fields
+   reaches the result.
 10. **Changed elements match whole literals.** For a dict or list literal
     change, a changed value is observed only when it appears in the
     assertion as a whole literal token: a number not adjacent to a digit,
@@ -1303,7 +1367,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
     held by an unchanged sibling is not the changed element. A
     whole-collection comparison counts only when a dict or list display is
     the other compared operand of the assertion, not when `== {` or `== [`
-    appears anywhere in its text.
+    appears anywhere in its text. Equality is symmetric: the display may be
+    written first (`assert {...} == whole_config()`), and then it must be
+    the whole left operand (#18369). The other operand must hold on every
+    path (an `or` or conditional tail, even after an `and`, refuses), and an
+    order-erasing wrapper such as `set(...)`, `sorted(...)` or `Counter(...)`
+    around it refuses.
     A changed element on its own line of a multi-line literal bound by
     `return` or an assignment is judged as the joined enclosing literal, so
     the same rules apply as for a one-line literal.

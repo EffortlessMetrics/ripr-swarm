@@ -52,6 +52,7 @@ Linked issues:
 - #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
+- #17992 (an export name bound to another value is no relation to the same-named declaration; rule 19)
 - #16370 (runner loaded with TypeScript `import x = require()`)
 - #16431 (a `tape`, `ava` or `node:test` default bound under another name)
 - #16436 (the same default bound under a suite spelling)
@@ -62,6 +63,11 @@ Linked issues:
 - #16969 (a dropped `&&` / `||` operand needs a tested input that it decides)
 - #17137 (a value keyword shared by the changed value and an unrelated call
   argument is not a changed token)
+- #13726 (a condition collapsed to `true` or `false` needs a tested input on
+  its other side)
+- #13750 (unresolved, alias and non-literal second bindings of a rule-5
+  owner's module)
+
 - #17417 (an added input-conditional alternative needs a tested input that
   activates it)
 
@@ -1725,7 +1731,7 @@ A test file that calls any unsafe sibling of the owner
 through `local` gets no rule-5 relation for that owner; a test that never
 calls one keeps it. When the owner has any unsafe sibling, a second binding of
 the owner's module in the test file (another default local, a named or
-namespace import, `import { default as u2 }`, a `require()`, or a dynamic `import()`/`require()`/`requireActual()`/`importActual()` of the owner's module string anywhere in the test file, hooks and top level included; a non-literal or `${}` template argument is not detected, and the literal prefix of a concatenated argument is treated as a load) also withholds
+namespace import, `import { default as u2 }`, a `require()`, or a dynamic `import()`/`require()`/`requireActual()`/`importActual()` of the owner's module string anywhere in the test file, hooks and top level included; a load whose whole argument is not one plain string literal, such as `require(path)`, a `${}` template or a concatenation, counts as a load of the owner's module) also withholds
 the relation, since it could reach the sibling outside `local.member(` calls
 (`u2.extend()`, `ns.default.extend()`, `extend()`); this is a blanket
 fail-closed rule, not a check of which names the second binding uses (#13750).
@@ -1739,15 +1745,23 @@ the barrel resolves to another module is not a binding of the owner's module;
 one whose chain is ambiguous, cyclic or over-deep counts as reaching every
 module the graph does, and mocks are ignored, so the barrel reading can only
 over-withhold.
+A second binding whose source the import resolver cannot place may also be
+the owner's module, so it withholds too (#13750) when the specifier is
+path-shaped (relative, absolute, or an alias prefix such as `@/`, `~` or `#`
+that no tsconfig `paths` entry resolved), when its last segment names the
+owner's module file (`@app/utils` for `src/utils.ts`, `@app/lib` for
+`src/lib/index.ts`), or when it imports one of the owner's unsafe siblings by
+name. An unresolved package binding that matches none of these (`vitest`,
+`import lodash from 'lodash'`) is read as another module.
 An inline `createRequire(import.meta.url)('../src/utils')` also counts when
 the factory is a named value import from `node:module` or `module`, including
 an imported alias. The literal resolves from the test file. A different
 factory, an alternate base, or a dynamically computed path establishes no
 second module identity through this rule.
-Known limits: a second binding whose source the import resolver cannot match
-to any workspace module and a sibling that reaches the module only through a
-path alias such as `@/utils` (only sources starting with `.` count as possibly
-self-reachable), are not covered. The test file must use `local` for nothing but direct
+Known limits: an unresolved package-shaped default or namespace binding of
+the owner's module whose last segment is not the module's name, and an inline
+loader whose path is not one plain literal (unlike a non-literal `require(path)`,
+it does not withhold), are not covered. The test file must use `local` for nothing but direct
 calls `local.member(` (any number of distinct members, each credited only to
 the owner it names; amended #6653), anywhere in the file (setup hooks and
 file-level code included), so an alias (`const m = local.name`), a reassignment, `Object.assign`
@@ -2414,6 +2428,39 @@ literal, a string or number `x || y` fallback, or an expression with another
 call, a member, `instanceof` or `new` always reads `weakly_exposed`, and the
 missing evidence says so.
 
+**A condition collapsed to `true` or `false` needs a tested input on its other
+side (#13726).** When the only difference between the old and new changed line
+is a condition replaced by a bare `true` or `false`, in either direction (the
+test of a conditional `c ? a : b`, the parenthesized test of an `if` or
+`while`, the operand of `!`, or an operand of an `&&` / `||` chain or
+parenthesized group that is itself in one of those positions), an `exposed`
+result of any probe
+family reads `weakly_exposed`, and the missing evidence names the condition
+and the value an input must give it, unless a related test supplies the same
+witness the dropped-operand rule above reads: a strong value assertion of an
+oracle relation on the whole result of an owner call whose literal arguments
+make the old and the new returned expression evaluate to different values.
+The edit changes which code runs only for an input on which the condition was
+the other value (ufo `typeof value === "string" ? value : JSON.stringify(value)`
+becoming `true ? ...` is the same program for every string `value`), so an
+exact assertion on any other input passes on both versions. Every family is
+read, not only value seams, because the input side is needed however the
+result is observed; a side-effect or field seam therefore never shows the
+witness and always reads `weakly_exposed`. The condition must be one balanced
+operand that names something; a literal condition, a span that cuts a string
+or comment, a comparison operand (`x === true`), an operand of a tighter
+operator (`a + true ? ...`) and an `&&` / `||` operand in a value position
+(`return name || fallback.label`, which returns the operand's value rather
+than its truth, so `name || true` changes the result for any input where the
+operand is not exactly `true`) are not read (#18632 review). Nor is a
+condition that may have a side effect: an increment or decrement, `new`,
+`await`, `yield`, `delete`, a call or a tagged template (`++count ? ...` or
+`if (it.next().done)` becoming `true` also drops the effect, so every input
+can tell the versions apart); `typeof (x)` and `void (x)` are not calls.
+A getter owner is not read: its inputs are receiver state, and a getter call
+takes no literal argument, so the witness could never credit one. The
+string-only query getter reader (RIPR-SPEC-0246, #18612) owns that shape.
+
 **An added input-conditional alternative needs a tested input that activates
 it (#17417).** When the new changed line is the old one with one inserted span,
 and that span is either a plain string element of an array literal that a
@@ -2704,6 +2751,26 @@ under the same whole-write rule, so the private helpers and module values it
 reads relate to the tests that call it (`static_unknown` at most). A slot
 written more than once, a name already taken by a declared function or a
 binding the file rebinds is no entry.
+Amended 2026-12-10 (#17992): a named binding or namespace member `N` reads
+the value the module exports under `N`, so it relates to a top-level
+declaration named `N` only when every top-level write of the slot binds it to
+that same identifier. Any write of another value rebinds the slot: an object
+whole-export entry (`module.exports = { price: flat }`, an inline function or
+arrow, a method or getter, a conditional), `exports.N = ...`,
+`module.exports.N = ...`, a literal `exports['N'] = ...` or a chained
+`exports.a = exports.b = ...`, whatever the order of the writes. In an ES
+module, `export { local as N }` with another local, and `export { x as N }
+from '...'`, rebind `N`. The declaration then reads `no_static_path` from such
+a test, as a whole-export sibling does. Before, the relation matched the
+imported name against the declaration name and read `exposed` while the test
+called the other function. Spreads, computed keys, `Object.assign` /
+`defineProperty` writes and writes inside functions or branches are not read
+for this rule. Three writes never rebind: a type-only export (erased), a bare
+`exports.N` write once `module.exports` is reassigned and `exports` is not
+re-pointed (it reaches an orphaned object), and, in an ES module, a slot whose
+declaration is also exported under another name (`export { price as raw,
+flat as price }`), because the owner marker would also cut the alias's barrel
+and wrapper paths (that residual over-credit is tracked in #19408).
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**
@@ -4182,6 +4249,17 @@ keys); do not take the next number.
   the rebinds that withdraw them. Fixtures
   `javascript_commonjs_inline_export_private_value_reached` and
   `_reassigned` hold the same pair end to end.
+- #17992 (rule 19, rebound export names):
+  `crates/ripr/src/analysis/language/typescript/tests/commonjs_rebound_export_tests.rs`
+  runs `analyze_diff` on an edited `function price` whose export name is
+  bound to another value (object entry, later member write, second `exports`
+  write, inline arrow, whole object after a named write, conditional, ESM
+  specifier): each reads `no_static_path` with no related test, while an
+  export bound to `price` itself (shorthand, explicit entry, named write, two
+  writes of itself, a rebound sibling, an ESM specifier) stays `exposed`.
+  `rebound_export_names/tests.rs` pins which writes rebind a name. Fixtures
+  `javascript_commonjs_export_rebinds_declared_name` and its control
+  `javascript_commonjs_export_binds_declared_name`.
 - #16370 (runner bound by `import x = require()`):
   `crates/ripr/src/analysis/language/typescript/tests/import_equals_runner_tests.rs`
   runs `analyze_diff` on a TypeScript test file whose runner is
@@ -4781,6 +4859,27 @@ keys); do not take the next number.
   `typescript_vitest_dropped_conjunct_deciding` pin the production `check`
   output and are RIPR-SPEC-0108 honesty-corpus cases.
 
+- #13726 (collapsed condition):
+  `crates/ripr/src/analysis/language/typescript/tests/dropped_operand_tests.rs`
+  pins the condition reader (both directions, conditional, `if`, `while`,
+  `!` and boolean-position `&&` / `||` operands, and the argument,
+  assignment, return, comparison, tighter-operator, literal, string and
+  value-position `&&` / `||` and side-effecting-condition refusals);
+  `crates/ripr/tests/typescript_collapsed_condition.rs` runs `ripr check` on
+  the ufo shape on a side-effect seam (`weakly_exposed`, naming the condition,
+  beside a non-collapsed control that stays `exposed`) and on a returned
+  conditional that reads `exposed` under a deciding literal input and
+  `weakly_exposed` under an undeciding twin, and keeps `exposed` for
+  value-position `name || fallback.label` and `user && user.name` edits and
+  for a `++count ? ...` condition collapsed to `true`.
+
+- #13750 (residual second bindings):
+  `crates/ripr/src/analysis/language/typescript/tests/default_object_member_tests.rs::a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls`
+  pins `@/`, `~` and `#` aliases, package-shaped specifiers naming the owner's
+  module, an unresolved package import of a sibling name, and non-literal,
+  concatenated and template loads as withheld, beside unrelated package and
+  literal-load controls that stay `exposed`.
+
 - #17417 (added input-conditional alternative):
   `crates/ripr/src/analysis/language/typescript/added_alternative_guard_tests.rs`
   pins the reader (appended, leading and middle elements, literal regex,
@@ -4967,6 +5066,12 @@ keys); do not take the next number.
   reads the dropped operand; `ts_return_change_witnessed` in `classifier.rs`
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
   withdraws the credit unless one decides it.
+- #13726: `ts_collapsed_condition` in `dropped_operand_guard.rs` reads the
+  collapsed condition; `ts_apply_post_ladder_rules` withdraws the credit for
+  every family unless `ts_return_change_witnessed` finds a deciding call.
+- #13750: `unresolved_binding_may_be_owner_module` in `related_tests.rs` and
+  the `NON_LITERAL_LOAD` entry of `dynamic_load_specifiers` in
+  `tests_extract.rs` widen `default_object_second_binding`.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness

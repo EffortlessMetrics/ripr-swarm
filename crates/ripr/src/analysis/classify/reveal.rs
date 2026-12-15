@@ -758,10 +758,50 @@ fn effect_target_tokens(expression: &str) -> Vec<String> {
 /// **not** clear `observation_unverified`. Only a real expectation/snapshot
 /// observer does.
 fn effect_observer_confirms(assertion: &OracleFact) -> bool {
-    matches!(
-        assertion.kind,
-        OracleKind::MockExpectation | OracleKind::Snapshot | OracleKind::WholeObjectEquality
-    )
+    match assertion.kind {
+        OracleKind::MockExpectation | OracleKind::Snapshot => true,
+        // Only an equality compares operands; a mock's braced `returning`
+        // closure is not a compared value.
+        OracleKind::WholeObjectEquality => !compares_block_expression(&assertion.text),
+        _ => false,
+    }
+}
+
+/// #18413: whether the assertion holds a block, `if`, `match` or similar
+/// control-flow expression anywhere (`assert_eq!(c.items, { make_bag(20).items })`,
+/// `(if .. { .. } else { .. })`, `Vec::from({ .. })`). The extractor reads such
+/// a side as a whole-object operand, but ripr does not follow the values a
+/// block builds, so it may run the owner out of sight and the equality cannot
+/// confirm an effect. The scan covers the whole masked assertion, not only the
+/// split sides, so a macro the side splitter does not know
+/// (`debug_assert_eq!`, `pretty_assertions::assert_eq!`) or a generic comma
+/// (`collect::<HashMap<_, _>>()`) cannot hide a block. A brace that follows an
+/// identifier or path (`Bag { items: .. }`, a struct literal) is not a block;
+/// a brace-delimited macro (`vec!{ .. }`) counts as one, since its body is not
+/// followed either. Strings and comments are masked first. A braced closure
+/// body (`map(|x| { *x })`), a block in a custom message argument and a
+/// generic struct literal (`W::<u8> { .. }`) also count: a syntactic
+/// over-narrowing that never credits.
+fn compares_block_expression(assertion_text: &str) -> bool {
+    side_holds_block_expression(&mask_comments_and_strings(assertion_text))
+}
+
+fn side_holds_block_expression(side: &str) -> bool {
+    let opens_block = side.char_indices().any(|(at, ch)| {
+        ch == '{'
+            && side[..at]
+                .trim_end()
+                .chars()
+                .next_back()
+                .is_none_or(|before| !twin_ident(before))
+    });
+    opens_block
+        || twin_tokens(side).iter().any(|&(from, to)| {
+            matches!(
+                &side[from..to],
+                "if" | "match" | "unsafe" | "loop" | "while" | "for" | "move" | "async" | "const"
+            )
+        })
 }
 
 fn collection_observer_confirms(
@@ -6327,21 +6367,8 @@ fn assertion_matches_probe_detail_with_literals(
     // an owner call (`let value = score(1); assert!(matches!(value, 2))`).
     // Scope this lexical token confirmation to return assertion operands,
     // not diagnostics. Keep full text for association and rendering.
-    let top_level_assertion = [
-        "assert!(",
-        "assert_eq!(",
-        "assert_ne!(",
-        "debug_assert!(",
-        "debug_assert_eq!(",
-        "debug_assert_ne!(",
-        "assert_matches!(",
-        "debug_assert_matches!(",
-        "ensure!(",
-    ]
-    .iter()
-    .any(|prefix| assertion.text.trim_start().starts_with(prefix));
-    let return_operands = (matches!(family, ProbeFamily::ReturnValue) && top_level_assertion)
-        .then(|| crate::analysis::extract::assertion_oracle_text(&assertion.text))
+    let return_operands = matches!(family, ProbeFamily::ReturnValue)
+        .then(|| return_confirmation_operands(&assertion.text))
         .flatten();
     let confirmation_text = return_operands.as_deref().unwrap_or(&assertion.text);
     let confirming_token_match = probe_tokens.iter().any(|token| {
@@ -7289,6 +7316,72 @@ pub(in crate::analysis) fn contains_as_whole_word(text: &str, token: &str) -> bo
         start = abs_pos + token.chars().next().map_or(1, char::len_utf8);
     }
     false
+}
+
+/// The operands of a top-level assertion macro, the text a return-value
+/// token must appear in to confirm observation (not a diagnostic argument).
+/// `None` for any other statement shape.
+fn return_confirmation_operands(assertion_text: &str) -> Option<String> {
+    let top_level_assertion = [
+        "assert!(",
+        "assert_eq!(",
+        "assert_ne!(",
+        "debug_assert!(",
+        "debug_assert_eq!(",
+        "debug_assert_ne!(",
+        "assert_matches!(",
+        "debug_assert_matches!(",
+        "ensure!(",
+    ]
+    .iter()
+    .any(|prefix| assertion_text.trim_start().starts_with(prefix));
+    top_level_assertion
+        .then(|| crate::analysis::extract::assertion_oracle_text(assertion_text))
+        .flatten()
+}
+
+/// #19151: whether an assertion's only tie to a return-value expression is a
+/// crate-constant name. Repo mode reads this for a proximity-only test (one
+/// that shares the owner's file, module or a token and is never seen calling
+/// anything that reaches it), by the rule `ripr check` applies to the same
+/// shape (#18943): a constant-like token (`MIB`) shared by the changed
+/// expression and the assertion operands does not show the assertion observes
+/// the owner's result. Another shared token, other than the owner's own
+/// parameters and digit literals (confirming only in an assertion bound to
+/// the owner, which a proximity-only test is not), keeps the credit.
+/// Known limit: unlike `ripr check`, a shared owner-local name or type name
+/// also keeps the credit here, which leaves the earlier repo reading.
+pub(in crate::analysis) fn assertion_shares_only_constant_names(
+    expression: &str,
+    assertion_text: &str,
+    owner_parameters: &[String],
+) -> bool {
+    let operands = return_confirmation_operands(assertion_text);
+    let operands = operands.as_deref().unwrap_or(assertion_text);
+    let mut constant_shared = false;
+    // The generic extractor drops names of one or two characters, which are
+    // noise for token matching. A short constant (`MB`, `KB`, `PI`) is the
+    // tie this rule reads, so those join the names here.
+    let short_constants = expression
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .filter(|word| (1..=2).contains(&word.len()) && super::argument_fold::is_const_like(word))
+        .map(str::to_string);
+    for token in crate::analysis::extract::extract_identifier_tokens(expression)
+        .into_iter()
+        .chain(short_constants)
+    {
+        if !contains_as_whole_word(operands, &token) {
+            continue;
+        }
+        if super::argument_fold::is_const_like(&token) {
+            constant_shared = true;
+        } else if !owner_parameters.contains(&token)
+            && !token.starts_with(|ch: char| ch.is_ascii_digit())
+        {
+            return false;
+        }
+    }
+    constant_shared
 }
 
 /// Every recognized oracle is proximity-only, and at least one reaching test

@@ -52,7 +52,7 @@ use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
-    NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan,
+    NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan, unraw_identifier,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -90,8 +90,10 @@ type LocalRivalKey = (String, std::path::PathBuf, String, usize, u64);
 /// owner's id, the test's file, start line and name, and a hash of the body.
 pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u64);
 
+mod loaded_test_file;
 mod local_macro_items;
 mod rename_spellings;
+pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
 
 /// `(bare name, enum name, test file)`.
@@ -173,6 +175,14 @@ pub(crate) struct CallIdentityMemos {
     /// file and masked initializer, built once per index on first use by
     /// the owner-return pin's self-computed expected-value check.
     constants: std::sync::OnceLock<ConstantTable>,
+    /// #19210: whether a built `tests/` target loads each test file asked
+    /// about, so the chain walk and manifest reads run once per file.
+    loaded_test_files:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, std::sync::Arc<bool>>>,
+    /// #19210: whether each package's composition is fully modeled, one
+    /// whole-index pass per package rather than per queried test file.
+    settled_packages:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<Option<String>, std::sync::Arc<bool>>>,
     /// #9209: the workspace's non-plain `Drop` impls, read once per index so
     /// `drop_is_plain` is a lookup instead of a per-probe corpus parse.
     drop_impls: std::sync::OnceLock<super::element_field_pin::DropImplIndex>,
@@ -662,9 +672,20 @@ fn scan_call_identity_shapes(
     // so they fan out where that is safe; the fold below stays in index order.
     let read_file = |(path, facts): (&PathBuf, _)| read_call_identity_file(index, path, facts);
     let files: Vec<_> = index.files().iter().collect();
-    let read: Vec<CallIdentityFileReading> = if super::owner_pin::nested_parallelism_allowed() {
+    let read: Vec<CallIdentityFileReading> = if super::owner_pin::scan_fans_out() {
         use rayon::prelude::*;
-        files.into_par_iter().map(read_file).collect()
+        // A reading asks the member-crate authority for the file's package,
+        // which reads manifests through the committed-source overlay. The
+        // overlay is per thread, so each pool worker installs the caller's
+        // (#19525): without it a worker would read the working-tree manifest
+        // in a committed-history check.
+        let overlay = crate::analysis::committed_source::current_overlay();
+        files
+            .into_par_iter()
+            .map(|file| {
+                crate::analysis::committed_source::with_overlay(overlay.clone(), || read_file(file))
+            })
+            .collect()
     } else {
         files.into_iter().map(read_file).collect()
     };
@@ -776,6 +797,25 @@ impl CallIdentityMemos {
 /// Workspace `const`/`static` items by name: file, masked initializer, and
 /// the declared `T` of `: T` when the item states one (#8112).
 pub(crate) type ConstantTable = BTreeMap<String, Vec<(std::path::PathBuf, String, Option<String>)>>;
+
+/// #19525: pay the whole-index call-identity scan once, before the
+/// classify workers start. The first probe to ask otherwise runs it in line
+/// on one worker (a scan reached from classification must not fan out,
+/// #8756) while every sibling that asks sleeps on the cell until each
+/// `#[path]` and `include!` candidate is parsed. Call it on a classify-pool
+/// thread before any probe is queued, as
+/// [`super::owner_pin::OwnerPinSyntax::prime_workspace_macro_scan`] is. The
+/// cell holds what the first consumer would have produced (the per-file
+/// readings are independent and folded in index order either way), so no
+/// output changes.
+pub(in crate::analysis) fn prime_call_identity_shapes(index: &RustIndex) {
+    super::owner_pin::with_primed_scan_fan_out(|| {
+        index
+            .call_identity_memos
+            .shapes
+            .get_or_init(|| scan_call_identity_shapes(index));
+    });
+}
 
 /// The memoized (or freshly scanned) whole-index answers for `package`.
 fn call_identity_shape(
@@ -1121,7 +1161,9 @@ impl OwnerCallIdentity {
         }
         let mut definitions = vec![Some(definition_module_path(helper)?)];
         for function in index.functions().iter().filter(|function| {
-            function.file == helper.file && function.name == helper.name && function.id != helper.id
+            function.file == helper.file
+                && unraw_identifier(&function.name) == unraw_identifier(&helper.name)
+                && function.id != helper.id
         }) {
             match function.item.container {
                 FunctionContainer::Free if function.item.has_body => {
@@ -1204,7 +1246,7 @@ impl OwnerCallIdentity {
         let owner_absolute = super::related_tests::path_is_absolute_form(&owner.file);
         let mut rivals = Vec::new();
         for function in same_named {
-            if function.name != owner.name
+            if unraw_identifier(&function.name) != unraw_identifier(&owner.name)
                 || (function.file == owner.file && function.start_line == owner.start_line)
             {
                 continue;
@@ -1271,7 +1313,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         function: &FunctionSummary,
     ) -> bool {
-        function.name == self.name
+        unraw_identifier(&function.name) == unraw_identifier(&self.name)
             && function.item.container == FunctionContainer::Free
             && function.item.has_body
             && package_key_in(index, &function.file) == self.owner_package
@@ -1490,6 +1532,11 @@ impl OwnerCallIdentity {
         for scope in &scopes.scopes {
             let base = file_segments.map(|file| join(file, &scope.modules));
             let base = base.as_deref();
+            if scope.block_value_bound.contains(name) {
+                // Every bare mention runs a block's `const`, `static` or
+                // tuple `struct` of the name (#14087).
+                return Matches::elsewhere();
+            }
             if scope.block_binds(name) || scope.macro_may_bind(name) {
                 return Matches::Any;
             }
@@ -3549,6 +3596,7 @@ fn call_site_offsets(
     with_methods: bool,
 ) -> Vec<(Option<Vec<String>>, bool, usize)> {
     let masked = mask_comments_and_strings(body);
+    let name = name.strip_prefix("r#").unwrap_or(name);
     let mut calls = Vec::new();
     for (start, _) in masked.match_indices(name) {
         let end = start + name.len();
@@ -3562,7 +3610,8 @@ fn call_site_offsets(
         if !(tail.starts_with('(') || tail.starts_with("::<")) {
             continue;
         }
-        let head = masked[..start].trim_end();
+        // `r#render(..)` calls `render` (#14087).
+        let head = without_raw_prefix(&masked[..start]).trim_end();
         if head.ends_with('.') && !head.ends_with("..") {
             if with_methods {
                 calls.push((Some(Vec::new()), true, start));
@@ -4047,6 +4096,12 @@ pub(in crate::analysis) fn qualified_owner_calls_resolve(
     call_line: usize,
 ) -> bool {
     if owner.item.container != FunctionContainer::Free {
+        return true;
+    }
+    // #19210: the one identity every consumer reads (rows, chain edges,
+    // withheld declines), so a `#[path]`-loaded helper's call is settled by
+    // the same predicate everywhere and never in one consumer alone.
+    if loaded_test_helper_call_resolves(index, owner, test, call_text) {
         return true;
     }
     call_qualifiers(call_text, &owner.name)
@@ -5668,10 +5723,9 @@ pub(in crate::analysis) fn test_calls_only_a_local_value_item(
     // The scopes are memoized per test; most tests declare no such item and
     // stop here.
     identity.name_scopes(test, index).is_some_and(|scopes| {
-        scopes
-            .scopes
-            .iter()
-            .any(|scope| scope.value_items.contains(&owner.name))
+        scopes.scopes.iter().any(|scope| {
+            scope.value_items.contains(&owner.name) || scope.block_value_bound.contains(&owner.name)
+        })
     }) && identity.resolve_test(test, index) == CallTarget::Other
 }
 
@@ -6260,6 +6314,7 @@ impl LocalModules {
 fn value_mentions(body: &str, name: &str) -> Vec<Option<Vec<String>>> {
     let masked = mask_comments_and_strings(body);
     let use_items = use_item_ranges(&masked);
+    let name = name.strip_prefix("r#").unwrap_or(name);
     let mut mentions = Vec::new();
     for (start, _) in masked.match_indices(name) {
         let end = start + name.len();
@@ -6278,7 +6333,7 @@ fn value_mentions(body: &str, name: &str) -> Vec<Option<Vec<String>>> {
         if tail.starts_with('(') || tail.starts_with(':') || is_macro {
             continue;
         }
-        let head = masked[..start].trim_end();
+        let head = without_raw_prefix(&masked[..start]).trim_end();
         if head.ends_with('.')
             || head.ends_with('\'')
             || matches!(
@@ -6405,10 +6460,21 @@ fn head_word(head: &str) -> &str {
     head.get(start..).unwrap_or_default()
 }
 
+/// `text` without a raw-identifier prefix `r#` at its end: the text before
+/// the identifier of `r#render`. Anything else is returned unchanged.
+fn without_raw_prefix(text: &str) -> &str {
+    match text.strip_suffix("r#") {
+        Some(rest) if !rest.chars().next_back().is_some_and(is_ident_char) => rest,
+        _ => text,
+    }
+}
+
 /// The `a::b::` path segments ending `head`, outermost first.
 fn qualifier_before(head: &str) -> Option<Vec<String>> {
-    // A raw identifier (`b::r#render`) is not read: `#` would otherwise
-    // look like a boundary and turn the path into a bare call.
+    // A raw identifier (`b::r#render`, `r#b::render`) names the plain
+    // identifier (#14087); any other `#` is not read, since it would
+    // otherwise look like a boundary and turn the path into a bare call.
+    let head = without_raw_prefix(head);
     if head.ends_with('#') {
         return None;
     }
@@ -6424,17 +6490,13 @@ fn qualifier_before(head: &str) -> Option<Vec<String>> {
             // A leading `::name` (2015 extern path) spells no module.
             return None;
         }
-        if before
-            .get(..before.len() - word.len())
-            .is_some_and(|rest| rest.ends_with('#'))
-        {
+        let before_word =
+            without_raw_prefix(before.get(..before.len() - word.len()).unwrap_or_default());
+        if before_word.ends_with('#') {
             return None;
         }
         segments.push(word.to_string());
-        rest = before
-            .get(..before.len() - word.len())
-            .unwrap_or_default()
-            .trim_end();
+        rest = before_word.trim_end();
     }
     segments.reverse();
     Some(segments)
