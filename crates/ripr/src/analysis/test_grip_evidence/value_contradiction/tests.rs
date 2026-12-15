@@ -1758,6 +1758,14 @@ fn a_module_const_narrower_than_the_owner_return_stays_unread() -> Result<(), St
         invisible_with_constants("const BASE: u8 = 250;", owner, before, after, test)?,
         None
     );
+    // Control: the same const at the owner's own width is read, so the width
+    // check is what refuses the `u8` case. At `u32`, 260 != 255 and both
+    // versions return 0 at `owner(0)`.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 0);\n}";
+    assert_eq!(
+        invisible_with_constants("const BASE: u32 = 250;", owner, before, after, test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
     Ok(())
 }
 
