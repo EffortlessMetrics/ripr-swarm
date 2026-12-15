@@ -185,12 +185,17 @@ share one rule in `analysis/classify/call_identity.rs`:
   not related to the owner through that call. A qualified call beside it, the
   owner passed as a value, or a formatting or method entry of a helper chain
   keeps the test's relation. The initializer is not read, so a `const` that
-  aliases the owner itself is withheld as well; an item inside a nested
-  block stays unsettled as above;
+  aliases the owner itself is withheld as well. Such an item inside a
+  nested block settles the bare calls the same way when every unqualified
+  mention of the name in the test sits in a block whose innermost item of
+  that name is such a value item, with no macro there that may emit the
+  name, no `cfg` on the item and no glob in a nearer block; an item of an
+  `impl` or `trait` in the block does not count. Anything else stays
+  unsettled as above;
 - scopes record every name without its raw prefix: `use crate::b::r#render;`
   binds `render`, as do a raw rename, a raw path segment and a raw item or
-  module name (#14087). A call spelled `r#render(..)` in the test body is
-  still not read and stays unsettled;
+  module name (#14087). A call spelled `r#render(..)`, or through a raw path
+  segment (`crate::r#a::render(..)`), reads as the plain spelling;
 - an item-position macro invocation (an item, or a statement in a test body)
   in a scope the bare name can see may emit a `fn` or a `use` of that name,
   so a bare call of it no longer names the owner by the name-only admission
