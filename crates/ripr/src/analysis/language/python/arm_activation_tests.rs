@@ -144,6 +144,42 @@ const RATES_IMPORT: &str = "from src.shop import lookup";
 const RATES_OLD: &str = "    return RATE_TABLE.get(tier, 0)";
 const RATES: &str = "RATE_TABLE = {\"gold\": 10, \"silver\": 5}\n\n\ndef lookup(tier):\n    return RATE_TABLE.get(tier, 1)\n";
 
+/// Classify the last line of `owner` with the conftest-chain fact the
+/// workspace pass sets (`mark_implicit_reach_by_conftest`) set to `implicit`.
+fn classify_with_implicit_reach(
+    owner: &str,
+    old_line: &str,
+    imports: &str,
+    test_body: &str,
+    implicit: bool,
+) -> Result<ExposureClass, String> {
+    let line = owner.lines().count();
+    let new_line = owner
+        .lines()
+        .nth(line - 1)
+        .ok_or_else(|| format!("owner has no line {line}"))?;
+    let owners = extract_owners(Path::new(OWNER_FILE), owner);
+    let mut tests = extract_tests(Path::new(TEST_FILE), &format!("{imports}\n\n\n{test_body}"));
+    if tests.is_empty() {
+        return Err("fixture must parse a test".to_string());
+    }
+    for test in &mut tests {
+        test.constant_rebinding.implicit_reach = implicit;
+    }
+    classify_change_with_context(
+        Path::new(OWNER_FILE),
+        line,
+        new_line,
+        Some(old_line),
+        &owners,
+        &tests,
+        PythonNoBehaviorContext::default(),
+        Some(owner),
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "changed line should classify".to_string())
+}
+
 #[test]
 fn a_get_default_every_observed_key_misses_does_not_credit() -> Result<(), String> {
     let present = "def test_lookup():\n    assert lookup(\"gold\") == 10\n    assert lookup(\"silver\") == 5\n";
@@ -183,6 +219,52 @@ fn a_get_default_stays_credited_when_the_table_can_change() -> Result<(), String
     assert_eq!(
         classify(RATES, RATES_OLD, RATES_IMPORT, patched)?,
         ExposureClass::Exposed
+    );
+    // Setup the test does not name can change the table (#19200): an autouse
+    // fixture in the test's own module, and a conftest fixture or hook, which
+    // the workspace pass records on the test as implicit reach.
+    let autouse = "import pytest\nfrom src import shop\nfrom src.shop import lookup\n\n\n@pytest.fixture(autouse=True)\ndef _clear():\n    shop.RATE_TABLE.clear()";
+    assert_eq!(
+        classify(RATES, RATES_OLD, autouse, present)?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        classify_with_implicit_reach(RATES, RATES_OLD, RATES_IMPORT, present, false)?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        classify_with_implicit_reach(RATES, RATES_OLD, RATES_IMPORT, present, true)?,
+        ExposureClass::Exposed
+    );
+    // A fixture the test requests by name and a helper it calls, both in the
+    // test's own file, name the table outside the test function.
+    let named_fixture = "import pytest\nfrom src import shop\nfrom src.shop import lookup\n\n\n@pytest.fixture\ndef empty():\n    shop.RATE_TABLE.clear()";
+    let requests = "def test_lookup(empty):\n    assert lookup(\"gold\") == 1\n";
+    assert_eq!(
+        classify(RATES, RATES_OLD, named_fixture, requests)?,
+        ExposureClass::Exposed
+    );
+    let helper = "from src import shop\nfrom src.shop import lookup\n\n\ndef _wipe():\n    shop.RATE_TABLE.clear()";
+    let calls = "def test_lookup():\n    _wipe()\n    assert lookup(\"gold\") == 1\n";
+    assert_eq!(
+        classify(RATES, RATES_OLD, helper, calls)?,
+        ExposureClass::Exposed
+    );
+    // Code outside the test functions that the name reader cannot read (an
+    // f-string field holding a quote) is not known to leave the table alone,
+    // so the rule steps aside there too, as the constant rules do.
+    let unread = "from src.shop import lookup\n\n\ndef _label(row):\n    return f\"{row['name']}\"";
+    let plain = "def test_lookup():\n    assert lookup(\"gold\") == 10\n";
+    assert_eq!(
+        classify(RATES, RATES_OLD, unread, plain)?,
+        ExposureClass::Exposed
+    );
+    // A helper that does not name the table leaves the rule in place.
+    let other_helper = "from src.shop import lookup\n\n\ndef _noop():\n    return 1";
+    let calls_other = "def test_lookup():\n    _noop()\n    assert lookup(\"gold\") == 10\n";
+    assert_eq!(
+        classify(RATES, RATES_OLD, other_helper, calls_other)?,
+        ExposureClass::WeaklyExposed
     );
     // A table that is not one literal dict is not read.
     let computed = RATES.replace("{\"gold\": 10, \"silver\": 5}", "build_table()");

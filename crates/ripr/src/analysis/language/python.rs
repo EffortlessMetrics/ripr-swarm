@@ -381,6 +381,7 @@ mod no_behavior;
 mod oracles;
 mod owner_exact;
 mod owner_method_result;
+mod owner_reentry;
 mod owner_result_field;
 mod owners_tests;
 mod package_aliases;
@@ -2917,6 +2918,8 @@ mod constant_arithmetic_tests;
 mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
+#[cfg(test)]
+mod owner_reentry_tests;
 #[cfg(test)]
 mod positional_only_marker_tests;
 

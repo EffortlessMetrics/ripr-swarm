@@ -349,7 +349,7 @@ Runs the static exposure analysis and renders findings.
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--root PATH` | current directory | Workspace root used for diff and source discovery. Without `--root`, walks up to a `Cargo.toml` containing `[workspace]`; when there is none, to the nearest `Cargo.toml`, `pnpm-workspace.yaml`, `package.json` with an array or object `workspaces` field, or `pyproject.toml` with `[tool.uv.workspace]`, else a verified git top level. Scalar `workspaces` values (string, number, Boolean, or `null`) do not mark a workspace. Arrays and objects, including Yarn object forms, are structural markers without member/glob/schema validation or package-manager execution. An unverified `.git` entry bounds the walk without selecting that directory; absent a local manifest, the current directory stays selected. A moved root and its reason are printed on stderr. When that move skips a closer `ripr.toml` from the invocation directory (the file `ripr doctor` and `ripr pilot` would load from that cwd), stderr names the skipped directory entry and which file governed. The warning's recovery passes `--root` at the directory that holds the closer file, spelled relative to the invocation directory (`.` there, `..` or `../..` from below it), and notes that the narrower root no longer reads tests outside it (#17530). |
-| `--base REV` | resolved per repository | Git revision used as the diff base when `--diff` is not given. With no `--base`, ripr resolves the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists; when none does, it says so rather than analyzing nothing. `ripr.toml` `analysis.base_ref` replaces that search when set (see [Default base](#default-base)). An explicit `--base` is used as given and is never substituted. In a GitHub Actions pull-request job (`GITHUB_ACTIONS=true`, non-empty `GITHUB_BASE_REF`), the default base is unchanged, but when it is not the branch the pull request merges into, stderr names that branch and the `ripr check --base origin/<branch>` to use, and an unresolved default base names `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`, which also works in a `--single-branch` checkout (#17756). |
+| `--base REV` | resolved per repository | Git revision used as the diff base when `--diff` is not given. With no `--base`, ripr resolves the first of `origin/HEAD`, `origin/main`, `origin/master`, `main`, `master` that exists; when none does, it says so rather than analyzing nothing. `ripr.toml` `analysis.base_ref` replaces that search when set (see [Default base](#default-base)). An explicit `--base` is used as given and is never substituted. In a GitHub Actions pull-request job (`GITHUB_ACTIONS=true`, non-empty `GITHUB_BASE_REF`) or a GitLab merge-request pipeline (`GITLAB_CI=true`, non-empty `CI_MERGE_REQUEST_TARGET_BRANCH_NAME`, #18115), the default base is unchanged, but when it is not the branch the request merges into, stderr names that branch and the `ripr check --base origin/<branch>` to use, and an unresolved default base names `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`, which also works in a `--single-branch` checkout (#17756). |
 | `--diff PATH` | _(unset)_ | Path to a unified diff file. Overrides `--base`. `--diff -` reads from stdin. |
 | `--candidate-tree TREE` | _(unset)_ | Analyze exactly this immutable Git tree object, deriving the diff from Git objects alone. Mutually exclusive with `--diff` and `--base`. |
 | `--candidate-base BASE` | repository's empty tree | Base treeish for `--candidate-tree` (a commit, tag, or tree OID). |
@@ -632,12 +632,12 @@ per-entry `elapsed_ms` on checks and runtime probes) are omitted. Pass
 `--timings` with `--json` to include them; see
 [Output schema](OUTPUT_SCHEMA.md#doctor-volatile-timing-fields-and-stable-output-9807).
 
-The JSON report includes a `runtime_probes` array. A primary runtime probe is
-`required: true` only when its language is enabled in the effective
-configuration; a missing required runtime makes the report fail. Detected but
-disabled preview runtimes and optional test/package runners remain visible as
-`required: false` advisory results, so their absence does not make a Rust-only
-workspace fail.
+The JSON report includes a `runtime_probes` array. Every probe is
+`required: false`: `ripr check` parses Python and TypeScript itself and never
+runs `python3` or `node`, so a missing runtime does not make the report fail
+(#17341). The primary runtime of each detected or enabled language stays on
+the compact screen as a `~` line, because the verify commands ripr prints for
+that language need it. Optional test and package runners stay behind `-v`.
 
 `doctor` also reports the repository config status for the selected root:
 

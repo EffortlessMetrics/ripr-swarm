@@ -52,7 +52,7 @@ use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
-    NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan,
+    NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan, unraw_identifier,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -186,6 +186,9 @@ pub(crate) struct CallIdentityMemos {
     /// #9209: the workspace's non-plain `Drop` impls, read once per index so
     /// `drop_is_plain` is a lookup instead of a per-probe corpus parse.
     drop_impls: std::sync::OnceLock<super::element_field_pin::DropImplIndex>,
+    /// The whole-index tables behind the tested-production-caller walk,
+    /// read once per index instead of once per probe.
+    production_caller_links: std::sync::OnceLock<super::reach::ProductionCallerLinks>,
     /// #9638: how many `struct`/`enum`/`union`/`type` items of each name the
     /// workspace declares, read once per index so a receiver-type check is a
     /// lookup instead of a masked scan of every indexed file.
@@ -792,6 +795,14 @@ impl CallIdentityMemos {
     ) -> &super::element_field_pin::DropImplIndex {
         self.drop_impls.get_or_init(build)
     }
+
+    /// The memoized production-caller tables, built by `build` on first use.
+    pub(super) fn production_caller_links(
+        &self,
+        build: impl FnOnce() -> super::reach::ProductionCallerLinks,
+    ) -> &super::reach::ProductionCallerLinks {
+        self.production_caller_links.get_or_init(build)
+    }
 }
 
 /// Workspace `const`/`static` items by name: file, masked initializer, and
@@ -1161,7 +1172,9 @@ impl OwnerCallIdentity {
         }
         let mut definitions = vec![Some(definition_module_path(helper)?)];
         for function in index.functions().iter().filter(|function| {
-            function.file == helper.file && function.name == helper.name && function.id != helper.id
+            function.file == helper.file
+                && unraw_identifier(&function.name) == unraw_identifier(&helper.name)
+                && function.id != helper.id
         }) {
             match function.item.container {
                 FunctionContainer::Free if function.item.has_body => {
@@ -1244,7 +1257,7 @@ impl OwnerCallIdentity {
         let owner_absolute = super::related_tests::path_is_absolute_form(&owner.file);
         let mut rivals = Vec::new();
         for function in same_named {
-            if function.name != owner.name
+            if unraw_identifier(&function.name) != unraw_identifier(&owner.name)
                 || (function.file == owner.file && function.start_line == owner.start_line)
             {
                 continue;
@@ -1311,7 +1324,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         function: &FunctionSummary,
     ) -> bool {
-        function.name == self.name
+        unraw_identifier(&function.name) == unraw_identifier(&self.name)
             && function.item.container == FunctionContainer::Free
             && function.item.has_body
             && package_key_in(index, &function.file) == self.owner_package

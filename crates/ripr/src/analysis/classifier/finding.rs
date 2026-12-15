@@ -9,6 +9,7 @@ use crate::analysis::classify::{
 };
 use crate::analysis::extract::mask::mask_comments_and_strings;
 use crate::analysis::rust_index::TestSummary;
+use crate::analysis::syntax::unraw_identifier;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
 use std::collections::BTreeSet;
@@ -53,11 +54,11 @@ fn asserted_call_settles_on_owner(
             .all(|test| identity.resolve_call(test, context.index, qualifier) == CallTarget::Owner),
         None => {
             qualifier.is_empty()
-                && !context
-                    .index
-                    .functions()
-                    .iter()
-                    .any(|function| function.name == owner.name && function.id != owner.id)
+                && !context.index.functions().iter().any(|function| {
+                    // `fn r#name` is the same identifier as `fn name` (#7021).
+                    unraw_identifier(&function.name) == unraw_identifier(&owner.name)
+                        && function.id != owner.id
+                })
         }
     }
 }
