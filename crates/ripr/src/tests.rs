@@ -141,3 +141,51 @@ fn panic_boundary_reports_and_exits_with_code_two() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Burn about `frames * 64 KiB` of stack, defeating tail-call and frame elision.
+fn consume_stack(frames: usize) -> usize {
+    let mut block = [0_u8; 64 * 1024];
+    block[frames % block.len()] = 1;
+    let block = std::hint::black_box(block);
+    if frames == 0 {
+        usize::from(block[0])
+    } else {
+        consume_stack(frames - 1) + usize::from(block[frames % block.len()])
+    }
+}
+
+/// #19665: the commands run on a startup thread with a stack larger than the
+/// platform main thread's (1 MiB on Windows, typically 8 MiB on Linux), so a
+/// deep recursive parse does not abort the process. 12 MiB of recursion
+/// overflows the 2 MiB test thread (and an 8 MiB main thread) but fits the
+/// startup stack.
+#[test]
+fn startup_runs_commands_on_a_stack_larger_than_the_main_thread() -> Result<(), String> {
+    if std::env::var_os("RIPR_STARTUP_STACK_CHILD").is_some() {
+        super::run_startup(|| {
+            if consume_stack(192) == 0 {
+                return Err("stack probe returned zero".to_owned().into());
+            }
+            Ok(())
+        });
+        return Ok(());
+    }
+    let executable = std::env::current_exe().map_err(|err| err.to_string())?;
+    let output = std::process::Command::new(executable)
+        .args([
+            "--exact",
+            "tests::startup_runs_commands_on_a_stack_larger_than_the_main_thread",
+            "--nocapture",
+        ])
+        .env("RIPR_STARTUP_STACK_CHILD", "1")
+        .output()
+        .map_err(|err| format!("failed to run stack child: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "stack child failed with {:?}; stderr: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(())
+}
