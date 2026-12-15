@@ -74,6 +74,10 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-ignoring-helper.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-helper-path.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-path-macro.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-unrelated-trait-name.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-own-trait-name.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-message-constant.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-if-condition-masked.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-macro-held-owner-result-local.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-macro-held-owner-call.json",
@@ -14278,6 +14282,117 @@
           "test": "beside",
           "file": "src/lib.rs",
           "oracle_strength": "strong",
+          "relation_reason": "assertion_target_affinity"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_proximity_constant_token_path_written_macro_withheld",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-path-macro.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-constant-token-path-macro",
+      "vector": "repo_seam_std_path_assertion_macro_message_shares_a_type_name_with_the_owner",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::mib",
+          "expression": "Size(n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl Size::mib",
+          "expression": "Size(n * MIB)",
+          "test": "mib_constant",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "assertion_target_affinity"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_proximity_constant_token_unrelated_trait_method_name_withheld",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-unrelated-trait-name.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-constant-token-unrelated-trait-name",
+      "vector": "repo_seam_inherent_method_sharing_a_bare_name_with_another_types_trait_method",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::from",
+          "expression": "Size(n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl Size::from",
+          "expression": "Size(n * MIB)",
+          "test": "mib_constant",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "assertion_target_affinity"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_proximity_constant_token_own_trait_impl_conversion_grips",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-own-trait-name.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-constant-token-own-trait-name",
+      "vector": "repo_seam_conversion_owner_observed_through_into_when_the_type_implements_the_trait",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl From<u32> for Size::from",
+          "expression": "Size(n as u64 * MIB)",
+          "grip_class": "strongly_gripped",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl From<u32> for Size::from",
+          "expression": "Size(n as u64 * MIB)",
+          "test": "via_into",
+          "file": "src/lib.rs",
+          "oracle_strength": "strong",
+          "relation_reason": "assertion_target_affinity"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::from",
+          "expression": "Size(n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_proximity_constant_token_constant_named_only_in_the_message_withheld",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-message-constant.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-constant-token-message-constant",
+      "vector": "repo_seam_assertion_message_names_the_shared_constant_while_the_operands_tie_to_nothing",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::mib",
+          "expression": "Size(n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl Size::mib",
+          "expression": "Size(n * MIB)",
+          "test": "mib_constant",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
           "relation_reason": "assertion_target_affinity"
         }
       ]
