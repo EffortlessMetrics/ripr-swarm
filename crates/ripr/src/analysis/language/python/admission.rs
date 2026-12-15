@@ -1968,28 +1968,21 @@ impl BodyScan<'_> {
     }
 }
 
-/// Whether code outside any test function can run at the owner implicitly in
-/// this module, from evidence RIPR can see (#5491 `missing_input`): an autouse
-/// fixture, any `pytestmark`, `pytest_plugins`, a runtest hook, any setup or
-/// teardown hook or class-body statement, a class with a base other than
-/// `object`/`unittest.TestCase`/none or with a decorator (it can inherit or
-/// install hooks), or a module-level effect. Decided by existence so the row
-/// pass fails closed without reading what that code calls. Autouse fixtures
-/// imported by name, import side effects, plugins from ini/addopts and
-/// `sitecustomize` stay invisible.
-pub(super) fn module_implicit_reach(
-    source: &str,
-    statements: &[Stmt],
-    imports: &[PythonImport],
-) -> bool {
-    module_setup_reach(source, statements, imports)
-        || defines_assertion_like_helper(statements)
-        || has_non_test_class_method(statements)
+/// The two helper heuristics the broad `implicit_reach` fact adds to
+/// [`module_setup_reach`]: a function with an assertion-like name and an
+/// ordinary method of a test class. `implicit_reach` is whether code outside
+/// any test function can run at the owner implicitly in this module, from
+/// evidence RIPR can see (#5491 `missing_input`), decided by existence so the
+/// row pass fails closed without reading what that code calls; autouse
+/// fixtures imported by name, import side effects, plugins from ini/addopts
+/// and `sitecustomize` stay invisible.
+pub(super) fn module_helper_heuristics(statements: &[Stmt]) -> bool {
+    defines_assertion_like_helper(statements) || has_non_test_class_method(statements)
 }
 
-/// The narrower half of [`module_implicit_reach`] (#19567): code in this
+/// The narrower half of the broad `implicit_reach` fact (#19567): code in this
 /// module that the runner executes around a test without the test body naming
-/// it. Everything `module_implicit_reach` counts except its two helper
+/// it. Everything `implicit_reach` counts except its two helper
 /// heuristics, a function with an assertion-like name and an ordinary method
 /// of a test class: those run only when a test calls them, so a rule that
 /// asks "can setup change this value before the test's own lines run" reads
@@ -2280,14 +2273,26 @@ fn has_runner_called_method(statements: &[Stmt]) -> bool {
 /// Names a test module binds outside its test functions to code a test can
 /// run (#19567 review): `def` and `class` names at module level and in class
 /// bodies (nested classes included), module- or class-level assignment
-/// targets whose value is not a plain literal, and `for` targets, read into
+/// targets whose value is not a plain literal (a constant or a container of
+/// constants), and `for` targets, read into
 /// compound blocks (`if`, `try`, `with`, loops, `match`) too. A `test*` function is a test,
 /// not a helper, and is left out. Sorted and unique.
 pub(super) fn module_helper_names(statements: &[Stmt]) -> Vec<String> {
+    // A constant, or a container whose elements are all constants
+    // (`CASES = [("gold", 10)]`), cannot hold a callable.
     fn plain_literal(value: &Expr) -> bool {
         match value {
             Expr::Constant(_) => true,
             Expr::UnaryOp(unary) => matches!(unary.operand.as_ref(), Expr::Constant(_)),
+            Expr::Tuple(tuple) => tuple.elts.iter().all(plain_literal),
+            Expr::List(list) => list.elts.iter().all(plain_literal),
+            Expr::Set(set) => set.elts.iter().all(plain_literal),
+            Expr::Dict(dict) => {
+                dict.keys
+                    .iter()
+                    .all(|key| key.as_ref().is_some_and(plain_literal))
+                    && dict.values.iter().all(plain_literal)
+            }
             _ => false,
         }
     }

@@ -472,14 +472,14 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
         )?,
         ExposureClass::Exposed
     );
-    assert_ne!(
+    assert_eq!(
         classify(
             RATES,
             RATES_OLD,
             pytest_import,
             &parametrized.replace("[\"gold\"])", "[\"gold\"], indirect=True)")
         )?,
-        ExposureClass::WeaklyExposed
+        ExposureClass::Exposed
     );
     Ok(())
 }
