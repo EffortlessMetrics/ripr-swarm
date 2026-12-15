@@ -82,6 +82,13 @@ pub(crate) struct NameScope {
     pub(crate) child_modules: BTreeSet<String>,
     /// Names an item inside a nested block of this function body binds.
     pub(crate) block_bindings: BTreeSet<String>,
+    /// Names whose every unqualified mention in this function body is bound
+    /// by a `const`, `static` or tuple `struct` of that name declared in a
+    /// nested block around it (#14087): the innermost block on the way out
+    /// that declares the name declares it as such a value item. A bare call
+    /// of such a name runs that item, never a same-named `fn` an enclosing
+    /// scope or a glob would supply. Read only for the innermost function.
+    pub(crate) block_value_bound: BTreeSet<String>,
     /// A nested block of this function body holds a glob import, which
     /// may bind any name there.
     pub(crate) block_globs: bool,
@@ -786,6 +793,14 @@ fn scopes_around_fn(
                     }
                 }
             }
+            if ancestor == *function.syntax() && !scope.block_bindings.is_empty() {
+                scope.block_value_bound = scope
+                    .block_bindings
+                    .iter()
+                    .filter(|name| block_value_items_bind_every_mention(function, name))
+                    .cloned()
+                    .collect();
+            }
             scopes.push(Arc::new(scope));
         } else if let Some(scope) = item_scope(&ancestor) {
             scopes.push(scope);
@@ -1153,6 +1168,153 @@ fn record_block_item(item: &ast::Item, scope: &mut NameScope) {
     scope.block_bindings.extend(block.child_modules);
     scope.macro_binds.extend(block.macro_binds);
     scope.macro_binds_any |= block.macro_binds_any;
+}
+
+/// Whether every unqualified mention of `name` in `function`'s body is bound
+/// by a `const`, `static` or tuple `struct` of that name in a block around it
+/// (#14087). Items in a block are visible throughout that block, so a mention
+/// binds the item of the innermost enclosing block that declares the name.
+/// That block must declare it as such a value item, and no macro there may
+/// emit or import the name. Fails closed (`false`) on anything else: no
+/// mention, a mention outside every such block, a local pattern, parameter
+/// or `fn` of the name, a module in the body, a glob in a nearer block.
+/// Qualified (`a::name`), method (`x.name`) and macro (`name!`) spellings
+/// are not bare mentions; the call identity reads qualified calls itself.
+/// Items written inside an expression macro's arguments are tokens and are
+/// not read.
+fn block_value_items_bind_every_mention(function: &ast::Fn, name: &str) -> bool {
+    use ra_ap_syntax::{Direction, SyntaxKind, SyntaxToken};
+    let Some(body) = function.body() else {
+        return false;
+    };
+    let neighbour = |token: &SyntaxToken, direction: Direction| {
+        let step = |next: &SyntaxToken| match direction {
+            Direction::Prev => next.prev_token(),
+            Direction::Next => next.next_token(),
+        };
+        std::iter::successors(step(token), step).find(|next| !next.kind().is_trivia())
+    };
+    let mut block_scopes: HashMap<TextRange, NameScope> = HashMap::new();
+    let mut mentions = 0usize;
+    for token in body
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+    {
+        if token.kind() != SyntaxKind::IDENT || unraw(token.text()) != name {
+            continue;
+        }
+        // A path segment after `::` (one `COLON2` in parsed code, two
+        // `COLON`s in a macro's token tree) is qualified; a single `:`
+        // (`S { f: render(2) }`) is not, so that call is a bare mention.
+        let prev = neighbour(&token, Direction::Prev);
+        let qualified = prev.as_ref().is_some_and(|prev| match prev.kind() {
+            SyntaxKind::COLON2 | SyntaxKind::DOT => true,
+            SyntaxKind::COLON => neighbour(prev, Direction::Prev).is_some_and(|before| {
+                before.kind() == SyntaxKind::COLON
+                    && before.text_range().end() == prev.text_range().start()
+            }),
+            _ => false,
+        });
+        if qualified
+            || neighbour(&token, Direction::Next)
+                .is_some_and(|next| next.kind() == SyntaxKind::BANG)
+        {
+            continue;
+        }
+        let Some(parent) = token.parent() else {
+            return false;
+        };
+        if ast::Name::can_cast(parent.kind()) {
+            let value_item = parent.parent().is_some_and(|item| {
+                ast::Const::can_cast(item.kind())
+                    || ast::Static::can_cast(item.kind())
+                    || ast::Struct::can_cast(item.kind())
+            });
+            if value_item {
+                continue;
+            }
+            return false;
+        }
+        mentions += 1;
+        let mut bound = false;
+        for ancestor in parent.ancestors() {
+            if ancestor == *function.syntax() || ast::Module::can_cast(ancestor.kind()) {
+                break;
+            }
+            if !ast::BlockExpr::can_cast(ancestor.kind()) {
+                continue;
+            }
+            let scope = block_scopes
+                .entry(ancestor.text_range())
+                .or_insert_with(|| block_item_scope(&ancestor));
+            let declares = scope.defines.contains(name)
+                || scope.child_modules.contains(name)
+                || scope.imports.iter().any(|import| import.bound == name);
+            if declares || scope.macro_binds_any || scope.macro_binds.contains(name) {
+                bound = scope.value_items.contains(name)
+                    && !scope.macro_binds_any
+                    && !scope.macro_binds.contains(name)
+                    && !scope.child_modules.contains(name)
+                    && !scope.imports.iter().any(|import| import.bound == name);
+                break;
+            }
+            if !scope.globs.is_empty() {
+                // A glob of a block nearer the mention than any item of
+                // the name may supply it (`{ use super::*; render(1) }`).
+                break;
+            }
+        }
+        if !bound {
+            return false;
+        }
+    }
+    mentions > 0
+}
+
+/// The items declared directly in `block` (its statements, and macro
+/// invocations whose nearest enclosing block it is), as one scope. An item
+/// of an `impl` or `trait` in the block is associated, not in lexical scope,
+/// so it is not the block's. A `const`, `static` or `struct` under `cfg` may
+/// be compiled out: it is recorded as a name a macro may bind, which leaves
+/// a mention it would bind unsettled.
+fn block_item_scope(block: &SyntaxNode) -> NameScope {
+    let mut scope = NameScope::default();
+    for node in block.descendants().skip(1) {
+        let Some(item) = ast::Item::cast(node.clone()) else {
+            continue;
+        };
+        let nearest = node.ancestors().skip(1).find(|ancestor| {
+            ast::BlockExpr::can_cast(ancestor.kind())
+                || ast::Fn::can_cast(ancestor.kind())
+                || ast::Module::can_cast(ancestor.kind())
+                || ast::Impl::can_cast(ancestor.kind())
+                || ast::Trait::can_cast(ancestor.kind())
+        });
+        if nearest.as_ref() != Some(block) {
+            continue;
+        }
+        let conditional_value = match &item {
+            ast::Item::Const(item) => {
+                super::source_snapshot::has_cfg_attr(item).then(|| item.name())
+            }
+            ast::Item::Static(item) => {
+                super::source_snapshot::has_cfg_attr(item).then(|| item.name())
+            }
+            ast::Item::Struct(item) => {
+                super::source_snapshot::has_cfg_attr(item).then(|| item.name())
+            }
+            _ => None,
+        };
+        match conditional_value {
+            Some(Some(name)) => {
+                scope.macro_binds.insert(unraw(name.text()));
+            }
+            Some(None) => {}
+            None => record_item(&item, &mut scope),
+        }
+    }
+    scope
 }
 
 /// The nearest enclosing fn or module of `node`, excluding `node` itself.

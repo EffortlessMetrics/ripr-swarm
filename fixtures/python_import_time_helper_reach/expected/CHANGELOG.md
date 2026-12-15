@@ -27,7 +27,7 @@ Updated:
 ## Pending — python_import_time_helper_reach (3)
 
 Reason:
-RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless python_import_time_helper_reach --reason "..."`

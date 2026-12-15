@@ -16,7 +16,7 @@ Updated:
 ## Pending — rust_trait_default_override_struct_field (2)
 
 Reason:
-RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless rust_trait_default_override_struct_field --reason "..."`

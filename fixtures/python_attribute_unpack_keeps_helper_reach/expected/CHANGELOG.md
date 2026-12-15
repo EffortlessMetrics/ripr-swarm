@@ -40,7 +40,7 @@ Updated:
 ## Pending — python_attribute_unpack_keeps_helper_reach (4)
 
 Reason:
-RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0108: re-bless for #18377 Summary wording ('only through a test link ripr could not confirm') on fixture landed after the PR
 
 Command:
 `cargo xtask goldens bless python_attribute_unpack_keeps_helper_reach --reason "..."`

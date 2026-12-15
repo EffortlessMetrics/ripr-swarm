@@ -354,6 +354,7 @@ use classify::{
     classify_change, classify_change_with_context, classify_change_with_old,
     classify_change_with_source,
 };
+mod bound_receiver_guard;
 mod call_variant;
 mod closure_argument;
 mod connective_swap;
@@ -379,6 +380,7 @@ mod nested_result;
 mod no_behavior;
 mod oracles;
 mod owner_exact;
+mod owner_reentry;
 mod owner_result_field;
 mod owners_tests;
 mod package_aliases;
@@ -480,8 +482,10 @@ mod forwarding_decorator;
 mod helper_assertions;
 mod literal_patch;
 mod module_callees;
+mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
+mod string_transform;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
@@ -682,7 +686,8 @@ struct PythonOwner {
     module_constants: Vec<module_constants::PythonModuleConstant>,
     /// Same-class methods this method may call through its receiver
     /// (`self.` / `cls.`) or a bound-method alias (`f = self.x`). Empty for
-    /// non-methods and `@staticmethod`. Used only to name a Python
+    /// non-methods and `@staticmethod`. Used to relate the tests that call a
+    /// same-class caller (`helper_owner_call`, #18332) and to name a Python
     /// transitive-reach limitation on silent `no_static_path` findings (#4765).
     same_class_callees: Vec<String>,
     /// Names this function/method body calls as bare `name(` calls, minus
@@ -702,6 +707,13 @@ struct PythonOwner {
     /// `async def` helper only through an awaited one (#15882 review). Empty
     /// for other owners.
     route_scope_awaited_callees: Vec<String>,
+    /// `receiver.name` spellings this function/method body calls as
+    /// `receiver.name(`, where `receiver` is one bare name that is not a
+    /// parameter and that the body does not rebind. Read only to follow a
+    /// helper of another module called through an imported module object
+    /// (`from pkg import matrix` then `matrix.delta(...)`, #17854). Empty
+    /// where `module_callees` is.
+    module_attribute_callees: Vec<String>,
     /// Dotted path of the enclosing classes of a method owner, outermost
     /// first (`Outer.Inner` for `Outer.Inner.__init__`). Empty for other
     /// owners. `qualified_name` keeps only the innermost class.
@@ -2752,6 +2764,9 @@ impl PythonAdapter {
                 publish_production_finding(&mut findings, finding);
             }
         }
+        // Resolve related pytest routes while the original test identities
+        // are still available, including on findings without a repair.
+        verify_interpreter::apply_at(&options.root, &mut findings, &all_tests);
         // Freeing the run's facts takes ~0.3 s on one thread for a large
         // workspace (#10914: pandas, ~23k tests). Nothing in the result
         // borrows them, so they are freed off the result path (`teardown`).
@@ -2772,9 +2787,6 @@ impl PythonAdapter {
             derived_bindings_by_file,
         );
         teardown::free_in_background(facts);
-        // #13801: the interpreter and confidence of the pytest verify route
-        // are decided once here, from static facts at the root.
-        verify_interpreter::apply_at(&options.root, &mut findings);
         if !any_non_evidence_file {
             let kinds = [format!("test: {}", evidence_only_files.len())];
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
@@ -2821,8 +2833,7 @@ impl PythonAdapter {
         working_set_limit: repo::RepoWorkingSetLimit,
     ) -> Result<LanguageRepoResult, String> {
         let input = repo::select_repo_input_with_limit(root, working_set_limit);
-        let mut evidence = repo::build_repo_evidence(&input, root);
-        verify_interpreter::apply_at(root, &mut evidence.findings);
+        let evidence = repo::build_repo_evidence(&input, root);
         let partial_reason = repo::partial_disclosure(&evidence);
         let production_files = input.production_files.len();
         let skipped_files = evidence.counts.skipped;
@@ -2854,6 +2865,9 @@ mod property_assertion_tests;
 
 #[cfg(test)]
 mod unreachable_assertion_tests;
+
+#[cfg(test)]
+mod wildcard_expected_tests;
 
 #[cfg(test)]
 mod arm_activation_tests;
@@ -2905,6 +2919,8 @@ mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
 #[cfg(test)]
+mod owner_reentry_tests;
+#[cfg(test)]
 mod positional_only_marker_tests;
 
 #[cfg(test)]
@@ -2931,6 +2947,8 @@ mod dunder_entry_tests;
 mod dunder_truthiness_tests;
 #[cfg(test)]
 mod generated_machine_tests;
+#[cfg(test)]
+mod method_store_reference_tests;
 
 #[cfg(test)]
 mod module_field_tests;
@@ -2938,6 +2956,8 @@ mod module_field_tests;
 #[cfg(test)]
 mod helper_assertions_tests;
 
+#[cfg(test)]
+mod string_transform_tests;
 #[cfg(test)]
 mod swallowing_wrapper_tests;
 
@@ -2966,6 +2986,10 @@ mod cross_module_caller_tests;
 mod dunder_helper_reach_tests;
 #[cfg(test)]
 mod helper_owner_call_tests;
+#[cfg(test)]
+mod receiver_attribute_call_tests;
+#[cfg(test)]
+mod same_class_caller_reach_tests;
 
 #[cfg(test)]
 mod imported_literal_tests;
@@ -2990,6 +3014,8 @@ mod value_helper_tests;
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
+#[cfg(test)]
+mod foreign_receiver_boundary_tests;
 #[cfg(test)]
 mod forwarder_tests;
 #[cfg(test)]

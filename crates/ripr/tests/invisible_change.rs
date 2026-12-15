@@ -1349,6 +1349,87 @@ fn a_qualified_pin_under_a_rebound_integer_name_keeps_the_credit() -> Result<(),
     Ok(())
 }
 
+/// #15529: only an assertion on the edited arm distinguishes these versions.
+/// The threshold itself is unchanged even when it shares the signature line.
+#[test]
+fn a_whole_function_arm_edit_credits_only_calls_taking_that_arm() -> Result<(), String> {
+    let before = "pub fn f(n: u32) -> u32 { if n > 5 { 1 } else { 2 } }";
+    for (old, new, reached, other) in [("1", "3", 9, 5), ("2", "4", 5, 9)] {
+        let after = before.replace(&format!("{{ {old} }}"), &format!("{{ {new} }}"));
+        for (input, expected, class) in [
+            (reached, old, ExposureClass::Exposed),
+            (
+                other,
+                if other == 5 { "2" } else { "1" },
+                ExposureClass::WeaklyExposed,
+            ),
+        ] {
+            let test = format!(
+                "use invisible::f;\n#[test]\nfn pins_value() {{\n    assert_eq!(f({input}), {expected});\n}}\n"
+            );
+            for (source, line, removed) in [
+                (after.clone(), 1, before.to_owned()),
+                (
+                    format!("/// Choose by threshold.\n#[inline]\n{after} // returns a score"),
+                    3,
+                    format!("{before} // returns a score"),
+                ),
+            ] {
+                let found = findings_at(&source, line, &removed, &test)?;
+                let rows: Vec<_> = found
+                    .iter()
+                    .map(|f| {
+                        (
+                            f.probe.family.as_str(),
+                            f.probe.before.as_deref(),
+                            f.probe.expression.as_str(),
+                            &f.class,
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    rows,
+                    [("return_value", Some(old), new, &class)],
+                    "{after}, f({input})"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A digit shared with a different literal, or the condition's own threshold,
+/// does not make the returned arm ambiguous. Only the other returned arm can.
+#[test]
+fn a_digit_inside_another_literal_is_not_a_repeated_arm() -> Result<(), String> {
+    for (threshold, other, input, expected, class) in [
+        (6, 17, 9, 11, ExposureClass::Exposed),
+        (6, 17, 6, 17, ExposureClass::WeaklyExposed),
+        // Both new arms spell 7; the arm column still places the edit
+        // (#17463), and `fee(9) == 11` fails on the new owner.
+        (6, 7, 9, 11, ExposureClass::Exposed),
+        // The new arm `7` repeats the threshold, which is never returned.
+        (7, 17, 9, 11, ExposureClass::Exposed),
+        (7, 17, 6, 17, ExposureClass::WeaklyExposed),
+    ] {
+        let before = format!(
+            "pub fn fee(n: i32) -> i32 {{ if n > {threshold} {{ 11 }} else {{ {other} }} }}"
+        );
+        let after = before.replace("{ 11 }", "{ 7 }");
+        let test = format!(
+            "use invisible::fee;\n#[test]\nfn price() {{\n    assert_eq!(fee({input}), {expected});\n}}\n"
+        );
+        let found = findings_at(&after, 1, &before, &test)?;
+        let [finding] = found.as_slice() else {
+            return Err(format!("expected one finding for {after}: {found:?}"));
+        };
+        assert_eq!(finding.probe.family.as_str(), "return_value");
+        assert_eq!(finding.probe.expression, "7");
+        assert_eq!(finding.class, class, "{after}, fee({input})");
+    }
+    Ok(())
+}
+
 #[test]
 fn reversing_a_builtin_integer_condition_has_no_behavior_to_expose() -> Result<(), String> {
     let test = "#[test]\nfn at_six() {\n    assert_eq!(invisible::bucket(6), 2);\n}\n";
@@ -1561,6 +1642,26 @@ mod wrapped {
     Ok(())
 }
 
+/// The guard and the returned arm spell the same value. Only the guard
+/// changed, so the call inside it cannot borrow the unchanged arm's sink.
+#[test]
+fn a_guard_operand_cannot_claim_an_identically_spelled_return_arm() -> Result<(), String> {
+    let after =
+        "pub fn f(n: u32) -> Option<u32> { if Some(n) == Some(3) { Some(3) } else { None } }";
+    let before = after.replace("== Some(3)", "== Some(1)");
+    let test = "use invisible::f;\n#[test]\nfn pins() {\n    assert_eq!(f(3), Some(3));\n}\n";
+    let found = findings_at(after, 1, &before, test)?;
+    let call = return_value(&found)?;
+    assert_eq!(call.probe.expression, "Some(3)");
+    let sinks: Vec<_> = call
+        .flow_sinks
+        .iter()
+        .map(|sink| sink.text.as_str())
+        .collect();
+    assert_eq!(sinks, [after.trim_start_matches("pub ")]);
+    Ok(())
+}
+
 #[test]
 fn a_bare_integer_pin_requires_an_unshadowed_width() -> Result<(), String> {
     for (declaration, contradicted) in [
@@ -1613,6 +1714,34 @@ fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> 
             assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
         }
         assert_eq!(same_value(finding), agrees, "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_literal_first_integer_pin_reads_like_a_call_first_one() -> Result<(), String> {
+    // `assert_eq!` is symmetric (#18248): `assert_eq!(44, fee(100))` fails on
+    // both versions exactly like `assert_eq!(fee(100), 44)`.
+    let lib = "pub fn fee(x: u32) -> u32 {\n    x * 3\n}\n";
+    for (assertion, contradicted) in [
+        ("assert_eq!(fee(100), 44);", true),
+        ("assert_eq!(44, fee(100));", true),
+        ("assert_eq!(300, fee(100));", false),
+    ] {
+        let test = format!("use invisible::fee;\n#[test]\nfn price() {{\n    {assertion}\n}}\n");
+        let results = findings_at(lib, 2, "    x * 2", &test)?;
+        let finding = return_value(&results)?;
+        let reads_contradicted = finding
+            .ripr
+            .infect
+            .summary
+            .contains("statically contradicts");
+        assert_eq!(reads_contradicted, contradicted, "{assertion}: {finding:?}");
+        if contradicted {
+            assert_ne!(finding.class, ExposureClass::Exposed, "{assertion}");
+        } else {
+            assert_eq!(finding.class, ExposureClass::Exposed, "{assertion}");
+        }
     }
     Ok(())
 }

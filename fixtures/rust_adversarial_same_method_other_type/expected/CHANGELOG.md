@@ -577,7 +577,7 @@ Updated:
 ## Pending — rust_adversarial_same_method_other_type (46)
 
 Reason:
-RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless rust_adversarial_same_method_other_type --reason "..."`

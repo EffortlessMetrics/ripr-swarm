@@ -259,7 +259,7 @@ Updated:
 ## Pending — inherent_receiver_async_operand (23)
 
 Reason:
-RIPR-SPEC-0005: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless inherent_receiver_async_operand --reason "..."`

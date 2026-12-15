@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for removed-only Python probes (#7587, RIPR-SPEC-0156): a deleted
 //! behavior line no added line pairs with is base-side evidence on its owner,
 //! never nothing and never a candidate edit target.
@@ -290,6 +291,55 @@ fn whole_match_arm_uses_its_own_rows_on_either_side() -> Result<(), String> {
                 }
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn whole_match_arm_declines_when_the_owner_runs_again() -> Result<(), String> {
+    // `kind('no')` reaches `fallback`, which calls `kind('yes')` back: the
+    // test tells the arm's loss apart though no test call spells `'yes'`
+    // (#19548). The control `fallback` returns the same value directly.
+    let arm = "        case 'yes' | 'y': return True\n";
+    let source = |back: &str| {
+        format!(
+            "def kind(val):\n    match val:\n{arm}        case 'no': return fallback()\n        case _: return None\n\n\ndef fallback():\n    return {back}\n"
+        )
+    };
+    let short = |back: &str| {
+        format!(
+            "def kind(val):\n    match val:\n        case 'no': return fallback()\n        case _: return None\n\n\ndef fallback():\n    return {back}\n"
+        )
+    };
+    let test = "from src.cart import kind\n\ndef test_kind():\n    assert kind('no') == True\n";
+    let missing_yes = |findings: &[Finding]| {
+        findings.iter().any(|finding| {
+            finding
+                .activation
+                .missing_discriminators
+                .iter()
+                .any(|fact| fact.value == "val == 'yes'")
+        })
+    };
+    for (back, gap) in [("True", true), ("kind('yes')", false)] {
+        let inserted = analyze_with_test("whole-case-reentry", &source(back), test, &[3], vec![])?;
+        assert_eq!(
+            missing_yes(&inserted),
+            gap,
+            "inserted, fallback returns {back}"
+        );
+        let deleted = analyze_with_test(
+            "whole-case-reentry-deleted",
+            &short(back),
+            test,
+            &[],
+            vec![line(3, 3, arm.trim_end_matches('\n'))],
+        )?;
+        assert_eq!(
+            missing_yes(&deleted),
+            gap,
+            "deleted, fallback returns {back}"
+        );
     }
     Ok(())
 }

@@ -225,7 +225,7 @@ Updated:
 ## Pending — python_parametrize_collection_error (18)
 
 Reason:
-RIPR-SPEC-0238: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless python_parametrize_collection_error --reason "..."`

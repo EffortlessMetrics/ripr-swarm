@@ -948,7 +948,7 @@ Updated:
 ## Pending — typescript_return_value_shape (46)
 
 Reason:
-RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless typescript_return_value_shape --reason "..."`

@@ -277,10 +277,11 @@ Updated:
 ## Pending — typescript_module_value_unused (24)
 
 Reason:
-RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0243 #18431: collect reads the exported const stop, so the test calling collect relates as a closure entry and reads static_unknown; the unused import still links nothing
 
 Command:
 `cargo xtask goldens bless typescript_module_value_unused --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`

@@ -391,7 +391,7 @@ Updated:
 ## Pending — collection_argument_guarded (31)
 
 Reason:
-RIPR-SPEC-0094: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0005: #18636 repo seam view reads a seam inside an if block every related call leaves unentered as activation unknown; the repair-start refusal now also names the missing entering input (the check finding itself is unchanged)
 
 Command:
 `cargo xtask goldens bless collection_argument_guarded --reason "..."`

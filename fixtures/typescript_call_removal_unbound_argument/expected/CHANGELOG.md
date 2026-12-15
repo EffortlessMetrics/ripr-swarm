@@ -277,10 +277,12 @@ Updated:
 ## Pending — typescript_call_removal_unbound_argument (23)
 
 Reason:
-RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: strong-but-untied TypeScript weak finding shows as note and carries the untied_strong_oracle evidence fact; class unchanged (#19531)
 
 Command:
 `cargo xtask goldens bless typescript_call_removal_unbound_argument --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
+- `expected/human-full.txt`

@@ -247,7 +247,24 @@ one changed raise only (#12952); the general class-only table row stays weak.
    discriminate a change to the code both sides run. This mirrors
    RIPR-SPEC-0231 step 3. In an all-`==` chain only a chain whose every
    link is such a pair is weak: `fee(10) == fee(10) == 30` still pins the
-   result through its last link. A comparison chain that mixes `==` with any
+   result through its last link. A side made only of `ANY` reads the same
+   way (#17967): `unittest.mock.ANY` equals everything, so `f(2) == ANY`,
+   `assertEqual(f(2), mock.ANY)`, `f(2) == [ANY]` and
+   `f(2) == {"size": ANY}` (a non-empty list, tuple or dict display whose
+   every element or value is `ANY`) fix a shape and dict keys but no value.
+   The reading follows the binding, not the spelling: a bare name counts
+   only when a module-level `from unittest.mock import ANY [as X]` binds it,
+   and `<r>.ANY` only when `<r>` is bound to `unittest.mock` by a
+   module-level import (`from unittest import mock [as r]`,
+   `import unittest.mock [as r]`). A top-level `mock` (`from mock import
+   ANY`, `import mock`) keeps the exact reading: it may be the backport or a
+   project module of that name, such as `tests/mock.py` on pytest's rootdir
+   path, and the file alone cannot tell them apart. The bound name must be bound once in the file, with
+   no rebinding, no function or class body binding the same name and no
+   assignment to an `ANY` attribute. An enum member or project constant named
+   `ANY`, a conditional or function-local import, a hand-written matcher
+   object and a display that mixes `ANY` with pinned values keep the exact
+   reading. A comparison chain that mixes `==` with any
    other operator (`int('1') == 1 < parse('x')`) also assigns
    `relational_check` / weak: the operand the owner result sits in may be
    compared only by the other operator.
@@ -272,7 +289,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `parse(t) == reference_parse(t)`) keeps its credit. A dotted call resolves
    to an owner only through an imported name, `self`/`cls`, or a receiver the
    test built from an owner call; `d.get('k')`, `''.join(..)` and `f(x).get(..)`
-   do not match a same-named owner. Known limits, all keeping credit rather
+   do not match a same-named owner. A builtin protocol entry (`hash`, `len`,
+   `str`, `repr`, `bool`, `iter`, `next`, `reversed`; the builtin itself, not
+   imported, rebound or a method) is a call of the dunder it runs when its
+   argument constructs a workspace class that defines that dunder, inline or
+   through a name bound from such a construction: `hash(v) ==
+   hash(Ver("1.0"))` with `v = Ver("1.0")` relates `__hash__` to itself and
+   is weak, while `hash(Ver("1.0")) == hash(("1", "0"))` and
+   `len(cache) == len(expected)` over a plain list keep their credit
+   (#17849). Known limits, all keeping credit rather
    than demoting: bindings and forwarder bodies are followed to a fixed depth
    of four; a test file that does not parse contributes no bindings; owner
    matching is by name, so same-named methods of different classes reached
@@ -415,14 +440,25 @@ one changed raise only (#12952); the general class-only table row stays weak.
    missing discriminator `class attribute <name> value <new value>`, and the
    reason lists the reading methods. The rule keeps the existing verdict
    when the readers cannot be listed from the class alone: the class has a
-   decorator, a base other than `object` or a keyword; the name is a
+   decorator or a keyword, or a base whose readers the file does not show;
+   the name is a
    dunder; the old or new value is not a plain value (a non-string
    constant, a name or dotted name, or unary, binary, tuple, list or set
    forms of those); another class-body statement (an alias such as
    `annual = years`), a nested class or a dunder method reads the name or a
    reader; no method reads the name; or code of the same file outside the
-   class mentions the name or a reader. A test that reaches a reader only
-   through a helper in another source file is not seen.
+   class mentions the name or a reader. A base shows its readers when it
+   is `object`, or a name bound exactly once in the module by a top-level
+   `class` statement with no decorator or keyword, whose own bases show
+   theirs and whose body has no reflective read (`__init_subclass__`,
+   `__getattr__`, `__getattribute__`, `__set_name__`, `__dict__`,
+   `__class__`, `getattr`, `vars`, `dir`, `type`, `inspect`); its methods
+   are then same-file code outside the class, scanned for the name and the
+   readers like the rest of the file (#17970). An imported, dotted,
+   computed, rebound or twice-defined base keeps the existing verdict, and
+   so does any base but `object` on a class nested in another class, whose
+   enclosing body can rebind the base name. A test that reaches a reader only through a helper in another source file
+   is not seen.
    Class dunder binding (#16009): when the changed line binds a dunder
    directly in the owner's class body to a plain value, whether it rebinds
    it (`__bool__ = nonempty` -> `__bool__ = empty`), adds it
@@ -1091,7 +1127,8 @@ This order is the existing behavior and is normative:
 - L11: `unsupported_syntax` for `lambda`;
 - L12: the implicit dunder dispatch limit (RIPR-SPEC-0028), then
   `python_transitive_reach_unresolved` on `no_static_path`
-  (RIPR-SPEC-0201).
+  (RIPR-SPEC-0201), or as `static_unknown` for a top-level function whose
+  caller walk a bound stopped (RIPR-SPEC-0028, #18927).
 
 8. **Detection is token-shaped.** Every line check above reads tokens
    outside string literals and comments, never raw substrings:
@@ -1175,7 +1212,12 @@ else `orthogonal`. When the token delta is empty and the changed line is
 control flow, the delta falls back to the line's tokens without the plain name
 a function or method owner's line assigns (`code = 200 if ok else 503`): that
 name is the owner's local, which no test reads, so `response.code` in an
-assertion is another object's field (#17644). A free-function owner's identity, delta-token and
+assertion is another object's field (#17644). The fallback also leaves out the
+owner's parameter names: a test local or a pass-through field such as `e.doc`
+for `self.doc = doc` matches a parameter name without observing which branch
+ran (#17434). An exact error-variant assertion still reads the parameter
+names, because it observes whether the guarded raise fired; the argument-raise
+gate (#18850) then checks the message it expects. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
@@ -1245,12 +1287,74 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
    parse counts every call argument; and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
-   body, #17865), through
-   `changed_sink_token` as today, or
+   body, #17865; the class name must still be the imported one: a test
+   module that rebinds it after the import (`Cls = Other`, a later
+   `class Cls` or `def Cls`, a `global` write, a star import,
+   `mod.Cls = Other`, or a `globals()`/`setattr` write that spells the
+   name) binds no receiver, so the assertion is not credited `direct`
+   through this branch, #19072), through `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is
    the class token again, so that branch no longer credits it (credit
    removed only).
+   The bound-receiver credit reads the method's return value, so two shapes
+   withhold it (#19409). A changed `self.<field>` store (`self.f = v`,
+   `self.f += v`, `self.f: T = v`, `self.f[k] = v`, `self.f.g = v`, a tuple
+   or list target holding one) is credited only when a read of
+   `self.<field>` can reach the returned value: the read sits in a `return` or
+   `yield` expression, or in the right side of the one assignment to a local
+   name that such an expression reads (`t = self.total` then `return t`), or
+   the owner returns `self` (alone or inside a tuple or list). A read of
+   `self.<member>` in that position counts as a read of the field when the
+   owner's own class defines `<member>` once, as an exact `@property` read
+   bare or an undecorated method called (`self.doubled()`), and the member's
+   own `return` or `yield` expression reads `self.<field>` outside a nested
+   def or lambda (#18908 pins `return self.average` over a property returning
+   `self.total` as exposed). A member that reads the field only in a guard or
+   a log call, a bare reference to a plain method, a static, class or cached
+   member, and an inherited or conditionally defined member do not count. The `return`
+   or `yield` (and, on the local path, the assignment) must start after the
+   store in source order; a guard clause or earlier return
+   (`if big: return self.total` before the store) cannot see it, nor can a
+   read past a statement after the store that returns or raises on every
+   path (`self.misses += 1` then `return False` inside an `if`, before a
+   later `return self.total`) unless the read sits in the `finally` of a
+   `try` holding the store, or the exit raises and the read sits in a
+   handler of a `try` whose body holds the store, nor a read in an `except` handler of a `try`
+   whose body runs nothing after the store. A read
+   above the store in a loop body is not credited either, even where a later
+   iteration could see the store: whether the loop iterates again after the
+   store depends on exits anywhere after it, so the rule fails closed (an
+   over-withhold). A store placed after a statement that returns or raises on
+   every path (a `return`, `raise` or `assert False`, an `if` whose branches
+   all exit, a `match` with an irrefutable case, a `with` or `try` around an
+   exit, a `while True:` with no `break`) never runs and is withheld. A read in
+   another branch of an `if` that holds the store (its `else` or an
+   `elif`), another `case` of a `match`, or another handler or the `else`
+   of a `try` does not carry either, since one call runs one of them. The
+   statement holding the changed line decides whether it is a store, so a
+   continuation line of a wrapped store (`self.total += (` / `amount * 3` /
+   `)`) or a one-line `if x: self.f = v` is one too. The owner is
+   parsed, so a mention in a string or comment, a read on any other line (a
+   call argument, a branch condition), an augmented store of the field, and a
+   flow through a second local or a rebound local (bound twice, by an
+   augmented or non-plain target, a `for` or `with` header, an
+   `except ... as` name, a `case` capture, or a walrus) do not count. The credit is
+   then withheld: `self.total += amount * 2` before `return amount` is not
+   observed by `assert ledger.add(3) == 3`, while `return self.total` keeps
+   it, and a test that reads the field back is judged by the side-effect rule
+   (17). A test that replaces the method on an object never runs the owner
+   through that call, so its assertion earns no bound-receiver credit: the
+   test body is parsed, and an assignment whose target holds `<recv>.<method>`
+   (a plain, augmented, annotated, tuple, list or starred target), or a call
+   whose callee names `setattr`, `patch` or `monkeypatch` with a string
+   constant whose last dotted segment is the method
+   (`patch.object(c, "add")` over several lines, `mocker.patch("pkg.C.add")`),
+   or a `@patch(...)` decorator naming it, withholds. A test body that cannot
+   be parsed withholds; an owner that cannot be parsed withholds when the
+   changed line's own text is a field store (credit removed only). A store
+   line with several targets keeps its credit when any of their fields
+   reaches the result.
 10. **Changed elements match whole literals.** For a dict or list literal
     change, a changed value is observed only when it appears in the
     assertion as a whole literal token: a number not adjacent to a digit,
@@ -1263,7 +1367,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
     held by an unchanged sibling is not the changed element. A
     whole-collection comparison counts only when a dict or list display is
     the other compared operand of the assertion, not when `== {` or `== [`
-    appears anywhere in its text.
+    appears anywhere in its text. Equality is symmetric: the display may be
+    written first (`assert {...} == whole_config()`), and then it must be
+    the whole left operand (#18369). The other operand must hold on every
+    path (an `or` or conditional tail, even after an `and`, refuses), and an
+    order-erasing wrapper such as `set(...)`, `sorted(...)` or `Counter(...)`
+    around it refuses.
     A changed element on its own line of a multi-line literal bound by
     `return` or an assignment is judged as the joined enclosing literal, so
     the same rules apply as for a one-line literal.
@@ -1757,7 +1866,21 @@ mutant calibrates the rule; ripr reports only the static shape.
     test definition rebound later in the same scope (a second `def` of the
     name, `name = None`) is never collected, so it carries an activation
     control (`py-trap-exit-before-assert`, `py-trap-shadowed-test`; the
-    `py-trap-conditional-exit` control stays credited).
+    `py-trap-conditional-exit` control stays credited). A top-level `if` of
+    the test body whose arm that runs leaves the test the same way is a
+    definite exit when its condition evaluates from source alone: literals,
+    `not`, `and`/`or`, a test-local name bound once to a literal before the
+    `if` and written nowhere else in the function, and `self.NAME` where the
+    enclosing class body binds `NAME` once to a literal and every other
+    spelling of `NAME` in the file is a `self.NAME` read. Assertions are then
+    read only from the statements before the `if` and from its taken arm
+    (`enabled = False` with `if not self.enabled: return`, #18853). Any other
+    condition is not evaluated and the later assertions stay read, so a
+    condition on the test's data keeps its credit. The class attribute is not
+    read for a class another class of the file subclasses or a mixin member,
+    where a subclass may rebind it; a write from another file is not seen
+    (`python_class_flag_early_return_weak`,
+    `python_class_flag_early_return_exposed`).
 24. **A test the collector skips is activation-controlled.** A parametrize
     decorator over an empty literal table (`[]` or `()`) and an
     unconditional module-level `pytest.importorskip(...)`,
@@ -2225,6 +2348,58 @@ mutant calibrates the rule; ripr reports only the static shape.
     not follow that mentions the owner counts as a direct read: the demotion
     needs proof that every owner call is coarse, so an unknown shape never
     invents one.
+    A value-collapsing wrapper is coarse only for the edit it provably hides
+    (#17968): `sorted(f(x))` (no `key=` or `reverse=`) when the edit permutes
+    the top-level elements of one list, tuple or set display and changes
+    nothing else on the line, `set(f(x))`/`frozenset(f(x))` when it also
+    repeats or drops elements of that display, a case folder (`.lower()`,
+    `.upper()`, `.title()`) when the edit changes only the ASCII case of
+    string-literal text (swapping one case method for another, such as
+    `.lower()` to `.casefold()`, is a code edit: they disagree on `ß`), and `.strip()`, `.lstrip()`, `.rstrip()` (no
+    argument) when the edit changes only the whitespace at the matching edge
+    of a returned string literal that is the whole value or the first or
+    last operand of a plain top-level `+` concatenation of names and
+    literals (`s + ' '` to `s + '  '`; not `' ' + s or 'x'`, `' ' + g(s)`
+    or `s[1:] + ' '`). The display must be the whole returned or yielded
+    value; a display inside a slice, call, method call or assignment
+    (`[a, b][:1]`, `list(zip([a, b], xs))`, `[a, b].pop()`) is only part of
+    the value, and so is one under a wrapper call (`sorted([a, b])`), since
+    the module can rebind the wrapper's name.
+    Each collapser applies only to the bare owner call (`sorted(f(x))`, not
+    `sorted(f(x)[:1])`, where a reorder changes which elements are kept). A
+    case edit counts only when every literal on the line is returned text,
+    not a key, call argument or f-string field (`d['Key']` to `d['key']`),
+    and a literal holding an escaped backslash is never a whitespace edit.
+    A bare tuple return (`return a, b` to `return b, a`) is read as the
+    tuple display it evaluates to.
+    `assertCountEqual(f(x), ..)` hides the same permutations as `sorted` but
+    still counts repeats. A permutation counts only when every element runs
+    no code of its own (no call, subscript, `await`, `yield`, `:=` or
+    f-string field; an attribute read or operator that runs a dunder method
+    is a known limit):
+    with `it = iter([1, 2])`, `[next(it), next(it) * 10]` and its swap
+    produce different values. An
+    operand swap (`a - b` to `b - a`), a call-argument or dict-value swap, a
+    nested reorder, interior whitespace and an identifier's case are value
+    edits, so the wrapper keeps `exposed`; a dict display is never a
+    reorder. A dict read through a method such as `sorted(f(x).items())`,
+    and `sorted(.., key=..)`, stay `weakly_exposed` under the older
+    opaque-wrapper rule for every edit, not because of this one. Known
+    gaps, unchanged from before and still read `exposed` for an edit the
+    wrapper hides: a character reorder inside one string under `set(..)`, and a
+    conditional permutation (`return [a, b] if c else [b, a]`); and, for
+    whitespace, an edge literal that is parenthesised, followed by a
+    comment, repeated, inside an f-string, `%` format, implicit
+    concatenation or conditional, or under `.strip(..)` with an argument. Wrappers whose effect depends on
+    values the static read cannot see fail closed for every edit, including
+    ordinary value edits (a known false gap, accepted over a false
+    `exposed`): `min`/`max` with a numeric literal and a bool-returning
+    method (`.startswith(..)`, `.isdigit()`). A literal slice (`f(x)[:3]`)
+    and a `%` format with a precision (`"%.1f" % f(x)`) keep their verdict:
+    `assert f(0)[:2] == [1, 2]` catches `[1, 2, 3]` becoming `[9, 2, 3]`,
+    so withdrawing credit for every edit would mark a discriminating test
+    weak. Reading which indices or digits an edit touches is left open on
+    #17968.
 
 31. **A nested def is reached through its enclosing call only when the enclosing
     body calls it.** A def nested in a function is its own owner
@@ -2270,7 +2445,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     The call-site reader requires direct references and handles up to
     sixteen calls. A live call whose result is returned, passed on or
     asserted keeps the credit, and so does a related test that calls the
-    nested name itself.
+    nested name itself. The chain is followed from the outermost enclosing
+    def: a def nested two levels deep is reached only when each enclosing def
+    calls the next. When that outermost def is a method (#19075), a test
+    reaches the nested body through the method's own call shape (`box.run()`
+    on a receiver or `Box.run(box)` through the class), never through the
+    bare name of a same-named module function (#19074); a method that only
+    defines the nested def, or a method no test calls, gives no reach. Credit
+    then follows the method's bound-receiver rule (the test must bind a
+    receiver to the class and not assert the method on a foreign receiver),
+    and the class and method names are not identity tokens of the nested
+    function itself.
 32. **An assertion helper called as a module attribute reads like an
     imported helper only when the module binding is provably stable**
     (#13629). A call statement `module.helper(args)` substitutes `helper`'s

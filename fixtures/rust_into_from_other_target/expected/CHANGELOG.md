@@ -73,7 +73,7 @@ Updated:
 ## Pending — rust_into_from_other_target (7)
 
 Reason:
-RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless rust_into_from_other_target --reason "..."`

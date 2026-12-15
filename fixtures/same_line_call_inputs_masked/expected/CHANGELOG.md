@@ -92,13 +92,13 @@ Command:
 Updated:
 - `expected/human.txt`
 
-## Pending — same_line_call_inputs_masked (9)
+## Pending - same_line_call_inputs_masked (9)
 
 Reason:
-RIPR-SPEC-0001: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
+RIPR-SPEC-0094: #17872 a literal-zero multiplication masks the owner call value through owner_value_sink; the arithmetic row's `band(9) * 0` oracle moves from strong to weak with `observation_unconfirmed` (classification remains `weakly_exposed`; human output unchanged)
 
 Command:
 `cargo xtask goldens bless same_line_call_inputs_masked --reason "..."`
 
 Updated:
-- `expected/human.txt`
+- `expected/check.json`
