@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the strip-side and `round`-digits gate (#16203): the edit is
 //! discriminated only by an argument the two versions treat differently.
 

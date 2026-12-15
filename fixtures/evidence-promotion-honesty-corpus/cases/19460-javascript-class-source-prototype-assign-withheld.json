@@ -1,0 +1,23 @@
+{
+  "id": "javascript_class_source_prototype_assign_withheld",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_class_source_prototype_assign_withheld",
+  "vector": "class_method_replaced_by_object_assign_on_its_prototype_in_the_source_must_not_read_exposed",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}

@@ -1620,10 +1620,13 @@ impl OutsideGates {
                     .insert(MacroScope::of(file, definition.visibility().is_some()));
             }
         }
-        gates.shadows_sysroot = renames_to_sysroot(root, &select);
-        // Both token checks read the same non-trivia tokens: collected at
-        // most once, and only when an item-level check did not decide.
-        let tokens = std::cell::OnceCell::new();
+        // All three checks read the same ordered tokens from this invocation.
+        let tokens: Vec<_> = root
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        gates.shadows_sysroot = renames_to_sysroot(&tokens, &select);
         gates.defines_concat = defines_concat_macro(root, &select, &tokens);
         gates.binds_sysroot = binds_sysroot_name(root, &select, &tokens);
         gates
@@ -1827,7 +1830,7 @@ fn trailing_literal_path(arguments: &[ra_ap_syntax::SyntaxElement]) -> Option<(S
 fn defines_concat_macro(
     root: &SyntaxNode,
     select: &impl Fn(&SyntaxNode) -> bool,
-    tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
+    tokens: &[SyntaxToken],
 ) -> bool {
     let imported = root.descendants().any(|node| {
         if ast::Use::can_cast(node.kind()) {
@@ -1844,7 +1847,7 @@ fn defines_concat_macro(
             false
         }
     });
-    imported || defines_concat_by_tokens(root, select, tokens)
+    imported || defines_concat_by_tokens(tokens, select)
 }
 
 /// Whether a leaf of the `use` item `node` binds one of `names`, by its
@@ -1876,18 +1879,21 @@ fn use_leaf_binds(node: &SyntaxNode, names: &[&str]) -> bool {
 fn binds_sysroot_name(
     root: &SyntaxNode,
     select: &impl Fn(&SyntaxNode) -> bool,
-    tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
+    tokens: &[SyntaxToken],
 ) -> bool {
     const NAMES: [&str; 2] = ["core", "std"];
+    // The item shape is checked before `select`, which may walk the node's
+    // ancestors: asking it of every node of a large changed file first made
+    // this scan quadratic in the file's size.
     let items = root.descendants().any(|node| {
-        select(&node)
-            && (ast::Use::can_cast(node.kind()) && use_leaf_binds(&node, &NAMES)
-                || ast::Module::cast(node.clone())
-                    .and_then(|module| module.name())
-                    .is_some_and(|name| NAMES.contains(&unraw(name.text()))))
+        (ast::Use::can_cast(node.kind()) && use_leaf_binds(&node, &NAMES)
+            || ast::Module::cast(node.clone())
+                .and_then(|module| module.name())
+                .is_some_and(|name| NAMES.contains(&unraw(name.text()))))
+            && select(&node)
     });
     items
-        || non_trivia_tokens(root, tokens).windows(2).any(|pair| {
+        || tokens.windows(2).any(|pair| {
             matches!(pair, [keyword, name] if macro_token_as(keyword)
                 && NAMES.contains(&unraw(name.text()))
                 && name.parent().is_none_or(|parent| select(&parent)))
@@ -1896,12 +1902,7 @@ fn binds_sysroot_name(
 
 /// The token half of [`defines_concat_macro`]: a `concat` after `macro`,
 /// `macro_rules !` or (inside macro tokens) `as`.
-fn defines_concat_by_tokens(
-    root: &SyntaxNode,
-    select: &impl Fn(&SyntaxNode) -> bool,
-    tokens: &std::cell::OnceCell<Vec<SyntaxToken>>,
-) -> bool {
-    let tokens = non_trivia_tokens(root, tokens);
+fn defines_concat_by_tokens(tokens: &[SyntaxToken], select: &impl Fn(&SyntaxNode) -> bool) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         if unraw(token.text()) != "concat" {
             return false;
@@ -1918,19 +1919,6 @@ fn defines_concat_by_tokens(
                 .is_some_and(|at| macro_token_as(&tokens[at]))
             || (before(1) == Some("!") && before(2) == Some("macro_rules"));
         defined && token.parent().is_none_or(|parent| select(&parent))
-    })
-}
-
-/// Every non-trivia token of `root`, collected on first use.
-fn non_trivia_tokens<'a>(
-    root: &SyntaxNode,
-    tokens: &'a std::cell::OnceCell<Vec<SyntaxToken>>,
-) -> &'a [SyntaxToken] {
-    tokens.get_or_init(|| {
-        root.descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| !token.kind().is_trivia())
-            .collect()
     })
 }
 
@@ -1961,12 +1949,7 @@ fn string_literal_value(text: &str) -> Option<&str> {
 /// Whether some `extern crate` (an item, or tokens of a macro body or call
 /// spelling one) that `select` keeps renames a crate to a sysroot crate's
 /// name, or to a macro fragment (`as $name`) that may be one.
-fn renames_to_sysroot(root: &SyntaxNode, select: &impl Fn(&SyntaxNode) -> bool) -> bool {
-    let tokens: Vec<_> = root
-        .descendants_with_tokens()
-        .filter_map(|element| element.into_token())
-        .filter(|token| !token.kind().is_trivia())
-        .collect();
+fn renames_to_sysroot(tokens: &[SyntaxToken], select: &impl Fn(&SyntaxNode) -> bool) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         if token.text() != "extern"
             || tokens
@@ -2380,7 +2363,59 @@ fn has_cfg(node: &SyntaxNode) -> bool {
 }
 
 fn is_cfg_attr(attr: &ast::Attr) -> bool {
-    matches!(attr_name(attr).as_deref(), Some("cfg" | "cfg_attr"))
+    match attr_name(attr).as_deref() {
+        Some("cfg") => true,
+        Some("cfg_attr") => !cfg_attr_only_lints_or_docs(attr),
+        _ => false,
+    }
+}
+
+/// Conditional attributes that cannot remove, rename or redefine an item, a
+/// path or a value: lint levels, docs, `no_std` and code-generation hints.
+/// `derive`, `path`, `cfg`, macros and anything unlisted still gate
+/// (`track_caller` too: it changes the `Location::caller()` a test reads).
+///
+/// This is an allowlist over the parsed payload. owner_pin's
+/// `has_cfg_that_may_drop` reads the same attribute as a text denylist
+/// (`cfg`, `cfg_attr`, `path`) because it asks only whether the owner may be
+/// dropped; base-owner identity also refuses a redefined item (`derive`), so
+/// it stays the stricter reader.
+const NON_GATING_CFG_ATTR_ATTRIBUTES: [&str; 11] = [
+    "no_std",
+    "doc",
+    "allow",
+    "warn",
+    "deny",
+    "forbid",
+    "expect",
+    "deprecated",
+    "must_use",
+    "inline",
+    "cold",
+];
+
+/// #15274: whether a `cfg_attr(predicate, attr, ..)` applies only
+/// [`NON_GATING_CFG_ATTR_ATTRIBUTES`], so no configuration changes which
+/// code a test runs (`#![cfg_attr(not(feature = "std"), no_std)]` in
+/// `rust-lang/log`). Anything unreadable gates (fail closed).
+fn cfg_attr_only_lints_or_docs(attr: &ast::Attr) -> bool {
+    let Some(ast::Meta::CfgAttrMeta(meta)) = attr.meta() else {
+        return false;
+    };
+    let mut attributes = meta.metas().peekable();
+    attributes.peek().is_some()
+        && attributes.all(|attribute| {
+            let name = match &attribute {
+                ast::Meta::PathMeta(inner) => inner.path(),
+                ast::Meta::KeyValueMeta(inner) => inner.path(),
+                ast::Meta::TokenTreeMeta(inner) => inner.path(),
+                _ => None,
+            };
+            name.filter(|path| path.qualifier().is_none())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|name| NON_GATING_CFG_ATTR_ATTRIBUTES.contains(&unraw(name.text())))
+        })
 }
 
 #[cfg(test)]

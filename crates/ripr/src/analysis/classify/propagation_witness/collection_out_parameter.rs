@@ -6,7 +6,7 @@
 //! value is followed to something the test holds, even though a count read
 //! cannot tell a changed pushed value apart.
 //!
-//! This module only says the value is followed. It grants no assertion
+//! For count-only reads this module says the value is followed. It grants no assertion
 //! strength: a count read stays a weak check. Every link must be exact, and
 //! anything else fails closed:
 //! - the owner is a plain free function (not async, const, unsafe, generic
@@ -22,7 +22,10 @@
 //!   recorded `assert!`, `assert_eq!` or `assert_ne!` whose every mention of
 //!   `b` is `b.len()` or `b.is_empty()`, and the body's tail expression
 //!   does not mention `b`. Any other read may already check the contents,
-//!   so it is not this module's to grade.
+//!   so it is not a count witness.
+//!
+//! #17496 also admits an independent exact literal-vector comparison for
+//! a nonempty sequence of unconditional pushes into a primitive integer vector.
 
 use crate::analysis::classify::OwnerPinSyntax;
 use crate::analysis::classify::call_identity::{CallTarget, shared_owner_call_identity};
@@ -107,6 +110,519 @@ fn followed_by_count(
     test: &TestSummary,
     syntax: &OwnerPinSyntax,
 ) -> Option<Vec<CountRead>> {
+    let CollectionCall {
+        parameter,
+        statements,
+        body,
+        call_at,
+        local,
+        ..
+    } = fresh_collection_call(receiver, owner, index, test, syntax)?;
+    if parameter.pushes != 1 {
+        return None;
+    }
+    // After the call, every mention is a count read inside a recorded check.
+    // A final check written without `;` is the block's tail, not a
+    // statement, so it is refused rather than left unread.
+    if body
+        .tail_expr()
+        .is_some_and(|tail| mentions_word(tail.syntax(), &local) > 0)
+    {
+        return None;
+    }
+    let mut reads = Vec::new();
+    let mut last_read = call_at;
+    for (at, statement) in statements.iter().enumerate().skip(call_at + 1) {
+        if mentions_word(statement.syntax(), &local) == 0 {
+            continue;
+        }
+        let line = count_read_assertion(statement, &local, test, index, syntax)?;
+        let text = compact(&statement.syntax().text().to_string())
+            .trim_end_matches(';')
+            .to_string();
+        reads.push(CountRead {
+            pins_push: pins_single_push(&text, &local),
+            line,
+            text,
+        });
+        last_read = at;
+    }
+    // Straight line up to the last read: nothing but the definition, the
+    // call and the count reads, so no `return`, `?`, branch or other
+    // statement can end the test before a read or stand between them.
+    let straight = statements
+        .get(..=last_read)?
+        .iter()
+        .enumerate()
+        .all(|(at, statement)| {
+            at == call_at
+                || matches!(statement, ast::Stmt::LetStmt(definition)
+                    if fresh_empty_definition(definition, &local, parameter.string))
+                || (at > call_at && mentions_word(statement.syntax(), &local) > 0)
+        });
+    (!reads.is_empty() && straight).then_some(reads)
+}
+
+/// An exact contents assertion on a differently named local is a new payload
+/// witness only when the paired pushes separate at this particular call, or
+/// their primitive arithmetic is the same after an identity rewrite.
+pub(in crate::analysis) fn pushed_payload_lacks_separating_input(
+    before: Option<&str>,
+    after: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    tests: &[&TestSummary],
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let Some(receiver) = super::direct_collection_mutation_receiver(after) else {
+        return false;
+    };
+    if tests.is_empty() {
+        return false;
+    }
+    let pair = before
+        .and_then(|old| push_payload(old, receiver))
+        .zip(push_payload(after, receiver));
+    tests.iter().all(|test| {
+        let Some(call) = fresh_collection_call(receiver, owner, index, test, syntax) else {
+            return false;
+        };
+        let Some(vector) = call.parameter.contents_type.as_deref() else {
+            return false;
+        };
+        if call.local == receiver
+            || call.call_at != 1
+            || !crate::analysis::classify::owner_pin::integer_vec_compares_by_value(
+                vector, owner, index, syntax,
+            )
+        {
+            return false;
+        }
+        let element = vector
+            .strip_prefix("Vec<")
+            .and_then(|rest| rest.strip_suffix('>'));
+        !pair.as_ref().zip(element).is_some_and(|((old, new), ty)| {
+            payloads_separate(old, new, ty, &call.call, owner, test, index) == Some(true)
+        }) && test.assertions.iter().any(|assertion| {
+            assertion_pins_vector_contents(receiver, owner, index, test, assertion, syntax, None)
+        })
+    })
+}
+
+fn push_payload(line: &str, receiver: &str) -> Option<ast::Expr> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(line);
+    let text = masked.trim().trim_end_matches(';').trim();
+    let expr = ast::Expr::parse(text, ra_ap_syntax::Edition::CURRENT)
+        .ok()
+        .ok()?;
+    let ast::Expr::MethodCallExpr(push) = expr else {
+        return None;
+    };
+    let ast::Expr::PathExpr(path) = push.receiver()? else {
+        return None;
+    };
+    if path.path()?.as_single_name_ref()?.text() != receiver
+        || push.name_ref()?.text() != "push"
+        || push.generic_arg_list().is_some()
+        || push.attrs().next().is_some()
+    {
+        return None;
+    }
+    let args = push.arg_list()?;
+    let mut args = args.args();
+    let payload = args.next()?;
+    args.next().is_none().then_some(payload)
+}
+
+fn payloads_separate(
+    old: &ast::Expr,
+    new: &ast::Expr,
+    ty: &str,
+    call: &ast::CallExpr,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    index: &RustIndex,
+) -> Option<bool> {
+    let function = index
+        .source_syntax
+        .get(index, &owner.file)?
+        .declaration(owner)?;
+    let inputs = PayloadInputs::for_call(&function, call, ty, test, index)?;
+    let old = arithmetic_payload(old, ty, &inputs.parameters)?;
+    let new = arithmetic_payload(new, ty, &inputs.parameters)?;
+    // Retain the neutral-rewrite control for a wrong or omitted push.
+    if old == new {
+        return Some(true);
+    }
+    Some(inputs.fold(&old)? != inputs.fold(&new)?)
+}
+
+struct PayloadInputs<'a> {
+    ty: &'a str,
+    parameters: std::collections::BTreeMap<String, Option<i128>>,
+    values: std::collections::BTreeMap<String, i128>,
+}
+
+impl<'a> PayloadInputs<'a> {
+    fn for_call(
+        function: &ast::Fn,
+        call: &ast::CallExpr,
+        ty: &'a str,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> Option<Self> {
+        let mut parameters = std::collections::BTreeMap::new();
+        for (param, arg) in function.param_list()?.params().zip(call.arg_list()?.args()) {
+            if param.attrs().next().is_some() || arg.attrs().next().is_some() {
+                return None;
+            }
+            if param.ty()?.syntax().text() == ty
+                && let ast::Pat::IdentPat(pattern) = param.pat()?
+                && pattern.mut_token().is_none()
+                && pattern.ref_token().is_none()
+                && pattern.pat().is_none()
+            {
+                let value =
+                    pushed_integer_argument(&arg, test, index).and_then(|n| i128::try_from(n).ok());
+                parameters.insert(pattern.name()?.text().to_string(), value);
+            }
+        }
+        let values = parameters
+            .iter()
+            .filter_map(|(name, value)| Some((name.clone(), (*value)?)))
+            .collect();
+        Some(Self {
+            ty,
+            parameters,
+            values,
+        })
+    }
+    fn fold(&self, expression: &str) -> Option<i128> {
+        crate::analysis::test_grip_evidence::fold_integer_payload(expression, &self.values, self.ty)
+    }
+    fn value(&self, expr: &ast::Expr) -> Option<i128> {
+        self.fold(&arithmetic_payload(expr, self.ty, &self.parameters)?)
+    }
+}
+
+/// Retain only built-in arithmetic over parameters having the vector's exact
+/// integer type and integer literals. Canonical decimal literals and grouping
+/// preserve equivalent Rust spellings. Every other expression stays unread.
+fn arithmetic_payload(
+    expr: &ast::Expr,
+    ty: &str,
+    inputs: &std::collections::BTreeMap<String, Option<i128>>,
+) -> Option<String> {
+    if expr.attrs().next().is_some() {
+        return None;
+    }
+    match expr {
+        ast::Expr::Literal(literal) => {
+            let ast::LiteralKind::IntNumber(n) = literal.kind() else {
+                return None;
+            };
+            if n.suffix().is_some_and(|suffix| suffix != ty) {
+                return None;
+            }
+            Some(n.value().ok()?.to_string())
+        }
+        ast::Expr::PathExpr(path) => {
+            let name = path.path()?.as_single_name_ref()?.text().to_string();
+            inputs.contains_key(&name).then_some(name)
+        }
+        ast::Expr::ParenExpr(paren) => arithmetic_payload(&paren.expr()?, ty, inputs),
+        ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(ast::UnaryOp::Neg) => Some(
+            format!("(-{})", arithmetic_payload(&prefix.expr()?, ty, inputs)?),
+        ),
+        ast::Expr::BinExpr(binary) => {
+            let ast::BinaryOp::ArithOp(op) = binary.op_kind()? else {
+                return None;
+            };
+            let left = arithmetic_payload(&binary.lhs()?, ty, inputs)?;
+            let right = arithmetic_payload(&binary.rhs()?, ty, inputs)?;
+            match op {
+                ast::ArithOp::Mul if right == "1" => Some(left),
+                ast::ArithOp::Mul if left == "1" => Some(right),
+                ast::ArithOp::Add | ast::ArithOp::Sub if right == "0" => Some(left),
+                ast::ArithOp::Add if left == "0" => Some(right),
+                ast::ArithOp::Add
+                | ast::ArithOp::Sub
+                | ast::ArithOp::Mul
+                | ast::ArithOp::Div
+                | ast::ArithOp::Rem => Some(format!("({left} {op} {right})")),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Read a literal, or a literal constant declared alongside this exact test.
+/// A name imported from elsewhere or shadowed by an item inside the test
+/// supplies no nonzero witness.
+fn pushed_integer_argument(arg: &ast::Expr, test: &TestSummary, index: &RustIndex) -> Option<u128> {
+    fn integer(expr: &ast::Expr) -> Option<u128> {
+        let ast::Expr::Literal(literal) = expr else {
+            return None;
+        };
+        let ast::LiteralKind::IntNumber(number) = literal.kind() else {
+            return None;
+        };
+        number.value().ok()
+    }
+    if let Some(value) = integer(arg) {
+        return Some(value);
+    }
+    let ast::Expr::PathExpr(path) = arg else {
+        return None;
+    };
+    let name = path.path()?.as_single_name_ref()?.text().to_string();
+    let tree = index.source_syntax.get(index, &test.file)?.tree()?;
+    let mut functions = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| item.name().is_some_and(|found| found.text() == test.name));
+    let function = functions.next()?;
+    if functions.next().is_some()
+        || function
+            .body()?
+            .syntax()
+            .descendants()
+            .filter_map(ast::Item::cast)
+            .any(|item| !matches!(item, ast::Item::MacroCall(call) if call.path().is_some_and(|path| matches!(path.syntax().text().to_string().as_str(), "assert_eq" | "assert_ne" | "assert" | "vec" | "format"))))
+    {
+        return None;
+    }
+    let scope = function.syntax().parent()?;
+    let mut declarations = scope
+        .children()
+        .filter_map(ast::Const::cast)
+        .filter(|item| {
+            item.name()
+                .is_some_and(|found| found.text() == name.as_str())
+        });
+    let item = declarations.next()?;
+    if declarations.next().is_some() || item.attrs().next().is_some() {
+        return None;
+    }
+    integer(&item.body()?)
+}
+
+/// The concrete edit selects the alternatives an exact test assertion can
+/// distinguish. An inventory entry knows the present push and its omission.
+pub(in crate::analysis) struct VectorPushComparison<'a> {
+    line: usize,
+    change: PushChange<'a>,
+    compares_omission: bool,
+}
+
+enum PushChange<'a> {
+    Replacement(Option<&'a str>),
+    Addition,
+    Removal(&'a str),
+    Inventory,
+}
+
+impl<'a> VectorPushComparison<'a> {
+    pub(in crate::analysis) fn diff(
+        probe: &'a crate::domain::Probe,
+        sole_old: Option<&'a str>,
+        removes_unpaired: bool,
+    ) -> Self {
+        let change = match (probe.before.as_deref(), probe.after.as_deref()) {
+            (Some(old), None) => PushChange::Removal(old),
+            (None, Some(_)) if sole_old.is_none() && !removes_unpaired => PushChange::Addition,
+            _ => PushChange::Replacement(sole_old),
+        };
+        Self {
+            line: probe.location.line,
+            change,
+            compares_omission: probe.family == crate::domain::ProbeFamily::CallDeletion,
+        }
+    }
+
+    pub(in crate::analysis) fn inventory(line: usize, compares_omission: bool) -> Self {
+        Self {
+            line,
+            change: PushChange::Inventory,
+            compares_omission,
+        }
+    }
+
+    /// None means the owner or changed slot could not be placed. A known
+    /// length or element mismatch can disprove a variant even when another
+    /// element is opaque. An unproved mismatch supplies no refusal.
+    fn expectation_can_hold(
+        &self,
+        expected: &str,
+        call: &CollectionCall,
+        receiver: &str,
+        owner: &FunctionSummary,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> Option<bool> {
+        let element = call
+            .parameter
+            .contents_type
+            .as_deref()?
+            .strip_prefix("Vec<")?
+            .strip_suffix('>')?;
+        let snapshot = index.source_syntax.get(index, &owner.file)?;
+        let function = snapshot.declaration(owner)?;
+        let inputs = PayloadInputs::for_call(&function, &call.call, element, test, index)?;
+        let literal = compact(expected);
+        let list = literal
+            .strip_prefix("vec![")?
+            .strip_suffix(']')?
+            .trim_end_matches(',');
+        let expected: Vec<_> = list
+            .split(',')
+            .map(|number| {
+                crate::analysis::test_grip_evidence::fold_integer_payload(
+                    number,
+                    &std::collections::BTreeMap::new(),
+                    element,
+                )
+            })
+            .collect();
+        let matches = |values: &[Option<i128>]| {
+            values.len() == expected.len()
+                && values.iter().zip(&expected).all(|(value, want)| {
+                    value.zip(*want).is_none_or(|(actual, want)| actual == want)
+                })
+        };
+        let mut values = Vec::new();
+        let mut lines = Vec::new();
+        for statement in function.body()?.stmt_list()?.statements() {
+            let ast::Expr::MethodCallExpr(push) = statement_expression(&statement)? else {
+                return None;
+            };
+            let payload = push.arg_list()?.args().next()?;
+            values.push(inputs.value(&payload));
+            lines.push(snapshot.line(push.syntax().text_range().start()));
+        }
+        if matches(&values) {
+            return Some(true);
+        }
+        let old_value = |line| push_payload(line, receiver).map(|expr| inputs.value(&expr));
+        if let PushChange::Removal(old) = self.change {
+            let at = lines.partition_point(|line| *line < self.line);
+            values.insert(at, old_value(old)?);
+            return Some(matches(&values));
+        }
+        let mut candidates = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| (*line == self.line).then_some(i));
+        let at = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        if let PushChange::Replacement(old) = self.change {
+            values[at] = old_value(old?)?;
+            if matches(&values) {
+                return Some(true);
+            }
+        }
+        if self.compares_omission || matches!(self.change, PushChange::Addition) {
+            values.remove(at);
+            return Some(matches(&values));
+        }
+        Some(false)
+    }
+}
+
+/// An exact equality on the local is also an observation of the contents.
+pub(super) fn assertion_pins_vector_contents(
+    receiver: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    syntax: &OwnerPinSyntax,
+    edit: Option<&VectorPushComparison<'_>>,
+) -> bool {
+    use crate::analysis::classify::reveal::assertion_comparison_operands;
+    if !assertion.text.trim_start().starts_with("assert_eq!") {
+        return false;
+    }
+    let Some([left, right]) = assertion_comparison_operands(&assertion.text) else {
+        return false;
+    };
+    let shape = |name: &str, expected: &str| {
+        super::is_bare_ident(name.trim())
+            && name.trim() != receiver
+            && super::collection_argument::literal_vec(expected)
+            && compact(expected) != "vec![]"
+    };
+    let (local, expected) = if shape(left, right) {
+        (left.trim(), right)
+    } else if shape(right, left) {
+        (right.trim(), left)
+    } else {
+        return false;
+    };
+    if !syntax.admits(test, assertion, index)
+        || !["assert_eq", "vec"].iter().all(|name| {
+            syntax.targeted_macro_binding_is_unambiguous(test, assertion.line, name, index)
+        })
+    {
+        return false;
+    }
+    let Some(call) = fresh_collection_call(receiver, owner, index, test, syntax) else {
+        return false;
+    };
+    let Some(vector_type) = call.parameter.contents_type.as_deref() else {
+        return false;
+    };
+    if call.local != local || call.call_at != 1 {
+        return false;
+    }
+    // No intervening statement can replace the local, escape the test, or
+    // borrow the pushed vector before the comparison.
+    let Some(read) = call.statements.get(call.call_at + 1) else {
+        return false;
+    };
+    let at = usize::from(read.syntax().text_range().start());
+    let same_assertion = test.start_line + test.body[..at].matches('\n').count() == assertion.line
+        && compact(&read.syntax().text().to_string()).trim_end_matches(';')
+            == compact(&assertion.text).trim_end_matches(';');
+    same_assertion
+        && call.call.arg_list().is_some_and(|args| {
+            args.args().enumerate().all(|(at, arg)| {
+                at == call.parameter.at
+                    || (arg.attrs().next().is_none()
+                        && matches!(arg, ast::Expr::Literal(_) | ast::Expr::PathExpr(_)))
+            })
+        })
+        && crate::analysis::classify::owner_pin::integer_vec_compares_by_value(
+            vector_type,
+            owner,
+            index,
+            syntax,
+        )
+        && edit.is_none_or(|edit| {
+            edit.expectation_can_hold(expected, &call, receiver, owner, test, index) != Some(false)
+        })
+}
+
+struct CollectionCall {
+    local: String,
+    parameter: PushedParameter,
+    call_at: usize,
+    call: ast::CallExpr,
+    statements: Vec<ast::Stmt>,
+    body: ast::StmtList,
+}
+
+fn fresh_collection_call(
+    receiver: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    test: &TestSummary,
+    syntax: &OwnerPinSyntax,
+) -> Option<CollectionCall> {
     // Cheap text gates first: this runs per (seam, related test).
     if owner.item.has_self_param
         || !owner.body.contains("&mut")
@@ -116,7 +632,11 @@ fn followed_by_count(
     {
         return None;
     }
-    let parameter = sole_pushed_parameter(receiver, owner, index)?;
+    let function = index
+        .source_syntax
+        .get(index, &owner.file)?
+        .declaration(owner)?;
+    let parameter = pushed_parameter_of(receiver, &function)?;
     if [&owner.file, &test.file].into_iter().any(|file| {
         index.files().get(file).is_none_or(|facts| {
             crate::analysis::classify::out_parameter::file_shadows_buffer_types(&facts.source)
@@ -186,46 +706,14 @@ fn followed_by_count(
     if !fresh_empty_definition(definition, &local, parameter.string) {
         return None;
     }
-    // After the call, every mention is a count read inside a recorded check.
-    // A final check written without `;` is the block's tail, not a
-    // statement, so it is refused rather than left unread.
-    if body
-        .tail_expr()
-        .is_some_and(|tail| mentions_word(tail.syntax(), &local) > 0)
-    {
-        return None;
-    }
-    let mut reads = Vec::new();
-    let mut last_read = *call_at;
-    for (at, statement) in statements.iter().enumerate().skip(call_at + 1) {
-        if mentions_word(statement.syntax(), &local) == 0 {
-            continue;
-        }
-        let line = count_read_assertion(statement, &local, test, index, syntax)?;
-        let text = compact(&statement.syntax().text().to_string())
-            .trim_end_matches(';')
-            .to_string();
-        reads.push(CountRead {
-            pins_push: pins_single_push(&text, &local),
-            line,
-            text,
-        });
-        last_read = at;
-    }
-    // Straight line up to the last read: nothing but the definition, the
-    // call and the count reads, so no `return`, `?`, branch or other
-    // statement can end the test before a read or stand between them.
-    let straight = statements
-        .get(..=last_read)?
-        .iter()
-        .enumerate()
-        .all(|(at, statement)| {
-            at == *call_at
-                || matches!(statement, ast::Stmt::LetStmt(definition)
-                    if fresh_empty_definition(definition, &local, parameter.string))
-                || (at > *call_at && mentions_word(statement.syntax(), &local) > 0)
-        });
-    (!reads.is_empty() && straight).then_some(reads)
+    Some(CollectionCall {
+        local,
+        parameter,
+        call_at: *call_at,
+        call: call.clone(),
+        statements,
+        body,
+    })
 }
 
 /// Whether the compact read `text` is `assert_eq!(b.len(), N)` (either
@@ -256,20 +744,8 @@ struct PushedParameter {
     at: usize,
     count: usize,
     string: bool,
-}
-
-fn sole_pushed_parameter(
-    receiver: &str,
-    owner: &FunctionSummary,
-    index: &RustIndex,
-) -> Option<PushedParameter> {
-    // The full source declaration: the indexed body slice starts at `fn`
-    // and drops qualifiers such as `async` or `const`.
-    let function = index
-        .source_syntax
-        .get(index, &owner.file)?
-        .declaration(owner)?;
-    pushed_parameter_of(receiver, &function)
+    contents_type: Option<String>,
+    pushes: usize,
 }
 
 /// Whether the innermost function in `source` that holds `byte_offset` is a
@@ -292,7 +768,9 @@ pub(in crate::analysis) fn sole_pushed_buffer_at(
         .filter_map(ast::Fn::cast)
         .filter(|function| function.syntax().text_range().contains_inclusive(offset))
         .max_by_key(|function| function.syntax().text_range().start())?;
-    pushed_parameter_of(receiver, &function).map(|parameter| parameter.string)
+    pushed_parameter_of(receiver, &function)
+        .filter(|parameter| parameter.pushes == 1)
+        .map(|parameter| parameter.string)
 }
 
 fn pushed_parameter_of(receiver: &str, function: &ast::Fn) -> Option<PushedParameter> {
@@ -331,30 +809,38 @@ fn pushed_parameter_of(receiver: &str, function: &ast::Fn) -> Option<PushedParam
     } else {
         return None;
     };
-    // The body is exactly one statement: the unconditional push.
+    // Each statement is an unconditional push into this same parameter.
     let body = function.body()?.stmt_list()?;
-    let mut statements = body.statements();
-    let (Some(only), None, None) = (statements.next(), statements.next(), body.tail_expr()) else {
+    if body.tail_expr().is_some() {
         return None;
-    };
-    let ast::Expr::MethodCallExpr(push) = statement_expression(&only)? else {
-        return None;
-    };
-    if push.attrs().next().is_some()
-        || push.name_ref()?.text() != "push"
-        || push.generic_arg_list().is_some()
-        || compact(&push.receiver()?.syntax().text().to_string()) != receiver
-        || push.arg_list()?.args().count() != 1
-        || push.arg_list()?.args().any(|argument| {
-            mentions_word(argument.syntax(), receiver) > 0 || !straight_line_argument(&argument)
-        })
-    {
+    }
+    let mut pushes = 0;
+    for statement in body.statements() {
+        let ast::Expr::MethodCallExpr(push) = statement_expression(&statement)? else {
+            return None;
+        };
+        if push.attrs().next().is_some()
+            || push.name_ref()?.text() != "push"
+            || push.generic_arg_list().is_some()
+            || compact(&push.receiver()?.syntax().text().to_string()) != receiver
+            || push.arg_list()?.args().count() != 1
+            || push.arg_list()?.args().any(|argument| {
+                mentions_word(argument.syntax(), receiver) > 0 || !straight_line_argument(&argument)
+            })
+        {
+            return None;
+        }
+        pushes += 1;
+    }
+    if pushes == 0 {
         return None;
     }
     Some(PushedParameter {
         at,
         count: parameters.len(),
         string,
+        contents_type: (!string && body.attrs().next().is_none()).then_some(pointee),
+        pushes,
     })
 }
 

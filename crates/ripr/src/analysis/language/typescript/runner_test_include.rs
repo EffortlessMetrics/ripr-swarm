@@ -1,0 +1,591 @@
+//! Test files a runner config names (#17394).
+//!
+//! The adapter recognizes test files by convention (`discovery::is_test_file`).
+//! A project can name its own test files instead:
+//!
+//! ```ts
+//! // pkgs/tz/vitest.config.ts
+//! export default defineConfig({ test: { include: ["src/**/tests.ts"] } });
+//! ```
+//!
+//! Without this pass such a file was read as production code, so the code it
+//! tests read a confident `no_static_path`. This pass reads the include
+//! patterns once per analysis and returns the workspace files they add.
+//!
+//! Bounded, syntax-only and positive-only:
+//!
+//! - configs: `vitest.config.*`, `vite.config.*` and `jest.config.*` source
+//!   files in the workspace. A `vitest.workspace.*` file adds nothing: its
+//!   inline projects' patterns are relative to each project's own root, which
+//!   this pass does not resolve, and the project configs it points at are
+//!   read as configs of their own (#17705);
+//! - an `include` beside `projects` or `workspace` in one `test` object is
+//!   skipped: with projects listed, the root config is not itself a project
+//!   unless a project names it, so its own `include` may not run. Inline
+//!   projects in `projects` resolve against the root config's root, as the
+//!   patterns here already do, and keep being read;
+//! - keys: Vitest `include` directly inside a `test` object (so
+//!   `coverage.include` and `typecheck.include` are not read), and Jest
+//!   `testMatch`, at any depth;
+//! - patterns: string literals, relative to the config's directory (Jest
+//!   `<rootDir>/` too), with `**`, `*`, `?`, `{a,b}`, `[ab]` and the
+//!   `?(a|b)` / `@(a|b)` extglobs. Any other pattern is skipped;
+//! - a Vitest `dir` literal in the same `test` object narrows the patterns
+//!   to that directory, as the runner does;
+//! - a config whose matching cannot be bounded (an `exclude` in a `test`
+//!   object, `testPathIgnorePatterns` or `testRegex`, a `root`, `rootDir` or
+//!   `roots` that moves the base, a non-literal `dir`, a negated pattern, or a
+//!   non-literal entry) adds nothing, so its files are read as before;
+//! - so does a config that is composed from another one, because the other
+//!   config may narrow what runs (#17866): an object spread (`...base`), an
+//!   `extends` key, a `mergeConfig(..)` call anywhere, or patterns inside a
+//!   call other than `defineConfig` / `defineProject` / `defineWorkspace`.
+//!   `testNamePattern` and `modulePathIgnorePatterns` refuse at any depth;
+//! - a `vite.config.*` beside a `vitest.config.*` is not read: Vitest uses
+//!   the latter;
+//! - a matched file must look like a test file (it calls `test(`, `it(` or
+//!   `describe(`), so a broad pattern does not turn production code into
+//!   tests.
+//!
+//! A pattern only adds test files. It never removes a file the conventions
+//! already recognize.
+//!
+//! Diff mode and repo mode share this predicate (#17705): diff mode reads
+//! from its workspace source cache, repo mode reads the configs and the
+//! matched files it needs under the same per-file bound.
+
+use super::parse::parse_on_worker;
+use super::paths::normalized_path;
+use super::setup_file_mocks::{dir_contains, is_runner_config_source, join_normalized, parent_dir};
+use super::source_type_for;
+use crate::analysis::path_glob::path_glob_matches;
+use oxc_ast::ast::{
+    CallExpression, Expression, ObjectExpression, ObjectProperty, ObjectPropertyKind,
+    StringLiteral, TemplateLiteral,
+};
+use oxc_parser::Parser;
+use std::borrow::Cow;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+/// Patterns expanded from one config entry, at most.
+const MAX_EXPANSIONS_PER_PATTERN: usize = 64;
+
+/// Keys that hold test-file patterns.
+const VITEST_INCLUDE_KEY: &str = "include";
+const JEST_MATCH_KEY: &str = "testMatch";
+/// Jest keys whose presence means a matched file may still not run, at any
+/// depth.
+const JEST_NARROWING_KEYS: [&str; 5] = [
+    "testPathIgnorePatterns",
+    "testRegex",
+    "testNamePattern",
+    "modulePathIgnorePatterns",
+    "extends",
+];
+/// Calls that only wrap a config object, so patterns inside them still
+/// belong to this config.
+const CONFIG_WRAPPERS: [&str; 3] = ["defineConfig", "defineProject", "defineWorkspace"];
+/// Vitest key, directly inside a `test` object, with the same effect.
+const VITEST_NARROWING_KEY: &str = "exclude";
+/// Keys that move the directory patterns are read against.
+const BASE_KEYS: [&str; 3] = ["root", "rootDir", "roots"];
+/// Vitest key that narrows a `test` object's scan to a directory.
+const VITEST_DIR_KEY: &str = "dir";
+/// Vitest keys, directly inside a `test` object, that list projects; the
+/// root config's own `include` then may not run (#17705).
+const VITEST_PROJECT_KEYS: [&str; 2] = ["projects", "workspace"];
+/// Vitest workspace file stem; its entries are projects, not patterns.
+const VITEST_WORKSPACE_STEM: &str = "vitest.workspace";
+
+/// Workspace files (normalized, workspace-relative) that a runner config's
+/// include patterns name and the conventions do not.
+pub(crate) fn runner_included_test_files(
+    workspace_files: &[PathBuf],
+    sources: &HashMap<PathBuf, String>,
+    is_convention_test: impl Fn(&Path) -> bool,
+) -> BTreeSet<String> {
+    runner_included_test_files_with(
+        workspace_files,
+        |file| {
+            sources
+                .get(file)
+                .map(|source| Cow::Borrowed(source.as_str()))
+        },
+        is_convention_test,
+    )
+}
+
+/// [`runner_included_test_files`] over a source reader. `source` is asked
+/// only for runner config files and for files a pattern matches, so repo
+/// mode reads those few files and nothing else.
+pub(crate) fn runner_included_test_files_with<'s>(
+    workspace_files: &[PathBuf],
+    mut source: impl FnMut(&Path) -> Option<Cow<'s, str>>,
+    is_convention_test: impl Fn(&Path) -> bool,
+) -> BTreeSet<String> {
+    let mut patterns: Vec<(String, String)> = Vec::new();
+    let vitest_config_dirs: BTreeSet<String> = workspace_files
+        .iter()
+        .filter(|file| is_config_named(file, "vitest.config"))
+        .map(|file| parent_dir(&normalized_path(file)).to_string())
+        .collect();
+    for file in workspace_files {
+        if !is_runner_config_source(file) || is_config_named(file, VITEST_WORKSPACE_STEM) {
+            continue;
+        }
+        // Vitest reads `vitest.config.*` over a `vite.config.*` beside it.
+        if is_config_named(file, "vite.config")
+            && vitest_config_dirs.contains(parent_dir(&normalized_path(file)))
+        {
+            continue;
+        }
+        let Some(config) = source(file) else {
+            continue;
+        };
+        if !config.contains(VITEST_INCLUDE_KEY) && !config.contains(JEST_MATCH_KEY) {
+            continue;
+        }
+        let normalized = normalized_path(file);
+        let config_dir = parent_dir(&normalized).to_string();
+        for pattern in config_patterns(file, &config).unwrap_or_default() {
+            patterns.push((config_dir.clone(), pattern));
+        }
+    }
+    if patterns.is_empty() {
+        return BTreeSet::new();
+    }
+    let mut out = BTreeSet::new();
+    for file in workspace_files {
+        if is_convention_test(file) || is_runner_config_source(file) {
+            continue;
+        }
+        let normalized = normalized_path(file);
+        let matched = patterns.iter().any(|(config_dir, pattern)| {
+            if !dir_contains(config_dir, &normalized) {
+                return false;
+            }
+            let relative = if config_dir.is_empty() {
+                normalized.as_str()
+            } else {
+                normalized.get(config_dir.len() + 1..).unwrap_or_default()
+            };
+            path_glob_matches(pattern, relative)
+        });
+        if matched && source(file).is_some_and(|source| registers_tests(file, &source)) {
+            out.insert(normalized);
+        }
+    }
+    out
+}
+
+/// Whether `file` is `<stem>.<extension>` (`vite.config.ts` for
+/// `vite.config`).
+fn is_config_named(file: &Path, stem: &str) -> bool {
+    is_runner_config_source(file)
+        && file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(stem))
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+/// Shape gate: the file calls a test registration function. Read from the
+/// syntax tree, so the name must be the root of a call's callee: `it(`,
+/// `test.each(`, ``test.each` `` or `describe.only(` count, while `split(`,
+/// `x.it(`, a declaration `function test(`, and `test(` inside a string or a
+/// comment do not, so a broad include pattern cannot turn production code
+/// into tests. A file that does not parse is not read as a test.
+fn registers_tests(file: &Path, source: &str) -> bool {
+    if !REGISTRATION_NAMES.iter().any(|name| source.contains(name)) {
+        return false;
+    }
+    parse_on_worker(file, source, |file, source, allocator| {
+        use oxc_ast_visit::Visit;
+        let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !ret.errors.is_empty() {
+            return false;
+        }
+        let mut finder = RegistrationFinder::default();
+        finder.visit_program(&ret.program);
+        finder.found
+    })
+    .unwrap_or(false)
+}
+
+/// Test registration functions.
+const REGISTRATION_NAMES: [&str; 3] = ["test", "it", "describe"];
+
+#[derive(Default)]
+struct RegistrationFinder {
+    found: bool,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for RegistrationFinder {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if registration_root(&call.callee).is_some() {
+            self.found = true;
+            return;
+        }
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+    }
+
+    fn visit_tagged_template_expression(
+        &mut self,
+        tagged: &oxc_ast::ast::TaggedTemplateExpression<'a>,
+    ) {
+        // A tagged template registers only through a member (`test.each`).
+        if registration_root(&tagged.tag).is_some_and(|hopped| hopped) {
+            self.found = true;
+            return;
+        }
+        oxc_ast_visit::walk::walk_tagged_template_expression(self, tagged);
+    }
+}
+
+/// `Some(hopped)` when `callee` is a registration name followed by static
+/// member hops (`it`, `test.each`, `describe.skip.each`); `hopped` says
+/// whether there was at least one hop.
+fn registration_root(callee: &Expression<'_>) -> Option<bool> {
+    match callee.get_inner_expression() {
+        Expression::Identifier(identifier) => REGISTRATION_NAMES
+            .contains(&identifier.name.as_str())
+            .then_some(false),
+        Expression::StaticMemberExpression(member) => {
+            registration_root(&member.object).map(|_| true)
+        }
+        _ => None,
+    }
+}
+
+/// Expanded include patterns of one config source, relative to its
+/// directory. `None` when it does not parse or its matching cannot be bounded.
+fn config_patterns(file: &Path, source: &str) -> Option<Vec<String>> {
+    parse_on_worker(file, source, |file, source, allocator| {
+        use oxc_ast_visit::Visit;
+        let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !ret.errors.is_empty() {
+            return None;
+        }
+        let mut reader = IncludeReader::default();
+        reader.visit_program(&ret.program);
+        if reader.refused {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (dir, raw) in reader.raw {
+            for expanded in expand_pattern(&raw)? {
+                out.push(if dir.is_empty() {
+                    expanded
+                } else {
+                    format!("{dir}/{expanded}")
+                });
+            }
+        }
+        Some(out)
+    })
+    .ok()
+    .flatten()
+}
+
+#[derive(Default)]
+struct IncludeReader {
+    /// `(dir, pattern)`: the `dir` narrowing of the enclosing `test` object
+    /// (`""` for none) and the pattern as written.
+    raw: Vec<(String, String)>,
+    /// `dir` of each enclosing `test` object.
+    dirs: Vec<String>,
+    /// Whether each enclosing `test` object lists projects (#17705).
+    lists_projects: Vec<bool>,
+    /// Depth of enclosing pattern values; literals are patterns while it is
+    /// positive.
+    in_patterns: usize,
+    /// Depth of enclosing `test` object values (Vitest).
+    in_test_object: usize,
+    /// A narrowing key or a non-literal pattern: the config adds nothing.
+    refused: bool,
+    /// Enclosing calls: `true` for a config wrapper such as `defineConfig`.
+    calls: Vec<bool>,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for IncludeReader {
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        let key = if property.computed {
+            None
+        } else {
+            property.key.static_name()
+        };
+        let key = key.as_deref();
+        if key.is_some_and(|key| JEST_NARROWING_KEYS.contains(&key) || BASE_KEYS.contains(&key))
+            || (key == Some(VITEST_NARROWING_KEY) && self.in_test_object > 0)
+        {
+            self.refused = true;
+            return;
+        }
+        let vitest_include = key == Some(VITEST_INCLUDE_KEY) && self.in_test_object > 0;
+        // The root config's own `include` beside listed projects may not run:
+        // skip it, but keep reading the inline projects beside it.
+        if vitest_include && self.lists_projects.last().copied().unwrap_or(false) {
+            return;
+        }
+        if vitest_include || key == Some(JEST_MATCH_KEY) {
+            // Patterns handed to another call (`merge(base, { .. })`) are
+            // combined with a config this reader does not see.
+            if self.calls.iter().any(|wrapper| !wrapper) {
+                self.refused = true;
+                return;
+            }
+            // A pattern list must be literal: a variable or a call could
+            // hold anything.
+            if !is_literal_pattern_list(&property.value) {
+                self.refused = true;
+                return;
+            }
+            self.in_patterns += 1;
+            self.visit_expression(&property.value);
+            self.in_patterns -= 1;
+            return;
+        }
+        if key == Some("test") {
+            // Only `include` directly inside this object is a test pattern:
+            // `test.coverage.include` and `test.typecheck.include` are not.
+            let Some(dir) = test_object_dir(&property.value) else {
+                self.refused = true;
+                return;
+            };
+            self.dirs.push(dir);
+            self.lists_projects
+                .push(test_object_lists_projects(&property.value));
+            self.in_test_object += 1;
+            self.visit_expression(&property.value);
+            self.in_test_object -= 1;
+            self.lists_projects.pop();
+            self.dirs.pop();
+            return;
+        }
+        let saved = self.in_test_object;
+        self.in_test_object = 0;
+        oxc_ast_visit::walk::walk_object_property(self, property);
+        self.in_test_object = saved;
+    }
+
+    fn visit_object_expression(&mut self, object: &ObjectExpression<'a>) {
+        // `{ ...base, test }`: the spread config may narrow what runs.
+        if object
+            .properties
+            .iter()
+            .any(|property| matches!(property, ObjectPropertyKind::SpreadProperty(_)))
+        {
+            self.refused = true;
+            return;
+        }
+        oxc_ast_visit::walk::walk_object_expression(self, object);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let name = match call.callee.get_inner_expression() {
+            Expression::Identifier(identifier) => Some(identifier.name.as_str()),
+            Expression::StaticMemberExpression(member) => Some(member.property.name.as_str()),
+            _ => None,
+        };
+        if name == Some("mergeConfig") {
+            self.refused = true;
+            return;
+        }
+        self.calls
+            .push(name.is_some_and(|name| CONFIG_WRAPPERS.contains(&name)));
+        oxc_ast_visit::walk::walk_call_expression(self, call);
+        self.calls.pop();
+    }
+
+    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
+        if self.in_patterns > 0 {
+            self.raw
+                .push((self.current_dir(), literal.value.to_string()));
+        }
+    }
+
+    fn visit_template_literal(&mut self, template: &TemplateLiteral<'a>) {
+        if self.in_patterns > 0 {
+            match template.single_quasi() {
+                Some(quasi) => self.raw.push((self.current_dir(), quasi.to_string())),
+                None => self.refused = true,
+            }
+        }
+        oxc_ast_visit::walk::walk_template_literal(self, template);
+    }
+}
+
+impl IncludeReader {
+    fn current_dir(&self) -> String {
+        self.dirs.last().cloned().unwrap_or_default()
+    }
+}
+
+/// The normalized `dir` literal directly inside a `test` object value (`""`
+/// when it has none). `None` when `dir` is not a literal or leaves the
+/// config directory.
+fn test_object_dir(value: &oxc_ast::ast::Expression<'_>) -> Option<String> {
+    let Expression::ObjectExpression(object) = value.get_inner_expression() else {
+        return Some(String::new());
+    };
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            continue;
+        };
+        if property.computed || property.key.static_name().as_deref() != Some(VITEST_DIR_KEY) {
+            continue;
+        }
+        let Expression::StringLiteral(literal) = property.value.get_inner_expression() else {
+            return None;
+        };
+        let dir = literal.value.as_str();
+        if dir.starts_with(['/', '\\']) || dir.contains("..") {
+            return None;
+        }
+        return join_normalized("", dir);
+    }
+    Some(String::new())
+}
+
+/// Whether a `test` object value has a `projects` or `workspace` key.
+fn test_object_lists_projects(value: &Expression<'_>) -> bool {
+    let Expression::ObjectExpression(object) = value.get_inner_expression() else {
+        return false;
+    };
+    object.properties.iter().any(|property| {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return false;
+        };
+        !property.computed
+            && property
+                .key
+                .static_name()
+                .is_some_and(|key| VITEST_PROJECT_KEYS.contains(&key.as_ref()))
+    })
+}
+
+/// An array whose every element is a string literal or a template literal
+/// without substitutions.
+fn is_literal_pattern_list(value: &oxc_ast::ast::Expression<'_>) -> bool {
+    use oxc_ast::ast::ArrayExpressionElement;
+    let Expression::ArrayExpression(array) = value.get_inner_expression() else {
+        return false;
+    };
+    array.elements.iter().all(|element| match element {
+        ArrayExpressionElement::StringLiteral(_) => true,
+        ArrayExpressionElement::TemplateLiteral(template) => template.single_quasi().is_some(),
+        _ => false,
+    })
+}
+
+/// The plain `**` / `*` / `?` globs one config pattern stands for, relative
+/// to the config directory. `None` when the pattern uses syntax this reader
+/// does not expand (negation, `+(`/`*(`/`!(` extglobs, a negated class, an
+/// absolute path or one that leaves the config directory) or expands past
+/// [`MAX_EXPANSIONS_PER_PATTERN`].
+pub(crate) fn expand_pattern(raw: &str) -> Option<Vec<String>> {
+    let pattern = raw.strip_prefix("<rootDir>/").unwrap_or(raw);
+    let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
+    if pattern.is_empty()
+        || pattern.starts_with(['!', '/', '\\'])
+        || pattern.contains("..")
+        || pattern.contains(['\\', '<'])
+        || ["+(", "*(", "!(", "[!", "[^"]
+            .iter()
+            .any(|marker| pattern.contains(marker))
+    {
+        return None;
+    }
+    let mut out = Vec::new();
+    expand_into(pattern, &mut out)?;
+    let out: Vec<String> = out
+        .into_iter()
+        .map(|expanded| join_normalized("", &expanded))
+        .collect::<Option<_>>()?;
+    Some(out)
+}
+
+/// Expand the first alternation group of `pattern` and recurse.
+fn expand_into(pattern: &str, out: &mut Vec<String>) -> Option<()> {
+    let Some(group) = first_group(pattern)? else {
+        if out.len() >= MAX_EXPANSIONS_PER_PATTERN {
+            return None;
+        }
+        out.push(pattern.to_string());
+        return Some(());
+    };
+    let prefix = pattern.get(..group.start)?;
+    let suffix = pattern.get(group.close + 1..)?;
+    for alternative in group.alternatives {
+        expand_into(&format!("{prefix}{alternative}{suffix}"), out)?;
+    }
+    Some(())
+}
+
+/// One alternation group of a pattern.
+struct Group {
+    /// Byte index of the opener.
+    start: usize,
+    /// Byte index of the closer.
+    close: usize,
+    /// The texts the group stands for.
+    alternatives: Vec<String>,
+}
+
+/// The first `{a,b}`, `[ab]`, `?(a|b)` or `@(a|b)` group. `Some(None)` when
+/// the pattern has no group; `None` when a group is malformed or nested.
+fn first_group(pattern: &str) -> Option<Option<Group>> {
+    let bytes = pattern.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        let (open_len, close_byte, separator, optional) = match byte {
+            b'{' => (1, b'}', b',', false),
+            b'[' => (1, b']', 0, false),
+            b'?' | b'@' if bytes.get(index + 1) == Some(&b'(') => (2, b')', b'|', *byte == b'?'),
+            _ => continue,
+        };
+        let body_start = index + open_len;
+        let close = body_start + pattern.get(body_start..)?.find(close_byte as char)?;
+        let body = pattern.get(body_start..close)?;
+        if body.contains(['{', '[', '(', ')']) {
+            return None;
+        }
+        let mut alternatives: Vec<String> = if separator == 0 {
+            class_members(body)?
+        } else {
+            body.split(separator as char).map(str::to_string).collect()
+        };
+        if optional {
+            alternatives.insert(0, String::new());
+        }
+        if alternatives.is_empty() {
+            return None;
+        }
+        return Some(Some(Group {
+            start: index,
+            close,
+            alternatives,
+        }));
+    }
+    Some(None)
+}
+
+/// The characters a `[...]` class lists, with `a-z` ranges. `None` for an
+/// empty class or a range wider than 26 characters.
+fn class_members(body: &str) -> Option<Vec<String>> {
+    let mut chars = body.chars().peekable();
+    let mut out = Vec::new();
+    while let Some(first) = chars.next() {
+        if chars.peek() == Some(&'-') {
+            chars.next();
+            let last = chars.next()?;
+            if last < first || (last as u32) - (first as u32) > 26 {
+                return None;
+            }
+            out.extend((first..=last).map(String::from));
+        } else {
+            out.push(first.to_string());
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
