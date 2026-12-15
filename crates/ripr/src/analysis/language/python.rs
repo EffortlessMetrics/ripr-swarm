@@ -354,6 +354,7 @@ use classify::{
     classify_change, classify_change_with_context, classify_change_with_old,
     classify_change_with_source,
 };
+mod bound_receiver_guard;
 mod call_variant;
 mod closure_argument;
 mod connective_swap;
@@ -711,6 +712,13 @@ struct PythonOwner {
     /// a function no test calls (#18171).
     #[serde(default)]
     value_refs: Vec<String>,
+    /// `receiver.name` spellings this function/method body calls as
+    /// `receiver.name(`, where `receiver` is one bare name that is not a
+    /// parameter and that the body does not rebind. Read only to follow a
+    /// helper of another module called through an imported module object
+    /// (`from pkg import matrix` then `matrix.delta(...)`, #17854). Empty
+    /// where `module_callees` is.
+    module_attribute_callees: Vec<String>,
     /// Dotted path of the enclosing classes of a method owner, outermost
     /// first (`Outer.Inner` for `Outer.Inner.__init__`). Empty for other
     /// owners. `qualified_name` keeps only the innermost class.
@@ -2942,6 +2950,8 @@ mod dunder_entry_tests;
 mod dunder_truthiness_tests;
 #[cfg(test)]
 mod generated_machine_tests;
+#[cfg(test)]
+mod method_store_reference_tests;
 
 #[cfg(test)]
 mod module_field_tests;
@@ -3005,6 +3015,8 @@ mod value_helper_tests;
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
+#[cfg(test)]
+mod foreign_receiver_boundary_tests;
 #[cfg(test)]
 mod forwarder_tests;
 #[cfg(test)]

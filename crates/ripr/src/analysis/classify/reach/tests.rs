@@ -688,6 +688,7 @@ fn a_workspace_trait_impl_method_gets_no_unseen_reach_allowance() {
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: trait_path.to_string(),
             self_ty: "Inc".to_string(),
+            impl_generics: None,
         };
         owner
     };
@@ -774,6 +775,7 @@ fn trait_identity_follows_the_path_and_the_files_foreign_imports() {
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: trait_path.to_string(),
             self_ty: "Num".to_string(),
+            impl_generics: None,
         };
         owner
     };
@@ -874,6 +876,7 @@ fn a_trait_from_a_sibling_workspace_crate_gets_no_unseen_reach_allowance()
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: trait_path.to_string(),
             self_ty: "Take".to_string(),
+            impl_generics: None,
         };
         owner
     };
@@ -989,6 +992,7 @@ fn a_trait_under_an_ignored_member_directory_is_not_a_member_declaration()
     owner.item.container = FunctionContainer::TraitImpl {
         trait_path: "rmid::Display".to_string(),
         self_ty: "Take".to_string(),
+        impl_generics: None,
     };
     let index = || {
         let mut index = RustIndex::from_owned(OwnedRustIndex {
@@ -1204,6 +1208,7 @@ fn a_literal_before_a_foreign_import_does_not_hide_it_from_either_path() {
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: "Add".to_string(),
             self_ty: "Num".to_string(),
+            impl_generics: None,
         };
         let index = RustIndex::from_owned(OwnedRustIndex {
             files: BTreeMap::from([(
@@ -1241,6 +1246,7 @@ fn a_workspace_trait_impl_method_keeps_the_name_and_external_docs_allowances() {
     owner.item.container = FunctionContainer::TraitImpl {
         trait_path: "Step".to_string(),
         self_ty: "Inc".to_string(),
+        impl_generics: None,
     };
     let index_for = |source: &str, functions: Vec<FunctionSummary>| {
         RustIndex::from_owned(OwnedRustIndex {

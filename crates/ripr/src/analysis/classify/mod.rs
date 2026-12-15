@@ -107,8 +107,8 @@ pub(in crate::analysis) use activation::{
     owner_plain_written_value, owner_receiver_borrow, owner_writes_field_only_at_probe,
     predicate_line_bool_guards, pushed_collection_compared_whole, pushed_literal_path,
     repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
-    repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, signature_parameters,
-    test_binds_owner_type,
+    repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
+    signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use activation::{
     mounts_path_module, owner_named_outside_related_tests, tests_may_reach_owner_unread,
@@ -133,10 +133,11 @@ pub(in crate::analysis) use builder_override::{
 };
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities,
-    bare_owner_call_settles_on_owner, bound_free_owner_calls, qualified_owner_calls_resolve,
-    shared_owner_call_identity, test_call_settles_on_owner, test_calls_only_a_local_binding,
-    test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
-    test_calls_only_through_local_rival_module, text_calls_owner,
+    bare_owner_call_settles_on_owner, bound_free_owner_calls, prime_call_identity_shapes,
+    qualified_owner_calls_resolve, shared_owner_call_identity, test_call_settles_on_owner,
+    test_calls_only_a_local_binding, test_calls_only_a_local_value_item,
+    test_calls_only_a_renamed_other_function, test_calls_only_through_local_rival_module,
+    text_calls_owner,
 };
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
@@ -310,7 +311,8 @@ pub(in crate::analysis) use reveal::{
     predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+    assertion_shares_only_constant_names, only_proximity_oracles, reveal_outcome,
+    test_body_shadows_owner,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;

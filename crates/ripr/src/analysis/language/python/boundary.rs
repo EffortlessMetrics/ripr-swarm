@@ -55,8 +55,8 @@ use super::no_behavior::{
 };
 use super::related_tests::{
     PythonHiddenCode, PythonRelatedCandidate, import_module_may_be_owners,
-    import_source_module_matches_owner, is_python_identifier_char, owner_module_callees,
-    owner_module_paths, python_text_hides_code, test_body_binds_local,
+    import_source_module_matches_owner, is_python_identifier_char, method_call_receiver_is_foreign,
+    owner_module_callees, owner_module_paths, python_text_hides_code, test_body_binds_local,
 };
 use super::{PythonOwner, PythonTest};
 use crate::{
@@ -382,6 +382,11 @@ pub(super) fn python_boundary_evidence(
         gaps,
         unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus);
+    // A call the runner makes outside the related test bodies (module scope,
+    // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
+    // rows alone cannot show that no call reaches the boundary.
+    let setup_side = setup_side::setup_side_owner_channel(owner, related_candidates);
+    let gaps = gaps || setup_side.is_some();
     // A once-bound `local = len(param)` takes the length of the literal string
     // each call passes, so the comparison against it is readable (#11103).
     let mut derived_locals: Vec<String> = Vec::new();
@@ -922,6 +927,10 @@ pub(super) fn python_boundary_evidence(
         && observed_old
     {
         format!("A strong related test call places {old_left} equal to {old_right}")
+    } else if let Some(channel) = &setup_side {
+        format!(
+            "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
+        )
     } else if unplaced_call_input {
         format!(
             "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`"
@@ -2263,9 +2272,23 @@ fn candidate_call_rows(
             .map(|call| (assertion.line, call))
     }));
     let mut candidate_rows = 0usize;
+    // A method call on a receiver bound to another class does not run the
+    // owner, so its arguments are no owner inputs (#11044).
+    let owner_class = owner
+        .qualified_name
+        .rsplit_once('.')
+        .map(|(class, _)| class)
+        .filter(|class| !class.is_empty() && *class != "<module>");
     for name in owner_call_names(owner, candidate.test, method_call) {
         for (first_line, text) in &sources {
             for (offset, arglist) in call_arglists_with_offsets(text, &name, method_call) {
+                if method_call
+                    && owner_class.is_some_and(|class| {
+                        method_call_receiver_is_foreign(candidate.test, owner, class, text, offset)
+                    })
+                {
+                    continue;
+                }
                 // A name's value is only read from the test body itself, at
                 // the call's position in it (#10707).
                 let call_start = std::ptr::eq(*text, candidate.test.body_text.as_str())
@@ -3098,6 +3121,7 @@ fn test_body_after_header(text: &str) -> Option<&str> {
 }
 
 mod derived_numeric_local;
+mod setup_side;
 
 #[cfg(test)]
 mod numeric_coercion_tests;
