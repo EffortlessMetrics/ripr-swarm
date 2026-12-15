@@ -286,13 +286,38 @@ pub fn plus(a: Money, b: Money) -> Money {
 }";
 
 fn money_assert_eq_op_class(assertions: &str) -> Result<ExposureClass, String> {
-    let before = MONEY_PLUS_AFTER.replace("a.0 + b.0", "a.0 * b.0");
-    let findings = TempRepo::create(
-        &lib(MONEY_PLUS_AFTER, assertions),
-        &fn_diff(&before, MONEY_PLUS_AFTER),
-    )?
-    .findings()?;
+    money_class_with(MONEY_PLUS_AFTER, assertions)
+}
+
+fn money_class_with(after: &str, assertions: &str) -> Result<ExposureClass, String> {
+    let before = after.replace("a.0 + b.0", "a.0 * b.0");
+    let findings =
+        TempRepo::create(&lib(after, assertions), &fn_diff(&before, after))?.findings()?;
     Ok(finding_on_line(&findings, 4, "a.0 + b.0")?.class.clone())
+}
+
+/// #19608 review: under `PartialEq<f64> for Money`, a float literal's `.0` is
+/// not a tuple projection, so `let r = plus(..); assert!(r == 5.0)` binds `r`
+/// to the owner call exactly as the inline `assert!(plus(..) == 5.0)` reads,
+/// and neither loses the credit the unprojected reading gives.
+#[test]
+fn a_bound_result_compared_with_a_float_literal_reads_like_the_inline_call() -> Result<(), String> {
+    let after = format!(
+        "{MONEY_PLUS_AFTER}
+impl PartialEq<f64> for Money {{
+    fn eq(&self, other: &f64) -> bool {{
+        self.0 as f64 == *other
+    }}
+}}"
+    );
+    let inline = money_class_with(&after, "assert!(plus(Money(2), Money(3)) == 5.0);")?;
+    let bound = money_class_with(
+        &after,
+        "let r = plus(Money(2), Money(3));\n        assert!(r == 5.0);",
+    )?;
+    assert_eq!(inline, ExposureClass::Exposed);
+    assert_eq!(bound, inline);
+    Ok(())
 }
 
 /// #19608: `assert!(owner(..).0 == v)` and its bound `r.0` form read exactly

@@ -7838,16 +7838,11 @@ impl OwnerReturnPin {
             // `assert_eq!` twin's `.0` projection, so it reads the operands
             // `assert_eq!(owner(..).0, v)` is handed, through the same
             // `projected_operands` gate. A guard twin keeps its own reading.
-            let (left, right, projection) = match (!is_guard)
-                .then(|| self.projected_operands([left.as_str(), right.as_str()], index, syntax))
-                .flatten()
-            {
-                Some([left, right]) => (left, right, ".0"),
-                None => (left.as_str(), right.as_str(), ""),
-            };
             // #19592 review, as for the `assert_eq!` twin: a float literal's
-            // `.0` is not a projection of the owner's integer.
-            let float_operand = equality.iter().flatten().any(|operand| {
+            // `.0` is not a projection of the owner's integer, so a float
+            // operand keeps the unprojected reading (`let r = owner(..);
+            // assert!(r == 5.0)` still binds `r`, #19608 review).
+            let float_operand = [left, right].into_iter().any(|operand| {
                 let operand = operand.trim();
                 let unsigned = operand.strip_prefix('-').unwrap_or(operand).trim_start();
                 operand.ends_with(".0")
@@ -7856,7 +7851,14 @@ impl OwnerReturnPin {
                         .next()
                         .is_some_and(|first| first.is_ascii_digit())
             });
-            tuple_projected = !projection.is_empty() && !float_operand;
+            let (left, right, projection) = match (!is_guard && !float_operand)
+                .then(|| self.projected_operands([left.as_str(), right.as_str()], index, syntax))
+                .flatten()
+            {
+                Some([left, right]) => (left, right, ".0"),
+                None => (left.as_str(), right.as_str(), ""),
+            };
+            tuple_projected = !projection.is_empty();
             match (
                 self.awaited_call_shape(poll_context, left, &self.name),
                 self.awaited_call_shape(poll_context, right, &self.name),
