@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::collection_item_filter_reaches_siblings_and_preserves_other_basenames",
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::collection_item_keyword_filter_withholds_unsettled_keyword_membership",
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::collection_item_reorders_notifications_and_rebound_hooks_keep_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/collection_config.rs",
+  "crates/ripr/src/analysis/language/python/collection_item_filter.rs",
+  "crates/ripr/src/analysis/language/python/static_limits.rs",
+]

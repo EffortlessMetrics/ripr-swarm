@@ -49,7 +49,11 @@ fn controls_of(
         .map(|(_, text)| *text)
         .ok_or_else(|| format!("{test_file} is not among the files"))?;
     let mut tests = extract_source_facts(Path::new(test_file), source).tests;
-    apply_collection_config(&mut tests, &root);
+    apply_collection_config(
+        &mut tests,
+        &root,
+        files.iter().map(|(path, _)| Path::new(path)),
+    );
     let _ = std::fs::remove_dir_all(&root);
     Ok(tests
         .iter()
@@ -830,7 +834,7 @@ fn unreadable_higher_precedence_inifile_fails_closed() -> Result<(), String> {
         .map_err(|err| format!("truncate oversized pytest.ini: {err}"))?;
     drop(file);
     let mut tests = extract_source_facts(Path::new("tests/test_calc.py"), TEST_BODY).tests;
-    apply_collection_config(&mut tests, &root);
+    apply_collection_config(&mut tests, &root, std::iter::empty());
     let _ = std::fs::remove_dir_all(&root);
     let got: Vec<String> = tests
         .iter()
@@ -887,6 +891,59 @@ fn single_inifile_collection_rules_are_unchanged() -> Result<(), String> {
     )
 }
 
+#[test]
+fn collection_item_filter_reaches_siblings_and_preserves_other_basenames() -> Result<(), String> {
+    let files = [
+        (
+            "suite/nested/conftest.py",
+            "def pytest_collection_modifyitems(config, items):\n    items[:] = [i for i in items if i.path.name != 'test_slow.py']\n",
+        ),
+        ("suite/other/test_slow.py", TEST_BODY),
+        ("suite/other/test_fast.py", TEST_BODY),
+    ];
+    assert_eq!(
+        controls_of("filtered-sibling", &files, files[1].0)?,
+        [super::collection_item_filter::CONTROL]
+    );
+    assert!(controls_of("retained-sibling", &files, files[2].0)?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn collection_item_keyword_filter_withholds_unsettled_keyword_membership() -> Result<(), String> {
+    let files = [
+        (
+            "suite/nested/conftest.py",
+            "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if 'slow' not in i.keywords]\n",
+        ),
+        ("tests/test_calc.py", TEST_BODY),
+    ];
+    assert_withheld(
+        "item-keywords",
+        &files,
+        super::collection_item_filter::CONTROL,
+    )
+}
+
+#[test]
+fn collection_item_reorders_notifications_and_rebound_hooks_keep_credit() -> Result<(), String> {
+    let hook = "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if 'slow' not in i.keywords]\n";
+    for (name, source) in [
+        ("reverse", "def pytest_collection_modifyitems(items):\n    items.reverse()\n".to_owned()),
+        ("sort", "def pytest_collection_modifyitems(items):\n    items[:] = sorted(items, key=lambda i: i.name)\n".to_owned()),
+        ("notification", "def pytest_collection_modifyitems(config, items):\n    config.hook.pytest_deselected(items=items)\n".to_owned()),
+        ("later-function", format!("{hook}\ndef pytest_collection_modifyitems(items):\n    items.reverse()\n")),
+        ("later-assignment", format!("{hook}\ndef reverse(items):\n    items.reverse()\npytest_collection_modifyitems = reverse\n")),
+        ("other-function", hook.replace("pytest_collection_modifyitems", "helper")),
+        ("rebound-items", hook.replace("    items[:]", "    items = []\n    items[:]")),
+        ("local-list", hook.replace("items[:] =", "items =")),
+    ] {
+        let files = [("tests/conftest.py", source.as_str()), ("tests/test_calc.py", TEST_BODY)];
+        assert_credited(name, &files)?;
+    }
+    Ok(())
+}
+
 /// #17845 review: a condition-free `xfail` row runs as an ordinary case under
 /// `--runxfail`, so the cases that leave it out are not the input set. A
 /// project whose pytest configuration sets (or may set) that option keeps
@@ -904,7 +961,8 @@ fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
             write(&root, path, text)?;
         }
         let mut tests = extract_source_facts(Path::new(test_file), source).tests;
-        apply_collection_config(&mut tests, &root);
+        let written = std::iter::once(test_file).chain(config.map(|(path, _)| path));
+        apply_collection_config(&mut tests, &root, written.map(Path::new));
         let _ = std::fs::remove_dir_all(&root);
         let [test] = tests.as_slice() else {
             return Err(format!("{label}: expected one test, got {}", tests.len()));
