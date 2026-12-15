@@ -910,7 +910,15 @@ comments, strings, and docstrings:
   owner module (`import pricing` then `pricing.loyalty_price`, or
   `import pricing as p` then `p.loyalty_price`);
 - method or class-method owner: an attribute reference `.name`, consistent
-  with the direct rule that relates any `.name(` call for these owners;
+  with the direct rule that relates any `.name(` call for these owners. A
+  store or delete target is not a reference: `Version.bump =
+  staticmethod(...)`, `obj.bump += 1` and `del Version.bump` replace or
+  remove the attribute without running the method, so a test whose only
+  mention is such a target gets no name-proximity relation. Only the
+  statement's first target is read this way; the right-hand side
+  (`a.bump = b.bump`) and a later tuple or chain target still count,
+  as does a store or delete through the attribute's value
+  (`del a.bump.cache`) (#19506);
 - dunder method owner (`__init__`, `__eq__`, `__setitem__`, ...): only a
   reference to its class. Every class defines the same dunder names, so a
   test-local `def __init__` or `super().__init__(...)` in a helper class is
@@ -1201,6 +1209,27 @@ source assertion, independently of the boolean oracle's normalized gate text.
 A workspace assignment to a function's `__code__`, `__defaults__`, `__kwdefaults__` or
 `__closure__` can replace a reader without rebinding its name, so it withholds the module
 constant's credit for scalar and table constants alike (#10626).
+
+A method owner's boundary input comes only from a call that runs the owner
+(#11044). A `.method(...)` call whose receiver is bound to another class
+supplies none: an inline construction `Other(...).method(...)`, a test-body
+local bound once by plain assignment to such a construction, or the imported
+class itself (`Other.method(...)`). Inside parentheses the construction
+must be the whole expression: a grouped conditional or boolean receiver
+(`(Eligible() if c else Other())`) may evaluate to the owner and is not
+judged. Another class is a CamelCase callee (an uppercase first letter and
+at least one lowercase letter, so an UPPER_CASE constant or module-level
+instance such as `DEFAULT_ELIGIBLE` is not a class) whose first segment the
+test imports and does not rebind, whose last segment is not the owner
+class's name, and that is not one of the owner class's local names nor
+reaches through one. A name bound any other way (`E = Eligible` in
+the test module or body, a loop target, a class of the test file) is not
+judged, so an alias of the owner class keeps its credit. A subclass of the
+owner counts as another class, as it does for the relation layer; that is
+missed credit, never added credit. Other receivers (`self.x`, a fixture, a
+factory call, a rebound local, an annotated or `with ... as` binding) are not
+judged by this rule. When the remaining owner calls
+place no input at the changed boundary, the finding is `weakly_exposed`.
 
 A boundary input that a test passes as a plain name resolves like a literal
 when the name is bound once in the test body, by a top-level single-target
