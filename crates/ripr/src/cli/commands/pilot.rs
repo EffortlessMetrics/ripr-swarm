@@ -287,6 +287,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
                 corpus_key: None,
+                portable_workspace_identity: None,
                 analyzed_production_files: Vec::new(),
                 diff_bound_corpus: false,
                 limit_info: None,
@@ -375,6 +376,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // the inventory limit is the outer bound.
     let mut classified = report.classified;
     let corpus_key = report.corpus_key;
+    let portable_workspace_identity = report.portable_workspace_identity;
     let analyzed_production_files = report.analyzed_production_files;
     let diff_bound_corpus = report.diff_bound_corpus;
     let mut inventory_limit_info = report.limit_info;
@@ -617,7 +619,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                 None,
                 &config,
             )?
-            .with_rust_inventory(corpus_key.as_ref(), &analyzed_production_files),
+            .with_rust_inventory(
+                corpus_key.as_ref(),
+                portable_workspace_identity.as_deref(),
+                &analyzed_production_files,
+            ),
         )
     };
     let write_started = Instant::now();

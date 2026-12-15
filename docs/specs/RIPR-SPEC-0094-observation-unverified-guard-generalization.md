@@ -498,6 +498,43 @@ Proof: `crates/ripr/src/analysis/classify/effect_carrier/tests.rs`
 `ledger-receive-refresh-low-stock`, which moves from `false_exposed` to
 `ideal` (`weakly_exposed`, `observation_unverified`).
 
+### A free function that takes the receiver (#6753)
+
+The carrier also bounds a call that hands the receiver to a free function:
+`callee(self, ..)`, `callee(&mut *self, ..)` and `module::callee(self, ..)`.
+The callee is resolved by identity, not bare name: exactly one free function
+of that name takes `&mut` of the self type with no return type; for a
+path-qualified call no other function of any kind (a second module's
+function, an associated function) shares the name, the path's last module
+segment is the callee file's module or an inline `mod` of that file, and the
+root is not a type or std path; a local binding, closure parameter or nested
+`fn` of the same name in the owner shadows it. The written fields are those
+the callee writes through its parameter.
+
+When the probe lends the receiver (a bare `self` argument, `&mut self`,
+`&mut *self` or `&mut self.field`) and the strict carrier is not established,
+the call's writes are not bounded. Part C no longer lets such a call be
+confirmed by a whole-object equality that compares only projections of a
+binding (`s.history()`, `s.log`): a projection cannot be shown to read what
+an unbounded call wrote. Two readings remain. When the callee resolves and
+its writes are known, the gates that only mean "the state is not confined to
+the object" (user-typed field, the owner reading a written field, a user
+`Drop`) are skipped and the projection confirms only when it reads a written
+field. A call whose every receiver lend is `&mut self.field`
+(`std::mem::replace(&mut self.log, ..)`, `set_low(&mut self.low, ..)`) can
+write only those fields, so they are its written fields whatever the callee
+is. A `self::callee(self)` path is a path, not a method call. When the callee
+cannot be resolved or its writes cannot be bounded, an equality whose operands are all projections of bindings (through `let`
+aliases, `h` in `let h = s.history();`) does not confirm; a whole receiver
+(`assert_eq!(s, expected)` with `s` built by the self type), a free-call
+result, an unknown binding or an inline format capture keeps the Part C
+reading. The result is `weakly_exposed`, not `exposed`; a missed projection
+credit is the intended direction (`rust_effect_receiver_*` fixtures and
+honesty-corpus cases).
+
+Proof: `effect_carrier/tests.rs` (`receiver_free_fn::*`) and the
+`rust_effect_receiver_*` fixtures.
+
 ## Name-only relations cannot supply the oracle (#4486)
 
 A related test whose only tie to the owner is its name has no evidence of
@@ -712,6 +749,25 @@ remain ordinary identifiers. A wildcard's type annotation cannot shadow a
 value binding: `let _: amount = ...` preserves an earlier owner-result local
 named `amount`, even when a type alias uses the same spelling. Effect families
 keep their existing token rule.
+
+A numeric literal that is one operand of a changed arithmetic value confirms
+an assertion that calls the owner only as an input passed to that call, never
+as the expected value (#18046). In `100 - dist(a, b) * 100 / len`,
+`assert_eq!(100, similarity("", ""))` names the number the owner's early
+`return 100` gives for empty inputs, not the tail's result, and that call
+never runs the tail. `assert_eq!(tax(100), 8)` for `amount * 8 / 100` still
+confirms through the input `100` (#5830). The folded value of a literal-only
+integer expression confirms (`800` for `8 * 100`, #10479; its operand `100`
+does not). The rule applies only when the changed text itself computes with a
+binary arithmetic operator (`+ - * / %` with rustfmt spacing, outside strings
+and comments, including a continuation line such as `* 100 / len`) and holds
+no comparison. A bare or wrapped literal (`100`, `Some(100)`, `(100, 200)`, a
+field initializer `y: 100,` beside a computed sibling field) still spells its
+value, and a comparison (`x > 101`) keeps its literals as the boundary inputs
+that flip it, so `assert!(!thr(101))` still confirms. Known limits: unspaced
+operators, bit and shift operators, method forms (`.pow(100)`) and arithmetic
+inside a comparison keep the earlier token credit. Other routes, such as the
+owner-return and reached-tail pins, still credit an assertion they establish.
 
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and

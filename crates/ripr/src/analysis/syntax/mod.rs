@@ -47,6 +47,7 @@ pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
 #[cfg(test)]
 pub(crate) use owner_pin::take_binding_free_index_count;
+pub(crate) use owner_pin::unraw as unraw_identifier;
 pub(crate) use owner_pin::{
     AssertionContextRefusal, HelperLoan, MacroBindingCandidates, MacroBindingKind,
     MacroBindingSite, OwnerPinAssertions, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome,

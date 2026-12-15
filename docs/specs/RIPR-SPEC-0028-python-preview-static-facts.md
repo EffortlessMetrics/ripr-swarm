@@ -1767,6 +1767,16 @@ or an expectation that rejects both sides provide no witness. When only an
 unresolved starred row or return could distinguish the change, the finding
 records an unsupported-syntax limit.
 
+The rows come only from the related test bodies, but the runner also executes
+code around them. When a related test's file names the owner outside its test
+functions (module scope, a class body, a `setUp` or `setup_method` hook, a
+fixture or a helper: `V = check(0)`, `self.v = check(0)`), when that file's
+outside code cannot be read, or when a related test requests a fixture that
+calls the owner (a same-file or `conftest.py` fixture), a call there may sit on
+the boundary while another test reads its value. The boundary is then not
+established to be missed either: the finding stays `weakly_exposed`, the reason
+names that code, and no missing discriminator or repair card is given (#18246).
+
 A changed equality or inequality comparison (`n == 11` -> `n == 10`,
 `n != 11` -> `n != 10`, the operator unchanged) follows the same rule with a
 different witness: a strong related call counts only when the old and the new

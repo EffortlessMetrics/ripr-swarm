@@ -4837,6 +4837,7 @@ fn write_agent_repo_exposure_snapshot_with_report(
     )?
     .with_rust_inventory(
         report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
         &report.analyzed_production_files,
     );
     if let Some(parent) = path
