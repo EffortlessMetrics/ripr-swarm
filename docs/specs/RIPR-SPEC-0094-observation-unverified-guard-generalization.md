@@ -1722,3 +1722,16 @@ readings (`rust_repo_proximity_constant_token_path_written_macro_withheld`,
 the control `rust_repo_proximity_constant_token_own_trait_impl_conversion_grips`,
 which pins the trait impl `strongly_gripped` and the inherent seam
 `reachable_unrevealed`).
+
+A differently named trait method on the name path no longer stands the rule
+down for a free or inherent owner when it cannot run that owner (#19631): every
+function of that name calls no other name on the path and no macro, and names
+the owner's name only as `T::name(..)` where `T` is neither the owner's type nor
+`Self`, and is a primitive type (`u64::add(..)` in `impl Mul for Meters`) or a
+type with its own inherent function of that name (`Meters::add(..)`, which wins
+over any trait method). No workspace function of the owner's name may call that
+name again. A method call (`Size(n).add(..)`), `Size::add(..)` or `Self::add(..)`
+on the owner's type, an alias of it, a type with no inherent function of the
+name, a module path, a same-named function calling the name again, or a macro
+in the caller keeps the stand-down. The honesty corpus pins the reading
+(`rust_repo_proximity_constant_token_other_type_trait_caller_withheld`).

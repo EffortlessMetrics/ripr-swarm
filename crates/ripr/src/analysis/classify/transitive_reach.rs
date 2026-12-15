@@ -23,7 +23,7 @@
 mod isolated_calls;
 
 use crate::analysis::classify::call_identity::{
-    production_text_calls_owner, shared_owner_call_identity,
+    path_qualified_call_types, production_text_calls_owner, shared_owner_call_identity,
 };
 use crate::analysis::facts::{
     CallFact, FunctionContainer, FunctionSummary, OracleFact, RustIndex, TestFact,
@@ -1164,6 +1164,13 @@ impl<'a> ReachGraph<'a> {
     }
 }
 
+/// Rust's primitive type names (#19631). `u64::add(..)` runs std's impl or a
+/// workspace `impl Add<T> for u64`, never an inherent method of another type.
+const PRIMITIVE_TYPES: &[&str] = &[
+    "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16",
+    "u32", "u64", "u128", "usize",
+];
+
 /// Trait methods Rust calls through syntax, macros or scope rather than by
 /// name, so a test reaches them with no call fact (#6297 review).
 pub(super) const IMPLICIT_DISPATCH_METHODS: &[&str] = &[
@@ -1820,7 +1827,9 @@ impl OwnerReach<'_, '_> {
     /// inherent method or free function is never dispatchable by its own name:
     /// trait dispatch never selects it (`.into()` runs `impl From<u64> for
     /// Size`, not `Size::from`). A differently named trait method on the name
-    /// path to the owner keeps the per-name reading. A same-named one
+    /// path to the owner keeps the per-name reading, unless it names the
+    /// owner's name only as another type's function (`u64::add(..)` in `impl
+    /// Mul for Meters`, #19631). A same-named one
     /// (`impl Add for Meters { fn add(..) { Size::add(..) } }`) does not: the
     /// bare-name graph cannot tell it from an unrelated `u64::add` call, so
     /// that shape reads below a grip (a known limit, the fail-closed side).
@@ -1854,6 +1863,7 @@ impl OwnerReach<'_, '_> {
                 // added: the bare-name graph cannot tell it from an unrelated
                 // `u64::add` call, and crediting that would be a false grip.
                 .filter(|name| IMPLICIT_DISPATCH_METHODS.contains(name))
+                .filter(|name| !self.callers_reach_only_other_types(name, owner))
                 .any(|name| {
                     self.graph.by_name.get(name).is_none_or(|functions| {
                         functions.iter().any(|function| {
@@ -1866,6 +1876,86 @@ impl OwnerReach<'_, '_> {
                         })
                     })
                 })
+    }
+
+    /// Whether every function named `caller` reaches the owner's name only
+    /// through calls path-qualified to another type (#19631), so trait
+    /// dispatch into it never runs the owner: `impl Mul for Meters { fn
+    /// mul(..) { u64::add(..) } }` beside an inherent `Size::add` owner.
+    ///
+    /// Withhold-only: it can only drop a stand-down, which lets the
+    /// constant-name rule refuse a grip. Each such function must call no
+    /// other reaching name and no macro, and every site of the owner's name
+    /// in its body must be `T::name(..)` where `T` is neither the owner's type
+    /// nor `Self`, and is a primitive type or a type with its own inherent
+    /// function of that name. No workspace function of that name may call
+    /// the name again. A bare or method call, an unread qualifier, a generic
+    /// parameter, a module path or an unindexed caller keeps the stand-down.
+    /// Only inherent and free owners: a trait owner dispatches by its name.
+    fn callers_reach_only_other_types(&self, caller: &str, owner: &FunctionSummary) -> bool {
+        let owner_type = match owner.item.container {
+            FunctionContainer::Inherent { .. } => {
+                match super::related_tests::impl_self_type_name(&owner.id.0) {
+                    Some(owner_type) => Some(owner_type),
+                    None => return false,
+                }
+            }
+            FunctionContainer::Free => None,
+            FunctionContainer::Local
+            | FunctionContainer::TraitImpl { .. }
+            | FunctionContainer::Trait { .. }
+            | FunctionContainer::Unknown => return false,
+        };
+        let owner_name = self.owner_name.as_str();
+        let Some(functions) = self.graph.by_name.get(caller) else {
+            return false;
+        };
+        // `T::name(..)` runs std or some workspace function named like the
+        // owner. None of those may call the name again, or the path could go
+        // on to the owner (`impl Add for Meters { fn add(..) { Size::add(..)
+        // } }`, or a trait default body a primitive picks up).
+        let same_named = self
+            .graph
+            .by_name
+            .get(owner_name)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if !same_named
+            .iter()
+            .all(|function| calls_of(function).all(|call| call.name != owner_name))
+        {
+            return false;
+        }
+        // A non-primitive `T` must hold its own inherent function of that
+        // name: it wins over any trait method on `T::name`, and a type alias
+        // of the owner's type cannot hold one.
+        let other_type = |qualifier: &str| {
+            PRIMITIVE_TYPES.contains(&qualifier)
+                || same_named.iter().any(|function| {
+                    matches!(function.item.container, FunctionContainer::Inherent { .. })
+                        && super::related_tests::impl_self_type_name(&function.id.0).as_deref()
+                            == Some(qualifier)
+                })
+        };
+        !functions.is_empty()
+            && functions.iter().all(|function| {
+                // A macro may expand to any call; the call facts do not
+                // always list it (`println!`), so read the body text.
+                macro_invocations_in_text(&function.body, function.start_line).is_empty()
+                    && calls_of(function).all(|call| {
+                        !is_macro_call(&call.name)
+                            && (call.name == owner_name
+                                || !self.reaching.contains(call.name.as_str()))
+                    })
+                    && path_qualified_call_types(&function.body, owner_name).is_some_and(|types| {
+                        !types.is_empty()
+                            && types.iter().all(|qualifier| {
+                                qualifier != "Self"
+                                    && owner_type.as_deref() != Some(qualifier.as_str())
+                                    && other_type(qualifier)
+                            })
+                    })
+            })
     }
 
     /// Supplemental negative evidence for a changed field assignment. Keep

@@ -4208,6 +4208,22 @@ fn call_sites(body: &str, name: &str, with_methods: bool) -> Vec<(Option<Vec<Str
         .collect()
 }
 
+/// The type each call of `name` in `body` is path-qualified to (#19631):
+/// the last segment of `T::name(..)` / `a::T::name(..)`, one per call site.
+/// `None` when any site is a bare call, a method call (`x.name(..)`), or a
+/// qualifier this scan cannot read (`<T as Tr>::name`, a generic segment),
+/// since then the call may name any same-named function. The definition
+/// `fn name` is not a site. Comments and strings are masked.
+pub(super) fn path_qualified_call_types(body: &str, name: &str) -> Option<Vec<String>> {
+    call_sites(body, name, true)
+        .into_iter()
+        .map(|(qualifier, is_method)| match qualifier {
+            Some(mut segments) if !is_method => segments.pop(),
+            _ => None,
+        })
+        .collect()
+}
+
 /// [`call_sites`] with each site's byte offset of the name in `body`.
 fn call_site_offsets(
     body: &str,
