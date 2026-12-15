@@ -1,0 +1,10 @@
+# Registers the tuple-owner neither-version pin (#19592) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs::a_pinned_integer_neither_version_returns_is_not_a_pin",
+  "crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs::a_whole_value_pin_under_a_hand_written_equality_keeps_the_pin",
+  "crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs::a_bare_integer_pin_without_the_projection_keeps_the_pin",
+  "crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs::a_bound_or_reversed_projection_and_a_float_literal",
+  "crates/ripr/tests/return_value_contracts/guard_return_closed_pin.rs::a_tuple_owner_pin_of_a_value_neither_version_returns_is_not_exposed",
+]

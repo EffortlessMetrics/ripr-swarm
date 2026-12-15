@@ -2319,6 +2319,8 @@ golden fixtures/typescript_case_call_dropped_changed_input/expected human-full.t
 golden fixtures/typescript_case_call_dropped_fixed_point/expected human-full.txt human.txt
 golden fixtures/typescript_caught_assertion/expected human-full.txt human.txt
 golden fixtures/typescript_changed_boundary_dead_expected/expected human-full.txt human.txt
+golden fixtures/typescript_clause_boundary_other_clause_off/expected human-full.txt human.txt
+golden fixtures/typescript_clause_boundary_other_clause_on/expected human-full.txt human.txt
 golden fixtures/typescript_commonjs_require/expected human.txt
 golden fixtures/typescript_conditional_assertion_credit/expected human.txt
 golden fixtures/typescript_constructor_callback_no_path/expected human.txt
@@ -2445,7 +2447,12 @@ golden fixtures/unwrap_err_variant_single_line/expected human.txt
 golden fixtures/verification_prelude_glob_plain_import/expected human.txt
 golden fixtures/weak_error_oracle/expected human-full.txt human.txt
 golden fixtures/weak_error_oracle_assert_matches/expected human.txt
+golden fixtures/whole_value_earlier_let_mixed_pin/expected human-full.txt human.txt
+golden fixtures/whole_value_earlier_let_old_only_let/expected human-full.txt human.txt
+golden fixtures/whole_value_earlier_let_old_pin/expected human-full.txt human.txt
+golden fixtures/whole_value_earlier_let_unshown_old_pin/expected human-full.txt human.txt
 golden fixtures/whole_value_string_from_shadow/expected human-full.txt human.txt
+golden fixtures/whole_value_wrapped_old_renamed_let/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_exact_original/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_exact_wrong/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_guarded_original/expected human-full.txt human.txt

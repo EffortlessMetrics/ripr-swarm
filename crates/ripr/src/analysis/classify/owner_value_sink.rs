@@ -165,6 +165,34 @@ fn boolean_literal(mut expr: ast::Expr) -> Option<bool> {
     }
 }
 
+/// Whether `expr` is a built-in integer literal whose parsed value is zero,
+/// ignoring surrounding parentheses. Radix prefixes, underscore separators
+/// and integer suffixes are accepted; float literals (`0.0`), casts, negated
+/// zeros and computed zeros are not.
+///
+/// Multiplication by such a literal is read as masking the other operand
+/// (#17872). This is a conservative syntactic gate: the owner call still
+/// executes, and panic or side-effect differences, overloaded `Mul` /
+/// `PartialEq`, and an unsuffixed `0` inferred as a float (NaN / infinity
+/// times zero) are not distinguished. Fail-open spellings (`let z = 0`,
+/// `const Z: u32 = 0`, `0u32 as u32`, `-0i32`, `1u32 - 1`, `0.0`) keep their
+/// existing reading.
+fn zero_integer_literal(mut expr: ast::Expr) -> bool {
+    while let ast::Expr::ParenExpr(paren) = &expr {
+        let Some(inner) = paren.expr() else {
+            return false;
+        };
+        expr = inner;
+    }
+    match expr {
+        ast::Expr::Literal(literal) => match literal.kind() {
+            ast::LiteralKind::IntNumber(number) => number.value().is_ok_and(|value| value == 0),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 impl Sink {
     fn reaches(self) -> bool {
         matches!(self, Self::Value | Self::Record | Self::Payload)
@@ -1062,6 +1090,23 @@ impl Reader<'_> {
         }
         match op {
             Some(BinaryOp::Assignment { .. }) | None => self.unfollowed(expr.syntax()),
+            Some(BinaryOp::ArithOp(ast::ArithOp::Mul)) => {
+                let lhs_sink = self.inner(lhs.clone(), depth);
+                let rhs_sink = self.inner(rhs.clone(), depth);
+                let collapsed = (lhs
+                    .as_ref()
+                    .is_some_and(|expr| zero_integer_literal(expr.clone()))
+                    && rhs_sink.reaches())
+                    || (rhs
+                        .as_ref()
+                        .is_some_and(|expr| zero_integer_literal(expr.clone()))
+                        && lhs_sink.reaches());
+                if collapsed {
+                    Sink::Masked
+                } else {
+                    self.any_value([lhs_sink, rhs_sink])
+                }
+            }
             Some(_) => self.any_value([self.inner(lhs, depth), self.inner(rhs, depth)]),
         }
     }

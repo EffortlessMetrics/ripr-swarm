@@ -498,6 +498,43 @@ Proof: `crates/ripr/src/analysis/classify/effect_carrier/tests.rs`
 `ledger-receive-refresh-low-stock`, which moves from `false_exposed` to
 `ideal` (`weakly_exposed`, `observation_unverified`).
 
+### A free function that takes the receiver (#6753)
+
+The carrier also bounds a call that hands the receiver to a free function:
+`callee(self, ..)`, `callee(&mut *self, ..)` and `module::callee(self, ..)`.
+The callee is resolved by identity, not bare name: exactly one free function
+of that name takes `&mut` of the self type with no return type; for a
+path-qualified call no other function of any kind (a second module's
+function, an associated function) shares the name, the path's last module
+segment is the callee file's module or an inline `mod` of that file, and the
+root is not a type or std path; a local binding, closure parameter or nested
+`fn` of the same name in the owner shadows it. The written fields are those
+the callee writes through its parameter.
+
+When the probe lends the receiver (a bare `self` argument, `&mut self`,
+`&mut *self` or `&mut self.field`) and the strict carrier is not established,
+the call's writes are not bounded. Part C no longer lets such a call be
+confirmed by a whole-object equality that compares only projections of a
+binding (`s.history()`, `s.log`): a projection cannot be shown to read what
+an unbounded call wrote. Two readings remain. When the callee resolves and
+its writes are known, the gates that only mean "the state is not confined to
+the object" (user-typed field, the owner reading a written field, a user
+`Drop`) are skipped and the projection confirms only when it reads a written
+field. A call whose every receiver lend is `&mut self.field`
+(`std::mem::replace(&mut self.log, ..)`, `set_low(&mut self.low, ..)`) can
+write only those fields, so they are its written fields whatever the callee
+is. A `self::callee(self)` path is a path, not a method call. When the callee
+cannot be resolved or its writes cannot be bounded, an equality whose operands are all projections of bindings (through `let`
+aliases, `h` in `let h = s.history();`) does not confirm; a whole receiver
+(`assert_eq!(s, expected)` with `s` built by the self type), a free-call
+result, an unknown binding or an inline format capture keeps the Part C
+reading. The result is `weakly_exposed`, not `exposed`; a missed projection
+credit is the intended direction (`rust_effect_receiver_*` fixtures and
+honesty-corpus cases).
+
+Proof: `effect_carrier/tests.rs` (`receiver_free_fn::*`) and the
+`rust_effect_receiver_*` fixtures.
+
 ## Name-only relations cannot supply the oracle (#4486)
 
 A related test whose only tie to the owner is its name has no evidence of
@@ -713,6 +750,25 @@ value binding: `let _: amount = ...` preserves an earlier owner-result local
 named `amount`, even when a type alias uses the same spelling. Effect families
 keep their existing token rule.
 
+A numeric literal that is one operand of a changed arithmetic value confirms
+an assertion that calls the owner only as an input passed to that call, never
+as the expected value (#18046). In `100 - dist(a, b) * 100 / len`,
+`assert_eq!(100, similarity("", ""))` names the number the owner's early
+`return 100` gives for empty inputs, not the tail's result, and that call
+never runs the tail. `assert_eq!(tax(100), 8)` for `amount * 8 / 100` still
+confirms through the input `100` (#5830). The folded value of a literal-only
+integer expression confirms (`800` for `8 * 100`, #10479; its operand `100`
+does not). The rule applies only when the changed text itself computes with a
+binary arithmetic operator (`+ - * / %` with rustfmt spacing, outside strings
+and comments, including a continuation line such as `* 100 / len`) and holds
+no comparison. A bare or wrapped literal (`100`, `Some(100)`, `(100, 200)`, a
+field initializer `y: 100,` beside a computed sibling field) still spells its
+value, and a comparison (`x > 101`) keeps its literals as the boundary inputs
+that flip it, so `assert!(!thr(101))` still confirms. Known limits: unspaced
+operators, bit and shift operators, method forms (`.pow(100)`) and arithmetic
+inside a comparison keep the earlier token credit. Other routes, such as the
+owner-return and reached-tail pins, still credit an assertion they establish.
+
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and
 `discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion`.
@@ -881,18 +937,33 @@ assertion's compared operands (never its message arguments) and answers:
   value" and keeps the `(observation_unverified)` token.
 
 Shapes that carry the value: the call itself and any method or field of its
-result; parentheses, `!`, `-`, `*`, `&`, `as`, `?`, `.await`; a tuple, array,
-`vec!`, struct literal, or uppercase-named constructor payload (`Some(..)`),
-compared whole (also with `eq`, `contains` and the other comparing methods)
-or taken out again with `unwrap` / `expect` / `unwrap_or` /
-`unwrap_or_default` / `into_inner`, or read through `clone`, `iter`,
-`collect`, `first`, `last`, `get`, `pop`, `next` and the like; a selected tuple element (`(over(10), 1).0`); any
-operand of a comparison, arithmetic or `&&` operator; the condition of an
-`if` and the scrutinee of a `match` or `matches!`; a block's tail; a
-`format!` argument; the single argument of a one-argument function call,
-`from`, `black_box`, `identity`, and `Box` / `Rc` / `Arc` / `Cell` /
-`RefCell` `::new`; the argument of `eq`, `ne`, `cmp`, `partial_cmp`,
-`contains`, `starts_with`, `ends_with`.
+result; parentheses, `!`, `-`, unary `*`, `&`, `as`, `?`, `.await`; a tuple,
+array, `vec!`, struct literal, or uppercase-named constructor payload
+(`Some(..)`), compared whole (also with `eq`, `contains` and the other
+comparing methods) or taken out again with `unwrap` / `expect` /
+`unwrap_or` / `unwrap_or_default` / `into_inner`, or read through `clone`,
+`iter`, `collect`, `first`, `last`, `get`, `pop`, `next` and the like; a
+selected tuple element (`(over(10), 1).0`); any operand of a comparison or
+`&&` operator; the condition of an `if` and the scrutinee of a `match` or
+`matches!`; a block's tail; a `format!` argument; the single argument of a
+one-argument function call, `from`, `black_box`, `identity`, and `Box` /
+`Rc` / `Arc` / `Cell` / `RefCell` `::new`; the argument of `eq`, `ne`,
+`cmp`, `partial_cmp`, `contains`, `starts_with`, `ends_with`; and an
+arithmetic operator whose result depends on the call. Multiplication by a
+built-in integer-literal zero (`over(10) * 0`, `0 * over(10)`, including
+parentheses, radix prefixes, underscore separators or an integer suffix) is
+`Masked`, not value-carrying (#17872): for a built-in integer the product is
+zero whatever the call returns. A nonzero literal, a non-literal multiplier,
+and `0.0` keep the
+arithmetic reading. This is a conservative syntactic gate with known
+over-masking limits: the owner call still executes, so a panic or side-effect
+difference between the versions is not distinguished, and overloaded `Mul`
+or `PartialEq` or an unsuffixed `0` inferred as a float (NaN/infinity times
+zero) may make the product non-constant even though credit is withheld.
+Fail-open spellings such as `let z = 0; over(10) * z`,
+`const Z: u32 = 0; over(10) * Z`, `over(10) * (0u32 as u32)`,
+`over(10) * (-0i32)`, `over(10) * (1u32 - 1)` and `over(10) * 0.0` keep
+their existing reading.
 
 Everything else that names the call is `Masked`, including either side of
 `||`, a branch or arm body, a closure, an argument of a call with two or more
@@ -911,8 +982,9 @@ Static evidence only: `Reaches` says the syntax carries the value, not that
 the test would fail on a wrong one.
 
 Proof: `crates/ripr/src/analysis/classify/owner_value_sink.rs` unit tests,
-and `crates/ripr/tests/predicate_owner_value_masked.rs` through
-`check_workspace` (every row of the issue's two tables).
+`crates/ripr/tests/predicate_owner_value_masked.rs` through `check_workspace`
+(every row of the issue's two tables plus the zero-scaled method call), and
+`fixtures/rust_predicate_owner_value_masked_zero_scaled_method`.
 
 ## A shared name beside a discarded owner value (#17327)
 

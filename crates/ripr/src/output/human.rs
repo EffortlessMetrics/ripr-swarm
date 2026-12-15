@@ -460,6 +460,7 @@ pub(crate) fn render_bounded_with_config_and_navigation(
         && triage::reads_all_clear(&triage, output, drill_in, provenance);
     let mut out = render_header_summary(output, config, true, all_clear);
     render_analysis_outcome_disclosure(&mut out, output, true);
+    render_outside_root_scope_note(&mut out, output);
     render_suppression_policy_block(&mut out, output);
     render_owner_opt_out_block(&mut out, output);
     render_partial_scope_disclosure(&mut out, output);
@@ -533,6 +534,7 @@ pub(crate) fn render_full_with_config_and_navigation(
     let mut out = render_header_summary(output, config, false, false);
 
     render_analysis_outcome_disclosure(&mut out, output, false);
+    render_outside_root_scope_note(&mut out, output);
     render_suppression_policy_block(&mut out, output);
     render_owner_opt_out_block(&mut out, output);
     render_partial_scope_disclosure(&mut out, output);
@@ -781,7 +783,10 @@ pub(super) fn render_header_summary(
             // left its bucket, so it must not be counted here either: the
             // note would land on a finding whose reach is established.
             let withheld = output.withheld_finding_ids();
-            let unconfirmed = |class: crate::domain::ExposureClass, bucket: usize| {
+            // #18346: the qualifier also says what the unconfirmed link means
+            // for the bucket's own word, so "partly noticed" never stands as
+            // a claim that some test notices the change.
+            let unconfirmed = |class: crate::domain::ExposureClass, bucket: usize, known: &str| {
                 let count = output
                     .findings
                     .iter()
@@ -795,7 +800,10 @@ pub(super) fn render_header_summary(
                 if count == 0 {
                     String::new()
                 } else {
-                    format!(" ({count} through a test link ripr could not confirm)")
+                    let it = if count == 1 { "it" } else { "them" };
+                    format!(
+                        " ({count} only through a test link ripr could not confirm, so no test is known to {known} {it})"
+                    )
                 }
             };
             // The same for "no test path": a finding whose producer named a
@@ -821,12 +829,14 @@ pub(super) fn render_header_summary(
                 s.weakly_exposed,
                 unconfirmed(
                     crate::domain::ExposureClass::WeaklyExposed,
-                    s.weakly_exposed
+                    s.weakly_exposed,
+                    "notice"
                 ),
                 s.reachable_unrevealed,
                 unconfirmed(
                     crate::domain::ExposureClass::ReachableUnrevealed,
-                    s.reachable_unrevealed
+                    s.reachable_unrevealed,
+                    "reach"
                 ),
                 s.no_static_path,
             );
@@ -934,6 +944,24 @@ fn base_side_summary_note(output: &CheckOutput) -> String {
     } else {
         format!(" ({base_side} base-side evidence, not candidate edit targets)")
     }
+}
+
+/// #17537: a nested analysis root whose own diff was analyzed still leaves out
+/// the changed files elsewhere in the repository. Say so next to the outcome so
+/// the result does not read as complete for the whole diff. The unchanged-root
+/// case is the next action's job (#16956).
+fn render_outside_root_scope_note(out: &mut String, output: &CheckOutput) {
+    let Some(changes) = output
+        .outside_root_changes
+        .as_ref()
+        .filter(|changes| changes.root_has_changes())
+    else {
+        return;
+    };
+    out.push_str(&format!(
+        "Scope note: {}.\n\n",
+        escape_terminal_display(&changes.partial_scope_sentence())
+    ));
 }
 
 /// Render the producer-owned completeness contract before any empty-finding

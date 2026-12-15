@@ -186,7 +186,13 @@ found as a
 `binding.owner(..)` statement by method name only, so a twin cannot be shown
 fed when it is built any other way. For whole-field equality, an inline helper result or a local
 initialized from the result’s field must also be independent of the owner.
-Both operand orders use the same rule (#18413). Fail closed (#18003): when one compared
+Both operand orders use the same rule (#18413). A helper result
+wrapped in a struct-literal field initialiser (`Bag { items: make_bag(20).items }.items`)
+or a wrapper call (`Ok::<_, ()>(make_bag(20)).unwrap().items`) is the same
+operand, and a whole receiver compared as one value (`assert_eq!(c, Bag { .. })`)
+is judged the same way; the whole-object effect observer applies this rule
+too, so it cannot credit what the field read refuses. A turbofish generic
+list is one argument group, so its comma does not split the operands (#19097). Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
@@ -195,8 +201,16 @@ definition at another block depth (an inner-block shadow, a write inside an
 `if` or a loop) leaves the live value unresolved, so the comparison refuses.
 An alias reads the value visible at its initializer. Parentheses preserve the
 enclosed value.
-It is independent only when
-that right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
+A whole-object assertion that holds a block, `if`, `match` or other
+control-flow expression (`assert_eq!(c.items, { make_bag(20).items })`) cannot
+confirm the write: ripr does not follow the value a block builds (#18413
+follow-up). The check is syntactic over the whole equality assertion, so a
+braced closure body, a block in a message argument, a generic struct literal or
+a control-flow keyword (`if`, `match`, `const`, `move`, a loop) also refuses;
+that over-narrowing never credits. Mock and snapshot observers are not
+equalities and keep their own route.
+The binding is independent only when
+its right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
 `0..n`), a struct or array literal, `vec![..]` or a call whose callee
 is resolvable and owner-free: every same-named same-crate body (a same-file
 fixture helper `expected()`, `Bag::with_items(vec![21])`) contains no call or

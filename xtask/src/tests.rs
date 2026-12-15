@@ -30384,6 +30384,18 @@ fn policy_checker_facade_in_subprocess() -> Result<(), String> {
     const CHILD_ENV: &str = "RIPR_XTASK_POLICY_FACADE_CHILD";
     const COMPLETED: &str = "policy facade child checks completed";
     const TEST: &str = "tests::policy_checker_facade_runs_current_repo_checks";
+    // The child's own progress lines, replayed live by the parent below. The
+    // child deadline is longer than the advisory step's outer one (30 minutes
+    // against 20), so an outer deadline discards the captured diagnostic those
+    // phases would otherwise arrive in: the run that hit it (#5044 lane, run
+    // 49071240050) retained only "has been running for over 60 seconds". The
+    // libtest rows stay captured — a second `test <TEST> ... ok` row in the
+    // retained log reads as two observations of this facade.
+    const FORWARDED_PHASES: &[&str] = &[
+        "policy facade phase: ",
+        "policy cargo child start: ",
+        "policy cargo child done after ",
+    ];
     match std::env::var_os(CHILD_ENV) {
         Some(value) if value == "1" => {
             #[cfg(target_os = "linux")]
@@ -30401,7 +30413,22 @@ fn policy_checker_facade_in_subprocess() -> Result<(), String> {
     #[cfg(target_os = "linux")]
     let capture = crate::run::capture_isolated_test;
     #[cfg(not(target_os = "linux"))]
-    let capture = crate::run::capture_output_measured;
+    let capture = |program: &str,
+                   args: &[String],
+                   cwd: Option<&std::path::Path>,
+                   envs: &[(&str, &str)],
+                   timeout: std::time::Duration,
+                   error_context: &str| {
+        crate::run::capture_output_measured_forwarding(
+            program,
+            args,
+            cwd,
+            envs,
+            timeout,
+            error_context,
+            FORWARDED_PHASES,
+        )
+    };
     let output = capture(
         &exe.to_string_lossy(),
         &[

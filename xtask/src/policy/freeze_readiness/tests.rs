@@ -244,11 +244,15 @@ impl Cut {
 
     /// Write a check-runs response beside the repository, outside its tree.
     fn hosted(&self, runs: &[Value]) -> Result<PathBuf, String> {
+        self.hosted_text(&json!({ "check_runs": runs }).to_string())
+    }
+
+    /// Write an exact hosted-check capture, which may hold several pages.
+    fn hosted_text(&self, body: &str) -> Result<PathBuf, String> {
         let suffix = crate::tests::unique_temp_suffix();
         let aux = self.repo.aux()?;
         let path = aux.join(format!("checks-{suffix}.json"));
-        fs::write(&path, json!({ "check_runs": runs }).to_string())
-            .map_err(|error| error.to_string())?;
+        fs::write(&path, body).map_err(|error| error.to_string())?;
         Ok(path)
     }
 
@@ -323,6 +327,26 @@ fn set_row(selection: &mut Value, issue: u64, key: &str, value: Value) {
             claim[key] = value.clone();
         }
     }
+}
+
+/// A row that records execution still owed on the exact candidate, with the
+/// execution owner and non-claim the packet stage law requires.
+fn owe_row(selection: &mut Value, issue: u64) {
+    set_row(
+        selection,
+        issue,
+        "resolution",
+        json!("final_candidate_execution_only"),
+    );
+    set_row(
+        selection,
+        issue,
+        "execution_refs",
+        json!([format!(
+            "https://github.com/EffortlessMetrics/ripr-swarm/issues/{issue}"
+        )]),
+    );
+    set_row(selection, issue, "non_claim", json!(SENTENCE));
 }
 
 #[test]
@@ -513,6 +537,81 @@ fn pending_and_held_rows_are_not_terminal() -> Result<(), String> {
     let receipt = held.evaluate()?;
     assert_eq!(state_of(&receipt, 5), Some(State::Failed), "{receipt:#?}");
     assert_eq!(receipt.verdict, "not_ready");
+    Ok(())
+}
+
+/// `final_candidate_execution_only` records execution still owed. On the
+/// rehearsal base 5976bc82a6 the reduced audit (#3807) and the
+/// candidate-repeating platform proof (#3922/#4508) were owed, and predicates
+/// 5 and 7 read `pass` because the owed row was counted as evidence only. The
+/// descriptions promise a terminal row, so owed execution must be `limited`.
+#[test]
+fn an_execution_owed_row_is_debt_not_a_terminal_row() -> Result<(), String> {
+    let owed = Cut::build("owed", |selection| {
+        for issue in [3807u64, 3922, 4508] {
+            owe_row(selection, issue);
+        }
+    })?;
+    let receipt = owed.evaluate()?;
+    assert_states(&receipt, &[(5, State::Limited), (7, State::Limited)]);
+    for number in [5, 7] {
+        let predicate = receipt
+            .predicates
+            .iter()
+            .find(|predicate| predicate.number == number)
+            .ok_or("predicate is missing")?;
+        assert!(
+            predicate
+                .findings
+                .iter()
+                .any(|finding| finding.contains("proof is owed")),
+            "{predicate:#?}"
+        );
+    }
+
+    // Every predicate whose title promises a terminal row reads the same debt;
+    // 6 and 8 measure the candidate's own state instead of row terminality.
+    let all = Cut::build("owed-terminal", |selection| {
+        for issue in [3920u64, 3921, 3807, 3922, 4508] {
+            owe_row(selection, issue);
+        }
+    })?;
+    assert_states(
+        &all.evaluate()?,
+        &[
+            (3, State::Limited),
+            (4, State::Limited),
+            (5, State::Limited),
+            (7, State::Limited),
+        ],
+    );
+    Ok(())
+}
+
+/// Predicates 6 and 8 do not promise a terminal row: they measure the deny run
+/// and the active admission packet themselves, so an owed row stays evidence.
+#[test]
+fn disposition_predicates_keep_an_owed_row_as_evidence() -> Result<(), String> {
+    let cut = Cut::build("owed-disposition", |selection| {
+        owe_row(selection, 3811);
+        owe_row(selection, 5391);
+    })?;
+    let receipt = cut.evaluate()?;
+    assert_states(&receipt, &[]);
+    for number in [6, 8] {
+        let predicate = receipt
+            .predicates
+            .iter()
+            .find(|predicate| predicate.number == number)
+            .ok_or("predicate is missing")?;
+        assert!(
+            predicate
+                .evidence
+                .iter()
+                .any(|evidence| evidence.contains("final_candidate_execution_only")),
+            "{predicate:#?}"
+        );
+    }
     Ok(())
 }
 
@@ -722,6 +821,89 @@ fn cargo_deny_may_run_on_a_packet_only_control_tip() -> Result<(), String> {
         &evaluate(&request)?,
         &[(6, State::NotEstablished), (8, State::Failed)],
     );
+    Ok(())
+}
+
+/// `gh api --paginate` concatenates one JSON document per page with no
+/// separator. A capture over 100 runs must read every page: the runs the
+/// predicates need are split across the two pages, so reading only the first
+/// page or only the last page each leaves a predicate unmet.
+#[test]
+fn every_paginated_check_run_page_is_read() -> Result<(), String> {
+    let cut = Cut::ready("paginated")?;
+    // Page 1 carries the cargo-deny run; page 2 carries the skipped
+    // dependency-review of the same workflow run and the hard-cut watch.
+    let mut first: Vec<Value> = (1000..1100)
+        .map(|id| check_run(id, "unrelated", &cut.candidate, "success", TODAY))
+        .collect();
+    first.push(check_run(1, DENY_CHECK, &cut.candidate, "success", TODAY));
+    let second = vec![
+        check_run(4, DEPENDENCY_REVIEW_CHECK, &cut.candidate, "skipped", TODAY),
+        check_run(2, WATCH_CHECK, &cut.tip, "success", TODAY),
+    ];
+    let pages = vec![
+        json!({ "total_count": 103, "check_runs": first }),
+        json!({ "total_count": 103, "check_runs": second }),
+    ];
+
+    // Both pages concatenated as `gh api --paginate` writes them.
+    let concatenated: String = pages.iter().map(Value::to_string).collect();
+    let file = cut.hosted_text(&concatenated)?;
+    let request = Request {
+        hosted_checks: std::slice::from_ref(&file),
+        ..cut.request()
+    };
+    assert_states(&evaluate(&request)?, &[]);
+
+    // First page alone: the deny run has no dependency-review sibling and the
+    // watch result is absent.
+    let file = cut.hosted_text(&pages[0].to_string())?;
+    let request = Request {
+        hosted_checks: std::slice::from_ref(&file),
+        ..cut.request()
+    };
+    assert_states(
+        &evaluate(&request)?,
+        &[(6, State::NotEstablished), (8, State::NotEstablished)],
+    );
+
+    // Last page alone: cargo-deny itself is missing.
+    let file = cut.hosted_text(&pages[1].to_string())?;
+    let request = Request {
+        hosted_checks: std::slice::from_ref(&file),
+        ..cut.request()
+    };
+    assert_states(&evaluate(&request)?, &[(6, State::NotEstablished)]);
+
+    // The same pages saved as one JSON array are read the same way.
+    let file = cut.hosted_text(&Value::Array(pages).to_string())?;
+    let request = Request {
+        hosted_checks: std::slice::from_ref(&file),
+        ..cut.request()
+    };
+    assert_states(&evaluate(&request)?, &[]);
+    Ok(())
+}
+
+#[test]
+fn malformed_hosted_checks_are_still_refused() -> Result<(), String> {
+    let cut = Cut::ready("malformed")?;
+    for body in [
+        "",
+        "not json",
+        "{\"check_runs\": [",
+        "{\"check_runs\": {}}",
+        "{\"check_runs\": [{\"id\": 1}]}",
+        "[] 12",
+    ] {
+        let file = cut.hosted_text(body)?;
+        let request = Request {
+            hosted_checks: std::slice::from_ref(&file),
+            ..cut.request()
+        };
+        let error = evaluate(&request).err().unwrap_or_default();
+        assert!(error.contains("--hosted-checks"), "{body:?}: {error}");
+    }
     Ok(())
 }
 

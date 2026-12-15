@@ -834,7 +834,7 @@ three judged tests.
 
 ### Owners reached without a call ripr can place (#9442, #9443)
 
-A gap pairs an assertion with a call to the owner. Three source forms give
+A gap pairs an assertion with a call to the owner. Four source forms give
 ripr no such call although the test's oracle is real, and each used to read
 `weakly_exposed`. `indirect_owner::withhold_indirect_owner_gap` withholds a
 `weakly_exposed` or `reachable_unrevealed` finding with no `static_limit_kind`
@@ -875,6 +875,29 @@ under `rust_indirect_owner_call_unresolved`:
   keeps the limit, as does any scan containing `include!` or a `#[path]` module,
   whose unseen text may invoke the macro. This is not general name resolution or
   macro expansion (#10162).
+- **blanket impl hop** (#6732): the owner is a trait-impl method
+  (`impl Render for f64 { fn render .. }`), and a related test that never
+  spells the owner's name calls a blanket entry (`impl<T: Render> ToText for
+  T`, also `&T`) whose body calls the owner on `self`, on a receiver that
+  resolves to the owner's `Self`. Reach is established, but the owner pin
+  does not read a trait-impl owner behind such an entry, so the finding is
+  limited rather than left as a weak gap. The hop is reach only when the
+  bound is the owner's trait spelled as one bare name, the owner impl, the
+  blanket entry and that trait's only declaration share one module (so the
+  bare name cannot be an import of another crate's trait), no second trait
+  of either name is declared or named by another impl, and no function other
+  than the entry and its trait's own declaration shares the entry method's
+  name (a concrete `impl ToText for f64` is what Rust runs, and an unrelated
+  trait's method matches the same spelling). Symbol ids carry no fn-body
+  scope and a macro-generated impl is not indexed, so a trait declared inside
+  a function body or a generated concrete impl is a known reading limit; it
+  can only withhold a gap, never credit one. A
+  module-qualified or differently parameterised bound, a generic free helper
+  (`fn text_of<T: Render>(x: &T)`) and a call on another receiver type are not
+  the hop and keep the ordinary reading. A blanket test is judged even beside
+  a test that calls the owner by name: that direct assertion can be weak while
+  the blanket test discriminates, so it cannot establish a gap for the
+  combined test set; a direct-only test set keeps its gap.
 - **generated owner**: the changed line lies in no function of its file and the
   changed expression is an item-position macro invocation
   (`def_add!(add_five, 2 + 3);`). No function fact covers the invocation, so a
@@ -1729,6 +1752,10 @@ refusal of the bounded expansion) and `facts::macro_generated_owners::tests`
 (line pinning and the old side) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
 
 Fixtures: `gap_withheld_feature_gated_test`, `gap_kept_ignored_test`.
+
+The blanket-impl-hop controls (#6732) are also in
+`crates/ripr/tests/indirect_owner_limit.rs`; the blanket identity unit
+controls are in `classify/transitive_reach.rs` tests.
 
 `crates/ripr/tests/typescript_truncated_discovery.rs` (a finished walk keeps
 `no_static_path`; a truncated walk withholds it, names the cap, keeps the changed

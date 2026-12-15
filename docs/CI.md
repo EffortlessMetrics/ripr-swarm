@@ -806,13 +806,33 @@ and single-platform CI was the root cause enabling both.
   reported spawn status 127, or an expected test is missing, duplicated or
   ignored in the log: a status file alone cannot tell these four tests from a
   renamed filter that matched nothing (#10621).
-- **Retained file-policy evidence.** After the two-run verdict, an isolated
-  `policy_checker_facade_runs_current_repo_checks` run writes the report and
-  subject sidecar, then `cargo xtask windows-advisory-file-policy-evidence`
-  admits `target/ripr/reports/file-policy.md` only when the facade log, cargo
-  status, checkout head, sidecar report-byte SHA-256, and packet oracle agree
-  (#5044). A sidecar from another report cannot qualify changed bytes even when
-  both reports have valid coverage rows. Uploading
+- **Retained file-policy evidence.** Immediately after unit runs 1 and 2, a
+  `cargo test -p xtask --no-run` warm-up step builds the `xtask` package
+  selection; then an isolated `policy_checker_facade_runs_current_repo_checks`
+  run writes the report and subject sidecar, and
+  `cargo xtask windows-advisory-file-policy-evidence` admits
+  `target/ripr/reports/file-policy.md` only when the facade log, cargo status,
+  checkout head, sidecar report-byte SHA-256, and packet oracle agree (#5044).
+  The warm-up has the facade command's Cargo selection: the test-name filter and
+  harness flags after `--` choose tests to run, not what Cargo compiles, and
+  `xtask` has no lib target so there are no doctests. Every `--workspace` step
+  here selects a different test-mode feature graph (for example `tokio`
+  `process` and `test-util` from `ripr` dev-dependencies; #12245), so a cold
+  package selection builds outside the facade's 20-minute wrapper instead of
+  inside the checks' budget. The pair sits after run 2, whose own facade
+  observation ends on that package selection, so the warm-up is usually
+  seconds. The warm-up runs under `!cancelled()` and fails closed: a failure or
+  timeout is visible in the job, and the facade and admission steps still run
+  and refuse missing evidence. The earlier order was warm on run 48935858144
+  (`Finished test profile in 0.49s`, 97 s) and compiled cold inside the wrapper
+  on runs 49071240050 (7m35s build) and 49219291645 (6m08s build); that is an
+  observed difference between runs, not a controlled A/B on the cause, and
+  #12245 stays open until a hosted advisory run shows the facade step green with
+  this order. The warm-up covers the facade invocation's outer build only; the
+  policy checks it runs still spawn their own `covered_by` Cargo builds inside
+  the wrapper. The facade command, its checks, admission, and 20-minute wrapper
+  are unchanged. A sidecar from another report cannot qualify changed bytes even
+  when both reports have valid coverage rows. Uploading
   the path with `if-no-files-found: ignore` is not admission.
 - **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. In merge-queue runs the shard matrix is fail-fast: a failed shard cancels its sibling, so the routed stop job can cancel the gates and the queue ejects the entry without waiting for the other shard (median 8.3 minutes from the first failed test step to the Result on 2026-12-07/08). PR and manual runs keep both shards for complete diagnostics. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished.
   The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
