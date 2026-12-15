@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
 use crate::analysis::test_grip_evidence::{RelationConfidence, TestTargetEvidence};

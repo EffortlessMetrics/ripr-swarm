@@ -174,7 +174,18 @@ target reaches is never compiled, so diff analysis drops it before
 indexing: a changed file its own orphan check proved unreached, and an
 unchanged file the walk proves unreached. Target roots honor `autotests`,
 `autobenches` and `autoexamples = false`: only declared targets are roots,
-and a name-only declaration keeps its default paths. An incomplete walk
+and a name-only declaration keeps its default paths. An autodiscovered
+`tests/<name>.rs` or `tests/<name>/main.rs` is not a root when an explicit
+`[[test]]` of that exact name has a `path` elsewhere: Cargo gives the name to
+the explicit target and never builds the file (#19189). A same-named entry
+without `path`, or whose `path` is the file, keeps it, and `my-api` is not
+`my_api`. A shadowed file that a built target still declares with `mod` is
+reached by the walk and kept; one loaded only through `#[path]` or `include!`
+reads as any other non-root test file loaded that way does. A file below
+`tests/<name>/` whose `tests/<name>/main.rs` is shadowed is checked by the
+walk even when that unbuilt root names it, so it is dropped when the walk
+proves that no target reaches it (#19212); a file the shadowed root loads
+through `#[path]` stays, as the walk keeps every `#[path]` target. An incomplete walk
 keeps the file, and so does the production-like opt-in for a changed
 file, since it still seeds probes. The production-like opt-in still wins. Evidence-role files remain fully indexed:
 functions stay available for owner relations, activation input,
@@ -522,6 +533,16 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   or added by the diff) and a `tests/` file that `autotests = false`
   leaves undeclared relate to nothing, while the declared file and the
   name-only `[[test]]` target keep their relation.
+- Shadowed integration tests (#19189): `tests/gate.rs` and
+  `tests/gate/main.rs` beside an explicit `[[test]] name = "gate" path =
+  "checks/gate.rs"` (also under an explicit `autotests = true`) are not
+  evidence, while a same-named entry without `path`, an entry whose `path` is
+  the file, a different name and a hyphen/underscore spelling difference keep
+  the file's relation.
+- Submodules of a shadowed root (#19212): `tests/gate/helpers.rs` declared
+  only by a shadowed `tests/gate/main.rs` is not evidence, while the same
+  layout without the shadowing entry, with an explicit target of another
+  name, or with the built explicit target loading the file keeps its reading.
 - Comment/string module mentions (#6979): an unchanged orphan named only
   inside a block comment, nested block comment, doc comment, plain string or
   raw string supplies no related test; real `cfg(test)` and renamed

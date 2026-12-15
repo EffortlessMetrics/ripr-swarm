@@ -708,20 +708,23 @@ fn may_be_unreached(
         // `auto* = false`, or edition 2015 with a declared target of that
         // kind (#15877), turns discovery off.
         return manifest.is_some_and(|manifest| {
-            [
-                ("autotests", "test"),
-                ("autobenches", "bench"),
-                ("autoexamples", "example"),
-            ]
-            .iter()
-            .any(|(key, section)| {
-                !workspace::discovers_targets(
-                    &manifest,
-                    || committed_inherited_edition(root, &manifest, package_dir),
-                    key,
-                    section,
-                )
-            })
+            // A `tests/<name>.rs` that an explicit `[[test]]` of that name
+            // with another `path` shadows is never built either (#19189).
+            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, path)
+                || [
+                    ("autotests", "test"),
+                    ("autobenches", "bench"),
+                    ("autoexamples", "example"),
+                ]
+                .iter()
+                .any(|(key, section)| {
+                    !workspace::discovers_targets(
+                        &manifest,
+                        || committed_inherited_edition(root, &manifest, package_dir),
+                        key,
+                        section,
+                    )
+                })
         });
     }
     // A binary root: `src/main.rs`, `src/bin/x.rs` or `src/bin/x/main.rs`.
@@ -757,6 +760,25 @@ fn may_be_unreached(
                 "bin",
             )
         });
+    }
+    // A file below `tests/<name>/` whose `tests/<name>/main.rs` an explicit
+    // `[[test]]` shadows: the mention that would keep it may come only from
+    // that unbuilt root, so the walk decides (#19212). A built target that
+    // declares the file still reaches it there.
+    let below_shadowed_main = path.ancestors().skip(1).any(|dir| {
+        let Some(tests_dir) = dir.parent() else {
+            return false;
+        };
+        if tests_dir.file_name().and_then(|name| name.to_str()) != Some("tests") {
+            return false;
+        }
+        let package_dir = tests_dir.parent().unwrap_or(Path::new(""));
+        manifest_at(package_dir).flatten().is_some_and(|manifest| {
+            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, &dir.join("main.rs"))
+        })
+    });
+    if below_shadowed_main {
+        return true;
     }
     let module_name = match file_name {
         "lib.rs" | "main.rs" | "build.rs" => return false,
@@ -2065,6 +2087,15 @@ fn needs_no_static_path_limit(finding: &Finding) -> bool {
         && finding.static_limit_kind.is_none()
 }
 
+/// #19011: a `static_unknown` finding with no related test and no limit yet.
+/// Its reach stage reads no test path, the same unresolved negative a
+/// `no_static_path` finding has, so a transitive witness names the limit.
+fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
+    finding.class == ExposureClass::StaticUnknown
+        && finding.related_tests.is_empty()
+        && finding.static_limit_kind.is_none()
+}
+
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
 /// (#11481) finding's only reach is proximity: every
 /// related test shares the owner's file, module or a name token (an
@@ -2135,6 +2166,19 @@ fn apply_rust_no_static_path_limit(
         {
             apply_rust_macro_reach_limit(finding, &owner, &witness);
             unresolved_reach_next_step(finding, &witness.test_name, &witness.entry_symbol, &owner);
+        }
+        return;
+    }
+    if needs_static_unknown_reach_limit(finding) {
+        // #19011: a `static_unknown` change with no related test, such as a
+        // changed `const` read by a branch condition, names the test a
+        // name-only call chain reaches its owner from. The class stays.
+        if let Some(owner_name) = owner_name_from_id(&probe.owner, &probe.location.file)
+            && let Some(witness) = transitive_reach
+                .transitive_witness(&owner_name)
+                .or_else(|| transitive_reach.deep_transitive_witness(&owner_name))
+        {
+            apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         }
         return;
     }
@@ -3711,6 +3755,7 @@ impl RustAdapter {
                                             &transitive_reach,
                                             seeded.propagation_origin.as_ref(),
                                             Some(&value_origins),
+                                            seeded.whole_function_arm,
                                             Some(changed),
                                         )
                                     }));
@@ -3746,6 +3791,13 @@ impl RustAdapter {
                                 #[cfg(test)]
                                 injected_classify_panic::fire(&options.root, &options.root);
                                 related_test_candidate_index.prime_workspace_macro_scan(&index);
+                                // The call-identity shape scan has the same
+                                // shape: one worker scans, the rest wait. A
+                                // run cancelled by now drops every probe, so
+                                // it skips the scan.
+                                if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
+                                    classify::prime_call_identity_shapes(&index);
+                                }
                             });
                         });
                     }));
