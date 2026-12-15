@@ -761,7 +761,30 @@ target) or passes it as a keyword (`patch.multiple(TestCli, get_params=...)`),
 when the test's text may rebind `self` after its receiver parameter (a tuple
 or loop target, a nested `def` or a `lambda` parameter), or when the test is
 defined in another class, a subclass included. A name assembled at run time,
-a write from another file and a `__getattribute__` hook are not seen.
+a write from another file and a `__getattribute__` hook are not seen. A test
+method may be `async def`; the helper stays synchronous.
+For both helper kinds (#19530), read on the parsed file: a helper call inside
+the body of a `lambda` that nothing in the test invokes
+(`queue.submit(lambda: run(1))`) is not a call of the helper. A lambda is
+invoked when it is called on the spot or handed to a `raises` or `warns`
+checker (`self.assertRaises(ValueError, lambda: run(1))`), `sorted`, `sort`,
+`max`, `min` or `reduce`; a call in a lambda's parameter default runs where
+the lambda is built. Code that does not run on a call of the helper is not
+read for the owner call: a generator expression nothing consumes
+(`return (total(n) for n in values)`), where a generator is consumed when it
+is an argument of a call, and the name of a method called on a literal
+(`{"key": 1}.get("key")`), which is never a workspace method. `iter`, `map`,
+`filter`, `zip`, `enumerate` and `reversed` are lazy: they consume a
+generator, and `map` and `filter` apply a lambda, only when their own result
+is an argument of another call (`list(map(...))`). A generator bound to a
+name and consumed later reads as unconsumed, and so does its eagerly
+evaluated first iterable; a generator or a lazy builtin that is starred,
+unpacked or the iterable of a `for` statement or of a list, set or dict
+comprehension is consumed (`for v in map(lambda n: run(n), cases)`). A lambda handed to any other
+callee (`Thread(target=...)`, `executor.submit`) reads as not invoked. A
+name, a call result or a subscript as a method's receiver keeps the
+attribute-name reading. A test whose definition is nested or repeated keeps
+the text reading alone.
 A top-level helper function that no test calls itself is related, with the
 weak `route_helper_call` relation, to a test that requests a route whose
 handler directly calls the helper (#14150). The handler must be a top-level
@@ -2849,6 +2872,100 @@ inputs, zero steps, rebinding, other loop bodies and unavailable owner source
 remain unresolved. This does not add a repair-packet producer or change the
 packet validator. The Rust range-bound producer in RIPR-SPEC-0370 remains a
 separate proposed contract.
+
+## Calls Back Into the Owner Amendment (#19548)
+
+The activation rules read the strong related test calls as the inputs the
+changed line sees: the predicate boundary, a guarded arm, a `match` arm, a
+conditional-expression arm, a nested call under a parent guard, membership
+members, a single-operand test swap, an `and`/`or` swap, a removed term and a
+local closure argument, changed `match` alternatives. That reading holds only
+while every run of the owner starts at a test call. An owner that runs again inside one test call sees an
+argument no test spells:
+
+```python
+def fee(n):
+    if n == 0:
+        return fallback()
+    if n > 100:
+        return 2
+    return 1
+
+def fallback():
+    return fee(100)
+```
+
+`fee(0)` evaluates `n > 100` at `n == 100`, so tests that call `fee(0)`,
+`fee(5)` and `fee(500)` tell `>` from `>=`. A function that calls itself is
+the same case: `count(5)` over `1 + count(n + 1)` meets every value up to the
+stop condition.
+
+A textual reading of the owner's file marks such an owner
+(`owner_reentry.rs`): the owner calls itself, or it calls, directly or through
+other functions of the file, a function that calls it. Only a call spelled as
+code counts, not one in a string or a comment, and only in a form that names
+the called function:
+
+- a function outside a class: its bare name followed by `(`;
+- a method: `Class.name(` anywhere, or `self.name(` / `cls.name(` in a method
+  of the same class;
+- `__init__`, `__new__` and `__post_init__`: also the bare `Class(`.
+
+`super().name(`, a call on any other receiver (`self._items.get(`), a bare
+call inside a method to a name the method shares (`round(self.v)`), a bare
+call to a name that is a parameter of the caller, a call to a nested function
+from outside the function that holds it, and a call inside a lambda body on
+the lambda's own line name no function here; the code after the lambda body
+still counts. A function that only calls the owner, with no call path from
+the owner to it, is not a cycle and changes nothing. A walk that visits more than
+64 functions stops and answers "no". The mark is found per classification and
+is not stored with the file's facts.
+
+For a marked owner:
+
+- the shared reader of strong test calls reports a gap, so each rule that
+  needs every strong input declines and the finding keeps the verdict the
+  other rules give;
+- the predicate boundary rule reports a miss that names an input to add as
+  unresolved instead, with the reason that the owner may run again inside a
+  test call, and names no input. A call read on the boundary still credits. A
+  miss that names no input (a predicate the rule cannot read, a test call it
+  could not place) and a changed `!=` comparison stay as they are;
+- the membership rule, which otherwise tolerates an unread test call and says
+  so, declines;
+- the changed `match` alternatives rule declines when no test call witnesses
+  the edit;
+- the whole `match` arm rule (#16300) declines when no test call witnesses
+  the added or removed arm;
+- the nested-call rule declines when the enclosing function is marked;
+- a removed line is classified with the mark read from the new file.
+
+Readings that credit on one witnessing test call read the test calls as
+written, since a second run takes no witness away: the `match` alternatives
+witness, the entered-guard credit, and the changed range header rule (#12948),
+which reports an unknown and keeps doing so.
+
+Limits that leave the earlier reading in place: a cycle through another
+module; a call through an alias, a lambda, a stored attribute or a base class;
+the owner handed on as a value (`apply(fee, 100)`); a method Python calls for
+an operator or a builtin (`self + x`, `len(self)`); recursion through another
+object (`self.left.depth()`); a decorator that calls the function again; a
+cycle longer than the walk's budget.
+
+Limits the other way, where a call is read though it may not run inside the
+test call and the rules then decline: a call written in a nested function the
+caller only defines or hands on (a callback), a bare call to a name a local
+assignment has rebound, a call in a default argument or a decorator
+expression, a call in a lambda body continued on a later line, and
+`self.name(` between two classes that share their innermost name.
+
+Tests:
+`owner_reentry_tests.rs::a_call_back_into_the_owner_withdraws_the_missing_input_gap`,
+`owner_reentry_tests.rs::a_caller_that_closes_no_cycle_leaves_the_gap`,
+`owner_reentry_tests.rs::the_range_rule_keeps_its_unknown`,
+`owner_reentry_tests.rs::the_boundary_reason_names_the_second_run`,
+`owner_reentry_tests.rs::a_walk_past_its_budget_leaves_the_gap` and
+`owner_reentry_tests.rs::a_call_form_names_the_function_it_calls`.
 
 ## Nested Route-Client Fixture Amendment (#14141)
 
