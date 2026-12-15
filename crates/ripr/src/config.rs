@@ -15,6 +15,7 @@ use crate::domain::{LanguageId, OracleStrength};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
+mod all_errors;
 mod deprecation;
 mod diagnostic;
 mod inert_sections;
@@ -1312,6 +1313,11 @@ fn misplaced_key_hint_line(key: &str, table: &str) -> String {
 /// only when it equals one built from the fixed key/table allowlist, so no
 /// file content passes through.
 pub(crate) fn config_error_summary(error: &str) -> String {
+    // A file with several structural errors lists them all (#17935); a
+    // summary stays the first one's single location.
+    let error = error
+        .split_once(all_errors::ERROR_SEPARATOR)
+        .map_or(error, |(first, _)| first);
     let first = error.lines().next().unwrap_or(error).trim();
     let is_hint_line = |line: &str| {
         suggest::is_known_suggestion_line(line)
@@ -1919,10 +1925,12 @@ fn parse_partial_severity(
     let prefix = format!("overrides[{index}].severity");
     let mut partial = overrides::PartialSeverityConfig::default();
     if let Some(findings) = raw.findings {
+        // `exposed` is positive evidence, not debt, so it alone may be turned
+        // off (#17602); the other finding classes keep refusing `off`.
         partial.findings.exposed = optional_severity(
             findings.exposed,
             &format!("{prefix}.findings.exposed"),
-            false,
+            true,
             text,
         )?;
         partial.findings.weakly_exposed = optional_severity(
@@ -2318,7 +2326,9 @@ fn merge_finding_severity(
         &mut current.exposed,
         raw.exposed,
         "severity.findings.exposed",
-        false,
+        // Positive evidence, not debt: `off` keeps exposed findings out of
+        // SARIF, GitHub annotations and editor diagnostics (#17602).
+        true,
         text,
     )?;
     assign_severity(

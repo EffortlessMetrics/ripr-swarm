@@ -41,6 +41,8 @@ Linked issues:
 - #7266 (`ManifestInventory` skips a `[[test]]` whose `required-features`
   are unmet under cargo defaults; the same target stays live when those
   features are default-enabled)
+- #18800 (an assertion in the one `match` arm through which a test can finish
+  is on the eager path; rule 1)
 - #11810 (field assertions refuse a selected local literal macro export
   imported through `#[macro_use]`, preserving existing benign imports)
 
@@ -436,6 +438,26 @@ wrong credits.
    call in the binding's same live statement block. Both the binding and call
    must have an ordinary statement path to the test. Aliases, mutation, rebinding,
    conditional calls, deferred calls and nested closure chains are unknown.
+   A `match` arm body is on the path only when the test cannot finish through
+   any other arm (#18800). A `match` is exhaustive, so some arm runs; when
+   every other arm's whole body is `panic!`, `todo!`, `unimplemented!` or
+   `unreachable!` (alone, or alone in a plain block, with no `return`,
+   `break`, `continue` or `?` in its arguments), a test that passes took this
+   arm, as the first iteration of a `loop` body runs. The assertion then
+   reads as a top-level one and keeps its full strength; a weaker class would
+   misstate a check that provably ran. Every other arm shape stays refused
+   as "a `match` arm" (`None => {}`, `return`, an unlisted call, a
+   conditional panic), like an `if` branch or a `for` loop that may run zero
+   times. The arm that holds the assertion must also have no guard, no
+   attribute and a head that binds no name: `Some(amount)`, `(Some(amount),
+   _)`, `ref amount`, `amount @ ..` or a record shorthand introduces a new
+   binding that shadows an owner result of the same name, so its body
+   observes a different value. An uppercase-initial identifier with no
+   sub-pattern reads as a unit variant or constant. Nested `match` arms
+   apply the rule at each level, and each arm on the path must pass it.
+   Limit: a panicking sibling arm makes the test fail for a different reason
+   than a wrong owner value; the pass that reaches the assertion is what the
+   rule reads.
    A spawned thread's closure counts only where its panic reaches the test
    thread (#6966): the plain closure is the only argument of
    `std::thread::spawn(..)` chained directly into `.join().unwrap()` or
@@ -756,7 +778,34 @@ wrong credits.
      match-arm pattern, a destructuring `let`, a nested `fn`, the test's
      parameters, a macro that mentions it) leaves the type unestablished. A
      named type must be a struct, enum or union declared in the workspace,
-     and the test's file must not import it from outside the workspace,
+     and a multi-segment annotation (`let q: T`, `q: &T`, a test parameter)
+     is read by its last segment unless its qualifier is shown foreign
+     (#19560). With FIRST the first path segment (after every `&` layer with
+     its optional lifetime and `mut`, and an optional leading `::`; a raw
+     `r#` spelling of FIRST, a `mod` name or a binding denotes the same
+     name), the qualifier is shown foreign when FIRST
+     is `std`, `core` or `alloc` and the file neither binds nor declares
+     that name; when the test's file binds FIRST by a `use`
+     or `extern crate` whose path root (through `as` aliases and brace groups)
+     is itself shown foreign, and no `mod FIRST` declares it; or when nothing
+     in the file binds FIRST, it is not `crate`, `self`, `super`, `Self`, a
+     workspace crate name (package or `[lib]` name, hyphens folded to
+     underscores) or the root library name, and the file has no glob import
+     that could bring a module of that name into scope, so only the extern
+     prelude can supply it. A module or alias bound to the workspace
+     (`use mycrate::models;`, `use mycrate as mc;`), a `mod` declared in the
+     file, a possible glob, `crate`/`self`/`super` and a workspace crate name
+     are not shown foreign and keep the last-segment reading, so
+     `let q: std::path::Path` is not a call on a workspace `Path` that shares
+     its last segment while `let q: models::Path` after
+     `use mycrate::models;` is; a single-segment annotation is unchanged.
+     Two limits follow from reading only the file's own items: a glob does
+     not rebind `std`, `core` or `alloc`, so a workspace module of such a
+     name reached only through `use mycrate::*;` is read as the sysroot
+     crate; and a crate bound to itself (`extern crate alloc;`,
+     `use std::{self};`) is not shown foreign and keeps the last-segment
+     reading.
+     The test's file must not import it from outside the workspace,
      rename another item to it, or declare a `type` alias of it. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a
      raw-identifier alias rebinds the same name (#7067). Related-test
@@ -1771,6 +1820,11 @@ expression and finds the smallest node covering the differing text.
    comparison or bitwise; not `&&`, `||` or an assignment), a parenthesis,
    prefix operator, cast or argument list, or a call to a named function or
    method that is not a skipping combinator and holds no closure anywhere.
+   A method call whose receiver holds the change also passes when its own
+   arguments hold no closure and it is not a skipping combinator, or is
+   `map`: a method evaluates its receiver on every call, so
+   `list.split(';').map(String::from).collect()` with only the separator
+   changed is read like `list.split(';').collect()` (#19471).
    A closure beside the change in a call can discard or transform it
    (`items.iter().map(|l| ..)` with `items` changed, `fold(51, |acc, l| ..)`),
    a skipping combinator may never run it (`x.map_or(51, |v| v)`), and a
@@ -2009,7 +2063,8 @@ change.
 3. Withhold. When both versions, run on those arguments, return a bare
    integer `a`, `Ok(a)` or `Some(a)` and the pin names the same shape with
    another integer, or take an `Err(..)` or `None` exit that the pin names as
-   `Ok(..)` or `Some(..)`, the pin does not credit. This applies to `assert_eq!`, `matches!` and the
+   `Ok(..)` or `Some(..)`, or return `Ok(a)` where the pin names `Err(..)` or
+   `Some(a)` where it names `None` (#19590), the pin does not credit. This applies to `assert_eq!`, `matches!` and the
    claims `assert_ok_eq!` / `assert_some_eq!` alike.
 4. Whole-value field pins (#12394 item 5). For a RIPR-SPEC-0225 whole-value
    field pin the same question is asked of the changed field alone: the text
@@ -2023,6 +2078,21 @@ change.
    neither version computes for the call's literal arguments, the pin does not
    credit; the other fields of the literal are not read. This applies to
    `assert_eq!` and the claims `assert_ok_eq!` / `assert_some_eq!` alike.
+   Both-version arithmetic panics (#19571). A zero divisor, and the signed
+   minimum of a fixed-width parameter type divided by `-1` (`/` or `%`),
+   panic in Rust under every overflow-check setting. A call no version
+   returns from is not evaluable as a value: `i32::MIN % -1` is not `0`.
+   When both versions stop on the same one of those four panics for the
+   call's arguments, with `&&` and `||` skipping their right side as Rust
+   does, the test has one outcome on either version and the pin does not
+   credit, whatever literal it names. An admitted pin sits in a test
+   without `should_panic`, where any panic fails it, so a version that stops
+   on one of those panics also counts as not returning the pin: a pin that
+   neither version returns does not credit when one version panics, or both
+   panic differently (#19591 review). The pin of the value the returning
+   version computes still credits. An overflow that panics only with
+   overflow checks on, and the 32-bit minimum of an `isize` owner (not that
+   type's minimum on a 64-bit target), keep their current result.
 5. Fail open to today's reading. A call or owner outside the subset, an
    `Err(..)` payload, a wrapper mismatch the compiler would reject and every
    pin either version agrees with keep their current result.
@@ -4528,6 +4598,10 @@ unmet condition keeps today's reading:
    under the current and the baseline body (`backoff_ms(3, 100) >
    backoff_ms(1, 100)` is true for `2^n` and `3^n`; `backoff_ms(3, 100) >
    1000` is not, so that test keeps the credit).
+   The owner's name inside a comment or a string of the test (an assertion
+   message, a `println!` format string) is prose, not a call: mentions are
+   counted with comment and string contents erased, so prose neither makes a
+   test name the owner nor counts as a call the fold did not see (#17956).
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
@@ -4572,6 +4646,18 @@ two unsuffixed literal endpoints default to `i32`. A cast of the count
 constrains the result alone. An out-of-range literal leaves the fold unread
 even under `#[allow(overflowing_literals)]`. Inclusive upper bounds are
 checked before conversion to a half-open interval.
+
+A verified one-line return edit between two otherwise identical literal
+counts can establish equality without computing either count (#18534).
+Both endpoints must convert to the same values in the same fixed-width
+element type, and at least one written literal must overflow that type.
+The direct assertion then gives weak infection evidence because the range
+is identical for every call. A changed bound, inclusivity or result cast,
+a named or computed endpoint, and an alternate prelude on the function's
+module chain do not establish this equality. Comments, strings and sibling
+module attributes do not affect the range comparison. The ordinary
+input-dependent agreement still requires a
+separating input elsewhere.
 
 #### Through one forwarding wrapper (#15034)
 

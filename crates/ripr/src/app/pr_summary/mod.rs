@@ -157,9 +157,11 @@ Write the PR evidence summary from existing RIPR artifacts.
 Usage: ripr pr-summary [--root <path>] [--check] [--baseline <before.json>]
 
 Options:
-  --root <path>        Select the artifact repository (default: current directory).
+  --root <path>        Select the artifact repository (default: current
+                       directory).
   --check              Verify the existing summary is up to date.
-  --baseline <path>    Before-snapshot JSON for gap delta counts, relative to the selected root.
+  --baseline <path>    Before-snapshot JSON for gap delta counts, relative to
+                       the selected root.
 
 Relative artifact inputs and all outputs are anchored under --root.
 On Windows, drive-relative and root-relative paths (C:repo or \\repo) are rejected.

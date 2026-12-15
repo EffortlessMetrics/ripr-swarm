@@ -1,0 +1,25 @@
+{
+  "id": "javascript_assert_throws_payload_other_function",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_assert_throws_payload_other_function",
+  "vector": "error_payload_wraps_another_function_than_the_owner",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

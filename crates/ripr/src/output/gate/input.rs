@@ -32,7 +32,7 @@ impl ConsumedInputHashes {
         resolved: &Path,
         display: &Path,
     ) -> Result<(Value, String), String> {
-        let bytes = crate::bounded_input::read(resolved).map_err(|err| {
+        let bytes = crate::bounded_input::read_regular_bytes(resolved).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 format!("read {} failed: not found", display_path(display))
             } else {
@@ -60,7 +60,7 @@ impl ConsumedInputHashes {
         display: &str,
         flag: &str,
     ) -> Result<(String, String), String> {
-        let bytes = crate::bounded_input::read(resolved).map_err(|err| {
+        let bytes = crate::bounded_input::read_regular_bytes(resolved).map_err(|err| {
             format!(
                 "failed to read {flag} `{display}`: {}",
                 crate::bounded_input::unreadable_input_phrase(
@@ -135,7 +135,7 @@ pub(super) fn read_gap_ledger_impl(
     // Read once: the subject hash is computed from exactly the bytes parsed
     // here, so the receipt cannot bind the decision to other contents
     // (review round 1, #5263).
-    let bytes = match crate::bounded_input::read(&resolved) {
+    let bytes = match crate::bounded_input::read_regular_bytes(&resolved) {
         Ok(bytes) => bytes,
         Err(error) => {
             config_errors.push(format!(

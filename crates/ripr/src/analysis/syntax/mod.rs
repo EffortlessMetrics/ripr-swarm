@@ -23,13 +23,17 @@ mod parent_module_cfg_gate;
 mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
+pub(crate) mod renamed_import;
+mod top_level_loads;
 pub(crate) use bolero::bolero_profiles;
 pub(crate) use proptest::proptest_expansions;
 pub(crate) mod run_memo;
 mod source_snapshot;
 pub(crate) use constant_return::returns_only_a_literal;
 pub(crate) use fn_cfg_gates::unestablished_cfg_gates_of_fn;
-pub(crate) use module_ancestors::{declares_module_named, enclosing_module_files};
+pub(crate) use module_ancestors::{
+    declares_module_named, enclosing_module_files, enclosing_module_files_where,
+};
 pub(crate) use mut_parameter::mut_parameter_unwritten_at;
 #[cfg(test)]
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
@@ -43,6 +47,7 @@ pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
 #[cfg(test)]
 pub(crate) use owner_pin::take_binding_free_index_count;
+pub(crate) use owner_pin::unraw as unraw_identifier;
 pub(crate) use owner_pin::{
     AssertionContextRefusal, HelperLoan, MacroBindingCandidates, MacroBindingKind,
     MacroBindingSite, OwnerPinAssertions, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome,
@@ -117,3 +122,4 @@ pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_ma
 pub(crate) use source_snapshot::{
     ItemNesting, PatternBinders, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
 };
+pub(crate) use top_level_loads::rust_unconditional_top_level_loads;
