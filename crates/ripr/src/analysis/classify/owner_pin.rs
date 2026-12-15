@@ -15428,7 +15428,7 @@ struct ScopeContext<'a> {
 
 /// #7097: the module name a `mod name;` declaration binds, or `None`
 /// when the declaration is unreadable.
-fn module_declaration_name(declaration: &str) -> Option<String> {
+pub(super) fn module_declaration_name(declaration: &str) -> Option<String> {
     let mut words = declaration
         .split_whitespace()
         .skip_while(|word| *word != "mod");
