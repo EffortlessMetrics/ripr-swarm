@@ -160,6 +160,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     (
+        "python_foreign_receiver_boundary_witness",
+        FamilySelection,
+        1,
+    ),
+    (
         "python_functools_memoization_not_indirection",
         NoStrongOracle,
         1,
