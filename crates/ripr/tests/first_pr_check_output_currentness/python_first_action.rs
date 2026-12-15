@@ -6,6 +6,13 @@ const LEDGER: &str = "target/ripr/reports/gap-decision-ledger.json";
 const FIRST: &str = "target/ripr/reports/first-useful-action.json";
 
 fn read(root: &Path, file: &str) -> Result<Value, Box<dyn std::error::Error>> {
+    // TEMPORARY #19665 Windows diagnostics (proof branch only, never landed).
+    if let Ok(bytes) = fs::read(root.join(file)) {
+        println!(
+            "DIAG read {file}: {}",
+            String::from_utf8_lossy(&bytes).chars().take(6000).collect::<String>()
+        );
+    }
     Ok(serde_json::from_slice(&fs::read(root.join(file))?)?)
 }
 

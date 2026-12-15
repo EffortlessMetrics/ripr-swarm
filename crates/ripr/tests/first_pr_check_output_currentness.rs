@@ -24,6 +24,13 @@ fn cmd(root: &Path, bin: &str, args: &[&str]) -> Result<Vec<u8>, String> {
         .args(args)
         .output()
         .map_err(|e| e.to_string())?;
+    // TEMPORARY #19665 Windows diagnostics (proof branch only, never landed).
+    println!(
+        "DIAG $ {bin} {args:?}\nDIAG status {:?}\nDIAG stderr {}\nDIAG stdout {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout).chars().take(3000).collect::<String>()
+    );
     if !out.status.success() {
         return Err(format!(
             "{bin} {args:?} failed: {}",
