@@ -1636,9 +1636,15 @@ fn invisible_with_constants(
     after: &str,
     test: &str,
 ) -> Result<Option<InvisibilityReason>, String> {
-    // The prelude is line 1 and the owner opens on line 2, so the changed
-    // owner line is line 3.
-    invisible_with_constants_changing(prelude, owner, before, after, test, &[3])
+    // The changed owner line is the line of the source that holds `after`,
+    // so a multi-line prelude does not hide a refusal behind the
+    // declaration-adjacency guard.
+    let source = format!("{prelude}\n{owner}\n");
+    let changed = source
+        .find(after)
+        .map(|offset| source[..offset].matches('\n').count() + 1)
+        .ok_or("the owner holds the changed text")?;
+    invisible_with_constants_changing(prelude, owner, before, after, test, &[changed])
 }
 
 fn invisible_with_constants_changing(
@@ -1721,6 +1727,35 @@ fn a_module_const_clamp_at_an_overflowing_input_stays_unread() -> Result<(), Str
     let test = "#[test]\nfn t() {\n    assert_eq!(owner(70), 5_000);\n}";
     assert_eq!(
         invisible_with_constants(BASE_CONST, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_after_a_multi_line_prelude_reads_invisible() -> Result<(), String> {
+    // Positive control for the multi-line refusals below: the changed owner
+    // line is far from the declaration, so only their own refusal applies.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n}";
+    let prelude = "const OTHER: u64 = 1;\n\nconst BASE_MS: u64 = 100;";
+    assert_eq!(
+        invisible_with_constants(prelude, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_narrower_than_the_owner_return_stays_unread() -> Result<(), String> {
+    // `BASE.saturating_add(10)` saturates at 255 as a `u8`, so `owner(0)` is
+    // 1 before and 2 after; read at the owner's `u32` width it would be 260
+    // and both versions would return 0 there.
+    let owner = "pub fn owner(n: u32) -> u32 {\n    if BASE.saturating_add(10) == 255 || n == 1 { 2 } else { 0 }\n}";
+    let before = "if BASE.saturating_add(10) == 255 || n == 1 { 1 } else { 0 }";
+    let after = "if BASE.saturating_add(10) == 255 || n == 1 { 2 } else { 0 }";
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 2);\n}";
+    assert_eq!(
+        invisible_with_constants("const BASE: u8 = 250;", owner, before, after, test)?,
         None
     );
     Ok(())

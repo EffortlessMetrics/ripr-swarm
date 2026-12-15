@@ -23,7 +23,11 @@
 //!   value (a retuned `const BASE_MS` beside a removed clamp is a visible
 //!   change, not an invisible one), and the caller passes the diff's lines
 //!   only when it has the diff;
-//! - the owner declares no const generic parameter of the name.
+//! - the owner declares no const generic parameter of the name;
+//! - the const's declared type is the owner's declared return type: the fold
+//!   evaluates every integer in the owner's return range, so a narrower const
+//!   receiver (`const BASE: u8` with `BASE.saturating_add(10)` in a `u32`
+//!   owner) would saturate or wrap at the wrong width.
 
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionSummary;
@@ -58,7 +62,7 @@ pub(super) fn inline_module_integer_constants<'s>(
     let constants = top_level_integer_constants(&file, file_source);
     // A const whose declaration the diff touches may hold a different
     // literal on the base side, so the whole read is refused.
-    if constants.iter().any(|(name, (_, (first, last)))| {
+    if constants.iter().any(|(name, (_, _, (first, last)))| {
         named.iter().any(|written| written == name)
             && changed_new_lines
                 .iter()
@@ -69,9 +73,16 @@ pub(super) fn inline_module_integer_constants<'s>(
     let wanted: Vec<(&String, &String)> = constants
         .iter()
         .filter(|(name, _)| named.iter().any(|written| written == *name))
-        .map(|(name, (literal, _))| (name, literal))
+        .map(|(name, (literal, _, _))| (name, literal))
         .collect();
     if wanted.is_empty() || !owner_is_unique_top_level_fn(&file, &owner.name) {
+        return None;
+    }
+    let return_type = owner_return_type(&file, &owner.name)?;
+    if wanted
+        .iter()
+        .any(|(name, _)| constants.get(*name).map(|(_, ty, _)| ty) != Some(&return_type))
+    {
         return None;
     }
     if wanted
@@ -179,12 +190,12 @@ pub(super) fn inline_module_integer_constants<'s>(
 }
 
 /// Direct-item `const NAME: <int> = <int literal>;` bindings, as the literal
-/// text with the declared type as its suffix, and the 1-based first and last
-/// line of the declaration in `source`.
+/// text with the declared type as its suffix, the declared type, and the
+/// 1-based first and last line of the declaration in `source`.
 fn top_level_integer_constants(
     file: &ast::SourceFile,
     source: &str,
-) -> BTreeMap<String, (String, (usize, usize))> {
+) -> BTreeMap<String, (String, String, (usize, usize))> {
     let mut out = BTreeMap::new();
     for item in file.items() {
         let ast::Item::Const(item) = item else {
@@ -223,9 +234,27 @@ fn top_level_integer_constants(
             line_of(usize::from(range.start())),
             line_of(usize::from(range.end())),
         );
-        out.insert(name.text().to_string(), (format!("{digits}{ty}"), lines));
+        out.insert(
+            name.text().to_string(),
+            (format!("{digits}{ty}"), ty.to_string(), lines),
+        );
     }
     out
+}
+
+/// The declared return type text of the file's top-level `fn` named `name`,
+/// or `None` when it declares none.
+fn owner_return_type(file: &ast::SourceFile, name: &str) -> Option<String> {
+    file.items().find_map(|item| {
+        let ast::Item::Fn(function) = item else {
+            return None;
+        };
+        if function.name()?.text() != name {
+            return None;
+        }
+        let ty = function.ret_type()?.ty()?;
+        Some(ty.syntax().text().to_string().trim().to_string())
+    })
 }
 
 fn owner_is_unique_top_level_fn(file: &ast::SourceFile, name: &str) -> bool {
