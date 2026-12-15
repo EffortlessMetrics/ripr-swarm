@@ -124,6 +124,16 @@ fn a_boundary_input_to_a_same_named_test_file_function_is_not_owner_input() -> R
         "{METHOD}{OFF_BOUNDARY}#[test]\nfn other() {{\n    assert_eq!(L::check(10), false);\n}}\n"
     )))?;
     assert_eq!(class, ExposureClass::WeaklyExposed, "test-file type method");
+    // Method syntax on a test-file type: an owner without `self` is never
+    // reached by a method call.
+    let class = predicate_class(&one_file(format!(
+        "struct L;\n\nimpl L {{\n    fn check(&self, q: u32) -> bool {{\n        q > 10\n    }}\n}}\n\n{OFF_BOUNDARY}#[test]\nfn other() {{\n    assert_eq!(L.check(10), false);\n}}\n"
+    )))?;
+    assert_eq!(
+        class,
+        ExposureClass::WeaklyExposed,
+        "method syntax on a test-file type"
+    );
     // The boundary call in a second test file.
     let class = predicate_class(&[
         ("tests/t.rs", OFF_BOUNDARY.to_string()),

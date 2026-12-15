@@ -3735,7 +3735,9 @@ pub(in crate::analysis) fn text_calls_owner(
 /// every such call settles on the owner under [`text_calls_owner`]'s rules.
 /// A line that also calls a same-named rival (`C::check(50) && check(10)`)
 /// is refused: the single-site argument readers cannot tell which call's
-/// arguments they read.
+/// arguments they read. Method syntax never reaches an associated function
+/// without a `self` receiver, so a method site counts only for an owner that
+/// takes one.
 pub(in crate::analysis) fn text_calls_only_owner(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -3745,7 +3747,8 @@ pub(in crate::analysis) fn text_calls_only_owner(
     let sites = call_sites(text, &owner.name, true);
     !sites.is_empty()
         && sites.into_iter().all(|(qualifier, is_method)| {
-            site_calls_owner(index, owner, test, qualifier, is_method)
+            (!is_method || owner.item.has_self_param)
+                && site_calls_owner(index, owner, test, qualifier, is_method)
         })
 }
 

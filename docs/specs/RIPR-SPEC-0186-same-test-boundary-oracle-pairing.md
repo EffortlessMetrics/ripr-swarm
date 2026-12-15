@@ -125,7 +125,9 @@ file. A test with no such call reads as before. A type path the reader cannot
 settle also supplies none, so it can only withhold: a renaming import of the
 type, `<C as Tr>::check`, `Tr::check`, a leading `::demo::C::check`, a generic
 `C::<u8>::check`, and `C::check(10)` for a trait-declared default owner. This
-rule adds no receiver proof: a method call settles by its syntax alone, so for
+rule adds no receiver proof beyond the owner's own declaration: a method call
+never settles on an owner without a `self` parameter, and otherwise settles by
+its syntax alone, so for
 a trait-impl or trait default owner `L.check(10)` on another type that defines
 `check` still reads as an owner input (#19647). Free-function owners keep
 their own bare and module-path identity rules above.
