@@ -118,6 +118,8 @@ mod human_full_shared;
 #[cfg(feature = "lang-python")]
 #[path = "cli_smoke/implicit_git_root.rs"]
 mod implicit_git_root;
+#[path = "cli_smoke/implicit_inputs.rs"]
+mod implicit_inputs;
 #[path = "cli_smoke/init_ci_guidance.rs"]
 mod init_ci_guidance;
 #[cfg(feature = "lang-rust")]
@@ -176,6 +178,11 @@ mod parse_failure_path_outcome;
 mod partial_preview_disclosure;
 #[path = "cli_smoke/root_default_outputs.rs"]
 mod root_default_outputs;
+
+// #17756: kept in its own group so rustfmt keeps it here.
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/pr_target_base.rs"]
+mod pr_target_base;
 // Unix only: the test installs a `#!/bin/sh` git shim with `PermissionsExt`.
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/pilot_timeout_retry.rs"]
@@ -186,6 +193,9 @@ mod pilot_wall_budget;
 #[cfg(all(feature = "lang-rust", feature = "lang-python"))]
 #[path = "cli_smoke/portable_diff_paths.rs"]
 mod portable_diff_paths;
+#[cfg(feature = "lang-python")]
+#[path = "cli_smoke/python_related_miss.rs"]
+mod python_related_miss;
 #[cfg(feature = "lang-python")]
 #[path = "cli_smoke/python_source_admission.rs"]
 mod python_source_admission;
@@ -7519,7 +7529,7 @@ fn first_action_cli_writes_actionable_report() -> Result<(), Box<dyn std::error:
     );
     assert_eq!(
         json_pointer_str(&report, "/target/suggested_test_name")?,
-        "discounted_total_boundary_discriminator"
+        "discounted_total_boundary_test"
     );
     assert_eq!(
         json_pointer_str(&report, "/inputs/assistant_proof")?,
@@ -9696,7 +9706,7 @@ fn test_oracle_assistant_canonical_review_loop_fixture_pins_expected_surfaces()
     );
     assert_eq!(
         json_pointer_str(&agent_packet, "/top_seams/0/recommended_test/name")?,
-        "discounted_total_boundary_discriminator"
+        "discounted_total_boundary_test"
     );
     assert_eq!(
         json_pointer_str(
@@ -14234,6 +14244,85 @@ fn agent_receipt_writes_one_seam_handoff_json() -> Result<(), Box<dyn std::error
     assert!(text.contains(r#""kind": "improved""#));
     assert!(text.contains(r#""test_changed": "pricing_boundary""#));
     assert!(text.contains(r#""cargo test pricing_boundary""#));
+
+    let path = receipt.display().to_string();
+    let check = run_ripr(&["receipt", "check", "--path", &path]);
+    assert_eq!(check.status.code(), Some(2));
+    assert!(check.stdout.is_empty());
+    let stderr = String::from_utf8(check.stderr)?;
+    assert!(stderr.contains("ripr agent review-summary"), "{stderr}");
+    assert!(!stderr.contains("rewrite"), "{stderr}");
+
+    // #18231 review: `agent review-summary` reads only the default workflow
+    // receipt, so the same document checked from another path gets the step
+    // that puts it there, not a runnable route that reviews another file.
+    let custom = root.join("custom-agent-receipt.json");
+    std::fs::write(&custom, &text)?;
+    let custom_check = run_ripr(&[
+        "receipt",
+        "check",
+        "--path",
+        &custom.display().to_string(),
+        "--json",
+    ]);
+    assert_eq!(custom_check.status.code(), Some(2));
+    let custom_refusal: serde_json::Value = serde_json::from_slice(&custom_check.stdout)?;
+    assert_eq!(
+        custom_refusal["error"]["next"]["command"], "ripr receipt check --help",
+        "{custom_refusal}"
+    );
+    let custom_message = custom_refusal["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        custom_message.contains("reviews only target/ripr/reports/agent-receipt.json")
+            && custom_message.contains("copy this file to that path"),
+        "{custom_message}"
+    );
+
+    let workflow: serde_json::Value = serde_json::from_str(&text)?;
+    let mut foreign = workflow.clone();
+    foreign["kind"] = "other".into();
+    let mut partial = workflow.clone();
+    partial["provenance"]["verify_artifact"] = serde_json::Value::Null;
+    let lookalike =
+        serde_json::json!({"schema_version":"0.5","tool":"ripr","seam":{},"provenance":{}});
+    // #16329 review: a non-string `commands_run` element, and an outcome
+    // status paired with the wrong outcome shape, are not producer output.
+    let mut object_command = workflow.clone();
+    object_command["verification"]["commands_run"] = serde_json::json!([{}]);
+    let mut missing_with_object = workflow.clone();
+    missing_with_object["analysis_outcome_status"] = "missing".into();
+    missing_with_object["status"] = "incomplete".into();
+    missing_with_object["analysis_outcome"] = serde_json::json!({});
+    for (case, document, command) in [
+        (
+            "object command",
+            object_command,
+            "ripr receipt check --help",
+        ),
+        (
+            "missing status with outcome object",
+            missing_with_object,
+            "ripr receipt check --help",
+        ),
+        ("workflow", workflow, "ripr agent review-summary"),
+        ("lookalike", lookalike, "ripr receipt check --help"),
+        ("foreign kind", foreign, "ripr receipt check --help"),
+        ("missing provenance", partial, "ripr receipt check --help"),
+    ] {
+        std::fs::write(&receipt, serde_json::to_vec(&document)?)?;
+        let output = run_ripr(&["receipt", "check", "--path", &path, "--json"]);
+        assert_eq!(output.status.code(), Some(2), "{case}");
+        let refusal: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(refusal["error"]["code"], "input_unusable", "{case}");
+        assert_eq!(refusal["error"]["next"]["command"], command, "{case}");
+        assert_eq!(
+            refusal["error"]["message"]
+                .as_str()
+                .map(|m| format!("ripr: {m}")),
+            Some(String::from_utf8(output.stderr)?.trim_end().to_string()),
+            "{case}"
+        );
+    }
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -17017,6 +17106,26 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
              [workspace]\nmembers = [\".\"]\n",
             "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
         ),
+        // Cargo builds `src/bin/tool.rs` without a `[[bin]]` entry, so the
+        // package has production code although its only explicit target is
+        // a test: it keeps the credit.
+        (
+            "auto-discovered-bin",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n",
+            "Cargo.toml found at core/fuzz/Cargo.toml via workspace root core/fuzz",
+        ),
+        // With `autobins = false` Cargo does not build `src/bin/tool.rs`, so
+        // only the test remains and the crate beside it is credited.
+        (
+            "autobins-off",
+            "[package]\nname = \"fuzz\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+             autobins = false\n\n\
+             [workspace]\nmembers = [\".\"]\n\n\
+             [[test]]\nname = \"smoke\"\npath = \"tests/smoke.rs\"\n",
+            "Cargo.toml found at core/Cargo.toml via package root core",
+        ),
     ];
     let mut failures = Vec::new();
     for (label, nested, expected) in cases {
@@ -17025,7 +17134,8 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
             for dir in [
                 "core/src",
                 "core/fuzz/fuzz_targets",
-                "core/fuzz/src",
+                "core/fuzz/src/bin",
+                "core/fuzz/tests",
                 "scripts",
             ] {
                 std::fs::create_dir_all(workspace.join(dir))
@@ -17040,13 +17150,24 @@ fn doctor_mixed_repo_credits_the_crate_over_its_cargo_fuzz_harness() -> Result<(
                 ("core/fuzz/Cargo.toml", nested),
                 ("scripts/tool.py", "def f():\n    return 1\n"),
             ];
-            if label == "cargo-fuzz-harness" {
-                files.push((
+            match label {
+                "cargo-fuzz-harness" => files.push((
                     "core/fuzz/fuzz_targets/fuzz_target_1.rs",
                     "#![no_main]\nfn main() {}\n",
-                ));
-            } else {
-                files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+                )),
+                "production-workspace-named-fuzz" => {
+                    files.push(("core/fuzz/src/lib.rs", "pub fn g() -> u8 { 2 }\n"));
+                }
+                _ => {
+                    files.push((
+                        "core/fuzz/src/bin/tool.rs",
+                        "fn main() {\n    println!(\"{}\", 2);\n}\n",
+                    ));
+                    files.push((
+                        "core/fuzz/tests/smoke.rs",
+                        "#[test]\nfn smoke() {\n    assert_eq!(2, 2);\n}\n",
+                    ));
+                }
             }
             for (path, body) in files {
                 std::fs::write(workspace.join(path), body)
@@ -18917,6 +19038,9 @@ fn init_agents_without_mcp_offers_copyable_client_setup() -> Result<(), String> 
     assert!(!workspace.join(".mcp.json").exists());
     assert!(!workspace.join(".cursor/mcp.json").exists());
     assert!(!workspace.join("docs/AGENT_QUICKSTART.md").exists());
+    // #17342: agent wiring alone does not create repo policy that would pin
+    // every built-in default.
+    assert!(!workspace.join("ripr.toml").exists());
     for file in ["CLAUDE.md", "AGENTS.md", ".cursor/rules/ripr.mdc"] {
         let instructions =
             std::fs::read_to_string(workspace.join(file)).map_err(|e| e.to_string())?;
@@ -19539,11 +19663,9 @@ fn init_ci_github_dry_run_prints_config_and_workflow_without_writing() -> Result
     assert!(stdout.contains("Rerun without --dry-run to apply."));
     assert!(stdout.contains(".github"));
     assert!(stdout.contains("RIPR advisory reports"));
-    assert!(
-        stdout.contains(
-            "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/CI.md\n"
-        )
-    );
+    assert!(stdout.contains(
+        "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md\n"
+    ));
     assert!(stdout.contains(
         "  # Repository variables: Settings > Secrets and variables > Actions > Variables.\n  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
     ));
@@ -19619,7 +19741,7 @@ fn init_ci_github_writes_non_blocking_report_workflow() -> Result<(), String> {
     assert!(workspace.join("ripr.toml").exists());
     assert!(
         workflow.starts_with(
-            "name: RIPR\n\n# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/CI.md\non:\n"
+            "name: RIPR\n\n# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md\non:\n"
         ),
         "the adopter has no local CI guide; the generated header must give its public URL"
     );
@@ -25470,8 +25592,8 @@ fn artifact_input_commands_do_not_advertise_defaults_they_refuse_to_use() -> Res
     let cases: [(&[&str], &str, &str); 2] = [
         (
             &["first-action"],
-            "  ripr first-action [--root .] (--pr-guidance",
-            "ripr first-action [--root .] [--pr-guidance",
+            "  ripr first-action [--root PATH] (--pr-guidance",
+            "ripr first-action [--root PATH] [--pr-guidance",
         ),
         (
             &["pr-review", "front-panel"],
@@ -28712,6 +28834,15 @@ fn receipt_help_exits_zero_smoke() {
         stdout.contains("canonical repair receipts"),
         "help should describe the receipt command"
     );
+    assert!(stdout.contains("target/ripr/reports/agent-receipt.json"));
+    assert!(stdout.contains("ripr agent review-summary"));
+    assert!(!stdout.contains("legacy alias"), "{stdout}");
+
+    let write = run_ripr(&["receipt", "write", "--help"]);
+    assert_success(&write);
+    let help = String::from_utf8_lossy(&write.stdout);
+    assert!(help.contains("ripr receipt check --path"), "{help}");
+    assert!(!help.contains("legacy alias"), "{help}");
 }
 
 /// Smoke (RIPR-SPEC-0110 control 4): `ripr receipt check --ledger` where the
@@ -28919,22 +29050,15 @@ fn receipt_check_rejects_present_invalid_canonical_gap_id() -> Result<(), Box<dy
     Ok(())
 }
 
-/// Smoke: `ripr agent receipt` (legacy alias) still exits non-zero with a
-/// parse error rather than panicking or silently succeeding with no args —
-/// which confirms the alias is still wired.
+/// The workflow writer requires agent inputs when invoked without arguments.
 #[test]
-fn agent_receipt_legacy_alias_still_dispatches_smoke() {
-    // ripr agent receipt without any args should return a parse error, not panic.
+fn agent_receipt_requires_workflow_inputs_smoke() {
     let output = run_ripr(&["agent", "receipt"]);
-    assert_failure(&output);
+    assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let combined = format!("{stderr}{stdout}");
-    // Should say "requires --json" or "requires --verify-json" or similar — any
-    // parse error from the agent receipt handler means the alias is dispatching.
     assert!(
-        combined.contains("requires") || combined.contains("missing"),
-        "agent receipt should still dispatch and return a parse error; got: {combined}"
+        stderr.contains("agent receipt requires --verify-json"),
+        "{stderr}"
     );
 }
 
@@ -29477,7 +29601,8 @@ fn check_explicit_base_deletion_only_range_does_not_claim_no_behavior_changed() 
 /// all-limited; an owner nothing names reads as a gap instead (see
 /// `tests/agent_unreferenced_owner_gap.rs`).
 #[test]
-fn check_format_agent_all_static_limited_emits_a_route_without_records() -> Result<(), String> {
+fn check_format_agent_all_static_limited_names_each_finding_without_missing() -> Result<(), String>
+{
     let root = unique_temp_workspace("agent-format-all-limited");
     std::fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir: {e}"))?;
     run_git(&root, &["init", "-b", "main"])?;
@@ -29516,11 +29641,16 @@ fn check_format_agent_all_static_limited_emits_a_route_without_records() -> Resu
             "expected both new functions counted as no_static_path (predicate + return_value probes):\n{stdout}"
         ));
     }
-    // #13594: static-limited findings carry no concrete next step, so no
-    // `missing=-` record is printed; `limits=` and the drill-in carry the route.
-    if stdout.contains("no_static_path|src/lib.rs:") || stdout.contains("missing=-") {
+    // Static-limited findings carry no concrete discriminator, so their rows
+    // name the owner instead of `missing=` (#13594): the agent
+    // learns each finding exists and which function it is in.
+    if stdout.contains("missing=")
+        || !stdout.contains("no_static_path|src/lib.rs:5|pct >= 50|test=-|id=")
+        || !stdout.contains("\nowner=levy\n")
+        || !stdout.contains("\nowner=fee\n")
+    {
         return Err(format!(
-            "the all-limited run must not emit missing=- records:\n{stdout}"
+            "the all-limited run must name each finding with an owner= line, never missing=:\n{stdout}"
         ));
     }
     if !stdout.contains("next=ripr explain ") {
@@ -30293,13 +30423,13 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
     .map_err(|err| format!("write alpha manifest: {err}"))?;
     std::fs::write(
         root.join("crates/alpha/src/lib.rs"),
-        "pub fn kept() -> u8 { 1 }\n",
+        "mod ignored_gen;\nmod proto_out;\npub fn kept() -> u8 { 1 }\n",
     )
     .map_err(|err| format!("write alpha lib.rs: {err}"))?;
     std::fs::write(
         root.join(".gitignore"),
         "target/\ncrates/alpha/src/ignored_gen.rs\nnode_modules/\n.venv/\n\
-crates/alpha/src/proto_out.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
+crates/alpha/src/proto_out.rs\ncrates/alpha/src/stray.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
 src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
     )
     .map_err(|err| format!("write .gitignore: {err}"))?;
@@ -30330,6 +30460,14 @@ src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
         "pub fn built() -> u8 { 3 }\n",
     )
     .map_err(|err| format!("write bgen.rs: {err}"))?;
+    // #17747: an ignored Rust file that sits beside the crate root and that
+    // the root never declares is not part of the crate, so the note must not
+    // name it. `ignored_gen.rs` and `proto_out.rs` are declared in `lib.rs`.
+    std::fs::write(
+        root.join("crates/alpha/src/stray.rs"),
+        "pub fn stray() -> u8 { 5 }\n",
+    )
+    .map_err(|err| format!("write stray.rs: {err}"))?;
     // #17747: an ignored file whose header says a tool generated it is build
     // output (hatch-vcs / setuptools-scm `_version.py`, prost `@generated`),
     // so the `git add -f` advice must not name it. A file that only mentions
@@ -30419,6 +30557,14 @@ __version__ = version = '1.0'\n",
             ));
         }
     }
+    if ignored
+        .iter()
+        .any(|path| path == "crates/alpha/src/stray.rs")
+    {
+        return Err(format!(
+            "JSON must not name an ignored Rust file no module declares; got:\n{report}"
+        ));
+    }
     for generated in [
         "src/pkg/_version.py",
         "crates/alpha/src/proto_out.rs",
@@ -30485,7 +30631,7 @@ __version__ = version = '1.0'\n",
     // working-tree diff rather than the committed-history one.
     std::fs::write(
         root.join("crates/alpha/src/lib.rs"),
-        "pub fn kept() -> u8 { 2 }\n",
+        "mod ignored_gen;\nmod proto_out;\npub fn kept() -> u8 { 2 }\n",
     )
     .map_err(|err| format!("dirty alpha lib.rs: {err}"))?;
     let dirty = human(&["check", "--root", &root_str, "--worktree"]);
@@ -30535,6 +30681,15 @@ __version__ = version = '1.0'\n",
                 "worktree JSON must name the ignored source {expected}; got:\n{dirty_report}"
             ));
         }
+    }
+    if dirty_ignored
+        .iter()
+        .any(|path| path == "crates/alpha/src/stray.rs")
+        || dirty.contains("stray.rs")
+    {
+        return Err(format!(
+            "worktree read must not name an ignored Rust file no module declares; got:\n{dirty_report}"
+        ));
     }
     for generated in [
         "src/pkg/_version.py",
@@ -35876,7 +36031,12 @@ fn pr_summary_help_exits_cleanly() {
 #[test]
 fn pr_summary_rendered_help_describes_selected_root() -> Result<(), String> {
     let output = run_ripr(&["pr-summary", "--help"]);
-    let help = String::from_utf8_lossy(&output.stdout);
+    // Option descriptions wrap at 80 columns (#17342), so read the help
+    // with whitespace runs collapsed.
+    let help = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if !output.status.success()
         || !help.contains("--root <path>")
         || !help.contains("default: current directory")
@@ -38309,6 +38469,25 @@ fn assert_input_limit_refusal(output: &Output, subject: &str) {
     );
 }
 
+/// A named device (`/dev/zero`) is refused before any read as not a regular
+/// file (#19227); a source that still streams hits the shared input limit.
+/// Either way the command ends with exit 2 instead of reading forever.
+fn assert_bounded_input_refusal(output: &Output, subject: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{subject} must fail as a usage/input error (exit 2):\n{stderr}"
+    );
+    assert!(
+        stderr.contains(NOT_REGULAR_FILE_REFUSAL)
+            || stderr.contains("268435456 byte input limit (256 MiB)"),
+        "{subject} must name the non-regular-file refusal or the input limit:\n{stderr}"
+    );
+}
+
+const NOT_REGULAR_FILE_REFUSAL: &str = "is not a regular file (FIFO, device or socket)";
+
 /// #4480: `ripr check --diff /dev/zero` read forever. The real CLI `check`
 /// path must refuse it at the shared input cap with exit 2.
 #[cfg(unix)]
@@ -38373,7 +38552,7 @@ fn outcome_artifacts_from_endless_device_are_refused_at_input_limit() -> Result<
         Stdio::null(),
         ENDLESS_INPUT_BUDGET,
     )?;
-    assert_input_limit_refusal(&output, "outcome --before /dev/zero");
+    assert_bounded_input_refusal(&output, "outcome --before /dev/zero");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("read /dev/zero failed"),
@@ -38677,7 +38856,7 @@ fn artifact_flags_from_endless_device_are_refused_at_input_limit() -> Result<(),
         for args in cases {
             let output =
                 run_ripr_with_deadline_in(Some(&cwd), args, Stdio::null(), ENDLESS_INPUT_BUDGET)?;
-            assert_input_limit_refusal(&output, &args.join(" "));
+            assert_bounded_input_refusal(&output, &args.join(" "));
         }
         Ok(())
     })();
@@ -38774,7 +38953,7 @@ fn first_pr_artifact_flags_from_endless_device_reach_the_input_limit()
             Stdio::null(),
             ENDLESS_INPUT_BUDGET,
         )?;
-        assert_input_limit_refusal(&check_output, "first-pr --check-output /dev/zero");
+        assert_bounded_input_refusal(&check_output, "first-pr --check-output /dev/zero");
         let ledger = run_ripr_with_deadline_in(
             Some(&root),
             &[
@@ -38798,7 +38977,8 @@ fn first_pr_artifact_flags_from_endless_device_reach_the_input_limit()
         );
         assert!(
             stdout.contains("State: malformed artifact")
-                && stdout.contains("268435456 byte input limit (256 MiB)"),
+                && (stdout.contains("268435456 byte input limit (256 MiB)")
+                    || stdout.contains(NOT_REGULAR_FILE_REFUSAL)),
             "the packet must name the limit, not the wrong-root recovery:\n{stdout}"
         );
         Ok(())
@@ -38846,7 +39026,7 @@ fn receipt_check_ledger_from_endless_device_is_refused_at_input_limit() -> Resul
         ENDLESS_INPUT_BUDGET,
     );
     let _ = std::fs::remove_dir_all(&cwd);
-    assert_input_limit_refusal(&output?, "receipt check --ledger /dev/zero");
+    assert_bounded_input_refusal(&output?, "receipt check --ledger /dev/zero");
     Ok(())
 }
 
@@ -39829,6 +40009,61 @@ fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Resu
         "doctor must name the configured languages: {line}"
     );
     let _ = std::fs::remove_dir_all(&repo);
+    Ok(())
+}
+
+/// #17751: `ripr init` lists only the detected languages when the repository
+/// has no Rust, keeps `rust` first when it does, and keeps `["rust"]` when
+/// nothing is detected.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn init_dry_run_lists_rust_only_when_rust_is_detected() -> Result<(), String> {
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case<'_>; 4] = [
+        (
+            "ts-only",
+            &[
+                ("tsconfig.json", "{}\n"),
+                ("package.json", "{}\n"),
+                ("src/a.ts", "export const f = (x: number) => x;\n"),
+            ],
+            "enabled = [\"typescript\"]",
+        ),
+        (
+            "py-only",
+            &[("pyproject.toml", "[project]\nname = \"d\"\n")],
+            "enabled = [\"python\"]",
+        ),
+        (
+            "rust-py",
+            &[
+                ("Cargo.toml", "[package]\nname = \"d\"\n"),
+                ("pyproject.toml", "[project]\nname = \"d\"\n"),
+            ],
+            "enabled = [\"rust\", \"python\"]",
+        ),
+        ("empty", &[], "enabled = [\"rust\"]"),
+    ];
+    for (label, files, expected) in cases {
+        let repo = unique_temp_workspace(&format!("init-detected-{label}"));
+        std::fs::create_dir_all(&repo).map_err(|e| format!("mkdir: {e}"))?;
+        for (path, body) in files {
+            let target = repo.join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {path}: {e}"))?;
+            }
+            std::fs::write(&target, body).map_err(|e| format!("write {path}: {e}"))?;
+        }
+        let root = repo.display().to_string();
+        let output = run_ripr(&["init", "--root", &root, "--dry-run"]);
+        assert_success(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.lines().any(|line| line.trim() == expected),
+            "{label}: expected `{expected}` in:\n{stdout}"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
+    }
     Ok(())
 }
 

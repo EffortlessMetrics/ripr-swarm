@@ -85,6 +85,15 @@ pub(super) struct PythonTermFacts {
     /// function may recurse. Textual and over-approximate (#5491 `missing_input`
     /// withholds on it).
     calls_own_name: bool,
+    /// The owner makes no call but a literal's method or an inert builtin
+    /// (`module_callees::calls_opaque_attribute`). A call such as
+    /// `registry.retry(..)`, `type(cls).retry(..)` or `self.store.retry(..)`
+    /// may run project code that calls back into the owner with inputs no
+    /// test names, which neither `module_callees` nor `same_class_callees`
+    /// records (#19501). False by default and in facts
+    /// read from an older cache, so a consumer fails closed.
+    #[serde(default)]
+    attribute_calls_closed: bool,
     /// The function's text holds no `return` and no `yield` as code, so a
     /// call's result is never a value the body computed (the implicit `None`,
     /// or a coroutine/wrapper the call returns before the body runs). Textual
@@ -119,6 +128,23 @@ impl PythonTermFacts {
     pub(super) fn with_calls_own_name(mut self, calls: bool) -> Self {
         self.calls_own_name = calls;
         self
+    }
+
+    pub(super) fn calls_opaque_attribute(&self) -> bool {
+        !self.attribute_calls_closed
+    }
+
+    pub(super) fn with_calls_opaque_attribute(mut self, calls: bool) -> Self {
+        self.attribute_calls_closed = !calls;
+        self
+    }
+
+    /// Count statement bindings in the parsed body, including repeated names
+    /// in compound suites. Parameters are excluded. An opaque scope has no
+    /// count, and expression-level bindings still need their own check.
+    pub(super) fn body_binding_count(&self, name: &str) -> Option<usize> {
+        let bound = self.bound_names.as_ref()?;
+        Some(bound.iter().filter(|bound| bound.as_str() == name).count())
     }
 
     /// Whether the body never rebinds this parameter (and has no scope the
@@ -233,6 +259,7 @@ pub(super) fn term_facts(
         bound_names,
         returned_parameter,
         calls_own_name: false,
+        attribute_calls_closed: false,
         returns_no_value: code_mention_count(owner_text, "return") == 0
             && code_mention_count(owner_text, "yield") == 0,
         first_mention_lines,
@@ -865,7 +892,7 @@ fn return_line_is_value_expression(line: &str) -> bool {
     ident_len == 0 || !rest[ident_len..].trim_start().starts_with('(')
 }
 
-fn offset_of_line_code(source: &str, line: usize) -> Option<TextSize> {
+pub(super) fn offset_of_line_code(source: &str, line: usize) -> Option<TextSize> {
     if line == 0 {
         return None;
     }
