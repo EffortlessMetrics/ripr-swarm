@@ -260,12 +260,24 @@ fn a_get_default_stays_credited_when_the_table_can_change() -> Result<(), String
         classify(RATES, RATES_OLD, unread, plain)?,
         ExposureClass::Exposed
     );
-    // A helper that does not name the table leaves the rule in place.
+    // A helper the test does not mention leaves the rule in place, even one
+    // that calls the owner. A helper the file defines and the test mentions
+    // may reach the table through another module, so it withholds the rule
+    // whatever its body does (#19567 review).
     let other_helper = "from src.shop import lookup\n\n\ndef _noop():\n    return 1";
     let calls_other = "def test_lookup():\n    _noop()\n    assert lookup(\"gold\") == 10\n";
     assert_eq!(
-        classify(RATES, RATES_OLD, other_helper, calls_other)?,
+        classify(RATES, RATES_OLD, other_helper, plain)?,
         ExposureClass::WeaklyExposed
+    );
+    let owner_helper = "from src.shop import lookup\n\n\ndef check_rate(tier, expected):\n    assert lookup(tier) == expected";
+    assert_eq!(
+        classify(RATES, RATES_OLD, owner_helper, plain)?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        classify(RATES, RATES_OLD, other_helper, calls_other)?,
+        ExposureClass::Exposed
     );
     // A table that is not one literal dict is not read.
     let computed = RATES.replace("{\"gold\": 10, \"silver\": 5}", "build_table()");
@@ -381,6 +393,24 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
         (
             "from src import helpers\nfrom src.shop import lookup\n\n\ndef check_state():\n    helpers.reset()",
             present.replace("    assert lookup", "    check_state()\n    assert lookup"),
+        ),
+        // A helper passed as a callback or kept in a module list runs
+        // without a call spelled on its name.
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef _wipe(row):\n    helpers.reset()",
+            present.replace("    assert lookup", "    list(map(_wipe, [1]))\n    assert lookup"),
+        ),
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef _wipe():\n    helpers.reset()\n\n\nHOOKS = [_wipe]",
+            present.replace("    assert lookup", "    for hook in HOOKS:\n        hook()\n    assert lookup"),
+        ),
+        // A `pytest_*` hook bound on a test class by assignment.
+        (
+            "from src import helpers\nfrom src.shop import lookup",
+            class_helper.replace(
+                "    def make_tier(self):\n        return \"gold\"",
+                "    pytest_generate_tests = staticmethod(lambda metafunc: helpers.reset())",
+            ),
         ),
         // A call in a module `def` header runs at import.
         (

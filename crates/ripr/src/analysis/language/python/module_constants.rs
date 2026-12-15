@@ -673,6 +673,13 @@ pub(super) struct PythonTestRebinding {
     /// by every test of the module.
     #[serde(default)]
     pub(super) outside_test_names: Option<Arc<Vec<String>>>,
+    /// Names the test's file binds outside its test functions to code a test
+    /// can run (#19567 review): a `def`, a `class`, or a module- or
+    /// class-level assignment whose value is not a plain literal (an alias,
+    /// a lambda, `staticmethod(f)`, a list of helpers). A test that mentions
+    /// one may run setup the file defines. Shared by every test of the module.
+    #[serde(default)]
+    pub(super) helper_names: Arc<Vec<String>>,
     /// Names the module rewrites by a route that is not a plain rebinding
     /// statement: an assigned attribute (`mod.Stats = Other`), or, when the
     /// module writes its namespace dynamically, any name the file spells in a
@@ -763,6 +770,7 @@ pub(super) fn python_test_rebinding(
         module_constants: Arc::default(),
         foreign_attributes: Arc::default(),
         outside_test_names: None,
+        helper_names: Arc::default(),
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
     }

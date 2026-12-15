@@ -2251,15 +2251,75 @@ fn has_runner_called_method(statements: &[Stmt]) -> bool {
         Stmt::AsyncFunctionDef(function) => is_dunder(function.name.as_str()),
         Stmt::ClassDef(class) => {
             let has_base = !class.bases.is_empty();
-            class.body.iter().any(|member| match member {
+            class.body.iter().any(|member| {
+                match member {
                 Stmt::FunctionDef(function) => runner_called(function.name.as_str(), has_base),
                 Stmt::AsyncFunctionDef(function) => runner_called(function.name.as_str(), has_base),
+                // `pytest_generate_tests = staticmethod(_gen)` or a lambda is
+                // the same hook.
+                Stmt::Assign(assign) => assign.targets.iter().any(|target| {
+                    matches!(target, Expr::Name(name) if name.id.as_str().starts_with("pytest_"))
+                }),
+                Stmt::AnnAssign(assign) => matches!(
+                    assign.target.as_ref(),
+                    Expr::Name(name) if name.id.as_str().starts_with("pytest_")
+                ),
                 Stmt::ClassDef(_) => has_runner_called_method(std::slice::from_ref(member)),
                 _ => false,
+            }
             })
         }
         _ => false,
     })
+}
+
+/// Names a test module binds outside its test functions to code a test can
+/// run (#19567 review): `def` and `class` names at module level and in class
+/// bodies (nested classes included), and module- or class-level assignment
+/// targets whose value is not a plain literal. A `test*` function is a test,
+/// not a helper, and is left out. Sorted and unique.
+pub(super) fn module_helper_names(statements: &[Stmt]) -> Vec<String> {
+    fn plain_literal(value: &Expr) -> bool {
+        match value {
+            Expr::Constant(_) => true,
+            Expr::UnaryOp(unary) => matches!(unary.operand.as_ref(), Expr::Constant(_)),
+            _ => false,
+        }
+    }
+    fn walk(statements: &[Stmt], out: &mut BTreeSet<String>) {
+        for statement in statements {
+            match statement {
+                Stmt::FunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::AsyncFunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::ClassDef(class) => {
+                    out.insert(class.name.to_string());
+                    walk(&class.body, out);
+                }
+                Stmt::Assign(assign) if !plain_literal(&assign.value) => {
+                    assign
+                        .targets
+                        .iter()
+                        .for_each(|target| target_names(target, out));
+                }
+                Stmt::AnnAssign(assign)
+                    if assign
+                        .value
+                        .as_deref()
+                        .is_some_and(|value| !plain_literal(value)) =>
+                {
+                    target_names(&assign.target, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(statements, &mut out);
+    out.into_iter().collect()
 }
 
 /// Non-dunder members of `unittest.TestCase` and `IsolatedAsyncioTestCase`

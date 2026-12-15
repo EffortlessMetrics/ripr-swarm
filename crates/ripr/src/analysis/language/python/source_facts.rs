@@ -899,7 +899,9 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     let header_reach = super::admission::module_header_effects(source, &module.body, &imports);
     let outside_test_names = super::constant_arithmetic::names_outside_tests(source, &module.body)
         .map(std::sync::Arc::new);
+    let helper_names = std::sync::Arc::new(super::admission::module_helper_names(&module.body));
     for test in &mut snapshot.tests {
+        test.constant_rebinding.helper_names = helper_names.clone();
         test.constant_rebinding.implicit_reach |= implicit_reach;
         test.constant_rebinding.setup_reach |= setup_reach;
         test.constant_rebinding.header_reach |= header_reach;
