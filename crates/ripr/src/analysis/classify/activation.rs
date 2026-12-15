@@ -196,7 +196,11 @@ fn settled_owner_call_views<'t>(
                 call.name == owner.name
                     && !super::call_identity::text_calls_only_owner(index, owner, test, &call.text)
             };
-            if !test.body_calls().any(unsettled) {
+            // #19634: a test whose every owner-named call goes through one
+            // renaming import of the owner's type reads as its spelled twin.
+            if !test.body_calls().any(unsettled)
+                || super::call_identity::renamed_type_call_names_owner(index, owner, test)
+            {
                 return std::borrow::Cow::Borrowed(test);
             }
             let mut view = test.clone();
