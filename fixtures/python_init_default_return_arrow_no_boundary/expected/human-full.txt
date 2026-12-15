@@ -54,7 +54,8 @@ Repair placement
   suggested file: tests/test_lock.py
   suggested test: test_default_lock_yields
   pytest node: tests/test_lock.py::test_default_lock_yields
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_init_default_return_arrow_no_boundary/input && python -m pytest tests/test_lock.py::test_default_lock_yields) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_init_default_return_arrow_no_boundary/input && python -m pytest tests/test_lock.py::test_default_lock_yields)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_init_default_return_arrow_no_boundary/input --diff <cwd>/fixtures/python_init_default_return_arrow_no_boundary/diff.patch --mode fast probe:src_kwlib___init__.py:python_preview:5cf6d8a6

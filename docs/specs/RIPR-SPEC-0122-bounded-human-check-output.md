@@ -1599,9 +1599,13 @@ Human output prints a Python preview finding's producer repair placement
 (suggested test file, name, pytest node and verify command) and its first
 `missing` line as `Missing check`, and JSON carries the same facts in
 `repair_placement` and `missing[]`, whether or not the finding has a
-`python_repair_card`. The agent, GitHub and SARIF formats project them from
-one shared route (`output::python_repair_card::python_repair_route`), defined
-for a candidate-current, not base-side, Python preview `weakly_exposed` or
+`python_repair_card`. When human output prints the pytest route as a Bash
+command, the command line contains only executable Bash; the verify confidence
+prints on its own adjacent labelled line, so copying the command verbatim does
+not copy display metadata (#17363). The agent, GitHub and SARIF formats
+project them from one shared route
+(`output::python_repair_card::python_repair_route`), defined for a
+candidate-current, not base-side, Python preview `weakly_exposed` or
 `reachable_unrevealed` finding with no `static_limit_kind`, not heuristic-only
 (the Python no-action `heuristic_only` state), whose evidence names a
 suggested test file, name, verify command and confidence. Everything else

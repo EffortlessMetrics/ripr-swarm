@@ -5449,8 +5449,12 @@ fn python_printed_module_verify_succeeds_while_bare_pytest_fails_in_flat_layout(
     let action = check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or_else(|| format!("check printed no verify action:\n{check}"))?;
+    need(
+        &check,
+        "  Verify confidence: high\n",
+        "verify confidence line",
+    )?;
     if !action.contains("python -m pytest ") {
         return Err(format!("verify is not module-form pytest: {action}"));
     }
@@ -5725,8 +5729,12 @@ fn python_real_pytest_replays_printed_verify_and_discriminates_boundary() -> Res
     let action = check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or_else(|| format!("check printed no verify action:\n{check}"))?;
+    need(
+        &check,
+        "  Verify confidence: high\n",
+        "verify confidence line",
+    )?;
     need(action, "python -m pytest ", "printed module-form route")?;
     let printed = run(&decoy, action)?;
     expect_exit(
@@ -5826,8 +5834,12 @@ fn python_printed_verify_runs_in_selected_root_from_foreign_cwd() -> Result<(), 
     let action = check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or("missing printed verify action")?;
+    need(
+        &check,
+        "  Verify confidence: high\n",
+        "verify confidence line",
+    )?;
     let bin = guard.0.join("bin");
     std::fs::create_dir(&bin).map_err(|e| e.to_string())?;
     let python = bin.join("python");
@@ -5879,7 +5891,6 @@ fn python_printed_verify_runs_in_selected_root_from_foreign_cwd() -> Result<(), 
     let alias_action = alias_check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or("missing alias action")?;
     let result = run(
         &decoy,
@@ -5947,8 +5958,12 @@ fn python_printed_verify_runs_in_selected_root_from_foreign_cwd() -> Result<(), 
     let full_action = full
         .lines()
         .find_map(|line| line.trim().strip_prefix("verify (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or_else(|| format!("missing rooted full-output action: {full}"))?;
+    need(
+        &full,
+        "  verify confidence: high\n",
+        "full-output verify confidence line",
+    )?;
     let result = run(
         &decoy,
         full_action,
