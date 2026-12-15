@@ -81,3 +81,16 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_generic_trait_sibling_impl (8)
+
+Reason:
+RIPR-SPEC-0186: an owner-named call that does not settle on the associated owner (bare rival call, ambiguous sibling impl, <T as Tr>:: path) no longer lists its arguments as owner input (#19638); classes unchanged
+
+Command:
+`cargo xtask goldens bless rust_generic_trait_sibling_impl --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
