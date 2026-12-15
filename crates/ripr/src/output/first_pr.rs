@@ -980,9 +980,6 @@ fn render_start_here_packet_with_selection(
     packet
 }
 
-/// The derived `--gap-ledger` file needs its parent directory. A file in the
-/// way (or an unwritable location) is a wrong `--gap-ledger` value, so the
-/// refusal names the flag and the fix instead of a bare OS error.
 /// `PathBuf::with_file_name` pushes the host separator, so a selected ledger
 /// would be recorded as `target/ripr/reports\saved.json` on Windows. Record
 /// the stable `/` spelling there; on Unix a backslash is a literal file byte.
@@ -994,6 +991,9 @@ fn recorded_locator(text: &str, windows: bool) -> String {
     }
 }
 
+/// The derived `--gap-ledger` file needs its parent directory. A file in the
+/// way (or an unwritable location) is a wrong `--gap-ledger` value, so the
+/// refusal names the flag and the fix instead of a bare OS error.
 fn create_gap_ledger_parent(parent: &Path) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|err| {
         format!(
