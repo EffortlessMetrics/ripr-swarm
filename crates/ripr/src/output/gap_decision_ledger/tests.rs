@@ -2094,7 +2094,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                     }
                 }
                 (_, Some("no_family_relevant_assertion"))
-                | (Some("unknown"), Some("other_behavior_assertion_passed_over")) => {
+                | (Some("unknown" | "direct"), Some("other_behavior_assertion_passed_over")) => {
                     *observed.entry((name.clone(), FamilySelection)).or_default() += 1;
                     if eligible {
                         return Err(format!("no-family-relevant fixture eligible: {name}"));

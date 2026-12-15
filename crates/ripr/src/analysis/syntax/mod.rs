@@ -24,6 +24,7 @@ mod passthrough_item_macros;
 mod pattern_pin;
 mod proptest;
 pub(crate) mod renamed_import;
+mod top_level_loads;
 pub(crate) use bolero::bolero_profiles;
 pub(crate) use proptest::proptest_expansions;
 pub(crate) mod run_memo;
@@ -120,3 +121,4 @@ pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_ma
 pub(crate) use source_snapshot::{
     ItemNesting, PatternBinders, RootShadow, SourceSnapshot, SourceSyntaxMemos, has_cfg_attr,
 };
+pub(crate) use top_level_loads::rust_unconditional_top_level_loads;
