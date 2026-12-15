@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting
+  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`
   File: src/discount.ts:2
   Language: typescript
   Language status: preview
@@ -24,9 +24,9 @@ Start here:
     verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value
     assertion
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
-  Next step — TypeScript preview advisory: static limit `mocked_module`; Repair route: add
-    mock-shape support or validate the real substitution under test before issuing a repair packet.;
-    no actionable repair packet is emitted
+  Next step — TypeScript preview advisory: static limit `mocked_module`; Add a test that runs the
+    real implementation, with no mock replacing the changed module, and assert on its result; no
+    actionable repair packet is emitted
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 1 related test(s) found for owner `applyDiscount`
