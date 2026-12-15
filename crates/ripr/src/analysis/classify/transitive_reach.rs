@@ -1885,13 +1885,17 @@ impl OwnerReach<'_, '_> {
     ///
     /// Withhold-only: it can only drop a stand-down, which lets the
     /// constant-name rule refuse a grip. Each such function must call no
-    /// other reaching name and no macro, and every site of the owner's name
-    /// in its body must be `T::name(..)` where `T` is neither the owner's type
-    /// nor `Self`, and is a primitive type or a type with its own inherent
-    /// function of that name. No workspace function of that name may call
-    /// the name again. A bare or method call, an unread qualifier, a generic
-    /// parameter, a module path or an unindexed caller keeps the stand-down.
-    /// Only inherent and free owners: a trait owner dispatches by its name.
+    /// other reaching name, invoke no macro and hold no `use`, `type` or `as`,
+    /// and every mention of the owner's name in its body must be a call
+    /// `T::name(..)` where `T` is neither the owner's type nor `Self`, and is
+    /// a primitive type or a type with its own inherent function of that name
+    /// in the caller's module. No workspace function of that name may call
+    /// the name again or a name reaching the owner. A bare or method call, a
+    /// path not called in place (`let f = Size::add;`), an unread qualifier, a
+    /// generic parameter, a module path or an unindexed caller keeps the
+    /// stand-down. Only inherent and free owners: a trait owner dispatches by
+    /// its name. A module-level alias that shadows a primitive name (`use
+    /// Size as u64`) is not read.
     fn callers_reach_only_other_types(&self, caller: &str, owner: &FunctionSummary) -> bool {
         let owner_type = match owner.item.container {
             FunctionContainer::Inherent { .. } => {
@@ -1911,30 +1915,43 @@ impl OwnerReach<'_, '_> {
             return false;
         };
         // `T::name(..)` runs std or some workspace function named like the
-        // owner. None of those may call the name again, or the path could go
-        // on to the owner (`impl Add for Meters { fn add(..) { Size::add(..)
-        // } }`, or a trait default body a primitive picks up).
+        // owner. None of those may call the name again or any name reaching
+        // the owner, or the path could go on to it (`impl Add for Meters {
+        // fn add(..) { Size::add(..) } }`, or a trait default body a primitive
+        // picks up that calls a helper of the owner).
         let same_named = self
             .graph
             .by_name
             .get(owner_name)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        if !same_named
-            .iter()
-            .all(|function| calls_of(function).all(|call| call.name != owner_name))
-        {
+        if !same_named.iter().all(|function| {
+            macro_invocations_in_text(&function.body, function.start_line).is_empty()
+                && calls_of(function).all(|call| {
+                    !is_macro_call(&call.name)
+                        && call.name != owner_name
+                        && !self.reaching.contains(call.name.as_str())
+                })
+        }) {
             return false;
         }
         // A non-primitive `T` must hold its own inherent function of that
-        // name: it wins over any trait method on `T::name`, and a type alias
-        // of the owner's type cannot hold one.
-        let other_type = |qualifier: &str| {
+        // name, declared in the caller's own module: it wins over any trait
+        // method on `T::name`, and that module cannot also bring the owner's
+        // type in as `T` (`use super::Size as Meters` beside `impl Meters`
+        // is a name clash, and an `impl Meters` on such an alias would
+        // redefine the owner). A `use` or `type` item inside the caller's
+        // body could still rebind `T`, so the caller must hold none.
+        let module_of =
+            |function: &FunctionSummary| function.id.0.split("::impl ").next().map(str::to_string);
+        let other_type = |qualifier: &str, caller: &FunctionSummary| {
             PRIMITIVE_TYPES.contains(&qualifier)
                 || same_named.iter().any(|function| {
                     matches!(function.item.container, FunctionContainer::Inherent { .. })
                         && super::related_tests::impl_self_type_name(&function.id.0).as_deref()
                             == Some(qualifier)
+                        && function.file == caller.file
+                        && module_of(function) == module_of(caller)
                 })
         };
         !functions.is_empty()
@@ -1942,6 +1959,8 @@ impl OwnerReach<'_, '_> {
                 // A macro may expand to any call; the call facts do not
                 // always list it (`println!`), so read the body text.
                 macro_invocations_in_text(&function.body, function.start_line).is_empty()
+                    && !identifier_runs(&function.body)
+                        .any(|word| matches!(word, "use" | "type" | "as"))
                     && calls_of(function).all(|call| {
                         !is_macro_call(&call.name)
                             && (call.name == owner_name
@@ -1952,7 +1971,7 @@ impl OwnerReach<'_, '_> {
                             && types.iter().all(|qualifier| {
                                 qualifier != "Self"
                                     && owner_type.as_deref() != Some(qualifier.as_str())
-                                    && other_type(qualifier)
+                                    && other_type(qualifier, function)
                             })
                     })
             })
