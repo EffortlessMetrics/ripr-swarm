@@ -9378,6 +9378,11 @@ fn a_helper_call_inline_in_a_twin_method_argument_is_judged() {
             "    let n = 20;\n{head}    d.items.extend(make_bag(n).items);"
         )));
         assert!(bad(&format!("{head}    d.items.extend(unresolved(20));")));
+        // A local closure bound to an uppercase name is judged like any
+        // local closure.
+        assert!(bad(&format!(
+            "{head}    let Make = |n: u32| make_bag(n);\n    d.items.extend(Make(20).items);"
+        )));
     }
     // The compared side may be a clone of the twin's field.
     assert!(bad(&format!(
@@ -9387,6 +9392,10 @@ fn a_helper_call_inline_in_a_twin_method_argument_is_judged() {
     for head in [twin, fresh] {
         assert!(ok(&format!("{head}    d.items.extend(vec![21]);")));
         assert!(ok(&format!("{head}    d.items.push(21);")));
+        // A tuple pattern after `let` is not a call.
+        assert!(ok(&format!(
+            "{head}    d.items.push(21);\n    let (..) = (d.items.len(), 1);"
+        )));
         assert!(ok(&format!("{head}    d.items.extend(expected().items);")));
         assert!(ok(&format!("{head}    d.items.extend(Vec::<u32>::new());")));
         assert!(ok(&format!("{head}    d.items.push(Some(21).unwrap());")));

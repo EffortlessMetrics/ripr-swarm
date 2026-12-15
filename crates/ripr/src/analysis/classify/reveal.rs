@@ -1541,7 +1541,20 @@ fn twin_path_step(before: &str) -> bool {
 fn twin_keyword_before_paren(word: &str) -> bool {
     matches!(
         word,
-        "if" | "else" | "match" | "for" | "in" | "while" | "loop" | "return" | "as" | "move"
+        "if" | "else"
+            | "match"
+            | "for"
+            | "in"
+            | "while"
+            | "loop"
+            | "return"
+            | "as"
+            | "move"
+            | "let"
+            | "ref"
+            | "mut"
+            | "unsafe"
+            | "dyn"
     )
 }
 
@@ -1778,8 +1791,11 @@ impl TwinIndependence<'_> {
                         // A tuple-struct or variant constructor (`EmbSku(..)`)
                         // has no body to run the owner; its arguments are
                         // scanned as part of this statement.
+                        // A local closure bound to an uppercase name is
+                        // still judged.
                         && !(word.starts_with(char::is_uppercase)
-                            && self.bodies(word).is_empty())
+                            && self.bodies(word).is_empty()
+                            && !self.is_local(word))
                     {
                         return !self.is_local(word)
                             && self.callee_owner_free(word, twin_path_qualifier(stmt, from), 0);
