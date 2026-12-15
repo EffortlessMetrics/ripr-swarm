@@ -221,6 +221,12 @@ fn unmodeled_shapes_read_infection_unknown_and_never_a_packet() -> Result<(), St
             "fallback_literal",
         ),
         ("noop", "  return n;", "  return n + 0;", "arithmetic_noop"),
+        (
+            "floor-factor",
+            "  return Math.floor(n * 0.9);",
+            "  return Math.floor(n * 0.8);",
+            "floor_multiplier",
+        ),
     ] {
         let finding = shape_change(label, old, new)?;
         assert_eq!(finding.class, ExposureClass::InfectionUnknown, "{label}");
@@ -252,6 +258,34 @@ fn unmodeled_shapes_read_infection_unknown_and_never_a_packet() -> Result<(), St
             "{label}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn rounded_multiplier_edits_keep_exact_checks_and_ordinary_packets() -> Result<(), String> {
+    let check = |label, old: &str, new: &str, test: &str| {
+        let source = format!("export function price(amount: number) {{\n{new}\n}}\n");
+        finding_for(label, &source, 2, old, new, test)
+    };
+    let old = "  return Math.floor(amount * 0.9);";
+    let new = "  return Math.floor(amount * 0.8);";
+    let weak = weak_test("price(20)");
+    let uncertain = check("floor-weak", old, new, &weak)?;
+    assert_eq!(uncertain.class, ExposureClass::InfectionUnknown);
+    assert!(uncertain.ripr.infect.summary.contains("Math.floor"));
+
+    let exact = weak.replace("toBeGreaterThan(0)", "toBe(18)");
+    let observed = check("floor-exact", old, new, &exact)?;
+    assert_eq!(observed.class, ExposureClass::Exposed);
+
+    let ordinary = check(
+        "ordinary-subtraction",
+        "  return amount - 10;",
+        "  return amount - 20;",
+        &weak_test("price(30)"),
+    )?;
+    assert_eq!(ordinary.class, ExposureClass::WeaklyExposed);
+    assert!(!ordinary.activation.missing_discriminators.is_empty());
     Ok(())
 }
 
@@ -314,6 +348,76 @@ fn switch_literal_return_controls() -> Result<(), String> {
         test,
     )?;
     assert_eq!(unsafe_number.class, ExposureClass::InfectionUnknown);
+    Ok(())
+}
+
+/// #18074: the witness reads the owner inside a real module, not only a file
+/// that is exactly the owner. `before` and `after` surround the switch owner.
+fn switch_return_in_module(label: &str, before: &str, after: &str) -> Result<Finding, String> {
+    let owner = "export function price(kind: string): number {\n  switch (kind) {\n    case 'gold':\n      return 10;\n    case 'silver':\n      return 7;\n    default:\n      return 0;\n  }\n}\n";
+    let source = format!("{before}{owner}{after}");
+    let line = 6 + before.matches('\n').count();
+    let test = "import { test, expect } from 'vitest';\nimport { price } from '../src/price';\ntest('price', () => { const result = price('silver'); expect(result).toBeLessThan(100); });\n";
+    finding_for(
+        label,
+        &source,
+        line,
+        "      return 5;",
+        "      return 7;",
+        test,
+    )
+}
+
+#[test]
+fn switch_return_witness_reads_the_owner_among_inert_siblings() -> Result<(), String> {
+    for (label, before, after) in [
+        ("switch-leading-comment", "// Prices per tier.\n", ""),
+        (
+            "switch-trailing-function",
+            "",
+            "function h() { return 7; }\n",
+        ),
+        (
+            "switch-imports-and-types",
+            "import { clamp } from './clamp';\nexport type Tier = 'gold' | 'silver';\n/** Tier price. */\n",
+            "export const RATE = 3;\nexport function scaled(n: number): number { return clamp(n * RATE); }\nexport interface Quote { tier: Tier }\nclass Book {}\n",
+        ),
+    ] {
+        let finding = switch_return_in_module(label, before, after)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn switch_return_witness_refuses_siblings_that_can_touch_the_owner() -> Result<(), String> {
+    for (label, before, after) in [
+        (
+            "switch-sibling-names-owner",
+            "",
+            "export function reset() { price = () => 0; }\n",
+        ),
+        ("switch-sibling-statement", "", "console.log('loaded');\n"),
+        (
+            "switch-sibling-eval",
+            "",
+            "export function run(code: string) { return eval(code); }\n",
+        ),
+        (
+            "switch-sibling-reexport",
+            "",
+            "export { clamp } from './clamp';\n",
+        ),
+        ("switch-sibling-default", "", "export default 1;\n"),
+        (
+            "switch-overload-signature",
+            "export function price(kind: 'gold'): number;\n",
+            "",
+        ),
+    ] {
+        let finding = switch_return_in_module(label, before, after)?;
+        assert_eq!(finding.class, ExposureClass::InfectionUnknown, "{label}");
+    }
     Ok(())
 }
 
@@ -568,5 +672,73 @@ fn old_template_content_is_found_through_a_two_hunk_diff() -> Result<(), String>
         result?.findings.iter().any(|f| f.probe.location.line == 13),
         "line 13 must stay reported"
     );
+    Ok(())
+}
+
+#[test]
+fn an_inline_throw_message_requires_a_call_entering_the_same_guard() -> Result<(), String> {
+    let old = "  if (b === 0) throw new Error(\"zero\");";
+    let new = "  if (b === 0) throw new Error(\"nope\");";
+    let classify = |label, before: &str, after: &str, assertion: &str| {
+        let source = format!(
+            "export function price(a: number, b: number): number {{\n{after}\n  return a / b;\n}}\n"
+        );
+        let test = format!(
+            "import {{ price }} from '../src/price';\ntest('price', () => {{\n  {assertion}\n}});\n"
+        );
+        finding_for(label, &source, 2, before, after, &test)
+    };
+    let nonzero = "expect(price(0, 2)).toBe(0); expect(price(8, -2)).toBe(-4);";
+    let missed = classify("inline-throw-missed", old, new, nonzero)?;
+    assert_eq!(
+        missed.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        missed.missing
+    );
+    assert_eq!(missed.ripr.infect.state, StageState::No);
+    assert!(missed.ripr.infect.summary.contains("b === 0"));
+    assert!(missed.activation.missing_discriminators.is_empty());
+    assert!(
+        missed
+            .missing
+            .iter()
+            .any(|note| note.contains("changed throw"))
+    );
+    assert!(
+        !missed
+            .missing
+            .iter()
+            .any(|note| note.contains("line never runs"))
+    );
+
+    for (label, assertion) in [
+        ("entered", "expect(() => price(1, 0)).toThrow('nope');"),
+        (
+            "mixed",
+            "expect(price(8, 2)).toBe(4); expect(() => price(1, 0)).toThrow();",
+        ),
+        (
+            "unknown",
+            "const b = Number(0); expect(price(8, b)).toBe(4);",
+        ),
+        ("spread", "expect(price(...[8, 0])).toBe(4);"),
+    ] {
+        let finding = classify(label, old, new, assertion)?;
+        assert_ne!(finding.ripr.infect.state, StageState::No, "{label}");
+    }
+    for (label, before, after) in [
+        ("guard-only", old.replace("===", "!=="), old.to_string()),
+        ("both", old.replace("===", "!=="), new.to_string()),
+        (
+            "also-return",
+            format!("{old} return 0;"),
+            format!("{new} return 2;"),
+        ),
+        ("rebind", format!("  b = 0;{old}"), format!("  b = 0;{new}")),
+    ] {
+        let finding = classify(label, &before, &after, nonzero)?;
+        assert_ne!(finding.ripr.infect.state, StageState::No, "{label}");
+    }
     Ok(())
 }

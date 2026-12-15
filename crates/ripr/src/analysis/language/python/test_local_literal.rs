@@ -82,7 +82,7 @@ pub(super) fn test_local_value(
     uses.binding_seen.then_some(value)
 }
 
-fn arguments_name(arguments: &ast::Arguments, name: &str) -> bool {
+pub(super) fn arguments_name(arguments: &ast::Arguments, name: &str) -> bool {
     arguments
         .posonlyargs
         .iter()
@@ -466,4 +466,34 @@ fn source_integer(test: &PythonTest, expr: &Expr) -> Option<i64> {
     (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
         .then(|| text.parse().ok())
         .flatten()
+}
+
+/// #18853: the one top-level `name = <value>` statement of a function body
+/// (its target range and value) when no parameter, nested scope or other
+/// statement of the function writes or shadows `name` ([`LocalUses`]).
+pub(super) fn sole_body_binding<'a>(
+    arguments: &ast::Arguments,
+    body: &'a [Stmt],
+    name: &str,
+) -> Option<(TextRange, &'a Expr)> {
+    if !is_simple_python_identifier(name) || arguments_name(arguments, name) {
+        return None;
+    }
+    let (binding_range, value) = body.iter().find_map(|statement| {
+        let Stmt::Assign(assign) = statement else {
+            return None;
+        };
+        let [Expr::Name(target)] = assign.targets.as_slice() else {
+            return None;
+        };
+        (target.id.as_str() == name && target.ctx == ExprContext::Store)
+            .then_some((target.range, assign.value.as_ref()))
+    })?;
+    let mut uses = LocalUses {
+        name,
+        binding_start: usize::from(binding_range.start()),
+        binding_seen: false,
+    };
+    module_fold(&mut uses, body).ok()?;
+    uses.binding_seen.then_some((binding_range, value))
 }

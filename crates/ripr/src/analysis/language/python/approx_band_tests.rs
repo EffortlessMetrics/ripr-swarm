@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! RIPR-SPEC-0238 rule 21 (#13723): the `approx` band shapes read beyond the
 //! keyword band on a one-statement function, and the neighbouring shapes that
 //! must keep abstaining.
@@ -534,4 +535,146 @@ fn a_replaced_cache_decorator_or_class_dunder_keeps_abstaining() -> Result<(), S
         ExposureClass::StaticUnknown
     );
     Ok(())
+}
+
+/// #17641: a bare `approx(<expected>)` carries pytest's default band
+/// (`rel=1e-6`, `abs=1e-12`), not an exact comparison.
+#[test]
+fn a_bare_approx_is_read_with_pytests_default_band() -> Result<(), String> {
+    for assertion in [
+        "band(10) == pytest.approx(30)",
+        "pytest.approx(30) == band(10)",
+        // `expected` passed by keyword leaves both tolerances at default.
+        "band(10) == pytest.approx(expected=30)",
+    ] {
+        // 30 -> 30.000000001 sits inside 30 * 1e-6.
+        assert_eq!(
+            function_edit("x * 3 + 1e-9", assertion)?,
+            GAP,
+            "{assertion}"
+        );
+        // 30 -> 30.5 leaves it.
+        assert_eq!(
+            function_edit("x * 3 + 0.5", assertion)?,
+            CREDIT,
+            "{assertion}"
+        );
+    }
+    // A literal scaled inside the band: 30 -> 30.00000003.
+    assert_eq!(
+        classify(
+            "def band(x):\n    return x * 3.000000003\n",
+            2,
+            "    return x * 3.0",
+            &test_module("band", "", "band(10) == pytest.approx(30)"),
+            true,
+        )?,
+        GAP
+    );
+    Ok(())
+}
+
+/// #17641: outside the read shape, a bare `approx` abstains only on an edit
+/// that nudges a numeric literal by a margin the default band could absorb,
+/// and otherwise keeps the exact-value reading (RIPR-SPEC-0238 example 7).
+#[test]
+fn an_unread_bare_approx_abstains_only_on_a_sub_tolerance_literal_nudge() -> Result<(), String> {
+    // `int(text)` is outside the evaluated arithmetic, so the band is unread.
+    let owner = |result: &str| format!("def band(text):\n    return {result}\n");
+    let edit = |result: &str| {
+        classify(
+            &owner(result),
+            2,
+            "    return int(text) + 1",
+            &test_module("band", "", "band(\"1\") == pytest.approx(2.0)"),
+            true,
+        )
+    };
+    assert_eq!(edit("int(text) + 1 + 1e-9")?, UNREAD);
+    assert_eq!(edit("int(text) + 1.0000001")?, UNREAD);
+    assert_eq!(edit("int(text) + 2")?, CREDIT);
+    assert_eq!(edit("int(text) - 1")?, CREDIT);
+    // A replaced literal moving by at most the absolute bound is a nudge
+    // too, even when its relative change is large (`+ 0` -> `+ 1e-9`).
+    let replaced = |before: &str, after: &str| {
+        classify(
+            &owner(after),
+            2,
+            &format!("    return {before}"),
+            &test_module("band", "", "band(\"1\") == pytest.approx(2.0)"),
+            true,
+        )
+    };
+    assert_eq!(replaced("int(text) + 0", "int(text) + 1e-9")?, UNREAD);
+    assert_eq!(replaced("int(text) + 1e-9", "int(text) + 2e-9")?, UNREAD);
+    assert_eq!(replaced("int(text) + 0", "int(text) + 1")?, CREDIT);
+    Ok(())
+}
+
+/// #17881 item 2: outside the read shape, a bare `approx(<number>)` also
+/// abstains when each replaced literal moves by no more than the default
+/// band of the expected value, and keeps the exact reading otherwise.
+#[test]
+fn an_unread_bare_approx_abstains_on_a_literal_move_inside_the_expected_values_band()
+-> Result<(), String> {
+    let edit = |after: &str, tests: &str| {
+        classify(
+            &format!("def band(text):\n    return int(text) * 1000000 + {after}\n"),
+            2,
+            "    return int(text) * 1000000 + 1",
+            tests,
+            true,
+        )
+    };
+    let large = test_module("band", "", "band(\"1\") == pytest.approx(1000001)");
+    // The band of 1000001 is a little over 1.
+    assert_eq!(edit("2", &large)?, UNREAD);
+    assert_eq!(edit("9", &large)?, CREDIT);
+    // The same expected value spelled with a decimal exponent has the same
+    // band (review on #18257).
+    for spelling in [
+        "1.000001e6",
+        "1.000001E+6",
+        "1000001e0",
+        "10000010e-1",
+        "1_000.001e3",
+    ] {
+        let exponent = test_module(
+            "band",
+            "",
+            &format!("band(\"1\") == pytest.approx({spelling})"),
+        );
+        assert_eq!(edit("2", &exponent)?, UNREAD, "{spelling}");
+        assert_eq!(edit("9", &exponent)?, CREDIT, "{spelling}");
+    }
+    // Not a decimal: no band is read, so the earlier reading stands.
+    for spelling in ["0x10", "1e6j"] {
+        let unread = test_module(
+            "band",
+            "",
+            &format!("band(\"1\") == pytest.approx({spelling})"),
+        );
+        assert_eq!(edit("2", &unread)?, CREDIT, "{spelling}");
+    }
+    // A signed expected value has the same band.
+    let negative = test_module("band", "", "band(\"-1\") == pytest.approx(-999999)");
+    assert_eq!(edit("1.5", &negative)?, UNREAD);
+    // A second bare pin with a small expected value narrows the band: that
+    // test rejects the move.
+    let narrowed =
+        format!("{large}\n\ndef test_small():\n    assert band(\"0\") == pytest.approx(1)\n");
+    assert_eq!(edit("2", &narrowed)?, CREDIT);
+    // A named expected value is not read, so the earlier reading stands.
+    let named = test_module("band", "E = 1000001", "band(\"1\") == pytest.approx(E)");
+    assert_eq!(edit("2", &named)?, CREDIT);
+    Ok(())
+}
+
+#[test]
+fn numeric_literals_skip_identifiers_and_read_exponents() {
+    use super::approx_band::numeric_literals;
+    assert_eq!(
+        numeric_literals("return x1 * 3.5 + 1e-9 - .5 + 1_000 + 0x1F + a.b2"),
+        vec![3.5, 1e-9, 0.5, 1000.0]
+    );
 }

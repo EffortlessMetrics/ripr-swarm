@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a helper run inside several `Display` impls, each formatted by its own trait method such as heck's `impl ToKebabCase for str`, no longer reads `no_static_path`. Tests that call one of those trait methods on a value of the impl's type are now related to the helper as reach, without lending them a value pin ([#18589](https://github.com/EffortlessMetrics/ripr-swarm/issues/18589)).

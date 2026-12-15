@@ -32,7 +32,7 @@ impl ConsumedInputHashes {
         resolved: &Path,
         display: &Path,
     ) -> Result<(Value, String), String> {
-        let bytes = crate::bounded_input::read(resolved).map_err(|err| {
+        let bytes = crate::bounded_input::read_regular_bytes(resolved).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 format!("read {} failed: not found", display_path(display))
             } else {
@@ -60,7 +60,7 @@ impl ConsumedInputHashes {
         display: &str,
         flag: &str,
     ) -> Result<(String, String), String> {
-        let bytes = crate::bounded_input::read(resolved).map_err(|err| {
+        let bytes = crate::bounded_input::read_regular_bytes(resolved).map_err(|err| {
             format!(
                 "failed to read {flag} `{display}`: {}",
                 crate::bounded_input::unreadable_input_phrase(
@@ -135,7 +135,7 @@ pub(super) fn read_gap_ledger_impl(
     // Read once: the subject hash is computed from exactly the bytes parsed
     // here, so the receipt cannot bind the decision to other contents
     // (review round 1, #5263).
-    let bytes = match crate::bounded_input::read(&resolved) {
+    let bytes = match crate::bounded_input::read_regular_bytes(&resolved) {
         Ok(bytes) => bytes,
         Err(error) => {
             config_errors.push(format!(
@@ -352,11 +352,14 @@ pub(super) fn read_mutation_calibration_impl(
         return index;
     };
     let resolved = resolve_root_path(&input.root, path);
-    let value = match consumed.read_json_and_record(&resolved, path) {
-        Ok((v, digest)) => {
-            consumed.mutation_calibration = Some(digest);
-            v
-        }
+    let calibration = consumed
+        .read_json_and_record(&resolved, path)
+        .and_then(|(value, digest)| {
+            crate::output::mutation_calibration::check_calibration_context_shape(&value)?;
+            Ok((value, digest))
+        });
+    let (value, digest) = match calibration {
+        Ok(calibration) => calibration,
         Err(error) => {
             warnings.push(format!(
                 "optional mutation_calibration {} is unavailable: {error}",
@@ -365,6 +368,7 @@ pub(super) fn read_mutation_calibration_impl(
             return index;
         }
     };
+    consumed.mutation_calibration = Some(digest);
     for item in value
         .get("matches")
         .and_then(Value::as_array)

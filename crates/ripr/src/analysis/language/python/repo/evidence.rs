@@ -658,6 +658,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         PythonRepoRunStatus::Complete
     };
 
+    super::super::verify_interpreter::apply_at(root, &mut findings, &all_tests);
     PythonRepoEvidence {
         value_origins,
         status,
@@ -946,8 +947,15 @@ fn build_behavior_item(
     let focus = PythonAssertionFocus::for_change(family.clone(), text, None);
     let related = related_tests_for_candidates(candidates, Some(&focus));
     let related = related.as_slice();
-    let alignment =
-        classify_sink_alignment_with_old(owner, text, None, related, all_tests, false, None);
+    let alignment = classify_sink_alignment_with_old(
+        owner,
+        text,
+        None,
+        related,
+        all_tests,
+        Default::default(),
+        super::super::sink_alignment::AlignmentSite::default(),
+    );
     // The same credited test the finding classifier sees, so a live reader
     // beside a rebinding test is not limited here while its finding is
     // exposed (#10354).

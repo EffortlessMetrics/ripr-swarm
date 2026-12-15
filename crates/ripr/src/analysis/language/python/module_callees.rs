@@ -42,6 +42,60 @@ pub(super) fn bare_callees(owner_text: &str, parameters: &[PythonParameter]) -> 
     })
 }
 
+/// Sorted, de-duplicated `receiver.name` spellings `owner_text` calls as
+/// `receiver.name(` (#17854). The receiver is one bare name: not itself an
+/// attribute (`a.b.name(`), not a parameter (`self`, `cls` and any other),
+/// and not a name the text binds, so it can only be a module-level binding
+/// such as an imported module. The call site is read like a bare call's:
+/// outside comments, strings and docstrings.
+pub(super) fn attribute_callees(owner_text: &str, parameters: &[PythonParameter]) -> Vec<String> {
+    let mut callees: Vec<String> = Vec::new();
+    for (open, _) in owner_text.match_indices('(') {
+        let prefix = &owner_text[..open];
+        let Some(name_start) = identifier_start(prefix) else {
+            continue;
+        };
+        let Some(receiver_end) = prefix[..name_start].strip_suffix('.').map(str::len) else {
+            continue;
+        };
+        let Some(receiver_start) = identifier_start(&prefix[..receiver_end]) else {
+            continue;
+        };
+        let receiver = &prefix[receiver_start..receiver_end];
+        let name = &prefix[name_start..];
+        if receiver.chars().next().is_none_or(|ch| ch.is_ascii_digit())
+            || name.chars().next().is_none_or(|ch| ch.is_ascii_digit())
+            || parameters
+                .iter()
+                .any(|parameter| parameter.name == receiver)
+            || !is_bare_call_site(owner_text, receiver_start)
+            || text_binds_name(owner_text, receiver)
+        {
+            continue;
+        }
+        let spelled = format!("{receiver}.{name}");
+        if callees.contains(&spelled) {
+            continue;
+        }
+        callees.push(spelled);
+        if callees.len() >= MAX_CALLEES {
+            break;
+        }
+    }
+    callees.sort();
+    callees
+}
+
+/// Byte offset where the identifier that ends `prefix` starts.
+fn identifier_start(prefix: &str) -> Option<usize> {
+    prefix
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| is_python_identifier_char(*ch))
+        .last()
+        .map(|(index, _)| index)
+}
+
 /// The bare `name(` calls of a routed handler's own scope, and among them
 /// the ones it awaits.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -340,7 +394,7 @@ fn read_start(span: TextRange, statements: &[Stmt]) -> TextSize {
 /// nothing where the scope's own statements run; the one exception withholds
 /// only, a walrus written inside a `lambda`. A comprehension's target and a
 /// `global` declaration bind nothing in this scope, so they do not count.
-fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
+pub(super) fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
     let mut found = false;
     own_scope_bindings(statements, &mut |bound| found |= bound == name);
     found
@@ -714,6 +768,249 @@ fn try_block(
     }
     own_scope_expressions(orelse, visit);
     own_scope_expressions(finalbody, visit);
+}
+
+/// Whether the owner makes a call the boundary rule cannot see through, in
+/// its own scope or its parameter defaults (#19501). Such a call may run
+/// project code that calls the owner back with inputs no test names. Every
+/// call counts except a method of a literal (`", ".join(..)`) and a bare
+/// call of a builtin in `SAFE_BARE_CALLS` that the owner neither binds nor
+/// takes as a parameter, and that is handed no callable it could run
+/// as `key=` or through a `**` spread (`sorted(xs, key=score)` counts):
+///
+/// - any method call: `registry.retry(cls, qty)`, `type(cls).retry(..)`,
+///   `self.store.retry(..)`, `super().retry(..)`, `math.floor(..)` (the
+///   owner's file can bind `math` to anything), and `self.max(..)` (a
+///   same-class method named like a builtin);
+/// - a call of a parameter or local (`callback(qty)`, `fn = registry.retry;
+///   fn(qty)`), a subscript or a call result (`handlers[k](qty)`);
+/// - any nested `def` or `class` (or a `match`): its body is not
+///   walked, so it counts as opaque whole.
+///
+/// `module_callees` and `same_class_callees` keep their own readings; this
+/// fact only withholds.
+pub(super) fn calls_opaque_attribute(
+    body: &[Stmt],
+    arguments: &rustpython_parser::ast::Arguments,
+    parameters: &[PythonParameter],
+) -> bool {
+    if holds_nested_scope(body) {
+        return true;
+    }
+    let parameter_names: Vec<String> = parameters
+        .iter()
+        .map(|parameter| parameter.name.clone())
+        .chain(arguments.vararg.iter().map(|arg| arg.arg.to_string()))
+        .chain(arguments.kwarg.iter().map(|arg| arg.arg.to_string()))
+        .collect();
+    let mut bound = parameter_names.clone();
+    statement_bound_names(body, &mut bound);
+    let mut opaque = false;
+    let mut visit = |expr: &Expr| match expr {
+        Expr::NamedExpr(named) => binding_targets(&named.target, &mut bound),
+        // A lambda parameter or comprehension target can shadow a builtin
+        // (`[max(x) for max in fs]`; review round 2 on #19501).
+        Expr::Lambda(lambda) => {
+            let args = &lambda.args;
+            for arg in args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs)
+            {
+                bound.push(arg.def.arg.to_string());
+            }
+            for arg in args.vararg.iter().chain(args.kwarg.iter()) {
+                bound.push(arg.arg.to_string());
+            }
+        }
+        Expr::ListComp(node) => comprehension_targets(&node.generators, &mut bound),
+        Expr::SetComp(node) => comprehension_targets(&node.generators, &mut bound),
+        Expr::DictComp(node) => comprehension_targets(&node.generators, &mut bound),
+        Expr::GeneratorExp(node) => comprehension_targets(&node.generators, &mut bound),
+        Expr::Call(call) => {
+            opaque |= match call.func.as_ref() {
+                Expr::Attribute(attribute) => {
+                    !matches!(attribute.value.as_ref(), Expr::Constant(_))
+                }
+                Expr::Name(_) => false,
+                _ => true,
+            };
+        }
+        _ => {}
+    };
+    walk_arguments(arguments, &mut visit);
+    own_scope_expressions(body, &mut visit);
+    if opaque {
+        return true;
+    }
+    // Bare calls, read once every binding is known (a walrus binds too).
+    let mut opaque_bare = false;
+    let mut visit = |expr: &Expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Name(name) = call.func.as_ref()
+        {
+            let name = name.id.as_str();
+            // A builtin calls what it is handed as `key`: `sorted(xs,
+            // key=score)` runs `score`, which may call the owner back (review
+            // round 2 on #19501). No other `SAFE_BARE_CALLS` builtin runs an
+            // argument, so only `key=` and a `**` spread count. A lambda key
+            // is fine as such: its body is walked like any other code.
+            let hands_callable = call.keywords.iter().any(|keyword| {
+                matches!(keyword.arg.as_deref(), None | Some("key"))
+                    && !matches!(keyword.value, Expr::Lambda(_))
+            });
+            opaque_bare |= !super::row_reach::SAFE_BARE_CALLS.contains(&name)
+                || bound.iter().any(|bound| bound == name)
+                || hands_callable;
+        }
+    };
+    walk_arguments(arguments, &mut visit);
+    own_scope_expressions(body, &mut visit);
+    opaque_bare
+}
+
+/// Whether the statements hold a `def` or `class` at any depth.
+fn holds_nested_scope(statements: &[Stmt]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => true,
+        Stmt::If(node) => holds_nested_scope(&node.body) || holds_nested_scope(&node.orelse),
+        Stmt::For(node) => holds_nested_scope(&node.body) || holds_nested_scope(&node.orelse),
+        Stmt::AsyncFor(node) => holds_nested_scope(&node.body) || holds_nested_scope(&node.orelse),
+        Stmt::While(node) => holds_nested_scope(&node.body) || holds_nested_scope(&node.orelse),
+        Stmt::With(node) => holds_nested_scope(&node.body),
+        Stmt::AsyncWith(node) => holds_nested_scope(&node.body),
+        Stmt::Try(node) => {
+            holds_nested_scope(&node.body)
+                || holds_nested_scope(&node.orelse)
+                || holds_nested_scope(&node.finalbody)
+                || node.handlers.iter().any(|handler| {
+                    let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    holds_nested_scope(&handler.body)
+                })
+        }
+        Stmt::TryStar(node) => {
+            holds_nested_scope(&node.body)
+                || holds_nested_scope(&node.orelse)
+                || holds_nested_scope(&node.finalbody)
+                || node.handlers.iter().any(|handler| {
+                    let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    holds_nested_scope(&handler.body)
+                })
+        }
+        // A `match` binds capture names this reader does not collect.
+        Stmt::Match(_) => true,
+        _ => false,
+    })
+}
+
+fn binding_targets(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Name(name) => out.push(name.id.to_string()),
+        Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| binding_targets(elt, out)),
+        Expr::List(list) => list.elts.iter().for_each(|elt| binding_targets(elt, out)),
+        Expr::Starred(starred) => binding_targets(&starred.value, out),
+        _ => {}
+    }
+}
+
+fn comprehension_targets(generators: &[Comprehension], out: &mut Vec<String>) {
+    for generator in generators {
+        binding_targets(&generator.target, out);
+    }
+}
+
+/// Every name a statement binds at any depth: assignment, loop and `with`
+/// targets, handler names, imports, `global`/`nonlocal` and deletions.
+/// Over-approximate: a binding anywhere makes the name untrusted everywhere.
+fn statement_bound_names(statements: &[Stmt], out: &mut Vec<String>) {
+    let targets = binding_targets;
+    for statement in statements {
+        match statement {
+            Stmt::Assign(node) => node.targets.iter().for_each(|target| targets(target, out)),
+            Stmt::AugAssign(node) => targets(&node.target, out),
+            Stmt::AnnAssign(node) => targets(&node.target, out),
+            Stmt::Delete(node) => node.targets.iter().for_each(|target| targets(target, out)),
+            Stmt::Import(node) => {
+                for alias in &node.names {
+                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                    out.push(name.split('.').next().unwrap_or_default().to_string());
+                }
+            }
+            Stmt::ImportFrom(node) => {
+                for alias in &node.names {
+                    out.push(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                }
+            }
+            Stmt::Global(node) => node
+                .names
+                .iter()
+                .for_each(|name| out.push(name.to_string())),
+            Stmt::Nonlocal(node) => node
+                .names
+                .iter()
+                .for_each(|name| out.push(name.to_string())),
+            Stmt::If(node) => {
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+            }
+            Stmt::For(node) => {
+                targets(&node.target, out);
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+            }
+            Stmt::AsyncFor(node) => {
+                targets(&node.target, out);
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+            }
+            Stmt::While(node) => {
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+            }
+            Stmt::With(node) => {
+                for item in &node.items {
+                    if let Some(vars) = item.optional_vars.as_deref() {
+                        targets(vars, out);
+                    }
+                }
+                statement_bound_names(&node.body, out);
+            }
+            Stmt::AsyncWith(node) => {
+                for item in &node.items {
+                    if let Some(vars) = item.optional_vars.as_deref() {
+                        targets(vars, out);
+                    }
+                }
+                statement_bound_names(&node.body, out);
+            }
+            Stmt::Try(node) => {
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+                statement_bound_names(&node.finalbody, out);
+                for handler in &node.handlers {
+                    let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    if let Some(name) = &handler.name {
+                        out.push(name.to_string());
+                    }
+                    statement_bound_names(&handler.body, out);
+                }
+            }
+            Stmt::TryStar(node) => {
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+                statement_bound_names(&node.finalbody, out);
+                for handler in &node.handlers {
+                    let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    if let Some(name) = &handler.name {
+                        out.push(name.to_string());
+                    }
+                    statement_bound_names(&handler.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Whether `owner_text` calls `name` anywhere other than its own `def name(`

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the `cross_module_caller_call` relation (#12955): a test in
 //! another package that reaches a changed top-level helper only through a
 //! function of another module that imports and calls it reads
@@ -37,7 +38,9 @@ fn finding_with(sources: &[(&str, &str)], tests_source: &str) -> Result<Finding,
     .ok_or_else(|| "expected a finding for the changed helper line".to_string())
 }
 
-fn assert_cross_module_unknown(finding: &Finding, caller: &str) {
+/// `through` is the evidence spelling of the functions between `caller` and
+/// the owner (#17855): empty when `caller` calls `discount` itself.
+fn assert_cross_module_unknown(finding: &Finding, caller: &str, through: &str) {
     assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_eq!(
         finding.static_limit_kind,
@@ -51,7 +54,9 @@ fn assert_cross_module_unknown(finding: &Finding, caller: &str) {
     for expected in [
         "related_test_relation: cross_module_caller_call (test_checkout_at_boundary)".to_string(),
         "related_test_uncertain: cross_module_caller_call (test_checkout_at_boundary)".to_string(),
-        format!("cross_module_caller_call: {caller} calls discount (test_checkout_at_boundary)"),
+        format!(
+            "cross_module_caller_call: {caller} calls discount{through} (test_checkout_at_boundary)"
+        ),
     ] {
         assert!(
             finding.evidence.contains(&expected),
@@ -72,7 +77,7 @@ fn assert_cross_module_unknown(finding: &Finding, caller: &str) {
 fn given_a_wrapper_in_another_package_when_its_test_pins_it_then_the_helper_reads_static_unknown()
 -> Result<(), String> {
     let finding = finding_with(&[("app/app.py", WRAPPER_PY)], CHECKOUT_TEST_PY)?;
-    assert_cross_module_unknown(&finding, "checkout (app/app.py)");
+    assert_cross_module_unknown(&finding, "checkout (app/app.py)", "");
     Ok(())
 }
 
@@ -80,15 +85,45 @@ fn given_a_wrapper_in_another_package_when_its_test_pins_it_then_the_helper_read
 fn given_an_aliased_import_then_the_alias_call_is_the_edge() -> Result<(), String> {
     let wrapper = "from wscore.core import discount as cut\n\n\ndef checkout(price):\n    return cut(price)\n";
     let finding = finding_with(&[("app/app.py", wrapper)], CHECKOUT_TEST_PY)?;
-    assert_cross_module_unknown(&finding, "checkout (app/app.py)");
+    assert_cross_module_unknown(&finding, "checkout (app/app.py)", "");
     Ok(())
+}
+
+#[test]
+fn given_a_module_import_then_the_module_qualified_call_is_the_edge() -> Result<(), String> {
+    // #17854: the wrapper binds the helper's module, not the helper, and
+    // calls it as `module.helper(...)`.
+    for wrapper in [
+        "from wscore import core\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+        "import wscore.core as pricing\n\n\ndef checkout(price):\n    return pricing.discount(price)\n",
+        "from wscore import core as pricing\n\n\ndef checkout(price):\n    return pricing.discount(price)\n",
+    ] {
+        let finding = finding_with(&[("app/app.py", wrapper)], CHECKOUT_TEST_PY)?;
+        assert_cross_module_unknown(&finding, "checkout (app/app.py)", "");
+    }
+    Ok(())
+}
+
+#[test]
+fn attribute_callees_read_one_bare_unbound_receiver() {
+    let parameters = [PythonParameter {
+        name: "handle".to_string(),
+        default: None,
+        keyword_only: false,
+        positional_only: false,
+    }];
+    let text = "def run(handle):\n    local = make()\n    # core.hidden(1)\n    text = \"core.quoted(1)\"\n    return core.discount(1) + pkg.core.deep(2) + handle.read() + local.go() + core.discount(3)\n";
+    assert_eq!(
+        super::module_callees::attribute_callees(text, &parameters),
+        vec!["core.discount".to_string()]
+    );
 }
 
 #[test]
 fn given_a_same_module_hop_behind_the_importer_then_the_chain_is_followed() -> Result<(), String> {
     let wrapper = "from wscore.core import discount\n\n\ndef _apply(price):\n    return discount(price)\n\n\ndef checkout(price):\n    return _apply(price)\n";
     let finding = finding_with(&[("app/app.py", wrapper)], CHECKOUT_TEST_PY)?;
-    assert_cross_module_unknown(&finding, "checkout (app/app.py)");
+    assert_cross_module_unknown(&finding, "checkout (app/app.py)", " through _apply");
     Ok(())
 }
 
@@ -120,9 +155,34 @@ fn given_a_binding_that_is_not_the_owner_then_no_edge_is_made() -> Result<(), St
             "from wscore.core import discount\n\n\ndef discount(price):\n    return price\n\n\ndef checkout(price):\n    return discount(price)\n",
             vec![],
         ),
-        // A namespace import read as an attribute call is not followed.
+        // A module receiver that is a parameter of the caller (#17854).
         (
-            "from wscore import core\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+            "from wscore import core\n\n\ndef checkout(price, core=None):\n    return core.discount(price)\n",
+            vec![],
+        ),
+        // A module receiver the caller's body rebinds.
+        (
+            "from wscore import core\n\n\ndef checkout(price):\n    core = object()\n    return core.discount(price)\n",
+            vec![],
+        ),
+        // A module receiver a module-level statement rebinds.
+        (
+            "from wscore import core\n\ncore = object()\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+            vec![],
+        ),
+        // The receiver is another module that also defines the name.
+        (
+            "from other import core\n\n\ndef checkout(price):\n    return core.discount(price)\n",
+            vec![("other/core.py", "def discount(price):\n    return price\n")],
+        ),
+        // A longer dotted receiver is not read.
+        (
+            "import wscore.core\n\n\ndef checkout(price):\n    return wscore.core.discount(price)\n",
+            vec![],
+        ),
+        // Another attribute of the module is called, not the owner.
+        (
+            "from wscore import core\n\n\ndef checkout(price):\n    return core.other(price)\n",
             vec![],
         ),
         // The owner is passed as a value, not called.
@@ -322,6 +382,30 @@ fn given_a_method_caller_in_another_module_then_a_same_named_bare_call_makes_no_
     )?;
     assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
     assert!(finding.related_tests.is_empty(), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_a_cross_module_entry_six_calls_below_the_test_then_the_reading_stays_cross_module()
+-> Result<(), String> {
+    // #18927: the deeper walk follows the other module's top-level callers
+    // further, and the path stays marked as crossing.
+    let mut wrapper = String::from(WRAPPER_PY);
+    let mut callee = "checkout".to_string();
+    for hop in 1..=5 {
+        wrapper.push_str(&format!(
+            "\n\ndef w{hop}(price):\n    return {callee}(price)\n"
+        ));
+        callee = format!("w{hop}");
+    }
+    let tests =
+        "from app.app import w5\n\n\ndef test_checkout_at_boundary():\n    assert w5(100) == 90\n";
+    let finding = finding_with(&[("app/app.py", &wrapper)], tests)?;
+    assert_cross_module_unknown(
+        &finding,
+        "w5 (app/app.py)",
+        " through w4 -> w3 -> w2 -> w1 -> checkout",
+    );
     Ok(())
 }
 

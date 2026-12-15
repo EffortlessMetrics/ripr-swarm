@@ -266,12 +266,17 @@ fn clear_last_good_markdown_file(repo: &Path) -> Result<(), String> {
 pub(crate) const PLUS_HELP: &str = "\
 Compose the repo-wide RIPR+ receipt from an existing report artifact.
 
-Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>) [--check]
+Usage: ripr plus (--repo-exposure-summary <path> | --gap-ledger <path>)
+                 [--check]
 
 Options:
-  --repo-exposure-summary <path>  Compose the receipt from a repo-exposure-summary-json artifact (pure composition).
-  --gap-ledger <path>             Compose the receipt from a gap decision ledger (ledger-only composition; no repo scan).
-  --check                         Require established zero; incomplete evidence exits 2.
+  --repo-exposure-summary <path>  Compose the receipt from a
+                                  repo-exposure-summary-json artifact (pure
+                                  composition).
+  --gap-ledger <path>             Compose the receipt from a gap decision ledger
+                                  (ledger-only composition; no repo scan).
+  --check                         Require established zero; incomplete evidence
+                                  exits 2.
 
 Exit status: 0 when the receipt was composed; 2 when the named artifact
 cannot be read or composed, or --check cannot establish zero (an
@@ -385,7 +390,7 @@ fn ripr_plus_receipt_from_options(options: &RiprPlusOptions, head: &str) -> Resu
 /// scan). The resulting basis is `gap_decision_ledger`, which is a valid
 /// RIPR+ basis.
 fn render_gap_ledger_repo_badge_json(gap_ledger: &Path) -> Result<String, String> {
-    let text = crate::bounded_input::read_artifact_text(gap_ledger)
+    let text = crate::bounded_input::read_regular_artifact_text(gap_ledger)
         .map_err(|err| format!("failed to read gap ledger {}: {}; check the file is readable or pass another with `--gap-ledger`", gap_ledger.display(), crate::bounded_input::read_failure_detail(&err)))?;
     let policy = output::badge::BadgePolicy {
         suppressions_path: RiprConfig::default().suppressions().display_path(),
@@ -408,7 +413,7 @@ fn render_gap_ledger_repo_badge_json(gap_ledger: &Path) -> Result<String, String
 }
 
 fn read_repo_exposure_summary_artifact(path: &Path) -> Result<String, String> {
-    let json = crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    let json = crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         format!(
             "failed to read {}: {err}; check the file exists and is readable",
             normalize_path(path)
@@ -430,7 +435,52 @@ fn read_repo_exposure_summary_artifact(path: &Path) -> Result<String, String> {
             value.get("run_status").and_then(Value::as_str)
         ));
     }
+    // A refused summary (#14499) keeps the normal shape with zeroed metrics,
+    // so composing it would read the refusal as an observed zero and drop
+    // the cause. Refuse it here and carry the original cause forward.
+    if value.get("run_status").and_then(Value::as_str) == Some("refused") {
+        return Err(format!(
+            "repo exposure summary artifact {} records a refused run, not an observed zero ({}); \
+             fix that cause, then rerun `ripr check --root . --format repo-exposure-summary-json`",
+            normalize_path(path),
+            refused_summary_causes(&value)
+        ));
+    }
     Ok(json)
+}
+
+/// The `category`, `repair_route` and `message` of each limitation a refused
+/// summary records, so the RIPR+ error names the original cause.
+fn refused_summary_causes(value: &Value) -> String {
+    let causes = value
+        .get("limitations")
+        .and_then(Value::as_array)
+        .map(|limitations| {
+            limitations
+                .iter()
+                .map(|limitation| {
+                    let field = |name: &str| {
+                        limitation
+                            .get(name)
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown")
+                            .to_string()
+                    };
+                    format!(
+                        "{}: {} (repair route {})",
+                        field("category"),
+                        field("message"),
+                        field("repair_route")
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if causes.is_empty() {
+        "no limitation recorded".to_string()
+    } else {
+        causes.join("; ")
+    }
 }
 
 fn ripr_plus_receipt_from_repo_badge_json(

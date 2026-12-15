@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0121"
+spec_path = "docs/specs/RIPR-SPEC-0121-perl-lsp-swarm-scratch-gc-orphan-reaper-paths.md"
+content_digest = "sha256:987712baca0f6a28e70013517fbbb8fd0fd4c6c1fefa7c93015d5421bca00e54"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "Workflow blob a75fadfeedb8765f06aa34b951707779517a33a9 uses always() for final cleanup but its preflight misses both nested scratch roots. The spec now requires ownership and live-lease protection. A cancelled-run cleanup receipt and active-job control belong to the consumer."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:3a221a4f41fbcc1f72abcc2f824ce68e81824f0412d0044455d6c4f46dd21885"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

@@ -324,6 +324,23 @@ impl ConfigHiding {
     }
 }
 
+/// Whether some config in the workspace can load a different module for an
+/// import written in `file` (relative to `root`). An affirmative claim about
+/// what a test receives through an import must not survive this (#11034).
+pub(super) fn import_may_be_remapped(
+    root: &Path,
+    alias_map: Option<&TsAliasMap>,
+    file: &Path,
+) -> bool {
+    let hiding = resolution_config_hides_imports(root, alias_map);
+    let file = file.to_string_lossy().replace('\\', "/");
+    hiding.everywhere
+        || hiding.dirs.iter().any(|dir| {
+            file.strip_prefix(dir.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+}
+
 /// Config that lets a bare or relative specifier resolve somewhere the import
 /// scan cannot see. Checked over every `tsconfig*` / `jsconfig*` / `package.json`
 /// within a few levels of the root, since a package-level config is not loaded

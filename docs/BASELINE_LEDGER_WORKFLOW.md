@@ -168,6 +168,29 @@ Commit that baseline in its own PR. Keep `RIPR_GATE_MODE=visible-only` on the
 first baseline PR unless the team has already validated `baseline-check` in a
 controlled trial run.
 
+### Review metadata
+
+`ripr baseline create` writes each entry's `review` object with `reviewed:
+false`, `owner: null` and `review_after: null`, and no command sets them: after
+the checklist above, edit the baseline JSON by hand (or with `jq`) before
+committing it. Per entry, set `review.owner` (a person or team) and
+`review.review_after` (a `YYYY-MM-DD` date by which the entry must be looked at
+again), and set `review.reviewed` and the top-level `reviewed` to `true` once a
+person has confirmed it. `ripr zero status` counts an entry as missing review
+metadata until `owner` and `review_after` are set (`reason` and `created_at` are
+written by `create`) and as stale once `review_after` has passed; `reviewed`
+alone does not clear the warning. For example:
+
+```bash
+jq '.reviewed = true
+    | .entries[].review |= (.reviewed = true | .owner = "team-testing" | .review_after = "2027-06-30")' \
+  .ripr/gate-baseline.json > .ripr/gate-baseline.json.new \
+  && mv .ripr/gate-baseline.json.new .ripr/gate-baseline.json
+```
+
+Review the resulting diff like any other change; `baseline-check` still reads
+the edited file.
+
 ## 3. Compare Baseline Debt
 
 Use `ripr baseline diff` to compare the checked-in baseline with current gate
@@ -260,7 +283,8 @@ safe workflow is shrink-only.
 
 Baseline refresh guardrails:
 
-- `ripr baseline update` only supports `--remove-resolved`.
+- `ripr baseline update` only supports the shrink-only `--remove-resolved`
+  and `--migrate-legacy-identities`; it never adopts new debt.
 - `--adopt-new` is not a supported CLI argument.
 - generated CI may run `ripr baseline diff`, but it must not run
   `ripr baseline update`;
@@ -293,7 +317,11 @@ disclosure (an older build) fails closed the same way. Seams dropped by the brie
 scoped seams, entries in non-Rust changed files, a scope missing the
 `cap_omitted_seams`/`omitted_by_policy` disclosure, and any malformed scope
 fail closed too. A gate decision whose review-comments source drops any seam by
-policy keeps every absent entry `not_evaluated`. A gate decision built from
+policy keeps every absent entry `not_evaluated`, with one exception: seams
+omitted because they are `strongly_gripped` (off by default) were evaluated and
+have a discriminating test, so they are disclosed apart as
+`strongly_gripped_omitted_seams` and do not count as dropped. That is the usual
+fix PR, where the added test makes the baselined seam strong (#18050). A gate decision built from
 `--gap-ledger` yields `not_evaluated` unless the ledger carries an
 `analysis_coverage` disclosure: `ripr reports gap-ledger --repo-exposure` over a
 complete `ripr check --format repo-exposure-json` run (no seam limit, no
