@@ -418,6 +418,16 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
             "import pytest\nfrom src import helpers\nfrom src.shop import lookup\n\n\ndef _wipe():\n    helpers.reset()",
             "@pytest.mark.parametrize(\"prepare\", [_wipe])\ndef test_lookup(prepare):\n    prepare()\n    assert lookup(\"gold\") == 10\n".to_string(),
         ),
+        // A helper wired to a module hook name, or passed as an `ids=`
+        // callable, runs at collection (#19567 review).
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef check_gen(metafunc):\n    helpers.reset()\n\n\npytest_generate_tests = check_gen",
+            present.to_string(),
+        ),
+        (
+            "import pytest\nfrom src import helpers\nfrom src.shop import lookup\n\n\ndef check_ids(v):\n    helpers.reset()\n    return str(v)",
+            "@pytest.mark.parametrize(\"v\", [\"a\"], ids=check_ids)\ndef test_lookup(v):\n    assert lookup(\"gold\") == 10\n".to_string(),
+        ),
         // A `pytest_*` hook bound on a test class by assignment.
         (
             "from src import helpers\nfrom src.shop import lookup",

@@ -2349,13 +2349,50 @@ pub(super) fn module_helper_names(statements: &[Stmt]) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// Whether a function the test module defines outside its tests is named
+/// anywhere outside function bodies (#19567 review): bound to a hook name
+/// (`pytest_generate_tests = check_gen`), passed in a decorator
+/// (`ids=check_ids`, a parametrize row), kept in a module list or class
+/// attribute. Such a helper can run without a test body naming it. An
+/// unreadable file counts as wired.
+pub(super) fn module_helpers_wired(source: &str, statements: &[Stmt]) -> bool {
+    fn defs(statements: &[Stmt], out: &mut BTreeSet<String>) {
+        for statement in statements {
+            match statement {
+                Stmt::FunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::AsyncFunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) => {}
+                _ => {
+                    for block in nested_blocks(statement) {
+                        defs(block, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut helpers = BTreeSet::new();
+    defs(statements, &mut helpers);
+    if helpers.is_empty() {
+        return false;
+    }
+    super::constant_arithmetic::names_outside(source, statements, |_| true)
+        .is_none_or(|names| names.iter().any(|name| helpers.contains(name)))
+}
+
 /// Non-dunder members of `unittest.TestCase` and `IsolatedAsyncioTestCase`
-/// that a subclass method can override, setup and teardown hooks aside.
+/// that a subclass method can override, setup and teardown hooks aside,
+/// including the runner internals of Python 3.8 to 3.10.
 const UNITTEST_MEMBERS: &[&str] = &[
     "_addDuration",
     "_addExpectedFailure",
+    "_addSkip",
     "_addUnexpectedSuccess",
     "_assertNotWarns",
+    "_asyncioLoopRunner",
     "_baseAssertEqual",
     "_callAsync",
     "_callCleanup",
@@ -2363,9 +2400,13 @@ const UNITTEST_MEMBERS: &[&str] = &[
     "_callSetUp",
     "_callTearDown",
     "_callTestMethod",
+    "_executeTestPart",
+    "_feedErrorsToResult",
     "_formatMessage",
     "_getAssertEqualityFunc",
+    "_setupAsyncioLoop",
     "_setupAsyncioRunner",
+    "_tearDownAsyncioLoop",
     "_tearDownAsyncioRunner",
     "_truncateMessage",
     "addAsyncCleanup",

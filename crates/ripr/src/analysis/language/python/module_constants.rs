@@ -680,6 +680,12 @@ pub(super) struct PythonTestRebinding {
     /// one may run setup the file defines. Shared by every test of the module.
     #[serde(default)]
     pub(super) helper_names: Arc<Vec<String>>,
+    /// A function the test's file defines outside its tests is named outside
+    /// any function body (a hook alias, a decorator argument, a module list),
+    /// so it can run without a test naming it (#19567 review). True when the
+    /// file cannot be read.
+    #[serde(default)]
+    pub(super) helpers_wired: bool,
     /// Names the module rewrites by a route that is not a plain rebinding
     /// statement: an assigned attribute (`mod.Stats = Other`), or, when the
     /// module writes its namespace dynamically, any name the file spells in a
@@ -771,6 +777,7 @@ pub(super) fn python_test_rebinding(
         foreign_attributes: Arc::default(),
         outside_test_names: None,
         helper_names: Arc::default(),
+        helpers_wired: false,
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
     }

@@ -865,6 +865,9 @@ fn default_site(
             // or refill the table before the call runs (#19200). The setup
             // half only: a helper no test calls changes nothing (#19567).
             || test.constant_rebinding.setup_reach
+            // A helper the file wires up outside any function body (a hook
+            // alias, `ids=check_ids`, a module list) may run as setup.
+            || test.constant_rebinding.helpers_wired
             // A fixture the test requests by parameter and a decorator on the
             // test (a wrapper, `usefixtures`) also run before its lines, and
             // either can reach the table through another module. Only
