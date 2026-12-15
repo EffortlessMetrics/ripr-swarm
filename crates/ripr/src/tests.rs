@@ -142,11 +142,14 @@ fn panic_boundary_reports_and_exits_with_code_two() -> Result<(), String> {
     Ok(())
 }
 
-/// Burn about `frames * 64 KiB` of stack, defeating tail-call and frame elision.
+/// One 16 KiB buffer per frame, used by reference so each frame needs at
+/// least one copy. At opt-level 0 (profile.test) a frame may hold up to three
+/// copies (init, black_box argument, black_box result), so the real cost is
+/// 16-48 KiB per frame.
 fn consume_stack(frames: usize) -> usize {
-    let mut block = [0_u8; 64 * 1024];
+    let mut block = [0_u8; 16 * 1024];
     block[frames % block.len()] = 1;
-    let block = std::hint::black_box(block);
+    let block = std::hint::black_box(&block);
     if frames == 0 {
         usize::from(block[0])
     } else {
@@ -155,15 +158,16 @@ fn consume_stack(frames: usize) -> usize {
 }
 
 /// #19665: the commands run on a startup thread with a stack larger than the
-/// platform main thread's (1 MiB on Windows, typically 8 MiB on Linux), so a
-/// deep recursive parse does not abort the process. 12 MiB of recursion
-/// overflows the 2 MiB test thread (and an 8 MiB main thread) but fits the
-/// startup stack.
+/// platform main thread's (1 MiB on Windows), so a deep recursive parse does
+/// not abort the process. 200 frames cost 3.1 MiB at best (1 x 16 KiB) and
+/// 9.4 MiB at worst (3 x 16 KiB, unoptimized): above the 2 MiB libtest thread
+/// either way, and below the 16 MiB startup stack even at 3x. The best case
+/// does not exceed an 8 MiB Linux main stack; that is not what this proves.
 #[test]
 fn startup_runs_commands_on_a_stack_larger_than_the_main_thread() -> Result<(), String> {
     if std::env::var_os("RIPR_STARTUP_STACK_CHILD").is_some() {
         super::run_startup(|| {
-            if consume_stack(192) == 0 {
+            if consume_stack(200) == 0 {
                 return Err("stack probe returned zero".to_owned().into());
             }
             Ok(())
