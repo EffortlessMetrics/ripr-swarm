@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::evidence_summaries;
 use super::owner_local_binding_names;
 use super::trailing_path_segments;
@@ -1231,6 +1232,30 @@ fn caller_walk_follows_qualified_chains_and_skips_foreign_same_names() -> Result
         "Stack::len, Self::len and self.len() in Stack reach the owner, chains \
              and cycles close transitively; values.len(), core::...::len and \
              self.len() inside another impl do not"
+    );
+    Ok(())
+}
+
+#[test]
+fn caller_walk_keeps_same_named_frontier_functions_apart_by_impl() -> Result<(), String> {
+    // #13754: the walk keys its frontier by name. Two same-named callers in
+    // different impls sit in one frontier, and a type-qualified call must
+    // still reach only the impl it names.
+    let source = "pub fn base(x: u32) -> u32 { x + 1 }\n\
+            pub struct A;\n\
+            impl A { pub fn get(x: u32) -> u32 { base(x) } }\n\
+            pub struct B;\n\
+            impl B { pub fn get(x: u32) -> u32 { base(x) * 2 } }\n\
+            pub struct C;\n\
+            impl C { pub fn get(x: u32) -> u32 { x } }\n\
+            pub fn via_a(x: u32) -> u32 { A::get(x) }\n\
+            pub fn via_c(x: u32) -> u32 { C::get(x) }\n\
+            pub fn via_via_a(x: u32) -> u32 { via_a(x) }\n";
+    assert_eq!(
+        caller_names_for(source, "base")?,
+        ["get", "via_a", "via_via_a"],
+        "A::get and B::get both reach base; A::get(x) chains on through \
+             via_a, while C::get, which never calls base, credits nothing"
     );
     Ok(())
 }

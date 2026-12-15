@@ -217,6 +217,16 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
     {
         return TypeScriptProbeShape::new(ProbeFamily::Predicate, DeltaKind::Control);
     }
+    // A line that opens with a logical operator continues a condition
+    // (`|| Array.isArray(value)`): no statement starts that way, so a call
+    // in it is an operand of the condition, not a side-effect statement
+    // (#18982).
+    if ["||", "&&", "??"]
+        .iter()
+        .any(|operator| leading.starts_with(operator) && !leading[2..].starts_with('='))
+    {
+        return TypeScriptProbeShape::new(ProbeFamily::Predicate, DeltaKind::Control);
+    }
     if is_object_literal_field_line(leading) {
         return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
     }
@@ -244,8 +254,19 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
             // declaration would be, so a changed default parameter or
             // signature keeps the conservative fallback instead of crediting
             // an exact-value oracle as a field write (#17743).
-            let assigned = leading[eq_idx + 3..].trim_start();
+            let mut assigned = leading[eq_idx + 3..].trim();
+            while let Some((target, value)) = assigned.split_once('=')
+                && !value.starts_with(['=', '>'])
+                && is_safe_javascript_member_path(target)
+            {
+                assigned = value.trim_start();
+            }
             if assigned_function_header(assigned) {
+                // An Allman function signature ends in `)` and would
+                // otherwise be read as a call statement.
+                if assigned.ends_with(')') {
+                    return TypeScriptProbeShape::ambiguous_fallback();
+                }
                 return classify_probe_shape_detail(assigned);
             }
             return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
@@ -286,22 +307,39 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
 
 /// Whether the right side of an assignment opens a function value: a
 /// `function` expression (optionally `async`, a generator, named or not) or
-/// an arrow whose body is a block opened on this line (`(a, b = 1) => {`).
-/// An arrow with an expression body (`(xs) => xs.length`) is not matched, so
-/// its value reading is unchanged.
+/// an arrow ending at `=>` or `=> {`. The parameters must start the assigned
+/// value, so `register(x => {` still reads as an assignment of a call result.
 fn assigned_function_header(assigned: &str) -> bool {
-    let assigned = assigned
+    let value = assigned
         .strip_prefix("async ")
         .map_or(assigned, str::trim_start);
-    if let Some(rest) = assigned.strip_prefix("function") {
-        return rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(');
+    if let Some(rest) = value.strip_prefix("function")
+        && rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(')
+    {
+        return true;
     }
-    if !assigned.starts_with(|ch: char| ch == '(' || ch == '_' || ch == '$' || ch.is_alphabetic()) {
+    let head = assigned.strip_suffix('{').unwrap_or(assigned).trim_end();
+    if !head.ends_with("=>") {
         return false;
     }
-    assigned
-        .rsplit_once("=>")
-        .is_some_and(|(_, body)| body.trim() == "{")
+    // Complete just the block for the line-text fallback. Parsing the whole
+    // right side distinguishes a curried arrow from a callback return type,
+    // and handles delimiters inside regexes, comments and generic arguments.
+    let expression = format!("{head} {{}}");
+    // The fragment has no source path. Use the JSX nesting budget as a
+    // default value can itself be JSX, then try the two dialects.
+    parse_on_worker(Path::new("header.tsx"), &expression, |_, text, allocator| {
+        let parsed = Parser::new(allocator, text, SourceType::ts())
+            .parse_expression()
+            .or_else(|_| Parser::new(allocator, text, SourceType::tsx()).parse_expression());
+        matches!(
+            parsed,
+            Ok(Expression::ArrowFunctionExpression(arrow))
+                if !arrow.expression && arrow.span.start == 0 && arrow.span.end as usize == text.len()
+        )
+    })
+    // A worker refusal cannot justify field credit for a possible header.
+    .unwrap_or(true)
 }
 
 /// The shape a finding presents (#14381). Analysis keeps the conservative
@@ -642,6 +680,34 @@ pub(crate) fn typescript_boundary_discriminator(line_text: &str) -> Option<Strin
 pub(crate) fn typescript_boundary_discriminator_with_shape(
     line_text: &str,
 ) -> Option<(String, bool)> {
+    match typescript_boundary_comparison_parts(line_text)? {
+        TsBoundaryComparison::Kind(kind_test) => kind_test.map(|boundary| (boundary, false)),
+        TsBoundaryComparison::Operands {
+            left,
+            right,
+            nullish,
+            ..
+        } => Some((format!("{left} == {right}"), nullish)),
+    }
+}
+
+/// The changed comparison read by [`typescript_boundary_discriminator_with_shape`]:
+/// a `typeof` kind test, or its two simple operands with the operator between
+/// them.
+pub(crate) enum TsBoundaryComparison {
+    Kind(Option<String>),
+    Operands {
+        left: String,
+        operator: &'static str,
+        right: String,
+        nullish: bool,
+    },
+}
+
+/// The comparison a changed predicate line names, with its operator (#18978).
+pub(crate) fn typescript_boundary_comparison_parts(
+    line_text: &str,
+) -> Option<TsBoundaryComparison> {
     // Only the condition of `return cond ? a : b` is the boundary; a
     // comparison inside an arm is not what selects the branch.
     let line_text = one_line_function_first_statement(line_text);
@@ -663,7 +729,7 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
         operators
             .iter()
             .find(|(_, found)| found == operator)
-            .copied()
+            .map(|(idx, _)| (*idx, *operator))
     })?;
     let left_raw = expression.get(..idx)?.trim();
     let right_raw = expression.get(idx + operator.len()..)?.trim();
@@ -674,14 +740,19 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
     // `input == "function"` would name a value the guard never
     // compares (#11196). Name the kind test or name nothing.
     if let Some(kind_test) = typeof_kind_test(&expression, idx, operator) {
-        return kind_test.map(|boundary| (boundary, false));
+        return Some(TsBoundaryComparison::Kind(kind_test));
     }
     let left = comparison_operand_before(&expression, idx)?;
     let right = comparison_operand_after(&expression, idx + operator.len())?;
     if is_simple_typescript_discriminator_operand(unsigned_operand(&left))
         && is_simple_typescript_discriminator_operand(unsigned_operand(&right))
     {
-        return Some((format!("{left} == {right}"), nullish));
+        return Some(TsBoundaryComparison::Operands {
+            left,
+            operator,
+            right,
+            nullish,
+        });
     }
     None
 }
@@ -1535,7 +1606,13 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
     let left = expression.get(..operator_start)?.trim_end();
     // A quoted literal is one operand whatever it holds; splitting it at an
     // embedded `-` or space would name a truncated value (#11256).
+    // A literal that ends a concatenation (`prefix + "a" === kind`) is part
+    // of a larger operand, so it names nothing (#17365).
     if let Some(literal) = trailing_string_literal(left) {
+        let prefix = left.get(..left.len() - literal.len())?;
+        if ends_computed_operand(prefix) {
+            return None;
+        }
         return Some(literal.to_string());
     }
     let start = left
@@ -1563,7 +1640,12 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
 fn comparison_operand_after(expression: &str, operator_end: usize) -> Option<String> {
     let right = expression.get(operator_end..)?.trim_start();
     if right.starts_with(['"', '\'']) {
-        return leading_string_literal(right).map(str::to_string);
+        let literal = leading_string_literal(right)?;
+        // `kind === "a" + suffix` compares the concatenation, not `"a"` (#17365).
+        if continues_computed_operand(right.get(literal.len()..)?) {
+            return None;
+        }
+        return Some(literal.to_string());
     }
     let (sign, unsigned) = match right.strip_prefix('-') {
         Some(rest) => ("-", rest.trim_start()),
@@ -1595,21 +1677,27 @@ fn typescript_minus_is_unary(before: &str) -> bool {
                 .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
                 .next()
                 .unwrap_or("");
-            matches!(
-                word,
-                "return"
-                    | "typeof"
-                    | "case"
-                    | "in"
-                    | "of"
-                    | "void"
-                    | "yield"
-                    | "await"
-                    | "else"
-                    | "delete"
-                    | "instanceof"
-                    | "throw"
-            )
+            // `foo.delete - 1` subtracts from a property that shares a
+            // keyword's name; only a bare keyword makes the `-` a sign.
+            let property = before
+                .get(..before.len() - word.len())
+                .is_some_and(|head| head.trim_end().ends_with('.'));
+            !property
+                && matches!(
+                    word,
+                    "return"
+                        | "typeof"
+                        | "case"
+                        | "in"
+                        | "of"
+                        | "void"
+                        | "yield"
+                        | "await"
+                        | "else"
+                        | "delete"
+                        | "instanceof"
+                        | "throw"
+                )
         }
         Some(_) => true,
     }
@@ -1639,7 +1727,7 @@ fn operand_looks_like_call(value: &str) -> bool {
     value.contains('(') || value.contains(')')
 }
 
-fn typescript_call_parts(line_text: &str) -> Option<(String, String)> {
+pub(super) fn typescript_call_parts(line_text: &str) -> Option<(String, String)> {
     let mut text = line_text
         .trim()
         .strip_prefix("await ")
@@ -2218,12 +2306,10 @@ fn returned_object_body(line: &str) -> Option<&str> {
     expression.strip_prefix('{')?.strip_suffix('}')
 }
 
-/// `(key, value)` per field of the object literal a `return` line returns,
-/// split at top-level commas; `None` when the line is not exactly one
-/// literal of simple `key: value` fields.
-fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
+/// The top-level comma-separated members of the object literal a `return`
+/// line returns; `None` when the line is not one balanced literal.
+fn returned_object_pieces(line: &str) -> Option<Vec<&str>> {
     let body = returned_object_body(line)?;
-    let mut fields = Vec::new();
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -2255,6 +2341,15 @@ fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
         return None;
     }
     pieces.push(&body[start..]);
+    Some(pieces)
+}
+
+/// `(key, value)` per field of the object literal a `return` line returns,
+/// split at top-level commas; `None` when the line is not exactly one
+/// literal of simple `key: value` fields.
+fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
+    let pieces = returned_object_pieces(line)?;
+    let mut fields = Vec::new();
     for piece in pieces {
         let piece = piece.trim();
         if piece.is_empty() {
@@ -2268,4 +2363,142 @@ fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
         fields.push((key.to_string(), value.trim().to_string()));
     }
     Some(fields)
+}
+
+/// #18007: the fields of a one-line returned object literal that an edit
+/// adding, removing or renaming a key, or adding, removing or changing a
+/// spread member, provably leaves alone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TypeScriptObjectKeyChange {
+    /// Keys present in both versions with the same value that no changed
+    /// spread member can override: each sits after every spread member
+    /// that changed.
+    pub(crate) untouched: Vec<String>,
+    /// Keys added, removed, renamed or given a new value.
+    pub(crate) touched: Vec<String>,
+}
+
+/// One member of a returned object literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ObjectMember {
+    /// `key: value`, or a shorthand `key` (value = key).
+    Field(String, String),
+    /// `...expr`, as written.
+    Spread(String),
+}
+
+fn returned_object_members(line: &str) -> Option<Vec<ObjectMember>> {
+    let mut members = Vec::new();
+    for piece in returned_object_pieces(line)? {
+        let piece = piece.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        if let Some(spread) = piece.strip_prefix("...") {
+            let spread = spread.trim();
+            if spread.is_empty() {
+                return None;
+            }
+            members.push(ObjectMember::Spread(spread.to_string()));
+            continue;
+        }
+        let (key, value) = match piece.split_once(':') {
+            Some((key, value)) => (key.trim(), value.trim()),
+            None => (piece, piece),
+        };
+        if !is_simple_typescript_object_key(key) || value.is_empty() {
+            return None;
+        }
+        members.push(ObjectMember::Field(key.to_string(), value.to_string()));
+    }
+    Some(members)
+}
+
+/// The key-level change between two one-line returned literals. `None` when
+/// either line is not such a literal, a key repeats, the key list and
+/// spread members are the same (a value-only edit, read by
+/// [`ts_changed_object_fields`]), or no field is provably untouched.
+pub(crate) fn ts_object_key_change(
+    old_line: Option<&str>,
+    new_line: &str,
+) -> Option<TypeScriptObjectKeyChange> {
+    let old = returned_object_members(old_line?)?;
+    let new = returned_object_members(new_line)?;
+    let keys = |members: &[ObjectMember]| -> Vec<String> {
+        members
+            .iter()
+            .filter_map(|member| match member {
+                ObjectMember::Field(key, _) => Some(key.clone()),
+                ObjectMember::Spread(_) => None,
+            })
+            .collect()
+    };
+    let spreads = |members: &[ObjectMember]| -> Vec<String> {
+        members
+            .iter()
+            .filter_map(|member| match member {
+                ObjectMember::Spread(text) => Some(text.clone()),
+                ObjectMember::Field(..) => None,
+            })
+            .collect()
+    };
+    let (old_keys, new_keys) = (keys(&old), keys(&new));
+    let unique = |keys: &[String]| {
+        let mut sorted = keys.to_vec();
+        sorted.sort();
+        sorted.windows(2).all(|pair| pair[0] != pair[1])
+    };
+    if !unique(&old_keys) || !unique(&new_keys) {
+        return None;
+    }
+    let spreads_changed = spreads(&old) != spreads(&new);
+    if old_keys == new_keys && !spreads_changed {
+        return None;
+    }
+    let value_of = |members: &[ObjectMember], key: &str| {
+        members.iter().find_map(|member| match member {
+            ObjectMember::Field(field, value) if field == key => Some(value.clone()),
+            _ => None,
+        })
+    };
+    // The spread expressions that follow a key in a literal, in order; any
+    // of them may override it. `None` when the key is absent.
+    let spreads_after = |members: &[ObjectMember], key: &str| {
+        let position = members
+            .iter()
+            .position(|member| matches!(member, ObjectMember::Field(field, _) if field == key))?;
+        Some(
+            members[position..]
+                .iter()
+                .filter_map(|member| match member {
+                    ObjectMember::Spread(text) => Some(text.clone()),
+                    ObjectMember::Field(..) => None,
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut untouched = Vec::new();
+    let mut touched = Vec::new();
+    for key in old_keys.iter().chain(new_keys.iter()) {
+        if untouched.contains(key) || touched.contains(key) {
+            continue;
+        }
+        let same_value = matches!(
+            (value_of(&old, key), value_of(&new, key)),
+            (Some(old_value), Some(new_value)) if old_value == new_value
+        );
+        // A field that moves across any spread changes which value wins even
+        // when the spread text itself is the same, so the spreads that follow
+        // it must match in both literals; when the spread members changed,
+        // only a field no spread follows is left alone.
+        let (old_after, new_after) = (spreads_after(&old, key), spreads_after(&new, key));
+        let shielded = old_after == new_after
+            && (!spreads_changed || new_after.as_ref().is_some_and(Vec::is_empty));
+        if same_value && shielded {
+            untouched.push(key.clone());
+        } else {
+            touched.push(key.clone());
+        }
+    }
+    (!untouched.is_empty()).then_some(TypeScriptObjectKeyChange { untouched, touched })
 }

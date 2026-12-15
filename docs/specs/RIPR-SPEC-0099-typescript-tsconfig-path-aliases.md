@@ -408,7 +408,15 @@ override any extended value, so they are read even when `extends` is
 present. Both must be the root file's own: without an own `rootDir`, `tsc`
 infers the common directory of its inputs or inherits one, which this reader
 does not model, so no mapping is made. A built tree (a real emitted file at
-the import) also disables the mapping for that import. An absent,
+the import) also disables the mapping for that import, unless every entry at
+the join is a regular file the repository both ignores and does not track
+(#17559): that is build output nobody committed, so it reads as absent. The
+ignore state is read once per run from one `git status --ignored=matching`
+and one `ls-files` call; a force-added file inside an ignored directory is
+tracked and still wins, and when the repository cannot answer (no
+repository, the tool unavailable) the emitted file still wins. The package
+build-entry relation applies the same rule to an emitted `main` under a
+build directory the workspace walk indexes (`lib/`, `out/`). An absent,
 unreadable or unparseable config, an absent `outDir` or `rootDir`, an
 absolute, root-escaping or root-identical `outDir`, an absolute or
 root-escaping `rootDir`, a real emitted file, or a missing or ambiguous
@@ -552,6 +560,7 @@ ambiguous candidate set, and a nearer manifest without `imports` (Node
 never consults an outer one) leave the specifier unresolved. A `paths` key
 of the importer's governing config that claims the specifier keeps
 precedence. Tests: `crates/ripr/tests/typescript_subpath_imports.rs`.
+The capture fills every `*` of a target, as Node does (#19042).
 
 ## Implementation Mapping
 

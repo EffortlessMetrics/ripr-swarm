@@ -1041,6 +1041,7 @@ fn snapshot_alias_index_refuses_changed_roots_and_same_count_keys() -> Result<()
         .collect();
     let plan = crate::lsp::diagnostics::diagnostic_refresh_plan(&Default::default(), batches);
     backend
+        .refresh_execution_for_test()
         .commit_refresh_snapshot(snapshot.clone(), &plan, &Default::default(), &[])
         .ok_or_else(|| "stale-index direct commit failed".to_string())?;
     let committed = backend

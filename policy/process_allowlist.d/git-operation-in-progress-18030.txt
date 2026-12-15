@@ -1,0 +1,1 @@
+crates/ripr/tests/doctor_operation_in_progress.rs|Command::new|2|analysis/diff|#18030: integration test builds throwaway local repos with real git (conflicted rebase/merge/cherry-pick/revert, branch-name collisions) and runs the built ripr binary; no network or checkout mutation.

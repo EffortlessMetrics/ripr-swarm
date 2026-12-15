@@ -1,0 +1,30 @@
+{
+  "id": "typescript_ava_like_listed_field_exposed",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_ava_like_listed_field_exposed",
+  "vector": "an_ava_like_selector_that_lists_the_changed_field_pins_it_exactly",
+  "control": "must_stay_exposed",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "strong"
+    }
+  ]
+}
