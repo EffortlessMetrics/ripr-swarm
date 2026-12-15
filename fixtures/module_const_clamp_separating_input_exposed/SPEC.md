@@ -22,3 +22,12 @@ versions, so the finding keeps its `exposed` reading.
 
 - Withhold credit from a test whose asserted input reaches the clamp.
 - Use mutation-runtime outcome vocabulary.
+
+## Known under-credit (#19662)
+
+On main `d762dce5` this control reads `weakly_exposed` (assertion `weak`)
+with or without the module-constant reading: the #18209 collapsing-step rule
+leaves the owner pin unconfirmed because the both-versions fold does not read
+`BASE_MS`. The golden records that current reading; #19662 tracks restoring
+`exposed`. The module-constant reading itself still claims nothing here
+(infection stays `yes`).

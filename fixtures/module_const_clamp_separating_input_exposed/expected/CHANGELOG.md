@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — module_const_clamp_separating_input_exposed (3)
+
+Reason:
+RIPR-SPEC-0197: main's collapsing-step owner-pin rule now reads this control weakly_exposed with or without the module-const reading (negative experiment); under-credit tracked in #19662
+
+Command:
+`cargo xtask goldens bless module_const_clamp_separating_input_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
