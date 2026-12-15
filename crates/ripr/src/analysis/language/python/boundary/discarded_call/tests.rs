@@ -36,6 +36,8 @@ fn a_boundary_call_whose_result_is_discarded_does_not_activate_the_boundary() ->
         "        cache.expire(3, 3)\n",
         "        x = cache.expire(3, 3)\n",
         "        x = cache.expire(3, 3)\n        # x is ignored\n",
+        "        cache.expire (3, 3)\n",
+        "        x = cache.expire (3, 3)\n",
         "        self.assertIsNotNone(cache.expire(3, 3))\n",
     ] {
         let finding = classify(&format!("{boundary_call}{OFF_BOUNDARY}"))?;
@@ -76,6 +78,8 @@ fn a_boundary_call_a_strong_assertion_reads_keeps_the_credit() -> Result<(), Str
         "        cache.expire(1, 3)\n        self.assertEqual([], cache.expire(3, 3))\n",
         // Passed to another call as an argument.
         "        log(cache.expire(3, 3))\n        self.assertEqual([], cache.expire(1, 3))\n",
+        // Passed on through an unread binding.
+        "        x = log(cache.expire(3, 3))\n        self.assertEqual([], cache.expire(1, 3))\n",
         // Nested deeper inside another call's arguments.
         "        log([cache.expire(3, 3)])\n        self.assertEqual([], cache.expire(1, 3))\n",
         // Bound, then passed on to the name a strong assertion reads.

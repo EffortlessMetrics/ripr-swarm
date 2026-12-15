@@ -148,22 +148,15 @@ fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) ->
         // it: any other callee (`log(...)`, a project helper) may observe it.
         Stmt::Expr(expr) => match expr.value.as_ref() {
             Expr::Call(call) => {
-                // Any call inside the arguments, at any depth
-                // (`log([cache.expire(3, 3)])`), may be the owner call; a
-                // parenthesis after the callee is read as one.
-                let arguments = statement
-                    .get(usize::from(call.func.range().end())..)
-                    .unwrap_or_default();
-                let passes_a_call = arguments
-                    .strip_prefix('(')
-                    .is_none_or(|inner| inner.contains('('));
-                !passes_a_call || is_unittest_assertion(&call.func)
+                !passes_a_call(statement, call) || is_unittest_assertion(&call.func)
             }
             _ => false,
         },
         // A result bound to plain names no other line of the test mentions.
+        // A call that passes another call's result on (`x = log(owner(3))`)
+        // may observe it, so only the owner call itself is discarded.
         Stmt::Assign(assign) => {
-            matches!(assign.value.as_ref(), Expr::Call(_))
+            matches!(assign.value.as_ref(), Expr::Call(call) if !passes_a_call(statement, call))
                 && assign.targets.iter().all(|target| match target {
                     Expr::Name(name) => unread(name.id.as_str()),
                     _ => false,
@@ -171,6 +164,19 @@ fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) ->
         }
         _ => false,
     }
+}
+
+/// Whether the arguments of `call` hold another call. Any call inside the
+/// arguments, at any depth (`log([cache.expire(3, 3)])`), may be the owner
+/// call; a parenthesis after the callee, past any spacing
+/// (`cache.expire (3, 3)`), is read as one.
+fn passes_a_call(statement: &str, call: &rustpython_parser::ast::ExprCall) -> bool {
+    statement
+        .get(usize::from(call.func.range().end())..)
+        .unwrap_or_default()
+        .trim_start()
+        .strip_prefix('(')
+        .is_none_or(|inner| inner.contains('('))
 }
 
 /// Whether `func` is a unittest assertion method on `self`
