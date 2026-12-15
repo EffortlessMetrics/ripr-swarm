@@ -195,8 +195,16 @@ definition at another block depth (an inner-block shadow, a write inside an
 `if` or a loop) leaves the live value unresolved, so the comparison refuses.
 An alias reads the value visible at its initializer. Parentheses preserve the
 enclosed value.
-It is independent only when
-that right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
+A whole-object assertion that holds a block, `if`, `match` or other
+control-flow expression (`assert_eq!(c.items, { make_bag(20).items })`) cannot
+confirm the write: ripr does not follow the value a block builds (#18413
+follow-up). The check is syntactic over the whole equality assertion, so a
+braced closure body, a block in a message argument, a generic struct literal or
+a control-flow keyword (`if`, `match`, `const`, `move`, a loop) also refuses;
+that over-narrowing never credits. Mock and snapshot observers are not
+equalities and keep their own route.
+The binding is independent only when
+its right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
 `0..n`), a struct or array literal, `vec![..]` or a call whose callee
 is resolvable and owner-free: every same-named same-crate body (a same-file
 fixture helper `expected()`, `Bag::with_items(vec![21])`) contains no call or
