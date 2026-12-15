@@ -3530,6 +3530,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             owner_pin_required: false,
             removed_variant_arm: None,
             removed_variant_exit: None,
+            removed_variant_exit_payload: None,
             removed_variant_selected: false,
         };
         let (_, has_token) = assertion_matches_probe_detail_with_literals(

@@ -364,7 +364,7 @@ sibling pin. It now reads like a pin of the new variant when all of these hold:
   however the lines break. Any earlier statement, even a harmless `let`, means
   no credit (deliberate narrowing: such a statement could rebind the input or
   panic, abort or return before the guard);
-- the owner is a non-`async`, non-`unsafe` free or inherent function whose name
+- the owner is a free or inherent function whose name
   no other indexed function shares, in a workspace the index read completely;
 - every owner call in the pinning test is a readable direct call whose integer
   literal (or once-bound integer `let`) argument makes the guard true: with
@@ -377,7 +377,17 @@ sibling pin. It now reads like a pin of the new variant when all of these hold:
   exactly the bare owner call (optionally followed by `.unwrap_err()`) and the
   other of which spells the removed variant as `Enum::Variant` without an
   or-pattern or guard, with no foreign import, same-named function in the
-  test's package or local shadow.
+  test's package or local shadow;
+- the pin's payload cannot disagree with the removed exit's: a unit pin of a
+  unit exit, a wildcard-only payload (`Code(_)`, `Code(..)`), or the removed
+  payload itself when it is spelled from integer literals only (`Code(8)`
+  for a removed `Code(8)`). A different value, a name or an expression may
+  fail on the old exit too and is not read.
+
+Known limits, each needing a test that already fails on the old owner or an
+equality the diff itself rewrites: a guard bound read from a `const` that the
+same diff changes, and a hand-written `PartialEq` the same diff makes always
+true, are not detected.
 
 Unknown or undecidable is no credit. An opaque guard (`if flag`, `if a == 0 &&
 b`), an input that misses the guard, a guard that is not the owner's first

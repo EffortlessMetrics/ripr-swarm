@@ -2899,6 +2899,10 @@ fn integer_value(text: &str) -> Option<i128> {
     } else {
         (10, digits)
     };
+    // A decimal literal starts with a digit: `_1` is an identifier.
+    if radix == 10 && !digits.starts_with(|ch: char| ch.is_ascii_digit()) {
+        return None;
+    }
     let digits = strip_integer_suffix(digits, radix);
     let cleaned = digits.replace('_', "");
     if cleaned.is_empty() || !cleaned.chars().all(|ch| ch.is_digit(radix)) {

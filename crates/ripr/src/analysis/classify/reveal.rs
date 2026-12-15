@@ -3601,6 +3601,11 @@ fn analyze_related_assertions(
                 .then(|| (qualifier.to_string(), removed_variant.to_string()))
         })
         .flatten();
+    let removed_variant_exit_payload = removed_variant_exit
+        .as_ref()
+        .zip(probe.before.as_deref())
+        .and_then(|((qualifier, variant), before)| variant_payload(before, qualifier, variant))
+        .flatten();
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
         effect_literals: &effect_literals,
@@ -3635,6 +3640,7 @@ fn analyze_related_assertions(
         removed_variant_exit: removed_variant_exit
             .as_ref()
             .map(|(qualifier, variant)| (qualifier.as_str(), variant.as_str())),
+        removed_variant_exit_payload: removed_variant_exit_payload.as_deref(),
         removed_variant_selected: false,
     };
     let confirm_required = needs_token_confirmation(&probe.family);
@@ -5008,6 +5014,84 @@ fn removed_variant_exit_pinned(
     !expected.contains('|')
         && !contains_as_whole_word(expected, "if")
         && spells_variant_path(expected, qualifier, variant)
+        && pinned_payload_matches(
+            variant_payload(expected, qualifier, variant),
+            context.removed_variant_exit_payload,
+        )
+}
+
+/// The payload text that follows the first `<qualifier>::<variant>` in
+/// `text`, with whitespace removed: `Some(Some("(8)"))` for `E::Code(8)`,
+/// `Some(None)` for a unit spelling, `None` when the path is not spelled or
+/// its payload does not close.
+fn variant_payload(text: &str, qualifier: &str, variant: &str) -> Option<Option<String>> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let mut start = 0;
+    while let Some(found) = masked.get(start..)?.find(qualifier) {
+        let at = start + found;
+        start = at + qualifier.len();
+        if masked.get(..at)?.chars().next_back().is_some_and(is_ident) {
+            continue;
+        }
+        let Some(rest) = masked.get(start..)?.trim_start().strip_prefix("::") else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix(variant) else {
+            continue;
+        };
+        if rest.chars().next().is_some_and(is_ident) {
+            continue;
+        }
+        let rest = rest.trim_start();
+        let Some(open) = rest.chars().next().filter(|ch| matches!(ch, '(' | '{')) else {
+            return Some(None);
+        };
+        let close = if open == '(' { ')' } else { '}' };
+        let mut depth = 0usize;
+        for (index, ch) in rest.char_indices() {
+            if ch == open {
+                depth += 1;
+            } else if ch == close {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    let payload: String = rest
+                        .get(..=index)?
+                        .chars()
+                        .filter(|ch| !ch.is_whitespace())
+                        .collect();
+                    return Some(Some(payload));
+                }
+            }
+        }
+        return None;
+    }
+    None
+}
+
+/// #18663: whether a pin's payload cannot disagree with the payload the
+/// removed exit built. A unit pin of a unit exit, a wildcard-only payload
+/// (`Code(_)`, `Code(..)`), or the same payload spelled from integer literals
+/// only. Any other payload (a different value, a name, an expression) may
+/// fail on the old exit too, so it is not read.
+fn pinned_payload_matches(pinned: Option<Option<String>>, removed: Option<&str>) -> bool {
+    match (pinned, removed) {
+        (Some(None), None) => true,
+        (Some(Some(pinned)), Some(removed)) => {
+            let wildcard = pinned
+                .chars()
+                .all(|ch| matches!(ch, '(' | ')' | '_' | '.' | ','));
+            let literal = |text: &str| {
+                text.split(['(', ')', ',']).all(|part| {
+                    part.is_empty()
+                        || (part.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+                            && part.chars().all(|ch| ch.is_ascii_digit() || ch == '_'))
+                })
+            };
+            wildcard || (pinned == removed && literal(removed))
+        }
+        _ => false,
+    }
 }
 
 /// #18663: whether a test also holds an inequality or negation naming the
@@ -5332,6 +5416,9 @@ struct RevealMatchContext<'a> {
     /// #18663: `(qualifier, variant)` of the error variant a one-line swap at
     /// this exit removed, when the owner can no longer produce it.
     removed_variant_exit: Option<(&'a str, &'a str)>,
+    /// #18663: the payload the removed exit built for that variant
+    /// (`(8)` of `Code(8)`, whitespace removed), `None` for a unit variant.
+    removed_variant_exit_payload: Option<&'a str>,
     /// #12110: the current assertion is an exact pin of the removed variant
     /// on an owner call whose input selects the changed arm.
     removed_variant_selected: bool,
@@ -6482,6 +6569,7 @@ fn assertion_matches_probe_detail_with_literals(
         owner_pin_required,
         removed_variant_arm: _,
         removed_variant_exit: _,
+        removed_variant_exit_payload: _,
         removed_variant_selected,
     } = *context;
     // #4748: use the same operand boundary as extraction, including token and
@@ -6802,6 +6890,7 @@ fn assertion_matches_probe_detail(
             owner_pin_required: false,
             removed_variant_arm: None,
             removed_variant_exit: None,
+            removed_variant_exit_payload: None,
             removed_variant_selected: false,
         },
         assertion,

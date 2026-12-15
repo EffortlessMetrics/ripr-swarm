@@ -1095,6 +1095,52 @@ fn issue_18663_swap_to_a_payload_free_variant_credits_the_removed_payload_varian
 }
 
 #[test]
+fn issue_18663_a_payload_that_may_disagree_with_the_removed_exit_stays_below_exposed()
+-> Result<(), String> {
+    // The removed exit built `Code(8)`. A pin of another payload fails on the
+    // old owner too, so it does not discriminate; a wildcard payload passes
+    // on the old owner and fails on the new one.
+    for assertion in [
+        "assert_eq!(pay(0), Err(PayError::Code(9)))",
+        "assert!(matches!(pay(0), Err(PayError::Code(9))))",
+        "assert_eq!(pay(0), Err(PayError::Code(4 + 4)))",
+    ] {
+        let (class, oracles, exposed) = swap_reading(
+            SWAP_TO_UNIT_SOURCE,
+            SWAP_CHANGED_LINE,
+            SWAP_TO_UNIT_OLD_LINE,
+            "PayError::Other",
+            assertion,
+        )?;
+        assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
+        assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
+    }
+    let (class, oracles, _) = swap_reading(
+        SWAP_TO_UNIT_SOURCE,
+        SWAP_CHANGED_LINE,
+        SWAP_TO_UNIT_OLD_LINE,
+        "PayError::Other",
+        "assert!(matches!(pay(0), Err(PayError::Code(_))))",
+    )?;
+    assert_eq!(
+        class,
+        ExposureClass::Exposed,
+        "wildcard payload: {oracles:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn issue_18663_an_underscore_named_input_is_not_an_integer_literal() -> Result<(), String> {
+    // `_0` is a binding, not the literal `0`: its value (5) misses the guard.
+    let (class, oracles, exposed) =
+        swap_class("let _0: u64 = 5;\n    assert_eq!(pay(_0), Err(PayError::Other))")?;
+    assert_ne!(class, ExposureClass::Exposed, "{oracles:?}");
+    assert!(exposed.is_empty(), "{exposed:?}");
+    Ok(())
+}
+
+#[test]
 fn issue_18663_removed_variant_still_produced_by_a_called_helper_stays_below_exposed()
 -> Result<(), String> {
     let source = r#"#[derive(Debug, PartialEq)]
