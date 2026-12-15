@@ -1381,10 +1381,66 @@ pub(super) fn cross_module_callers<'o>(
         .iter()
         .filter(|caller| {
             top_level_function(caller)
-                && cross_module_owner_binding(caller, owner, owners)
-                    .is_some_and(|local| caller.module_callees.iter().any(|callee| callee == local))
+                && (cross_module_owner_binding(caller, owner, owners).is_some_and(|local| {
+                    caller.module_callees.iter().any(|callee| callee == local)
+                }) || cross_module_attribute_binding(caller, owner, owners)
+                    .is_some_and(|spelled| caller.module_attribute_callees.contains(&spelled)))
         })
         .collect()
+}
+
+/// The `module.owner` spelling a function of another module calls the owner
+/// by, when its file binds the owner's module to exactly one local name
+/// (#17854): `from pkg import matrix`, `import matrix` or `import pkg.matrix
+/// as m`, where the whole dotted module is one of the owner's module paths
+/// under the provenance rules of [`import_source_module_matches_owner`]. A
+/// package re-export is not followed. No edge when another import
+/// binds the same local, when a module-level statement may rebind it, or
+/// when the caller's file defines a top-level `def` or `class` of that name.
+/// A dotted receiver (`pkg.matrix.delta(`) makes no edge.
+fn cross_module_attribute_binding(
+    caller: &PythonOwner,
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> Option<String> {
+    if caller.file == owner.file {
+        return None;
+    }
+    let modules = owner_import_modules_for(owner, &caller.file);
+    let mut bindings = caller.imports.iter().filter(|import| {
+        // The whole dotted module the import binds: `pkg.matrix` for both
+        // `from pkg import matrix` and `import pkg.matrix as m`.
+        let module = if import.source_module.is_empty() {
+            import.imported.clone()
+        } else {
+            format!("{}.{}", import.source_module, import.imported)
+        };
+        modules.contains(&module) && module_name_identifies_owner_for(owner, &module, &caller.file)
+    });
+    let import = bindings.next()?;
+    if bindings.next().is_some() {
+        return None;
+    }
+    let local = import.alias.as_str();
+    let rebound = local.contains('.')
+        || caller
+            .imports
+            .iter()
+            .filter(|other| other.alias == local)
+            .count()
+            != 1
+        || caller
+            .class_facts
+            .module_rebound_names
+            .iter()
+            .any(|name| name == "*" || name == local)
+        || owners.iter().any(|other| {
+            other.file == caller.file
+                && other.name == local
+                && other.class_path.is_empty()
+                && other.qualified_name == other.name
+        });
+    (!rebound).then(|| format!("{local}.{}", owner.name))
 }
 
 /// More functions of other modules call the owner than
@@ -5029,6 +5085,134 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
     saw_call
 }
 
+/// Whether the attribute call whose method name starts at `name_start` in
+/// `text` runs on a receiver statically bound to a class other than the
+/// owner's (#11044), so its arguments are not inputs of the owner method:
+///
+///   * an inline construction `Other(...).method(...)`;
+///   * a test-body local bound once to one (`o = Other(...)`, then `o.method(...)`);
+///   * the class itself, imported by the test (`Other.method(...)`).
+///
+/// "Another class" means a capitalised callee whose first segment the test
+/// imports (and does not rebind), whose last segment is not the owner class's
+/// name, and that is not one of the owner class's local names
+/// ([`owner_class_locals`]) nor reaches through one (`Cart.create().method(...)`
+/// stays unjudged). A name the test module or body binds some other way (`E =
+/// Cart`, a loop target, a class of the test file) is not judged, so an alias
+/// of the owner class never loses its credit. A subclass of the owner counts
+/// as another class, as it does for the relation layer
+/// ([`body_calls_method_on_owner_bound_receiver`]): its calls are missed
+/// credit, never added credit. Any other receiver (`self.x`, a fixture, a
+/// factory call, a rebound local) is not judged here.
+pub(super) fn method_call_receiver_is_foreign(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    text: &str,
+    name_start: usize,
+) -> bool {
+    let Some(before) = text[..name_start].strip_suffix('.') else {
+        return false;
+    };
+    let before = before.trim_end();
+    let class_locals = owner_class_locals(test, owner, class);
+    let class_name = class.rsplit('.').next().unwrap_or(class);
+    let names_other_class = |callee: &str| {
+        let last = callee.rsplit('.').next().unwrap_or(callee);
+        let head = callee.split('.').next().unwrap_or(callee);
+        !callee.is_empty()
+            && last != class_name
+            && test.imports.iter().any(|import| import.alias == head)
+            && !test_rebinds_import_alias(test, head)
+            && callee
+                .chars()
+                .all(|ch| is_python_identifier_char(ch) || ch == '.')
+            && last
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_uppercase())
+            // CamelCase names a class; an UPPER_CASE name is a constant or a
+            // module-level instance (`DEFAULT_ELIGIBLE = Eligible()`).
+            && last.chars().any(|ch| ch.is_ascii_lowercase())
+            && !class_locals.iter().any(|local| {
+                callee == local
+                    || callee
+                        .strip_prefix(local.as_str())
+                        .is_some_and(|rest| rest.starts_with('.'))
+            })
+    };
+    if before.ends_with(')') {
+        // `(Other()).method(...)`: read the parenthesised group's content.
+        let mut before = before;
+        let mut peeled = false;
+        while inline_construct_callee(before) == Some("") {
+            let Some(inner) = trailing_group_content(before).map(str::trim) else {
+                return false;
+            };
+            if !inner.ends_with(')') {
+                return false;
+            }
+            before = inner;
+            peeled = true;
+        }
+        // Inside a group the construction must be the whole expression: a
+        // conditional or boolean group (`(Eligible() if c else Other())`)
+        // may evaluate to the owner.
+        return inline_construct_callee(before).is_some_and(|callee| {
+            (!peeled || before.starts_with(callee)) && names_other_class(callee)
+        });
+    }
+    let start = before
+        .rfind(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))
+        .map_or(0, |idx| idx + 1);
+    let receiver = &before[start..];
+    if receiver.is_empty() || receiver.contains('.') {
+        return false;
+    }
+    // The class itself, imported under this name.
+    if test.imports.iter().any(|import| import.alias == receiver) {
+        return names_other_class(receiver);
+    }
+    // A local bound once, by plain assignment, to a construction.
+    let body = test.body_text.as_str();
+    if assignment_count(body, receiver) != 1 || binds_other_than_assignment(test, receiver) {
+        return false;
+    }
+    let assigned = format!("{receiver} =");
+    body.lines().any(|line| {
+        let trimmed = line.trim();
+        trimmed.strip_prefix(&assigned).is_some_and(|value| {
+            let value = value.trim();
+            !value.starts_with('=')
+                && value.ends_with(')')
+                && inline_construct_callee(value).is_some_and(|callee| {
+                    // The whole value is the one construction.
+                    value.starts_with(callee) && names_other_class(callee)
+                })
+        })
+    })
+}
+
+/// The text inside the balanced parenthesis group that ends `before`
+/// (`x = (Cart())` -> `Cart()`), or None when the parentheses do not balance.
+fn trailing_group_content(before: &str) -> Option<&str> {
+    let end = before.strip_suffix(')')?.len();
+    let mut depth = 0i32;
+    for (idx, ch) in before.char_indices().rev() {
+        match ch {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&before[idx + 1..end]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The callee name of the trailing call in `before` (`Cart(...)` -> `Cart`,
 /// `pkg.Cart(...)` -> `pkg.Cart`), or None when the parentheses do not balance.
 fn inline_construct_callee(before: &str) -> Option<&str> {
@@ -5172,7 +5356,7 @@ pub(super) fn test_references_owner(test: &PythonTest, owner: &PythonOwner) -> b
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     ) {
-        if contains_attribute_reference(&test.body_text, &owner.name) {
+        if contains_attribute_read(&test.body_text, &owner.name) {
             return true;
         }
         return is_dunder_name(&owner.name)
@@ -5365,16 +5549,63 @@ fn contains_member_reference(body_text: &str, receiver: &str, member: &str) -> b
     })
 }
 
-/// `.attr` on any receiver, outside comments and strings.
-fn contains_attribute_reference(body_text: &str, attr: &str) -> bool {
+/// `.attr` on any receiver where the attribute is read, outside comments and
+/// strings. A store or delete target (`Version.bump = staticmethod(...)`,
+/// `obj.bump += 1`, `del Version.bump`) replaces or removes the attribute
+/// without running it, so it is no reference to a method of that name
+/// (#19506). The right-hand side of the same statement (`a.bump = b.bump`)
+/// still reads.
+fn contains_attribute_read(body_text: &str, attr: &str) -> bool {
     if !is_dotted_python_identifier(attr) {
         return false;
     }
     let needle = format!(".{attr}");
     let mut hidden = PythonHiddenCode::new(body_text);
     body_text.match_indices(&needle).any(|(idx, _)| {
-        !next_char_is_identifier(body_text, idx + needle.len()) && !hidden.hides(idx)
+        let end = idx + needle.len();
+        !next_char_is_identifier(body_text, end)
+            && !hidden.hides(idx)
+            && !is_attribute_store_or_delete(body_text, idx, end)
     })
+}
+
+/// Whether the attribute access spanning `start..end` is the target of an
+/// assignment (plain or augmented) or the sole operand chain of a `del`
+/// statement. Only the statement's first target is read (`a.x = ...`,
+/// `del a.x`); a later target in a tuple or chain keeps counting as a
+/// reference, which over-relates in the direction this check had before.
+fn is_attribute_store_or_delete(text: &str, start: usize, end: usize) -> bool {
+    let rest = text[end..].trim_start_matches([' ', '\t']);
+    // A debug f-string field (`{a.bump = }`, `{a.bump =!r}`, `{a.bump =:>8}`)
+    // reads the attribute; what follows its `=` is never an expression. The
+    // field can sit on its own line of a triple-quoted f-string, where the
+    // line prefix looks like a statement start.
+    let debug_field = rest.strip_prefix('=').is_some_and(|after| {
+        let after = after.trim_start();
+        after.is_empty() || after.starts_with(['}', '!', ':'])
+    });
+    let assigned = (rest.starts_with('=') && !rest.starts_with("==") && !debug_field)
+        || [
+            "+=", "-=", "*=", "/=", "//=", "%=", "**=", ">>=", "<<=", "|=", "&=", "^=", "@=",
+        ]
+        .iter()
+        .any(|op| rest.starts_with(op));
+    let prefix = line_prefix_before(text, start).trim_start();
+    // The receiver chain must be the whole statement prefix: `a.b.x = ...`
+    // or `del a.b.x`, not `y = f(a.x)` or `if a.x == 1`.
+    let receiver_only = |chain: &str| {
+        !chain.is_empty()
+            && chain
+                .chars()
+                .all(|ch| is_python_identifier_char(ch) || ch == '.')
+    };
+    // `del a.bump.c` and `del a.bump[0]` read the attribute; only a target that
+    // ends at the attribute deletes it.
+    let ends_target = rest.is_empty() || rest.starts_with([',', ';', '#', '\n', '\r']);
+    match prefix.strip_prefix("del ") {
+        Some(chain) => ends_target && receiver_only(chain.trim_start()),
+        None => assigned && receiver_only(prefix),
+    }
 }
 
 fn next_char_is_identifier(text: &str, idx: usize) -> bool {
