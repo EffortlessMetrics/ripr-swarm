@@ -98,7 +98,11 @@ For a tuple scrutinee the call's input is the tuple of the arguments at
 those parameter positions, and a tuple alternative is judged component by
 component: it matches when every component provably matches, does not match
 when some component provably does not, and is otherwise unknown. An arity
-difference, or a component that cannot be read, stays unknown. A tuple that
+difference, or a component that cannot be read, stays unknown. A
+component has no scrutinee type, so an input component reads only as a
+literal or as the prelude's `Some`, `None`, `Ok` or `Err`; another bare
+name (`Zero`, `Make(1)`) may be a test-side constant or function and
+cannot be read. A tuple that
 repeats a parameter, names `self`, a field, a call or one element is not
 read as a tuple scrutinee, and its arms stay unknown.
 A tuple scrutinee's calls are read only in a test file whose bare

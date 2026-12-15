@@ -71,6 +71,35 @@ fn an_unreadable_tuple_component_stays_unknown() {
     assert_eq!(judge("(x)", "(None, Some(0))"), ArmSelection::Unknown);
 }
 
+/// #18789 review: a bare name other than a prelude variant may be a
+/// test-side constant (`const Zero: Option<u32> = Some(0);`) or function, so
+/// it rules no alternative out and selects none; the prelude spelling still
+/// does both.
+#[test]
+fn a_bare_non_prelude_input_name_is_unreadable() {
+    assert_eq!(
+        judge("(Some(_), true)", "(Zero, true)"),
+        ArmSelection::Unknown
+    );
+    assert_eq!(
+        judge("(Some(_), true)", "(None, true)"),
+        ArmSelection::SelectsOther
+    );
+    assert_eq!(judge("(Zero, true)", "(Zero, true)"), ArmSelection::Unknown);
+    assert_eq!(
+        judge("(Some(_), true)", "(Make(1), true)"),
+        ArmSelection::Unknown
+    );
+    assert_eq!(
+        judge("(Some(_), true)", "(Some(1), true)"),
+        ArmSelection::Selects
+    );
+    assert_eq!(
+        judge("(Err(_), _)", "(Ok(1), 2)"),
+        ArmSelection::SelectsOther
+    );
+}
+
 #[test]
 fn the_scrutinee_itself_is_not_a_rebinding() {
     let body = "    match (a, b) {\n        (Some(0), None) => 1,\n        _ => 0,\n    }\n}";
