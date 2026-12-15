@@ -516,7 +516,10 @@ The next invocation uses fresh staging and never consumes that retained partial.
 Stdin (`--diff -`), FIFO/nonregular/unresolved inputs, `--output-dir`,
 `--write-artifact`, and `--gap-ledger` retain native SIGINT. Their blocking I/O or
 separate publication paths are outside cooperative single-output qualification.
-After analysis/rendering, stdout publication switches to native interruption;
+The artifact flags converted under #19227 refuse a path that is not a regular
+file before opening it, so such a path cannot block them; the `--diff` family
+keeps the FIFO form, because a process substitution is a FIFO by design. After
+analysis/rendering, stdout publication switches to native interruption;
 streamed bytes cannot be retracted. A second analysis SIGINT also permits native
 termination if I/O or cleanup stalls. Forced termination does not establish
 reaping or staging cleanup.
