@@ -101,6 +101,11 @@ when some component provably does not, and is otherwise unknown. An arity
 difference, or a component that cannot be read, stays unknown. A tuple that
 repeats a parameter, names `self`, a field, a call or one element is not
 read as a tuple scrutinee, and its arms stay unknown.
+A tuple scrutinee's calls are read only in a test file whose bare
+assertion macros its own parse can see: the owner's crate-root file or a
+direct `tests/<target>.rs` root, with no composition provenance (the rule the
+#1714 tuple witness already applies). A call in a child module file may
+assert through a parent's `assert_eq!`, so it selects no arm there.
 
 Provable matching is defined for this pattern grammar and no other:
 

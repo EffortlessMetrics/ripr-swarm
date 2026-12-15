@@ -66,18 +66,7 @@ pub(super) fn discrimination(
         let Some(test_facts) = find_file_facts(context.index, &test.file) else {
             continue;
         };
-        // A physical child file can inherit a parent-defined assert_eq!.
-        // Composition provenance names known parent contexts. When provenance
-        // is empty, only the owner file itself or a direct Cargo integration
-        // test root has a standalone namespace; deeper source/test modules
-        // remain conservatively unverified.
-        if test_facts.used_lexical_fallback
-            || !test_facts.role_provenance.edges.is_empty()
-            || test_facts
-                .role_provenance
-                .earliest_unresolved_reason
-                .is_some()
-            || !assertion_namespace_is_standalone(&owner.file, &test.file)
+        if !assertion_namespace_verified(context.index, &owner.file, &test.file)
             || context.test_file_imports_foreign_callee_name(
                 &test.file,
                 &test_facts.source,
@@ -104,6 +93,27 @@ pub(super) fn discrimination(
         }
     }
     None
+}
+
+/// Whether `test_file`'s bare assertion macros (`assert_eq!`) are read from
+/// a namespace its own parse can see, for an owner in `owner_file`. A
+/// physical child file can inherit a parent-defined `assert_eq!`.
+/// Composition provenance names known parent contexts. When provenance is
+/// empty, only the owner file itself or a direct Cargo integration test root
+/// has a standalone namespace; deeper source/test modules remain
+/// conservatively unverified. Shared by this witness and the arm selector's
+/// tuple scrutinee (#17419), so neither credits a tuple arm the other refuses.
+pub(in crate::analysis) fn assertion_namespace_verified(
+    index: &crate::analysis::rust_index::RustIndex,
+    owner_file: &Path,
+    test_file: &Path,
+) -> bool {
+    find_file_facts(index, test_file).is_some_and(|facts| {
+        !facts.used_lexical_fallback
+            && facts.role_provenance.edges.is_empty()
+            && facts.role_provenance.earliest_unresolved_reason.is_none()
+            && assertion_namespace_is_standalone(owner_file, test_file)
+    })
 }
 
 /// Resolve the producer's absolute changed-file coordinate only through the

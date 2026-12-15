@@ -287,6 +287,13 @@ pub(in crate::analysis) struct ArmSelector {
     /// The source of each test file, for the skip list a table loop opens
     /// with (`syntax::skipping_table_column`).
     test_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
+    /// #17419: for a tuple scrutinee, the related test files whose bare
+    /// assertion macros `in_workspace` found in a namespace their own parse
+    /// can see (`classifier::assertion_namespace_verified`, the rule the
+    /// tuple witness already applies). A call in any other file selects
+    /// nothing: its `assert_eq!` may be a parent module's macro. Empty until
+    /// `in_workspace` runs, so an unread workspace credits no tuple call.
+    tuple_namespace_verified: std::collections::BTreeSet<std::path::PathBuf>,
     /// The variants of the scrutinee's enum, once `in_workspace` finds its
     /// declaration in the owner's file (`declared_enum_variants`) or in the
     /// one workspace file the owner's import of it names
@@ -711,6 +718,7 @@ impl ArmSelector {
             owner_file: owner.file.clone(),
             test_imports: None,
             test_sources: std::collections::BTreeMap::new(),
+            tuple_namespace_verified: std::collections::BTreeSet::new(),
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
         })
@@ -787,6 +795,15 @@ impl ArmSelector {
                         .entry(file.to_path_buf())
                         .or_insert_with(|| std::sync::Arc::clone(&facts.source));
                 }
+            }
+            if matches!(self.binding, ScrutineeBinding::Tuple(_))
+                && crate::analysis::classifier::assertion_namespace_verified(
+                    index,
+                    &self.owner_file,
+                    file,
+                )
+            {
+                self.tuple_namespace_verified.insert(file.to_path_buf());
             }
         }
         self.test_imports = Some(imports);
@@ -1309,6 +1326,15 @@ impl ArmSelector {
         })
     }
 
+    /// #17419: whether `test` sits in a file whose bare assertion macros
+    /// were not verified for a tuple scrutinee (`tuple_namespace_verified`).
+    /// Its calls are then unreadable: an inherited `assert_eq!` may observe
+    /// nothing, so selection must not certify the arm through it.
+    fn tuple_namespace_unverified(&self, test: &TestSummary) -> bool {
+        matches!(self.binding, ScrutineeBinding::Tuple(_))
+            && !self.tuple_namespace_verified.contains(&test.file)
+    }
+
     /// Every direct owner call in a test body, judged against this arm.
     /// `None` when the body names the owner anywhere other than a call
     /// this module can read (a function pointer, a multi-line call, a
@@ -1317,6 +1343,9 @@ impl ArmSelector {
         &self,
         test: &TestSummary,
     ) -> Option<ObservedArmInputs> {
+        if self.tuple_namespace_unverified(test) {
+            return None;
+        }
         let masked = mask_comments_and_strings(&test.body);
         let mentions = whole_word_offsets(&masked, &self.owner);
         if mentions.is_empty() {
@@ -1363,6 +1392,9 @@ impl ArmSelector {
     /// a call nor a plain value use may rebind the name
     /// (`let price_cents = |s| 450;`), so then no call is credited.
     pub(in crate::analysis) fn some_call_selects(&self, test: &TestSummary) -> bool {
+        if self.tuple_namespace_unverified(test) {
+            return false;
+        }
         let masked = mask_comments_and_strings(&test.body);
         let mentions = whole_word_offsets(&masked, &self.owner);
         if !mentions
