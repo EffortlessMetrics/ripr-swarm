@@ -275,6 +275,23 @@ The same owner-name defeats as an inline oracle apply. Anything else keeps
 Other helper-call transfer, proximity-only oracle credit, and bare-name method
 relation are out of scope.
 
+A per-byte slice-counter boundary (a loop counter that grows once per element
+of a literal slice argument, #5346) pairs each literal call row only through
+that call's own `assert_eq!` (#14372). The expected operand must not mention
+the owner, and a mentioned `Ok` or `Err` must be the prelude's (neither the
+test's file nor the owner's file declares, imports, renames to or
+glob-imports another). A row whose counter reaches the predicate must expect
+exactly the value the guard returns; any other row must expect neither that
+value nor an `Err(..)`. A row that fails earlier, for example on a bad
+element behind `?`, never reaches the boundary, so both versions return the
+same value for it. The expected value names only constants (capitalised
+types and variants, paths such as `u64::MAX`, literals), never a local, a
+call or a free `SCREAMING` constant. The flipping pair of adjacent lengths
+must also share elements: the longer row starts with the shorter row's
+elements, so it runs the same iterations and reaches the boundary on the
+next one. A row read any other way is dropped, which can only withhold the
+boundary credit.
+
 ## Required Evidence
 
 - A fixture matching the reproduction reads below `exposed`, with

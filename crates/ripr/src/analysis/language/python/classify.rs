@@ -1082,6 +1082,12 @@ fn classify_change_for_owner_inner<'a>(
         line_text,
         old_line_text,
     );
+    // A changed `self.<field>` store whose field no `return`/`yield` that can
+    // follow it reads cannot reach the returned value, so a bound-receiver
+    // assertion on the result observes nothing of it (#19409).
+    let unreturned_field_store = owner_source.is_some_and(|source| {
+        super::bound_receiver_guard::unreturned_field_store(source, owner, line, line_text)
+    });
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -1102,6 +1108,7 @@ fn classify_change_for_owner_inner<'a>(
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            unreturned_field_store,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -2683,6 +2690,7 @@ fn classify_change_for_owner_inner<'a>(
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
+                unreturned_field_store,
             },
         );
         let reason = strength_only.alignment_reason;
@@ -3317,6 +3325,7 @@ fn classify_change_for_owner_inner<'a>(
             line_facts,
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            unreturned_field_store,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

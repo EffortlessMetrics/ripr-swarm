@@ -4404,6 +4404,10 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_only_a_store_or_delete_target_then_the_test_does_not_relate",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_a_read_of_the_attribute_then_the_name_heuristic_is_kept",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_a_call_of_the_method_then_the_call_relation_is_unchanged",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_the_target_text_in_a_string_or_comment_then_nothing_changes",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registered_machine_reads_static_unknown",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registered_machine_with_settings_attribute_reads_static_unknown",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::reach_stage_is_unknown_not_no",
@@ -19684,6 +19688,7 @@ id = "RIPR-SPEC-0238"
 name = "Python oracle and reach rules"
 spec = "docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/tests.rs::empty_delta_predicate_change_does_not_credit_a_parameter_named_token",
   "crates/ripr/src/analysis/language/python/related_tests/method_result_local_tests.rs::a_result_bound_from_a_bound_receiver_is_the_methods_output",
   "crates/ripr/src/analysis/language/python/related_tests/method_result_local_tests.rs::a_result_from_another_receiver_or_a_partial_value_is_not",
   "crates/ripr/src/analysis/language/python/related_tests/bound_receiver_tests.rs::a_second_construction_of_the_class_keeps_the_receiver_bound",
@@ -19918,6 +19923,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/membership_activation_tests.rs",
 ]
 fixtures = [
+  "fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit",
+  "fixtures/python_predicate_parameter_token_owner_call_control",
   "fixtures/python_method_result_local_subscript_exposed",
   "fixtures/python_method_result_local_other_receiver_weak",
   "fixtures/python_local_receiver_expected_instance_exposed",
@@ -20008,6 +20015,8 @@ code = [
   "crates/ripr/src/analysis/language/python/membership_activation.rs",
 ]
 outputs = [
+  "fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/expected/check.json",
+  "fixtures/python_predicate_parameter_token_owner_call_control/expected/check.json",
   "docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md",
 ]
 metrics = [
