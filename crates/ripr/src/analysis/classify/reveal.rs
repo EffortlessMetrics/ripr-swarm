@@ -1087,8 +1087,16 @@ fn equivalent_owner_histories(
         out.push_str(&text[last..]);
         out.split_whitespace().collect::<Vec<_>>().join(" ")
     };
+    // #19220: each side's history both as written (every statement that
+    // drives it) and restarted at its last erasing rewrite of the compared
+    // field. The pair is refused when either reading matches, so a restart
+    // only ever withholds: a rewrite honoured on one side but not the other
+    // (one guarded by an `if`) cannot turn matching histories into
+    // differing ones.
+    let mut full_histories: Vec<Vec<String>> = Vec::new();
     let mut histories: Vec<Vec<String>> = Vec::new();
     for (binding, getter) in bindings {
+        let mut full_history = Vec::new();
         let mut history = Vec::new();
         // #19220: per history entry, whether a later `clear()` or field
         // assignment provably erases everything it did (it touched only the
@@ -1121,7 +1129,15 @@ fn equivalent_owner_histories(
                     rest.strip_prefix(binding)
                         .is_some_and(|after| !after.starts_with(ident))
                 });
+            let driven = || {
+                (mentions(code, binding) && {
+                    let stripped = strip_sibling_field_reads(code, binding, path);
+                    !only_field_reads_between(&stripped, 0, stripped.len(), binding, *getter, path)
+                })
+                .then(|| abstracted(text, binding))
+            };
             let mut entry = None;
+            let full_entry;
             if declared {
                 let Some((_, rhs)) = text.split_once('=') else {
                     return true;
@@ -1139,6 +1155,7 @@ fn equivalent_owner_histories(
                     empty_constructor(rhs) && erasable.constructor_starts_empty(rhs, path),
                 ));
                 entry = Some(format!("let {}", abstracted(rhs, binding)));
+                full_entry = entry.clone();
             } else if let Some((index, decl_depth, empty)) = declaration
                 && stmt_depth == decl_depth
                 && let Some(rewrite) = full_rewrite(code, text, binding, path)
@@ -1154,6 +1171,7 @@ fn equivalent_owner_histories(
             {
                 // Everything before an unconditional full rewrite of the
                 // compared field is erased, so the history restarts there.
+                full_entry = driven();
                 match rewrite.kind {
                     RewriteKind::Clear => history.truncate(index + 1),
                     RewriteKind::Field => {
@@ -1171,12 +1189,11 @@ fn equivalent_owner_histories(
                         entry = Some(format!("let {}", abstracted(rewrite.rhs, binding)));
                     }
                 }
-            } else if mentions(code, binding) && {
-                let stripped = strip_sibling_field_reads(code, binding, path);
-                !only_field_reads_between(&stripped, 0, stripped.len(), binding, *getter, path)
-            } {
-                entry = Some(abstracted(text, binding));
+            } else {
+                entry = driven();
+                full_entry = entry.clone();
             }
+            full_history.extend(full_entry);
             erased_by_field_rewrite.truncate(history.len());
             if let Some(entry) = entry {
                 history.push(entry);
@@ -1186,9 +1203,11 @@ fn equivalent_owner_histories(
         if !constructed {
             return true;
         }
+        full_histories.push(full_history);
         histories.push(history);
     }
-    histories.windows(2).all(|pair| pair[0] == pair[1])
+    full_histories.windows(2).all(|pair| pair[0] == pair[1])
+        || histories.windows(2).all(|pair| pair[0] == pair[1])
 }
 
 /// #19220: what the twin history needs to know before a `clear()` or field
@@ -1231,7 +1250,11 @@ impl ErasableSetup<'_> {
         // it (`d.add(20).set_scale(2)`) runs another method on the owner.
         let mut depth = 0usize;
         let mut close = None;
-        for (at, ch) in trimmed.char_indices().skip(call.len() - 1) {
+        let open = call.len() - 1;
+        for (at, ch) in trimmed[open..]
+            .char_indices()
+            .map(|(at, ch)| (open + at, ch))
+        {
             match ch {
                 '(' | '[' | '{' => depth += 1,
                 ')' | ']' | '}' => {
@@ -1289,10 +1312,33 @@ impl ErasableSetup<'_> {
                         .strip_prefix(head)
                         .is_some_and(|rest| rest.trim_start().starts_with('{'))
                 });
+                // Brace depth before each byte: the literal's own braces must
+                // close at the body's last byte (no `.seeded()` after it), and
+                // the field must be named at its top level (not in a nested
+                // literal).
+                let mut depth_at = Vec::with_capacity(inner.len());
+                let mut depth = 0usize;
+                let mut closed_at = None;
+                for (at, byte) in inner.bytes().enumerate() {
+                    depth_at.push(depth);
+                    match byte {
+                        b'{' | b'(' | b'[' => depth += 1,
+                        b'}' | b')' | b']' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 && closed_at.is_none() {
+                                closed_at = Some(at);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let whole_body = closed_at.is_some_and(|at| at + 1 == inner.len());
                 let uses = word_uses(inner, path);
                 literal
+                    && whole_body
                     && !inner.contains(';')
                     && uses.len() == 1
+                    && uses.iter().all(|&at| depth_at.get(at) == Some(&1))
                     && uses.iter().all(|&at| {
                         let rest = inner[at + path.len()..].trim_start();
                         rest.strip_prefix(':').is_some_and(|value| {

@@ -199,13 +199,18 @@ owner that also sets a counter or scale, another method, or an owner whose body
 cannot be read keeps the full history. A `clear()` also needs the declaration
 to be a no-argument `Type::new()` / `Type::default()` whose every workspace body
 is a single struct literal setting the field to an empty std sequence
-(`Vec::new()`, `Vec::default()`, `vec![]`, `VecDeque::new()`); a seeded,
+(`Vec::new()`, `Vec::default()`, `vec![]`, `VecDeque::new()`,
+`VecDeque::default()`), closing at the body's end with the field at its top
+level; a seeded,
 delegating or derived constructor, or one that pushes after building the
 value, is not proof. Interior mutability and statics stay outside this reading,
 as for the rest of the twin rule. `b = rhs` replaces the whole owner
 and with it the declaration. A twin that clears and runs
 the owner again then matches one that only ran it, and the credit is withheld;
-histories that still differ after the rewrite keep it. This only adds refusal.
+histories that still differ after the rewrite keep it. The pair is refused
+when either the full histories or the restarted ones match, so a rewrite
+honoured on one side only (the other guarded by an `if`) never turns a refused
+pair into a credited one: the restart only withholds.
 Both operand orders use the same rule (#18413). Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
