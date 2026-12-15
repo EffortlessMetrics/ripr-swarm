@@ -88,6 +88,9 @@ fn record(root: &Path, label: &str, args: &[&str]) -> Result<Vec<(String, Value)
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["pr-ledger", "record"])
         .args(args)
+        // The scratch directory is not a repository, so pin it as the root
+        // that `--out` paths anchor to (#18180).
+        .args(["--root", "."])
         .args(["--out", &out, "--out-md", &format!("{label}.md")])
         .args(["--out-jsonl", &jsonl])
         .current_dir(root)
