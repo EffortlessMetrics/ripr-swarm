@@ -824,6 +824,54 @@ wrong credits.
      shadows the same way (#6950): the test file's composed parent chain
      is its enclosing scope beyond its own file, except the parent root
      holding a root-level owner, which is the production scope. A
+     qualified call `Type::name(..)` whose type the test's own file
+     declares runs that type, so it keeps a name-only relation rather than
+     `direct_owner_call` (#19619), in one closed form only. The test fn is a
+     module-level `#[test] fn name() { .. }` (its only attribute exactly
+     `#[test]`, doc comments aside; not `async`, `unsafe`, `const` or
+     `extern`; no parameter, generics or return type) whose body, masked for
+     comments and strings, is nothing but assertion macros (`assert!`,
+     `assert_eq!`, `assert_ne!`, `debug_assert*`) over calls
+     `Type::name(..)`, literals, operators, parentheses and `!` (no `let`,
+     `use`, nested item, block, other macro or format capture). The type name
+     at that module is a `struct`, `enum` or `union` the file declares, by a
+     declaration in the module, an explicit `use`, or a glob of an inline
+     module of the file for a plain `pub` item (a `pub(crate)`, `pub(self)`,
+     `pub(super)` or `pub(in ..)` item is not read; a glob of an ancestor
+     module reads any item); the file holds exactly one
+     inherent `impl <Type>` method of the owner's name for it, and that
+     method is closed: no generics, `self` receiver, `where`, attribute other
+     than a doc comment, `async`, `unsafe` or `extern`; every parameter type
+     and the return type a plainly spelled primitive (`bool`, `char`,
+     `u8`..`u128`, `i8`..`i128`, `usize`, `isize`, `f32`, `f64`) with the file
+     declaring and importing no item of such a name; and every identifier of
+     its body a parameter name or one of `if else match true false return`
+     (a parameter directly before `{` is not read). The file spells no name
+     or `use` path segment like an assertion macro, imports no name `test`
+     or like an inert attribute (`derive`, `allow`, `doc`, ..), holds no
+     inner attribute below the file root and no non-inert one at the root,
+     and holds no `macro_use` or `extern crate`. A path through `crate::` is not
+     read, because the same file text can be compiled under another root
+     (`mod x;`, `#[path]` from `src/`, `include!`), and the package must read
+     paths as edition 2018 or later. The rival `impl` sits directly in
+     modules (not a fn body or `const` block) with only inert attributes. No indexed file may mount the test
+     file again or change its meaning (no `#[path]`, word `include`,
+     `macro_use`, assertion-named `macro_rules!`, macro-built `mod $n;` or
+     `#[$a]` in the workspace, no out-of-line `mod` named like the file,
+     case ignored, and no indexed file in an edition 2015 package), because the
+     mounting file brings its own macros, crate and edition. A file the index skips is not read (a known limit). The rival method is plainly `pub`, because method
+     resolution skips a method the test cannot see for a trait method.
+     Any other shape keeps its earlier reading: a body with an operator on a
+     crate type, a `Drop`, a `Deref`, a const or static read, a call, a `let`
+     or a cast; a test that also reaches the crate by a helper, a fn item
+     used as a value or another crate fn; a `type` alias; a longer path, a
+     method call, an out-of-line module, a `use ... as` rename, a cfg or
+     other rewriting attribute on a binding item, a macro definition or
+     item-position macro, a `#[path]`, a second candidate method, and more
+     than 32 declarations or `impl` blocks of the name. The form leaves the
+     test no wrapper (nested fn, closure, attribute) around its assertions,
+     because a name-only relation beside an inert assertion can rank above the
+     direct call it replaces; shapes outside the form read as before. A
      root-level `use ... as <name>` rebinds the name to a different type
      and shadows too; a plain root-level `use` may re-export production,
      so only renames refuse. An unresolved chain, an `include!` edge, or

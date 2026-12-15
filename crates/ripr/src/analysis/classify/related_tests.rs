@@ -9791,6 +9791,11 @@ fn impl_identity_is_shadowed(
     {
         return true;
     }
+    // #19619: a qualified call `Type::name(..)` whose type the test's own
+    // file declares and brings into scope runs that type, not the owner's.
+    if super::call_identity::qualified_calls_bind_test_file_type(index, test, owner, impl_type) {
+        return true;
+    }
     // #7053: a trait-impl owner is also shadowed by a same-named `trait`
     // declared in the test's own module scope: `Render::render(..)` and
     // `.render()` there name the test-local trait, so the production impl is
