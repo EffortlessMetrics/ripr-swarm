@@ -415,6 +415,59 @@ fn a_self_field_read_through_a_property_keeps_exposed() -> Result<(), String> {
 }
 
 #[test]
+fn a_self_field_read_through_a_method_call_keeps_exposed() -> Result<(), String> {
+    // #19409's unreturned-store guard credits a returned class member whose
+    // own body reads the stored field, a called method as well as a property.
+    let old = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    def doubled(self):\n        return self.total * 2\n\n    def add(self, x):\n        self.total += x\n        return self.doubled()\n";
+    reads_as(
+        old,
+        &old.replace("self.total += x", "self.total += 2 * x"),
+        "from m import Counter\n\n\ndef test_p():\n    counter = Counter()\n    assert counter.add(3) == 6\n",
+        9,
+        "exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_returned_property_that_never_reads_the_stored_field_stays_weak() -> Result<(), String> {
+    // The member must read the stored field: `size` returns another field,
+    // and a same-named property of another class in the file does not count.
+    let old = "class Other:\n    @property\n    def size(self):\n        return self.total\n\n\nclass Counter:\n    def __init__(self):\n        self.total = 0\n        self.count = 0\n\n    @property\n    def size(self):\n        return self.count\n\n    def add(self, x):\n        self.total += x\n        return self.size\n";
+    reads_as(
+        old,
+        &old.replace("self.total += x", "self.total += 2 * x"),
+        "from m import Counter\n\n\ndef test_p():\n    counter = Counter()\n    assert counter.add(3) == 0\n",
+        17,
+        "weakly_exposed",
+    )
+    .map(drop)
+}
+
+#[test]
+fn a_member_that_reads_the_stored_field_outside_its_result_stays_weak() -> Result<(), String> {
+    // A property that only logs the field returns a constant, a bare method
+    // reference is a bound method rather than the value, and a static method's
+    // `self` is a plain parameter: none of them carries the store.
+    let logs = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    @property\n    def label(self):\n        print(self.total)\n        return 0\n\n    def add(self, x):\n        self.total += x\n        return self.label\n";
+    let bare = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    def average(self):\n        return self.total\n\n    def add(self, x):\n        self.total += x\n        return self.average\n";
+    // `self.average.__name__.upper()` calls an attribute of the bound
+    // method, never `average` itself.
+    let chained = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    def average(self):\n        return self.total\n\n    def add(self, x):\n        self.total += x\n        return self.average.__name__.upper()\n";
+    let static_member = "class Counter:\n    def __init__(self):\n        self.total = 0\n\n    @staticmethod\n    def average(self):\n        return self.total\n\n    def add(self, x):\n        self.total += x\n        return self.average(None)\n";
+    for (old, line) in [(logs, 11), (bare, 9), (chained, 9), (static_member, 10)] {
+        reads_as(
+            old,
+            &old.replace("self.total += x", "self.total += 2 * x"),
+            "from m import Counter\n\n\ndef test_p():\n    counter = Counter()\n    assert counter.add(3) == 0\n",
+            line,
+            "weakly_exposed",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_builder_that_returns_self_keeps_exposed() -> Result<(), String> {
     let old =
         "class Builder:\n    def set(self, n):\n        self.value = n * 3\n        return self\n";

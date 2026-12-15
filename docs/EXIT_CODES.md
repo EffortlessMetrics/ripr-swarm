@@ -56,7 +56,10 @@ verify-execute` declining a packet (the refusal JSON document is on stdout)
   journey offered. With `--json` the
   document is on stdout and the prose on stderr, except `agent start` and
   `agent repair --phase before`, whose
-  refusals are prose on stderr with empty stdout).
+  refusals are prose on stderr with empty stdout; the exception to that
+  exception is `agent repair --gap-id` on a gap whose repair packet is not
+  ready, which exits `3` and, with `--json`, prints the `cli_refusal` document
+  on stdout (#19533)).
 - `2`: the invocation or operation failed; retrying differently is
   appropriate.
 
@@ -372,7 +375,7 @@ reached the caller.
   |---|---|---|---|
   | `item_names_no_seam` | 3 | `not_started` | `repair <item>` names no current seam |
   | `item_names_several_seams` | 3 | `needs_selection` | the item names several seams |
-  | `seam_not_repair_eligible` | 3 | `not_started` | the one seam named is not repair-eligible |
+  | `seam_not_repair_eligible` | 3 | `not_started` | the one seam named is not repair-eligible; also `agent repair --gap-id ... --phase before` on a gap whose repair packet is not ready (no bounded repair route and verify command, several findings sharing the gap id, or a static-limited finding). It prints the `cli_refusal` document under `--json`; a stale gap id, an unresolvable `--base`, an incomplete analysis and a dirty premise on that path keep exit `2` (#19533) |
   | `no_eligible_seam` | 3 | `not_started` | bare `repair`: no seam is eligible |
   | `several_eligible_seams` | 3 | `needs_selection` | bare `repair`: choose from the printed list |
   | `repair_needs_item` | 3 | `needs_selection` | bare `repair` binds no seam by itself |
@@ -513,7 +516,10 @@ The next invocation uses fresh staging and never consumes that retained partial.
 Stdin (`--diff -`), FIFO/nonregular/unresolved inputs, `--output-dir`,
 `--write-artifact`, and `--gap-ledger` retain native SIGINT. Their blocking I/O or
 separate publication paths are outside cooperative single-output qualification.
-After analysis/rendering, stdout publication switches to native interruption;
+The artifact flags converted under #19227 refuse a path that is not a regular
+file before opening it, so such a path cannot block them; the `--diff` family
+keeps the FIFO form, because a process substitution is a FIFO by design. After
+analysis/rendering, stdout publication switches to native interruption;
 streamed bytes cannot be retracted. A second analysis SIGINT also permits native
 termination if I/O or cleanup stalls. Forced termination does not establish
 reaping or staging cleanup.

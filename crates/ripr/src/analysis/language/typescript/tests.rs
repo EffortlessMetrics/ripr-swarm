@@ -124,6 +124,7 @@ fn smoke_assertion() -> TypeScriptAssertion {
         oracle_confidence: OracleConfidence::Low,
         rendered_call: None,
         loose_number_expected: false,
+        loose_literal_pin: false,
         expected_object_const: None,
         compares_reference_identity: false,
     }
@@ -164,6 +165,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        require_rebound_in_file: false,
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
@@ -298,6 +300,7 @@ fn mock_interaction_test_for(owner_name: &str) -> TypeScriptTest {
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -342,6 +345,7 @@ pub(super) fn direct_test_with_assertion(
             oracle_confidence: OracleConfidence::Unknown,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -373,6 +377,7 @@ fn heuristic_name_test_for(owner_name: &str) -> TypeScriptTest {
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -5387,6 +5392,7 @@ fn classify_change_returns_exposed_when_related_test_has_strong_oracle() -> Resu
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -5473,6 +5479,7 @@ fn classify_change_exposed_t_assertion_uses_execution_context_label() -> Result<
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -8499,6 +8506,7 @@ fn named_limitation_mock_only_observer_emitted_for_mocked_module_static_limit() 
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -8598,6 +8606,7 @@ fn named_limitation_import_graph_unresolved_emitted_for_missing_import_graph() -
             oracle_confidence: OracleConfidence::Low,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -8852,6 +8861,7 @@ fn named_limitation_oracle_based_not_emitted_for_heuristic_only_relation() -> Re
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -9489,6 +9499,7 @@ fn named_limitation_dynamic_assertion_emitted_for_dynamic_matcher_arg() -> Resul
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -9564,6 +9575,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_other_family_assertion() -
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -9623,6 +9635,7 @@ fn named_limitation_dynamic_assertion_emitted_for_error_family_assertion_on_erro
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -9679,6 +9692,7 @@ fn named_limitation_table_case_emitted_for_table_dynamic_matcher_arg() -> Result
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -9745,6 +9759,7 @@ fn named_limitation_dynamic_assertion_not_emitted_for_heuristic_only_relation() 
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -10323,6 +10338,7 @@ fn named_limitation_target_unresolved_emitted_for_cross_package_reference() -> R
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -10616,6 +10632,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 oracle_confidence: OracleConfidence::High,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
             },
@@ -10635,6 +10652,7 @@ fn ts_swallowed_console_log_exposed_downgrade() -> Result<(), String> {
                 oracle_confidence: OracleConfidence::High,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
             },
@@ -10738,6 +10756,7 @@ fn ts_returnvalue_genuinely_observed_control() -> Result<(), String> {
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -10832,6 +10851,7 @@ fn ts_returnvalue_unrelated_strong_assertion_downgrades() -> Result<(), String> 
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -10926,6 +10946,7 @@ fn ts_returnvalue_owner_call_observation_stays_exposed() -> Result<(), String> {
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -11018,6 +11039,7 @@ fn ts_returnvalue_owner_aliased_local_observation_stays_exposed() -> Result<(), 
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -11109,6 +11131,7 @@ fn ts_returnvalue_unrelated_aliased_local_observation_downgrades() -> Result<(),
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -11202,6 +11225,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 oracle_confidence: OracleConfidence::High,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
             },
@@ -11222,6 +11246,7 @@ fn ts_sibling_assertion_non_owner_prevents_downgrade() -> Result<(), String> {
                 oracle_confidence: OracleConfidence::High,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
             },
@@ -11325,6 +11350,7 @@ fn ts_sideeffect_imported_callee_observation_stays_exposed() -> Result<(), Strin
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -11418,6 +11444,7 @@ fn ts_sideeffect_compound_foreign_and_channel_observation_stays_exposed() -> Res
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -11513,6 +11540,7 @@ fn ts_sideeffect_unrelated_strong_assertion_downgrades() -> Result<(), String> {
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -11608,6 +11636,7 @@ fn ts_field_construction_observed_control() -> Result<(), String> {
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -11701,6 +11730,7 @@ fn ts_fieldconstruction_unrelated_strong_assertion_downgrades() -> Result<(), St
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -12187,7 +12217,8 @@ fn ts_fieldconstruction_multi_value_change_untouched_field_through_plain_chain_d
 
 /// #14928 controls: the same plain-chain shapes that read EITHER changed
 /// field, or receive the whole object, keep `exposed`; a compound base
-/// (`??`, a comparison, a ternary) is not a projection and keeps its credit.
+/// (`??`, a ternary arm) is not a projection and keeps its credit. A
+/// comparison base reads weak (#18871, #18185).
 #[test]
 fn ts_fieldconstruction_multi_value_change_plain_chain_changed_or_compound_stays_exposed()
 -> Result<(), String> {
@@ -13083,6 +13114,7 @@ fn ts_side_effect_observed_by_mock_expectation_stays_exposed() -> Result<(), Str
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -13177,6 +13209,7 @@ fn ts_side_effect_includes_template_word_does_not_confirm() -> Result<(), String
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -13234,6 +13267,7 @@ fn strong_be_assertion() -> TypeScriptAssertion {
         oracle_confidence: OracleConfidence::High,
         rendered_call: None,
         loose_number_expected: false,
+        loose_literal_pin: false,
         expected_object_const: None,
         compares_reference_identity: false,
     }
@@ -14487,6 +14521,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             oracle_confidence: OracleConfidence::Medium,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -14522,6 +14557,7 @@ fn spec_0104_repro_cross_family_error_oracle_does_not_promote_return_value_seam(
             oracle_confidence: OracleConfidence::Low,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -14617,6 +14653,7 @@ fn spec_0104_no_over_correct_return_value_with_exact_value_stays_exposed() -> Re
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -14700,13 +14737,16 @@ fn spec_0104_no_over_correct_error_path_with_exact_error_variant_stays_exposed()
                 kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
             }),
             observed_start: None,
-            observed_expression: None,
+            // The live extractor carries the `expect(...)` argument; the
+            // payload guard (#18869) reads it to see the owner is the call thrown.
+            observed_expression: Some("() => applyDiscount(-1, 'gold')".to_string()),
             expected_value_or_variant: Some("'Invalid amount'".to_string()),
             has_dynamic_matcher_arg: false,
             dynamic_expected_text: None,
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -14810,6 +14850,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 oracle_confidence: OracleConfidence::Medium,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
                 expected_object_const: None,
                 compares_reference_identity: false,
             },
@@ -14830,6 +14871,7 @@ fn spec_0104_single_test_both_assertions_retains_matching_family_assertion_stays
                 oracle_confidence: OracleConfidence::High,
                 rendered_call: None,
                 loose_number_expected: false,
+                loose_literal_pin: false,
                 expected_object_const: None,
                 compares_reference_identity: false,
             },
@@ -15871,6 +15913,7 @@ fn parse_limit_owner_and_exact_value_test() -> (TypeScriptOwner, TypeScriptTest)
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -15973,6 +16016,7 @@ pub(super) fn exact_value_test(owner_name: &str, observed: &str, expected: &str)
             oracle_confidence: OracleConfidence::High,
             rendered_call: None,
             loose_number_expected: false,
+            loose_literal_pin: false,
             expected_object_const: None,
             compares_reference_identity: false,
         }])
@@ -16309,6 +16353,80 @@ fn spec_0027_guard_without_comparison_is_not_exposed() -> Result<(), String> {
         "no discriminator means no repair packet: {:?}",
         finding.evidence
     );
+    Ok(())
+}
+
+/// #19531: only the two strong-but-untied readings carry the marker that
+/// demotes them to a possible gap: an unrecognised line shape and an
+/// unwitnessed boundary with no named input. A boundary whose missing input
+/// is named, and a reading the related test discriminates, do not. The
+/// change-specific-reason control is the unchanged `warning` golden
+/// `typescript_vitest_ternary_boundary_off_input`.
+#[test]
+fn untied_strong_oracle_marker_only_on_the_two_untied_readings() -> Result<(), String> {
+    let marker = |finding: &Finding| {
+        finding
+            .evidence
+            .iter()
+            .filter_map(|line| line.strip_prefix(crate::domain::UNTIED_STRONG_ORACLE_PREFIX))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    let tests = [exact_value_test("parseLimit", "parseLimit('10')", "10")];
+
+    let shape = classify_boundary_line("parseLimit", "  n.value", &tests)?;
+    assert_eq!(shape.class, ExposureClass::WeaklyExposed);
+    assert!(
+        shape
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("does not recognise the shape of the changed line"),
+        "fixture subject: {}",
+        shape.ripr.reveal.discriminate.summary
+    );
+    assert_eq!(marker(&shape), ["line_shape_unrecognised"]);
+    assert!(crate::domain::is_untied_strong_oracle(&shape));
+
+    let guard = classify_boundary_line("parseLimit", "  if (Number.isNaN(n)) {", &tests)?;
+    assert_eq!(guard.class, ExposureClass::WeaklyExposed);
+    assert!(
+        guard
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("boundary is not statically witnessed"),
+        "fixture subject: {}",
+        guard.ripr.reveal.discriminate.summary
+    );
+    assert_eq!(marker(&guard), ["boundary_unwitnessed"]);
+
+    // A named missing boundary input is a signal-carrying reading.
+    let other = [exact_value_test(
+        "applyDiscount",
+        "applyDiscount(100, 'silver')",
+        "95",
+    )];
+    let named = classify_boundary_line("applyDiscount", "  if (tier === 'gold') {", &other)?;
+    assert_eq!(named.class, ExposureClass::WeaklyExposed);
+    assert!(
+        !named.activation.missing_discriminators.is_empty(),
+        "fixture subject: {:?}",
+        named.ripr.reveal.discriminate.summary
+    );
+    assert!(marker(&named).is_empty(), "{:?}", named.evidence);
+
+    // Discriminated: exposed, no marker.
+    let gold = [exact_value_test(
+        "applyDiscount",
+        "applyDiscount(100, \"gold\")",
+        "90",
+    )];
+    let exposed = classify_boundary_line("applyDiscount", "  if (tier === 'gold') {", &gold)?;
+    assert_eq!(exposed.class, ExposureClass::Exposed);
+    assert!(marker(&exposed).is_empty(), "{:?}", exposed.evidence);
     Ok(())
 }
 
@@ -22147,6 +22265,7 @@ mod commonjs_helper_reach_tests;
 mod commonjs_inline_class_tests;
 mod commonjs_inline_export_tests;
 mod commonjs_named_class_export_tests;
+mod commonjs_rebound_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
 mod cross_module_entry_tests;
@@ -22155,6 +22274,7 @@ mod decorated_reach_tests;
 mod default_class_declaration_tests;
 mod default_object_member_tests;
 mod derived_operand_tests;
+mod direct_comparison_tests;
 mod directory_specifier_tests;
 mod dropped_operand_tests;
 mod dropped_term_tests;
@@ -22183,6 +22303,7 @@ mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue7507_shadow_tests;
 mod jsx_barrel_render_tests;
+mod jsx_untaken_arm_tests;
 mod literal_arm_return_tests;
 mod literal_container_tests;
 mod literal_matcher_tests;
@@ -22201,6 +22322,7 @@ mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
+mod nest_testing_module_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
 mod object_key_change_tests;
@@ -22225,6 +22347,7 @@ mod returned_dataflow_tests;
 mod returned_expression_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
+mod runner_test_exclude_tests;
 mod runner_test_include_tests;
 mod scope_receiver_tests;
 mod spec0243_owner_tests;

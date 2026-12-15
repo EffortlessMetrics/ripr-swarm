@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Assertions that cannot fail do not credit (#9691): dead branches, swallowed
 //! `AssertionError`s, empty parametrize tables and module-level skips.
 

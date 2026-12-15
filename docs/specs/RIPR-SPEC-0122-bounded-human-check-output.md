@@ -418,6 +418,34 @@ to a test, and say both can rest on a test link ripr could not confirm, with
 the reach stage saying which. Class, counts, JSON, SARIF, GitHub annotations,
 LSP diagnostics, `missed.txt` and gate decisions are unchanged.
 
+A TypeScript `weakly_exposed` finding whose related tests already hold a strong
+oracle the analyzer cannot tie to the changed line is also a possible gap
+(#19531). The producer marks exactly two readings with the evidence fact
+`untied_strong_oracle: line_shape_unrecognised` or `untied_strong_oracle:
+boundary_unwitnessed`, only when the finding's missing line is still the generic
+"cannot tie an assertion" text: no named static limit, no named or comparable
+boundary input, no spread-argument limitation, and no change-specific reason
+such as literal inputs that give both versions the same value. A finding whose
+related assertion compares against a dynamic expected value
+(`typescript_dynamic_assertion_unresolved`) is included on purpose: that subset
+covered 578 of the 877 corpus mutants in these two readings and was missed 12.1%
+of the time, the same no-signal level as the rest. On the retained Stryker
+corpus those readings were missed 8.4% and 14.2% of the time, against 7.2% for
+`exposed`, 17.1% for the corpus and 24-25% for weak readings that name a missing
+input or have no strong assertion. The shared effective severity shows a
+configured `warning` for them as `note` (human digest and full render, `ripr
+explain`, GitHub annotations, SARIF, LSP finding diagnostics), `Start here`
+ranks them behind every other `weakly_exposed` or `reachable_unrevealed` gap of
+the same file role and preview tier (those keys still lead, and a marked
+finding's own repair route does not lift it) and ahead of `no_static_path`, the
+unknown classes and `exposed`, and the check-JSON budget and the `Hidden:`
+window use the same order. They stay ahead of `no_static_path` and the unknowns
+because a TypeScript `no_static_path` reading often named a gap the tests did
+cover on the Stryker corpus, and an unknown names an analyzer limitation with no
+repair route. Class, counts, the JSON `severity` field and gate decisions are
+unchanged; the JSON `evidence` array gains the fact, and the canonical next
+action follows the new `Start here` choice.
+
 The digest states each fact once (#14308). A stage detail whose prose equals
 the digest's `Missing check` / `Analyzer limit` value (after collapsing
 whitespace, one terminal period and ASCII case) is left out of the two-line
@@ -604,7 +632,12 @@ ordering comparison; equal and different compared values for an equality with
 no ordering operator; the true and false sides for a condition with no
 comparison. String literal contents are ignored, and an angle bracket left
 after removing `=>`, `->`, `<<` and `>>` (an ordering operator, a generic
-argument or a mixed predicate) keeps the limit wording (#14349). A refusal that already names the existing test to
+argument or a mixed predicate) keeps the limit wording (#14349). When test
+reach to the change is not confirmed (reach is not `yes`, or is callee-only),
+the line instead opens `Check the existing tests first: ripr could not confirm
+that any test reaches this change, ... If none checks it, write this test by
+hand: ...`, so it agrees with the Next step above it; real mutation runs caught
+most changes read this way (#2379). A refusal that already names the existing test to
 strengthen (the weak-assertion pointer) gets no such line. When several seams
 share the line and exactly one is the finding's changed expression, the block
 prints the stub command for that seam (`--seam-id`) instead of listing the
@@ -1641,6 +1674,11 @@ assert.
 - `crates/ripr/src/output/human/sections.rs::unrevealed_weak_reach_names_the_link_only_for_proximity_summaries` — marker gate: non-marker weak, `No` and callee-only reach keep their hints (#15336).
 - `crates/ripr/src/output/human.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
 - `crates/ripr/src/output/human.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
+- `crates/ripr/src/output/human.rs::untied_strong_oracle_finding_renders_at_note_severity` — a marked weak finding renders `note`; the marker on another class is ignored; configured `off` passes through (#19531).
+- `crates/ripr/src/output/human/triage.rs::start_here_ranks_untied_strong_oracle_behind_other_weak_gaps` — an unmarked weak gap leads a marked one; the marked one still leads `no_static_path`, a static unknown and `exposed`; without the marker path order returns (#19531).
+- `crates/ripr/src/output/json/findings_priority.rs::untied_strong_oracle_ranks_behind_other_weak_findings` — budget and `Hidden:` order (#19531).
+- `crates/ripr/src/analysis/language/typescript/tests.rs::untied_strong_oracle_marker_only_on_the_two_untied_readings` — the producer marks the unrecognised-shape and unwitnessed-boundary readings only; a named boundary input, same-value literal inputs and `exposed` stay unmarked (#19531).
+- `fixtures/typescript_vitest_ternary_boundary_off_input` and `fixtures/javascript_boundary_flip_returns_compared_operand` — negative controls: same-value literal inputs and a named comparable boundary keep `warning` and carry no marker; `fixtures/typescript_boundary_operand_arithmetic` and `fixtures/ts_field_update_getter_backed` — positive: `note` with the marker (#19531).
 
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context`
