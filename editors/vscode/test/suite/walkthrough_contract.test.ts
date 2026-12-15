@@ -150,7 +150,8 @@ suite('Walkthrough Contribution Contract', () => {
         assert.ok(URL.canParse(href), `Use an absolute marketplace link for ${guide}: ${href}`);
         const url = new URL(href);
         assert.strictEqual(url.origin, 'https://github.com');
-        assert.match(url.pathname, /^\/EffortlessMetrics\/ripr(?:-swarm)?\/blob\/[^/]+\/docs\//, href);
+        const destination = /^\/EffortlessMetrics\/ripr(?:-swarm)?\/blob\/[^/]+\/docs\/([^/]+)$/.exec(url.pathname);
+        assert.strictEqual(destination?.[1], guide, href);
       }
     }
   });
