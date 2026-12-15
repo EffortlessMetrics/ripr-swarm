@@ -578,6 +578,18 @@ says "comparison" where the ternary form says "condition". An owner with a neste
 function still fails open (the rule 3 stability check), so a comparison
 inside a callback (`xs.filter((x) => x >= a)`) keeps the ladder result.
 
+Amended 2026-12-12 (#19444): a bare operand may open the changed line when
+the lines around it show it is still a whole operand. The line above, read
+from the owner's source with a trailing `//` comment removed, must end in
+`&&`, `||`, a lone `?`, `(`, `[` or `,` (`return ready &&` above, `a > 60;`
+changed). A line above that ends in `+`, `=`, `??`, `return` or anything
+else keeps the ladder result. When the comparison runs to the end of the
+changed line, the line below must open with `)`, `]`, `}`, `,`, `;`, `:`,
+`&&`, `||` or a lone `?`, so the right side cannot continue (`a > 60` above
+`+ base`). The reading also fails open when a template literal is open
+across the line break, or when the owner's source does not hold the added
+line at that position. Everything else is the #17885 reading.
+
 Amended 2026-12-09 (#17885 review): both forms, and every other rule that
 reads the observed owner calls (the rounding-mode reading), fail open for an
 owner that can run again inside one tested call. That is an owner whose body

@@ -1931,12 +1931,26 @@ fn collect_scope_bindings(
                 );
                 let mut writes = Vec::new();
                 let mut returned = false;
+                // NestJS testing modules this callback compiles (#18085). The
+                // file-wide import scan runs only for a callback that compiles
+                // one, so a file with many hooks is not rescanned per hook.
+                let mut modules = super::nest_testing_module::testing_modules(body);
+                if !modules.is_empty() && !super::nest_testing_module::imports_nest_testing(source)
+                {
+                    modules.clear();
+                }
                 for inner in body {
                     // Only a runner hook's writes are recorded; any other
                     // callback's writes stay unrecorded, so they withhold.
                     let mut callback_sites = Vec::new();
                     let start = writes.len();
-                    collect_hook_assignment(inner, source, &mut writes, &mut callback_sites);
+                    collect_hook_assignment(
+                        inner,
+                        source,
+                        &mut writes,
+                        &mut callback_sites,
+                        &modules,
+                    );
                     if phase != Phase::Interleaved {
                         sites.extend(callback_sites);
                     }
@@ -1994,6 +2008,7 @@ fn collect_hook_assignment(
     source: &str,
     out: &mut Vec<(String, ScopeValue)>,
     sites: &mut Vec<usize>,
+    modules: &[super::nest_testing_module::TestingModule],
 ) {
     match stmt {
         Statement::BlockStatement(block) => {
@@ -2003,7 +2018,7 @@ fn collect_hook_assignment(
             collect_registration_scope_names(&block.body, &mut locals, true);
             let mut writes = Vec::new();
             for inner in &block.body {
-                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new());
+                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[]);
             }
             out.extend(
                 writes
@@ -2039,10 +2054,14 @@ fn collect_hook_assignment(
                     &assignment.left
             {
                 sites.push(target.span.start as usize);
-                out.push((
-                    target.name.to_string(),
-                    constructed_value(&assignment.right),
-                ));
+                // A NestJS testing module's `get(X)` hands back its `X`
+                // instance, like `new X()` (#18085).
+                let value =
+                    match super::nest_testing_module::resolved_class(&assignment.right, modules) {
+                        Some(class) => ScopeValue::Constructed(class),
+                        None => constructed_value(&assignment.right),
+                    };
+                out.push((target.name.to_string(), value));
                 return;
             }
         }
@@ -2249,7 +2268,8 @@ fn identity_helpers(statements: &[Statement<'_>], code: &str) -> Vec<String> {
 /// `importActual(` calls anywhere in the file (#13750), with optional ASCII
 /// whitespace between the callee and `(`. Textual and whole-file, so it
 /// over-collects (comments, strings, the literal prefix of a concatenation)
-/// and never misses a literal load; non-literal arguments are not recorded.
+/// and never misses a literal load; a non-literal argument is recorded as
+/// [`NON_LITERAL_LOAD`].
 fn dynamic_load_specifiers(source: &str) -> Vec<String> {
     let mut specifiers: Vec<String> = Vec::new();
     for callee in ["import", "require", "requireActual", "importActual"] {
@@ -2268,15 +2288,34 @@ fn dynamic_load_specifiers(source: &str) -> Vec<String> {
                 continue;
             }
             let open = after + (rest.len() - trimmed.len()) + 1;
-            if let Some(specifier) = quoted_literal_after(source, open)
-                && !specifiers.contains(&specifier)
-            {
+            // A load whose whole argument is not one plain literal
+            // (`require(path)`, `import(`./${name}`)`, `require('./' + x)`)
+            // may name any module, the owner's included; it is recorded as
+            // `*` so a reader that matches specifiers fails closed (#13750).
+            let specifier = quoted_literal_after(source, open)
+                .filter(|specifier| !specifier.contains("${"))
+                .filter(|specifier| {
+                    let literal_start =
+                        open + (source[open..].len() - source[open..].trim_start().len());
+                    // Quote, payload, quote: the argument list continues with
+                    // `)` or a second argument (import attributes).
+                    source
+                        .get(literal_start + specifier.len() + 2..)
+                        .map(str::trim_start)
+                        .is_some_and(|tail| tail.starts_with([')', ',']))
+                })
+                .unwrap_or_else(|| NON_LITERAL_LOAD.to_string());
+            if !specifiers.contains(&specifier) {
                 specifiers.push(specifier);
             }
         }
     }
     specifiers
 }
+
+/// The entry `dynamic_load_specifiers` records for a load whose argument is
+/// not one plain string literal (#13750).
+pub(crate) const NON_LITERAL_LOAD: &str = "*";
 
 /// `(local, member)` for each default import whose local is used, across the
 /// whole file, only as its own `import local` binding and as direct calls

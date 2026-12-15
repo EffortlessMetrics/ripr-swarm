@@ -3249,6 +3249,7 @@ pub(crate) fn related_test_candidates<'a>(
             | TypeScriptMethodKind::FieldShadowed
             | TypeScriptMethodKind::ReplacedInConstructor
             | TypeScriptMethodKind::ReplacedByAssignment
+            | TypeScriptMethodKind::PrototypeWritten
     ) {
         return Vec::new();
     }
@@ -4631,7 +4632,7 @@ fn direct_matcher_call_args(body: &str, subject: &str, matcher: &str) -> Vec<Vec
 
 /// Top-level comma-separated pieces of an argument list (a trailing comma adds
 /// no empty argument), string- and bracket-aware.
-fn split_top_level_arguments(args: &str) -> Vec<String> {
+pub(crate) fn split_top_level_arguments(args: &str) -> Vec<String> {
     let mut pieces = Vec::new();
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
@@ -7602,7 +7603,88 @@ pub(crate) fn default_object_second_binding(
                 && normalized_relative_import_module(&test.file, &other.source, alias_map, workspace_root)
                     .is_some_and(|module| module == normalized_module_path(&owner.file))
         }) || file_loads_owner_module(test, owner, alias_map, workspace_root)
-            || barrel_reaches_owner_module(import, test, owner))
+            || barrel_reaches_owner_module(import, test, owner)
+            || unplaced_second_binding(import, test, owner, alias_map, workspace_root))
+}
+
+/// Another binding in the test file whose source the resolver cannot place
+/// but that may be the owner's module (#13750): rule 5 withholds for it as it
+/// does for a binding that names the module.
+fn unplaced_second_binding(
+    import: &TypeScriptImport,
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    test.imports_in_file.iter().any(|other| {
+        !std::ptr::eq(other, import)
+            && unresolved_binding_may_be_owner_module(
+                other,
+                &test.file,
+                owner,
+                alias_map,
+                workspace_root,
+            )
+    })
+}
+
+/// A second binding whose specifier the resolver cannot place may still be
+/// the owner's module (#13750), so rule 5 withholds for it when the
+/// specifier is path-shaped (relative, absolute, or an alias prefix such as
+/// `@/`, `~` or `#` that no tsconfig `paths` entry resolved), when its last
+/// segment names the owner's module file (`@app/utils` for `src/utils.ts`,
+/// `@app/lib` for `src/lib/index.ts`), or when it imports one of the owner's
+/// unsafe siblings by name. A package import that matches none of these
+/// (`vitest`, `lodash/merge` for an owner in `utils.ts`) is still read as
+/// another module.
+fn unresolved_binding_may_be_owner_module(
+    other: &TypeScriptImport,
+    test_file: &Path,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if import_source_resolution(test_file, &other.source, owner, alias_map, workspace_root)
+        != ImportSourceResolution::Unresolved
+    {
+        return false;
+    }
+    let source = other.source.as_str();
+    let path_shaped =
+        source.starts_with(['.', '/', '~', '#']) || source == "@" || source.starts_with("@/");
+    let names_sibling = other.imported.as_deref().is_some_and(|imported| {
+        owner
+            .default_object_unsafe_siblings
+            .iter()
+            .any(|sibling| sibling == imported)
+    });
+    path_shaped || names_sibling || specifier_names_owner_module_file(source, owner)
+}
+
+/// `true` when the last segment of `source` (extension dropped) is the
+/// owner's file stem, or its directory name when the file is an `index`.
+fn specifier_names_owner_module_file(source: &str, owner: &TypeScriptOwner) -> bool {
+    let Some(last) = source.trim_end_matches('/').rsplit('/').next() else {
+        return false;
+    };
+    let last = [
+        ".d.ts", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs",
+    ]
+    .iter()
+    .find_map(|extension| last.strip_suffix(extension))
+    .unwrap_or(last);
+    let stem = owner.file.file_stem().and_then(|stem| stem.to_str());
+    let name = if stem == Some("index") {
+        owner
+            .file
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+    } else {
+        stem
+    };
+    !last.is_empty() && name == Some(last)
 }
 
 /// Another binding in the test file (or a dynamic load) that names a barrel
@@ -7625,7 +7707,8 @@ fn barrel_reaches_owner_module(
 /// bodies, top level, sibling tests) whose literal specifier resolves to the
 /// owner's module is a second binding that produces no static import record
 /// (#13750). Detection is textual and whole-file, so it can only
-/// over-withhold; a non-literal or `${}` template argument is not detected.
+/// over-withhold; a non-literal or `${}` template argument may name any
+/// module, so it counts as a load of the owner's module.
 fn file_loads_owner_module(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
@@ -7636,7 +7719,13 @@ fn file_loads_owner_module(
     test.dynamic_load_specifiers_in_file
         .iter()
         .any(|specifier| {
-            normalized_relative_import_module(&test.file, specifier, alias_map, workspace_root)
+            specifier == super::tests_extract::NON_LITERAL_LOAD
+                || normalized_relative_import_module(
+                    &test.file,
+                    specifier,
+                    alias_map,
+                    workspace_root,
+                )
                 .is_some_and(|module| module == owner_module)
         })
 }
@@ -8118,7 +8207,7 @@ fn normalized_relative_import_module_uncached(
 }
 
 /// Extensions probed for a file module, in the TypeScript/Node lookup order.
-const DIRECTORY_MODULE_EXTENSIONS: [&str; 8] =
+pub(super) const DIRECTORY_MODULE_EXTENSIONS: [&str; 8] =
     ["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 
 /// Resolve a workspace-relative module path that names a DIRECTORY to the

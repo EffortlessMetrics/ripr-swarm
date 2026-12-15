@@ -867,6 +867,30 @@ fn field_collection_observer_confirms(
             body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             visiting: std::cell::RefCell::new(Vec::new()),
         };
+        if let Some([left, right]) = assertion_comparison_operands(&assertion.text) {
+            let owner_side = |side: &str| {
+                super::propagation_witness::whole_collection_read(side, path).is_some_and(|read| {
+                    owner_fed.get(read.binding.as_str()) == Some(&read.getter.as_deref())
+                })
+            };
+            // A plain field read of another binding (`d.items`) is judged
+            // below by that binding's own history, which sees a rewrite after
+            // the owner (`d.items.clear(); d.items.push(20)`); only an inline
+            // or bare-local operand needs the expression check.
+            let binding_read = |side: &str| {
+                super::propagation_witness::whole_collection_read(side, path)
+                    .is_some_and(|read| reads.iter().any(|seen| seen.binding == read.binding))
+            };
+            let other = match (owner_side(left), owner_side(right)) {
+                (true, false) => Some(right),
+                (false, true) => Some(left),
+                _ => None,
+            }
+            .filter(|operand| !binding_read(operand));
+            if other.is_some_and(|operand| !independence.compared_operand_independent(operand)) {
+                return false;
+            }
+        }
         if reads
             .iter()
             .filter(|read| !owner_fed.contains_key(read.binding.as_str()))
@@ -1537,13 +1561,54 @@ fn twin_tokens(text: &str) -> Vec<(usize, usize)> {
     tokens
 }
 
+/// The start of each let pattern, independent of whitespace after the keyword.
+fn twin_let_patterns(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.match_indices("let").filter_map(move |(at, word)| {
+        let before = &text[..at];
+        let after = &text[at + word.len()..];
+        (!before.chars().next_back().is_some_and(twin_ident)
+            && !before.ends_with("r#")
+            && !after.starts_with(twin_ident))
+        .then(|| (at, after.trim_start()))
+    })
+}
+
+fn twin_declares(text: &str, name: &str) -> bool {
+    twin_let_patterns(text).any(|(_, rest)| {
+        let pattern = rest.split(['=', ';']).next().unwrap_or_default();
+        twin_tokens(pattern)
+            .into_iter()
+            .any(|(start, end)| &pattern[start..end] == name)
+    })
+}
+
 impl TwinIndependence<'_> {
+    /// Whole-field equality can hide the owner in a helper result or a local
+    /// initialized from it. Keep literal-only comparisons (including slices)
+    /// on the existing path; judge calls and their local arguments transitively.
+    fn compared_operand_independent(&self, operand: &str) -> bool {
+        let masked = mask_comments_and_strings(operand);
+        let needs_resolution = twin_tokens(&masked).into_iter().any(|(from, to)| {
+            let name = &masked[from..to];
+            twin_call_follows(name, &masked[to..])
+                || (twin_macro_call(&masked, to) && !twin_std_macro(name))
+                || (!twin_path_step(masked[..from].trim_end()) && self.is_local(name))
+        });
+        let value = masked.trim();
+        let value = value.strip_prefix('&').unwrap_or(value).trim();
+        !needs_resolution || self.rhs_independent(value, 0, usize::MAX)
+    }
+
     /// Whether `binding`, as declared and rewritten before the read, is built
     /// only from values ripr can show are independent of the owner. A pattern
     /// binding, a `&mut` escape to an unresolved call, an owner call on the
     /// binding, a helper whose body (one level deep) calls the owner and an
     /// ambiguous callee all fail closed.
     fn binding_independent(&self, binding: &str, depth: usize) -> bool {
+        self.binding_independent_at(binding, depth, usize::MAX)
+    }
+
+    fn binding_independent_at(&self, binding: &str, depth: usize, before_use: usize) -> bool {
         if depth > 3 || self.owner_fed.contains_key(binding) {
             return false;
         }
@@ -1553,24 +1618,24 @@ impl TwinIndependence<'_> {
             return true;
         }
         self.visiting.borrow_mut().push(binding.to_string());
-        let independent = self.binding_independent_inner(binding, depth);
+        let independent = self.binding_independent_inner(binding, depth, before_use);
         self.visiting.borrow_mut().pop();
         independent
     }
 
-    fn binding_independent_inner(&self, binding: &str, depth: usize) -> bool {
+    fn binding_independent_inner(&self, binding: &str, depth: usize, before_use: usize) -> bool {
         let masked = mask_comments_and_strings(&self.test.body);
-        let end = read_window_end(&masked, self.test.start_line, self.read_line);
+        let end = read_window_end(&masked, self.test.start_line, self.read_line).min(before_use);
         let window = masked.get(..end).unwrap_or_default();
         // (position, right-hand side; None = unresolved)
         let mut events: Vec<(usize, Option<String>)> = Vec::new();
-        for (at, keyword) in window.match_indices("let ") {
-            if window[..at].chars().next_back().is_some_and(twin_ident) {
-                continue;
-            }
-            let rest = window[at + keyword.len()..].trim_start();
+        // `let` followed by any whitespace (`let\n d = ..`) starts a pattern.
+        for (at, rest) in twin_let_patterns(window) {
             let pattern = rest.split(['=', ';']).next().unwrap_or_default();
-            let simple = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
+            let simple = rest
+                .strip_prefix("mut")
+                .filter(|after| after.starts_with(char::is_whitespace))
+                .map_or(rest, str::trim_start);
             if let Some(after) = simple.strip_prefix(binding)
                 && !after.starts_with(twin_ident)
             {
@@ -1732,7 +1797,7 @@ impl TwinIndependence<'_> {
         if !method_free {
             return false;
         }
-        self.rhs_independent(&rhs, depth)
+        self.rhs_independent(&rhs, depth, live_at)
     }
 
     /// The last statement after `live_at`, at the declaration's own block
@@ -1833,15 +1898,7 @@ impl TwinIndependence<'_> {
     /// pointer), which hides the callee's body.
     fn is_local(&self, name: &str) -> bool {
         let masked = mask_comments_and_strings(&self.test.body);
-        ["let ", "let mut "].iter().any(|prefix| {
-            let needle = format!("{prefix}{name}");
-            masked.match_indices(&needle).any(|(at, _)| {
-                !masked[at + needle.len()..]
-                    .chars()
-                    .next()
-                    .is_some_and(twin_ident)
-            })
-        })
+        twin_declares(&masked, name)
     }
 
     fn bodies(&self, name: &str) -> std::rc::Rc<Vec<String>> {
@@ -1975,8 +2032,8 @@ impl TwinIndependence<'_> {
     /// Whether a right-hand side is a struct literal, `vec![..]` or a call
     /// whose callees never reach the owner, every call argument and receiver
     /// binding of which is itself independent.
-    fn rhs_independent(&self, rhs: &str, depth: usize) -> bool {
-        let rhs = rhs.trim();
+    fn rhs_independent(&self, rhs: &str, depth: usize, before_use: usize) -> bool {
+        let rhs = super::match_transfer::strip_outer_parens(rhs);
         // A plain numeric literal (`20`, `20u32`, `1.5`) is independent; a
         // range (`0..n`) or a method on a literal (`1.max(n)`) is not.
         if twin_numeric_literal(rhs) {
@@ -1984,7 +2041,7 @@ impl TwinIndependence<'_> {
         }
         let first = rhs.chars().next();
         if rhs.is_empty()
-            || !first.is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+            || !first.is_some_and(|ch| ch.is_alphabetic() || matches!(ch, '_' | '['))
             || rhs.contains('|')
             || !self.operators_owner_free(rhs)
             || twin_tokens(rhs).iter().any(|&(from, to)| {
@@ -2029,9 +2086,8 @@ impl TwinIndependence<'_> {
                     .chars()
                     .next()
                     .is_some_and(|c| c.is_lowercase() || c == '_')
-                && (masked.contains(&format!("let {word}"))
-                    || masked.contains(&format!("let mut {word}")));
-            !declared || self.binding_independent(word, depth + 1)
+                && twin_declares(&masked, word);
+            !declared || self.binding_independent_at(word, depth + 1, before_use)
         })
     }
 }
@@ -6271,21 +6327,8 @@ fn assertion_matches_probe_detail_with_literals(
     // an owner call (`let value = score(1); assert!(matches!(value, 2))`).
     // Scope this lexical token confirmation to return assertion operands,
     // not diagnostics. Keep full text for association and rendering.
-    let top_level_assertion = [
-        "assert!(",
-        "assert_eq!(",
-        "assert_ne!(",
-        "debug_assert!(",
-        "debug_assert_eq!(",
-        "debug_assert_ne!(",
-        "assert_matches!(",
-        "debug_assert_matches!(",
-        "ensure!(",
-    ]
-    .iter()
-    .any(|prefix| assertion.text.trim_start().starts_with(prefix));
-    let return_operands = (matches!(family, ProbeFamily::ReturnValue) && top_level_assertion)
-        .then(|| crate::analysis::extract::assertion_oracle_text(&assertion.text))
+    let return_operands = matches!(family, ProbeFamily::ReturnValue)
+        .then(|| return_confirmation_operands(&assertion.text))
         .flatten();
     let confirmation_text = return_operands.as_deref().unwrap_or(&assertion.text);
     let confirming_token_match = probe_tokens.iter().any(|token| {
@@ -7233,6 +7276,72 @@ pub(in crate::analysis) fn contains_as_whole_word(text: &str, token: &str) -> bo
         start = abs_pos + token.chars().next().map_or(1, char::len_utf8);
     }
     false
+}
+
+/// The operands of a top-level assertion macro, the text a return-value
+/// token must appear in to confirm observation (not a diagnostic argument).
+/// `None` for any other statement shape.
+fn return_confirmation_operands(assertion_text: &str) -> Option<String> {
+    let top_level_assertion = [
+        "assert!(",
+        "assert_eq!(",
+        "assert_ne!(",
+        "debug_assert!(",
+        "debug_assert_eq!(",
+        "debug_assert_ne!(",
+        "assert_matches!(",
+        "debug_assert_matches!(",
+        "ensure!(",
+    ]
+    .iter()
+    .any(|prefix| assertion_text.trim_start().starts_with(prefix));
+    top_level_assertion
+        .then(|| crate::analysis::extract::assertion_oracle_text(assertion_text))
+        .flatten()
+}
+
+/// #19151: whether an assertion's only tie to a return-value expression is a
+/// crate-constant name. Repo mode reads this for a proximity-only test (one
+/// that shares the owner's file, module or a token and is never seen calling
+/// anything that reaches it), by the rule `ripr check` applies to the same
+/// shape (#18943): a constant-like token (`MIB`) shared by the changed
+/// expression and the assertion operands does not show the assertion observes
+/// the owner's result. Another shared token, other than the owner's own
+/// parameters and digit literals (confirming only in an assertion bound to
+/// the owner, which a proximity-only test is not), keeps the credit.
+/// Known limit: unlike `ripr check`, a shared owner-local name or type name
+/// also keeps the credit here, which leaves the earlier repo reading.
+pub(in crate::analysis) fn assertion_shares_only_constant_names(
+    expression: &str,
+    assertion_text: &str,
+    owner_parameters: &[String],
+) -> bool {
+    let operands = return_confirmation_operands(assertion_text);
+    let operands = operands.as_deref().unwrap_or(assertion_text);
+    let mut constant_shared = false;
+    // The generic extractor drops names of one or two characters, which are
+    // noise for token matching. A short constant (`MB`, `KB`, `PI`) is the
+    // tie this rule reads, so those join the names here.
+    let short_constants = expression
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .filter(|word| (1..=2).contains(&word.len()) && super::argument_fold::is_const_like(word))
+        .map(str::to_string);
+    for token in crate::analysis::extract::extract_identifier_tokens(expression)
+        .into_iter()
+        .chain(short_constants)
+    {
+        if !contains_as_whole_word(operands, &token) {
+            continue;
+        }
+        if super::argument_fold::is_const_like(&token) {
+            constant_shared = true;
+        } else if !owner_parameters.contains(&token)
+            && !token.starts_with(|ch: char| ch.is_ascii_digit())
+        {
+            return false;
+        }
+    }
+    constant_shared
 }
 
 /// Every recognized oracle is proximity-only, and at least one reaching test

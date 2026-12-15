@@ -2136,9 +2136,29 @@ fn check_inner(
             },
         )
     };
+    let pr_target = (!base_explicitly_provided
+        && !input_diff_file_is_some
+        && candidate_tree.is_none()
+        && !format.is_repo_scope())
+    .then(|| super::check_pr_target::github_pull_request_target(|name| std::env::var(name).ok()))
+    .flatten();
     let mut output = match output_result {
         Ok(output) => output,
         Err(err) => {
+            // #17756: in a pull-request job, name the branch it merges into.
+            let err = match (err, pr_target.as_deref()) {
+                (
+                    crate::core_error::CoreError::CheckFailure {
+                        kind: crate::core_error::CheckFailureKind::BaseUnresolvable,
+                        detail,
+                    },
+                    Some(target),
+                ) => crate::core_error::CoreError::base_unresolvable(format!(
+                    "{detail}{}",
+                    super::check_pr_target::unresolved_default_base_hint(target)
+                )),
+                (err, _) => err,
+            };
             // The requested source selection the CLI established; the
             // analysis effort mode rides separately in the projection and is
             // never confused with it.
@@ -2245,6 +2265,25 @@ fn check_inner(
             // Drill-in, stub and repair routes rebuild their commands from
             // this input; keep them on the range that was actually shown.
             limited_check_input.base = Some(app::diff_source::LAST_COMMIT_BASE.to_string());
+        }
+    }
+    // #17756: a pull-request job whose default base is not the branch it
+    // merges into. The base is unchanged; stderr names the `--base` to use.
+    if let (Some(target), Some(base)) = (pr_target.as_deref(), output.base.as_deref())
+        && base != app::diff_source::LAST_COMMIT_BASE
+    {
+        let root = &limited_check_input.root;
+        let timeout = limited_check_input.git_timeout;
+        let target_ref = format!("origin/{target}");
+        let target_fetched =
+            analysis::resolve_base_commit(root, Some(&target_ref), timeout).is_some();
+        // Only a clone that tracks `origin` can be on the wrong remote
+        // branch; a local-only repository keeps its own default.
+        if (target_fetched || base.starts_with("origin/"))
+            && let Some(note) =
+                super::check_pr_target::default_base_mismatch_note(target, base, target_fetched)
+        {
+            eprintln!("{}", terminal_safe(note));
         }
     }
     // The findings formats apply suppression only through the explicit flag.
@@ -2828,6 +2867,25 @@ fn render_check_gap_ledger_badge(
     format: &OutputFormat,
     config: &RiprConfig,
 ) -> Result<String, String> {
+    // #19227: refuse a FIFO, device or socket before the read below opens it.
+    // Only for the badge formats, so a non-badge format keeps its own refusal.
+    if matches!(
+        format,
+        OutputFormat::RepoBadgeJson
+            | OutputFormat::RepoBadgeShields
+            | OutputFormat::RepoBadgePlusJson
+            | OutputFormat::RepoBadgePlusShields
+    ) {
+        // A missing or unreadable path falls through to the read, which names it.
+        if crate::bounded_input::refuse_non_regular_input(gap_ledger)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::InvalidInput)
+        {
+            return Err(format!(
+                "failed to read gap ledger {}: it is not a regular file (FIFO, device or socket); pass a regular file to `--gap-ledger`",
+                gap_ledger.display()
+            ));
+        }
+    }
     let (kind, shields) = match format {
         OutputFormat::RepoBadgeJson => (output::badge::BadgeKind::Ripr, false),
         OutputFormat::RepoBadgeShields => (output::badge::BadgeKind::Ripr, true),
@@ -2840,7 +2898,7 @@ fn render_check_gap_ledger_badge(
         }
     };
     let text = crate::bounded_input::read_artifact_text(gap_ledger)
-        .map_err(|err| format!("failed to read gap ledger {}: {err}; check the path passed to `--gap-ledger` exists and you can read it", gap_ledger.display()))?;
+        .map_err(|err| format!("failed to read gap ledger {}: {}; check the path passed to `--gap-ledger` exists and you can read it", gap_ledger.display(), crate::bounded_input::read_failure_detail(&err)))?;
     let policy = output::badge::BadgePolicy {
         suppressions_path: config.suppressions().display_path(),
         ..output::badge::BadgePolicy::default()

@@ -83,6 +83,8 @@ fixtures/python_class_export_constant_boundary/input/svc/a/pyproject.toml|fixtur
 fixtures/python_class_export_constant_boundary_control/input/svc/a/pyproject.toml|fixture_input|analysis-fixtures|Python class-export constant honesty control needs a dependency-free nested project marker as analyzed input (#14035).
 fixtures/python_doctest_glob_text_file_reach/input/pyproject.toml|fixture_input|analysis-fixtures|Python --doctest-glob text-file reach fixture needs a dependency-free project marker carrying the pytest addopts it reads (#17649).
 fixtures/python_doctest_glob_skipped_text/input/pyproject.toml|fixture_input|analysis-fixtures|Python --doctest-glob skipped text-file control needs a dependency-free project marker carrying the pytest addopts it reads (#18140).
+fixtures/python_protocol_entry_both_sides_relational/input/pyproject.toml|fixture_input|analysis-fixtures|Python protocol-entry both-sides relational fixture needs a dependency-free project marker with a src pythonpath as analyzed input (#17849).
+fixtures/python_protocol_entry_literal_expectation_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python protocol-entry literal-expectation control needs a dependency-free project marker with a src pythonpath as analyzed input (#17849).
 fixtures/rust-verdict-corpus/subjects/**/Cargo.lock|fixture_input|verdict-corpus|Authored subjects that pin registry crates retain a hash-checked Cargo.lock so relabel can replay with --locked (#7000).
 fixtures/python-verdict-corpus/subjects/**/pyproject.toml|fixture_input|analysis-fixtures|Python verdict corpus subjects need a project marker so ripr enables Python the way a new user's repository does (RIPR-SPEC-0245).
 metrics/rust-judged-behavior-panel/subjects/**/Cargo.lock|fixture_input|rust-judged-panel|Governed replay subjects pin their empty Cargo dependency graphs for deterministic offline materialization.
@@ -113,3 +115,4 @@ evals/Cargo.lock|rust_workspace_lockfile|evals|Pinned Cargo dependency graph for
 evals/**/Cargo.toml|rust_package_manifest|evals|Tier 2 excluded evals workspace member manifests (#14643).
 fixtures/python_builtin_call_not_module_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
 fixtures/python_builtin_named_function_imported_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
+fixtures/python_nested_in_method_not_module_function_test/input/pyproject.toml|fixture_input|analysis-fixtures|Python nested-def-in-method honesty fixture needs a dependency-free project marker as analyzed input (#19074).
