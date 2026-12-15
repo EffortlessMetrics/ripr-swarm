@@ -2275,8 +2275,9 @@ fn has_runner_called_method(statements: &[Stmt]) -> bool {
 
 /// Names a test module binds outside its test functions to code a test can
 /// run (#19567 review): `def` and `class` names at module level and in class
-/// bodies (nested classes included), and module- or class-level assignment
-/// targets whose value is not a plain literal. A `test*` function is a test,
+/// bodies (nested classes included), module- or class-level assignment
+/// targets whose value is not a plain literal, and `for` targets, read into
+/// compound blocks (`if`, `try`, `with`, loops, `match`) too. A `test*` function is a test,
 /// not a helper, and is left out. Sorted and unique.
 pub(super) fn module_helper_names(statements: &[Stmt]) -> Vec<String> {
     fn plain_literal(value: &Expr) -> bool {
@@ -2312,6 +2313,32 @@ pub(super) fn module_helper_names(statements: &[Stmt]) -> Vec<String> {
                         .is_some_and(|value| !plain_literal(value)) =>
                 {
                     target_names(&assign.target, out);
+                }
+                // A loop variable can hold a helper (`for HOOK in [_wipe]`).
+                Stmt::For(for_stmt) => {
+                    target_names(&for_stmt.target, out);
+                    for block in nested_blocks(statement) {
+                        walk(block, out);
+                    }
+                }
+                Stmt::AsyncFor(for_stmt) => {
+                    target_names(&for_stmt.target, out);
+                    for block in nested_blocks(statement) {
+                        walk(block, out);
+                    }
+                }
+                // Names bound inside `if`, `try`, `with`, `while` and `match`
+                // blocks at module or class level are bound all the same.
+                Stmt::If(_)
+                | Stmt::Try(_)
+                | Stmt::TryStar(_)
+                | Stmt::With(_)
+                | Stmt::AsyncWith(_)
+                | Stmt::While(_)
+                | Stmt::Match(_) => {
+                    for block in nested_blocks(statement) {
+                        walk(block, out);
+                    }
                 }
                 _ => {}
             }

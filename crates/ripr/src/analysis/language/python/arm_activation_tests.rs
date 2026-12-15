@@ -404,6 +404,20 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
             "from src import helpers\nfrom src.shop import lookup\n\n\ndef _wipe():\n    helpers.reset()\n\n\nHOOKS = [_wipe]",
             present.replace("    assert lookup", "    for hook in HOOKS:\n        hook()\n    assert lookup"),
         ),
+        // A helper bound in a module `if` block, or held by a loop variable.
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\nFAST = True\n\n\ndef _wipe():\n    helpers.reset()\n\n\nif FAST:\n    wipe = _wipe",
+            present.replace("    assert lookup", "    wipe()\n    assert lookup"),
+        ),
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef _wipe():\n    helpers.reset()\n\n\nfor HOOK in [_wipe]:\n    pass",
+            present.replace("    assert lookup", "    HOOK()\n    assert lookup"),
+        ),
+        // A helper passed in as a parametrize row.
+        (
+            "import pytest\nfrom src import helpers\nfrom src.shop import lookup\n\n\ndef _wipe():\n    helpers.reset()",
+            "@pytest.mark.parametrize(\"prepare\", [_wipe])\ndef test_lookup(prepare):\n    prepare()\n    assert lookup(\"gold\") == 10\n".to_string(),
+        ),
         // A `pytest_*` hook bound on a test class by assignment.
         (
             "from src import helpers\nfrom src.shop import lookup",
