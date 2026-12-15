@@ -9309,6 +9309,10 @@ const TWIN_LIB: &[(&str, &str)] = &[
         "expected",
         "fn expected() -> Bag { Bag { items: vec![21] } }",
     ),
+    (
+        "items_of",
+        "fn items_of(x: u32) -> Vec<u32> { make_bag(x).items }",
+    ),
     ("via_helper", "fn via_helper() -> Bag { make_bag(1) }"),
     ("deep", "fn deep() -> Bag { via_helper() }"),
     ("new", "fn new() -> Self { Bag { items: Vec::new() } }"),
@@ -9681,6 +9685,59 @@ fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
     assert!(!twin_numeric_literal("0..n"));
     assert!(!twin_numeric_literal("1.max"));
     assert!(!twin_numeric_literal("20abc"));
+}
+
+/// #19377: a helper call written inline in a method argument on the twin is
+/// judged for owner independence like the let-bound and `&mut` forms.
+#[test]
+fn a_helper_call_inline_in_a_twin_method_argument_is_judged() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let twin = "    let mut d = Bag { items: vec![] };\n";
+    let fresh = "    let mut d = Bag::new();\n";
+    for head in [twin, fresh] {
+        assert!(bad(&format!(
+            "{head}    d.items.extend(make_bag(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(make_bag::<u32>(20).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend(items_of(20));")));
+        assert!(bad(&format!("{head}    d.items.push(items_of(20)[0]);")));
+        assert!(bad(&format!(
+            "{head}    d.items.append(&mut make_bag(20).items);"
+        )));
+        assert!(bad(&format!(
+            "    let n = 20;\n{head}    d.items.extend(make_bag(n).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend(unresolved(20));")));
+        // An all-caps static fn pointer is not a constructor.
+        assert!(bad(&format!("{head}    d.items.extend(MAKE(20).items);")));
+        // A local closure bound to an uppercase name is judged like any
+        // local closure.
+        assert!(bad(&format!(
+            "{head}    let Make = |n: u32| make_bag(n);\n    d.items.extend(Make(20).items);"
+        )));
+    }
+    // The compared side may be a clone of the twin's field.
+    assert!(bad(&format!(
+        "{twin}    d.items.extend(make_bag(20).items);\n    let _ = d.items.clone();"
+    )));
+    // Owner-free arguments keep their credit.
+    for head in [twin, fresh] {
+        assert!(ok(&format!("{head}    d.items.extend(vec![21]);")));
+        assert!(ok(&format!("{head}    d.items.push(21);")));
+        // A tuple pattern after `let` is not a call.
+        assert!(ok(&format!(
+            "{head}    d.items.push(21);\n    let (..) = (d.items.len(), 1);"
+        )));
+        assert!(ok(&format!("{head}    d.items.extend(expected().items);")));
+        assert!(ok(&format!("{head}    d.items.extend(Vec::<u32>::new());")));
+        assert!(ok(&format!("{head}    d.items.push(Some(21).unwrap());")));
+        assert!(ok(&format!(
+            "{head}    d.items.push(Line(Sku(\"B\".to_string()), 2));"
+        )));
+    }
 }
 
 /// #18003 queue ejection: a twin whose compared field is wholly replaced

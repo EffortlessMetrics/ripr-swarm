@@ -1638,6 +1638,28 @@ fn twin_path_step(before: &str) -> bool {
     (before.ends_with('.') && !before.ends_with("..")) || before.ends_with("::")
 }
 
+/// A keyword that may be followed by a parenthesized expression.
+fn twin_keyword_before_paren(word: &str) -> bool {
+    matches!(
+        word,
+        "if" | "else"
+            | "match"
+            | "for"
+            | "in"
+            | "while"
+            | "loop"
+            | "return"
+            | "as"
+            | "move"
+            | "let"
+            | "ref"
+            | "mut"
+            | "unsafe"
+            | "dyn"
+            | "fn"
+    )
+}
+
 fn twin_ident(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
@@ -1860,6 +1882,28 @@ impl TwinIndependence<'_> {
                     let method = before.ends_with('.') && after.starts_with('(');
                     if method {
                         return self.callee_owner_free(word, None, 0);
+                    }
+                    // A call written inline in an argument
+                    // (`d.items.extend(make_bag(20).items)`) is judged like
+                    // a let-bound one (#19377): its callee must be resolvable
+                    // and owner-free, and not a local closure.
+                    if word != binding
+                        && twin_call_follows(word, after)
+                        && !twin_keyword_before_paren(word)
+                        // A tuple-struct or variant constructor (`EmbSku(..)`)
+                        // has no body to run the owner; its arguments are
+                        // scanned as part of this statement.
+                        // A local closure bound to an uppercase name is
+                        // still judged.
+                        // An all-caps name (`MAKE`) is a const or static,
+                        // possibly a fn pointer, not a constructor.
+                        && !(word.starts_with(char::is_uppercase)
+                            && word.contains(char::is_lowercase)
+                            && self.bodies(word).is_empty()
+                            && !self.is_local(word))
+                    {
+                        return !self.is_local(word)
+                            && self.callee_owner_free(word, twin_path_qualifier(stmt, from), 0);
                     }
                     // Any other binding the statement feeds into the twin
                     // (`d.items.extend(e.items)`) must be independent too.
