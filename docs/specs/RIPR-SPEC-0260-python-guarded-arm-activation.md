@@ -227,7 +227,10 @@ The same all-rows-excluded rule covers two more branch shapes, in
   one is), a decorator on the test other than `pytest.mark.parametrize`,
   and a module whose `def` or `class` headers can run code do run before
   the test's lines, so the rule does not read the table for such a test.
-  An alias of the table, its name in a
+  A `pytest_*` hook defined on a test class runs at collection, and a call
+  in the test body to any name its file spells outside its test functions
+  (`self.empty()`, a same-file helper) can reach the table through another
+  module, so either also leaves the table unread. An alias of the table, its name in a
   string (`getattr(m, "TABLE")`), a helper imported from another module and
   an earlier test that changes the table are not seen (#19200).
 

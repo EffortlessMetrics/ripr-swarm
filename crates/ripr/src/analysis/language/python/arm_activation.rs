@@ -831,6 +831,29 @@ pub(super) fn scalar_kind(value: &str) -> Option<ScalarKind> {
 
 // ------------------------------------------------------------ dict defaults
 
+/// Whether `text` calls a word of `names`: an identifier followed, after
+/// optional whitespace, by `(`, bare or after a dot (`reset()`,
+/// `self.empty()`). Decided on the text, so a call spelled inside a string
+/// also counts, which only withholds the rule.
+fn calls_any_of(text: &str, names: &[String]) -> bool {
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut rest = text;
+    while let Some(start) = rest.find(is_word) {
+        let tail = &rest[start..];
+        let end = tail.find(|ch: char| !is_word(ch)).unwrap_or(tail.len());
+        let (word, after) = tail.split_at(end);
+        let starts_with_digit = word.starts_with(|ch: char| ch.is_ascii_digit());
+        if !starts_with_digit
+            && after.trim_start().starts_with('(')
+            && names.iter().any(|name| name == word)
+        {
+            return true;
+        }
+        rest = after;
+    }
+    false
+}
+
 /// The `TABLE.get(key, default)` call on the changed line when the edit
 /// replaces only the (literal) default, and no test can rebind the table.
 fn default_site(
@@ -883,11 +906,18 @@ fn default_site(
                 .any(|decorator| decorator != "pytest.mark.parametrize")
             // A fixture the test requests or a helper it calls, defined in its
             // own file, can do the same; an unread file counts as naming it.
+            // A helper the test calls (`self.empty()`, `reset()`) can also
+            // reach the table through another module without spelling it, so
+            // a call to any name the file spells outside its tests counts too
+            // (#19567 review).
             || test
                 .constant_rebinding
                 .outside_test_names
                 .as_deref()
-                .is_none_or(|names| names.iter().any(|name| name == &table))
+                .is_none_or(|names| {
+                    names.iter().any(|name| name == &table)
+                        || calls_any_of(&test.body_text, names)
+                })
     });
     // An owner parameter or local of the same name replaces the module table
     // inside the owner, so its keys say nothing about the lookup.

@@ -2235,11 +2235,16 @@ fn has_non_test_class_method(statements: &[Stmt]) -> bool {
 /// naming it: a dunder (`__getattr__`, `__eq__`, a module `__getattr__`), or,
 /// on a class with a base, a method that overrides a `unittest.TestCase`
 /// member (`run`, `id`, `_callTestMethod`, an `assert*` another assert method
-/// calls). Setup and teardown hooks are collected separately.
+/// calls), or a `pytest_*` hook defined on a test class. Setup and teardown
+/// hooks are collected separately.
 fn has_runner_called_method(statements: &[Stmt]) -> bool {
     let is_dunder = |name: &str| name.len() > 4 && name.starts_with("__") && name.ends_with("__");
+    // A `pytest_*` method on a test class is a hook pytest calls at
+    // collection (`pytest_generate_tests`), before any test runs.
     let runner_called = |name: &str, has_base: bool| {
-        is_dunder(name) || (has_base && UNITTEST_MEMBERS.contains(&name))
+        is_dunder(name)
+            || name.starts_with("pytest_")
+            || (has_base && UNITTEST_MEMBERS.contains(&name))
     };
     statements.iter().any(|statement| match statement {
         Stmt::FunctionDef(function) => is_dunder(function.name.as_str()),

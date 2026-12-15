@@ -355,6 +355,38 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
             "from src import helpers\nfrom src.shop import lookup\n\n\ndef check_state(tag):\n    def wrap(fn):\n        def run():\n            helpers.reset()\n            fn()\n        return run\n    return wrap",
             format!("@check_state(\"a\")(1)\n{present}"),
         ),
+        // A `pytest_*` hook on a test class runs at collection (#19567
+        // review).
+        (
+            "from src import helpers\nfrom src.shop import lookup",
+            class_helper.replace(
+                "    def make_tier(self):\n        return \"gold\"",
+                "    def pytest_generate_tests(self, metafunc):\n        helpers.reset()",
+            ),
+        ),
+        // A same-file helper or method the test calls can reach the table
+        // through another module without spelling it (#19567 review).
+        (
+            "from src import helpers\nfrom src.shop import lookup",
+            class_helper
+                .replace(
+                    "    def make_tier(self):\n        return \"gold\"",
+                    "    def empty(self):\n        helpers.reset()",
+                )
+                .replace(
+                    "        assert lookup",
+                    "        self.empty()\n        assert lookup",
+                ),
+        ),
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef check_state():\n    helpers.reset()",
+            present.replace("    assert lookup", "    check_state()\n    assert lookup"),
+        ),
+        // A call in a module `def` header runs at import.
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef tier(name=helpers.reset()):\n    return name",
+            present.to_string(),
+        ),
     ] {
         assert_eq!(
             classify(RATES, RATES_OLD, imports, &body)?,
