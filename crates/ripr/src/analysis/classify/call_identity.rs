@@ -4512,56 +4512,83 @@ pub(in crate::analysis) fn renamed_type_call_names_owner(
     }) {
         return false;
     }
+    // A nested function in the test keeps the earlier reading: an assertion
+    // inside one is not credited by a direct call, so settling the call would
+    // only take away the reading the test had. A turbofish call is not read
+    // by the spelled path either.
+    if !test.nested_fn_names.is_empty() || test.body.contains(&format!("{}::", owner.name)) {
+        return false;
+    }
     // Every call of the owner's name in the test must be such an alias call:
     // a bare call, a method call or a differently spelled path may be the
     // call an assertion pins, and the alias call would lend it the credit.
     let sites = call_sites(&test.body, &owner.name, true);
-    if sites.is_empty() {
+    let mut used: Vec<&str> = Vec::new();
+    for (qualifier, is_method) in &sites {
+        match qualifier.as_deref() {
+            Some([alias]) if !*is_method => used.push(alias.as_str()),
+            _ => return false,
+        }
+    }
+    if used.is_empty() {
         return false;
     }
     let Some(scopes) = test_name_scopes(index, test) else {
         return false;
     };
-    let settled: Vec<String> =
+    // Only the aliases the test's calls use are read, and the file is parsed
+    // once for all of them.
+    let candidates: Vec<_> =
         crate::analysis::syntax::renamed_import::unambiguous_type_aliases(&scopes)
             .into_iter()
-            .filter(|alias| {
-                let Some((ty, module)) = alias.path.split_last() else {
-                    return false;
-                };
-                let Some(first) = module.first() else {
-                    return false;
-                };
-                ty == self_type
-                    // A module the test file declares under the crate's name
-                    // is the rival the spelled path would name instead.
-                    && !mentions_word(source, &format!("mod {first}"))
-                    && !use_item_with_attribute_binds(source, &alias.bound)
-                    && anchored_rest(index, owner, test, module) == Some(&owner_module[..])
-            })
-            .map(|alias| alias.bound)
+            .filter(|alias| used.contains(&alias.bound.as_str()))
             .collect();
-    sites.iter().all(|(qualifier, is_method)| {
-        !is_method && matches!(qualifier.as_deref(), Some([alias]) if settled.contains(alias))
-    })
+    if candidates.is_empty() {
+        return false;
+    }
+    let Some(attributed) = attributed_use_items(source) else {
+        return false;
+    };
+    let settled: Vec<String> = candidates
+        .into_iter()
+        .filter(|alias| {
+            let Some((ty, module)) = alias.path.split_last() else {
+                return false;
+            };
+            let Some(first) = module.first() else {
+                return false;
+            };
+            ty == self_type
+                // A module the test file declares under the crate's name
+                // is the rival the spelled path would name instead.
+                && !mentions_word(source, &format!("mod {first}"))
+                && !attributed
+                    .iter()
+                    .any(|item| mentions_word(item, &alias.bound))
+                && anchored_rest(index, owner, test, module) == Some(&owner_module[..])
+        })
+        .map(|alias| alias.bound)
+        .collect();
+    used.iter()
+        .all(|alias| settled.iter().any(|name| name == alias))
 }
 
-/// Whether a `use` item of `source` that carries an attribute binds `name`.
-/// Unparseable source answers `true`.
-fn use_item_with_attribute_binds(source: &str, name: &str) -> bool {
+/// The text of every `use` item of `source` that carries an attribute.
+/// Unparseable source answers `None`.
+fn attributed_use_items(source: &str) -> Option<Vec<String>> {
     use ra_ap_syntax::ast::HasAttrs;
     use ra_ap_syntax::{AstNode, ast};
-    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
-        return true;
-    };
-    parse
-        .tree()
-        .syntax()
-        .descendants()
-        .filter_map(ast::Use::cast)
-        .any(|item| {
-            item.attrs().next().is_some() && mentions_word(&item.syntax().text().to_string(), name)
-        })
+    let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
+    Some(
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Use::cast)
+            .filter(|item| item.attrs().next().is_some())
+            .map(|item| item.syntax().text().to_string())
+            .collect(),
+    )
 }
 
 /// Like [`text_calls_owner`], but resolves bare production calls through

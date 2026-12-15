@@ -276,7 +276,7 @@ fn an_alias_that_is_not_one_plain_import_is_not_credited() -> Result<(), String>
         (
             "rename under another attribute",
             format!(
-                "{FREE}#[allow(unused_imports)]\n{USE_C_AS_D}\n\n{}",
+                "{FREE}#[rustfmt::skip]\n{USE_C_AS_D}\n\n{}",
                 test_fn("", "D::check(10)")
             ),
             LIB,
@@ -359,5 +359,30 @@ fn an_alias_of_another_type_or_a_local_call_is_not_credited() -> Result<(), Stri
         )
     );
     assert_not_credited(LIB, &pinned, "the assertion pins the local function")?;
+    Ok(())
+}
+
+#[test]
+fn a_nested_function_or_a_turbofish_call_reads_as_before() -> Result<(), String> {
+    // The classes are the ones the unmodified analyzer gives: an assertion in
+    // a nested function is not credited by a direct call, so settling the
+    // alias there would only lower the reading the test has.
+    let nested = format!(
+        "{FREE}#[test]\nfn t() {{\n    {USE_C_AS_D}\n    fn helper() {{\n        assert_eq!(D::check(10), false);\n    }}\n    helper();\n}}\n"
+    );
+    assert_eq!(
+        predicate_class(LIB, &nested)?,
+        ExposureClass::WeaklyExposed,
+        "an alias call inside a nested function:\n{nested}"
+    );
+    let turbofish = format!(
+        "{FREE}{}",
+        test_fn(&format!("    {USE_C_AS_D}\n"), "D::check::<>(10)")
+    );
+    assert_eq!(
+        predicate_class(LIB, &turbofish)?,
+        ExposureClass::ReachableUnrevealed,
+        "a turbofish alias call:\n{turbofish}"
+    );
     Ok(())
 }
