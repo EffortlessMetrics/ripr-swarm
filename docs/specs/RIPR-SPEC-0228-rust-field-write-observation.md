@@ -189,8 +189,12 @@ initialized from the result’s field must also be independent of the owner.
 Each owner-fed side's history starts at its last unconditional full rewrite of
 the compared field (#19220): `b.items.clear()`, `b.items = rhs`, `b = rhs` or
 `*b = rhs`, at the declaring block's brace depth, so a rewrite inside an `if`, loop
-or closure does not count and a rewrite that reads the binding or another compared
-binding does not either. A `clear()` or `b.items = rhs` erases only back to the
+or closure (or any nested block, even one that always runs) does not count, and
+a rewrite that reads the binding or another compared binding does not either.
+A `b.items = rhs` or `b = rhs` rewrite stays in the restarted history as its own
+text, so it restarts a match only against a side that writes the same text;
+`truncate`, `mem::take`, aliases and rebinding `let` are not read as rewrites.
+A `clear()` or `b.items = rhs` erases only back to the
 declaration, and only when every statement it erases touched nothing but that
 field: a `b.items…` statement, or a bare owner call that is the whole
 statement (no chained call after it) and whose every workspace body names no
