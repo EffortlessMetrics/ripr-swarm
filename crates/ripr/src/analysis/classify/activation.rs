@@ -11280,7 +11280,10 @@ fn is_top_level_comparison(expression: &str) -> bool {
                 }
             }
             '=' if depth == 0 && chars.get(index) == Some(&'>') => return false,
-            '<' | '>' | '=' | '!' if depth == 0 => top_level += 1,
+            // A `!` counts only as `!=`: the `!` of `write!(..)` or a
+            // negation is no comparison (#16114 queue look-ahead).
+            '!' if depth == 0 && chars.get(index) == Some(&'=') => top_level += 1,
+            '<' | '>' | '=' if depth == 0 => top_level += 1,
             '<' | '>' => return false,
             _ => {}
         }

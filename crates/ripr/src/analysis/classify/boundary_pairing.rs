@@ -113,10 +113,12 @@ pub(in crate::analysis) fn threshold_move_oracle_pairs(
     tests: &[&TestSummary],
     index: &RustIndex,
     admitted: impl Fn(&TestSummary, &OracleFact) -> bool,
+    pinned: impl Fn(&TestSummary, &OracleFact) -> Option<Vec<usize>>,
 ) -> bool {
     tests.iter().any(|test| {
+        let sole = sole_owner_call(test, &owner.name);
         test.assertions.iter().any(|assertion| {
-            (test.start_line..=test.end_line).contains(&assertion.line)
+            if (test.start_line..=test.end_line).contains(&assertion.line)
                 && admitted(test, assertion)
                 && super::call_identity::boundary_owner_calls_resolve(
                     index,
@@ -130,8 +132,87 @@ pub(in crate::analysis) fn threshold_move_oracle_pairs(
                     owner,
                     &assertion.text,
                 )
+            {
+                return true;
+            }
+            // The test names the owner once, in `let got = owner(2);`, and
+            // every later read of `got` is on the test lines of one admitted
+            // owner pin (`assert_eq!(got, true)`, or a check helper's call
+            // `check(got, true)?`): the pin can only observe that one call,
+            // so the call's own literal input is the paired boundary input.
+            // Any second mention of the owner (a far call, a fn value, a
+            // qualified path) declines.
+            sole.as_ref().is_some_and(|(call, line, reads)| {
+                pinned(test, assertion).is_some_and(|pin_lines| {
+                    !reads.is_empty()
+                        && reads.iter().all(|read| pin_lines.contains(read))
+                        && pin_lines.iter().all(|pin| pin > line)
+                }) && super::call_identity::boundary_owner_calls_resolve(
+                    index, owner, test, call, *line,
+                ) && super::activation::assertion_call_separates_threshold_move(view, owner, call)
+            })
         })
     })
+}
+
+/// Byte offsets of `name` as a whole identifier token in `text`.
+fn token_positions<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let ident = |ch: char| ch == '_' || ch.is_alphanumeric();
+    text.match_indices(name).filter_map(move |(start, _)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + name.len()..].chars().next();
+        (!before.is_some_and(ident) && !after.is_some_and(ident)).then_some(start)
+    })
+}
+
+/// The test's only mention of `owner`, when it is one line-start
+/// `let binding = owner(..);` whose binding is never reassigned or lent
+/// mutably: the call text, the call's line and the lines that read the
+/// binding.
+fn sole_owner_call(test: &TestSummary, owner: &str) -> Option<(String, usize, Vec<usize>)> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+    let mut mentions = token_positions(&masked, owner);
+    let (Some(start), None) = (mentions.next(), mentions.next()) else {
+        return None;
+    };
+    let line_start = masked[..start].rfind('\n').map_or(0, |at| at + 1);
+    let line_end = masked[start..]
+        .find('\n')
+        .map_or(masked.len(), |at| start + at);
+    let masked_line = masked.get(line_start..line_end)?;
+    let original_line = test.body.get(line_start..line_end)?;
+    let binding = let_binding_name(masked_line)?;
+    let call = original_line
+        .split_once('=')?
+        .1
+        .trim()
+        .strip_suffix(';')?
+        .trim();
+    if !super::owner_pin::is_bare_owner_call(call, owner) {
+        return None;
+    }
+    // One `let` of the binding and no other write: `got = ..`, `got += ..`
+    // or `&mut got` would replace or change the value the pin reads.
+    let mut lets = 0;
+    let mut reads = Vec::new();
+    for at in token_positions(&masked, &binding) {
+        let before = masked[..at].trim_end();
+        let after = masked[at + binding.len()..].trim_start();
+        if before.ends_with("let") || before.ends_with("let mut") {
+            lets += 1;
+            continue;
+        }
+        let assigns = after.starts_with('=') && !after.starts_with("==")
+            || ["+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>="]
+                .iter()
+                .any(|operator| after.starts_with(operator));
+        if assigns || before.ends_with("&mut") {
+            return None;
+        }
+        reads.push(test.start_line + masked[..at].matches('\n').count());
+    }
+    let line = test.start_line + masked[..line_start].matches('\n').count();
+    (lets == 1).then(|| (call.to_string(), line, reads))
 }
 
 /// Token carried in the discriminate summary when a predicate would otherwise

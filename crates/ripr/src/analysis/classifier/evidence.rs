@@ -2430,6 +2430,28 @@ impl ClassifiedProbeEvidence {
                                 && !import_defeats(test, &owner.name)
                                 && !cross_package_defeats(test, &owner.name)
                         },
+                        // The sole-call route reads only an owner pin: an
+                        // inline one on its own line, or a check helper's on
+                        // the test's eager calls of that helper, when the
+                        // helper never names the owner (it could pin a far
+                        // call of its own).
+                        |test: &TestSummary, assertion: &OracleFact| {
+                            if !(assertion_admitted(test, assertion)
+                                && owner_pin_admits(test, assertion)
+                                && !import_defeats(test, &owner.name)
+                                && !cross_package_defeats(test, &owner.name))
+                            {
+                                return None;
+                            }
+                            match pin_syntax.helper_loan(test, assertion, context.index) {
+                                Some(loan) => (!mask_comments_and_strings(&loan.helper)
+                                    .contains(&owner.name))
+                                .then_some(loan.call_lines),
+                                None => (test.start_line..=test.end_line)
+                                    .contains(&assertion.line)
+                                    .then(|| vec![assertion.line]),
+                            }
+                        },
                     )
                 })
             })
