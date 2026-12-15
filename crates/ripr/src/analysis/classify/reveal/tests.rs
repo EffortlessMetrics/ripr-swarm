@@ -9192,6 +9192,11 @@ fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
         ),
         (
             "",
+            r#"assert_eq!(format!("{:#?}", c.items), format!("{:#?}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            "",
             "assert_eq!(c.items.as_slice(), make_bag(20).items.as_slice());",
             true,
         ),
@@ -9318,6 +9323,14 @@ fn wrapped_equality_unwrapping_reads_only_matching_wrappers() {
         (
             r#"assert_eq!(format!("{}", a.f(1, 2)), format!("{}", b), "msg");"#,
             Some("assert_eq!(a.f(1, 2), b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:#?}", a), format!("{:#?}", b));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:#?}", a), format!("{:?}", b));"#,
+            None,
         ),
         (
             "assert_eq!(a.as_slice(), b.as_slice());",

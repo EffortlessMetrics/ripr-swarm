@@ -1062,7 +1062,8 @@ fn unwrap_operand(operand: &str) -> Option<(OperandWrapper<'_>, &str)> {
     let [format, value] = split_top_level_arguments(args)?[..] else {
         return None;
     };
-    matches!(format, "\"{:?}\"" | "\"{}\"").then_some((OperandWrapper::Format(format), value))
+    matches!(format, "\"{:?}\"" | "\"{:#?}\"" | "\"{}\"")
+        .then_some((OperandWrapper::Format(format), value))
 }
 
 /// `assert_eq!(left, right)` with the one wrapper both operands carry removed

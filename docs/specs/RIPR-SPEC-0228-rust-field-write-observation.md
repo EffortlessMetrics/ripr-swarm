@@ -194,8 +194,8 @@ is judged the same way; the whole-object effect observer applies this rule
 too, so it cannot credit what the field read refuses. A turbofish generic
 list is one argument group, so its comma does not split the operands (#19097).
 Operands wrapped alike on both sides are judged as the unwrapped operands
-(#19582): `format!("{:?}", X)` against `format!("{:?}", Y)`,
-`format!("{}", X)` against `format!("{}", Y)` and `X.as_slice()` against
+(#19582): `format!("{:?}", X)` against `format!("{:?}", Y)`, the same with
+`{:#?}` or `{}`, and `X.as_slice()` against
 `Y.as_slice()` (the same pure wrapper on equal or co-moving values keeps them
 so, and the forms may nest two deep). Only a refusal is added, and only on a
 test's last assertion, because the wrapped operands read as a possible
