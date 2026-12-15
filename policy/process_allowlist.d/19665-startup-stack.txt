@@ -1,0 +1,1 @@
+crates/ripr/src/tests.rs|Command::new|3|cli/startup-stack-test|#19665: one more child-process test re-runs the unit-test binary to prove commands run on the 16 MiB startup thread (a stack probe that would overflow a default thread); no network or credential operation.
