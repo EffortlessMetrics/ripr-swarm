@@ -1022,6 +1022,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// The changed line is a `self.<field>` store that no `return`/`yield`
+    /// able to follow it reads, so the returned value cannot carry it (#19409).
+    pub(super) unreturned_field_store: bool,
 }
 
 /// Per-finding state that does not depend on the related rows: the test index
@@ -1456,6 +1459,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        unreturned_field_store,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -1612,6 +1616,7 @@ pub(super) fn sink_alignment_and_rows(
     // not the behavior delta; an oracle observing only such an operand does not
     // discriminate the change. When the old line is unavailable (a pure addition),
     // every token is part of the delta.
+    let mut fallback_parameter_tokens: Vec<String> = Vec::new();
     let delta_tokens: Vec<String> = match old_line_text {
         Some(old) => {
             let old_tokens: std::collections::BTreeSet<String> =
@@ -1635,6 +1640,16 @@ pub(super) fn sink_alignment_and_rows(
             // `changed_sink_token` on an input operand there is the false-`exposed`
             // (e.g. `return count + 1` -> `count - 1` with `assert count == 5`), so
             // for non-control empty deltas we credit nothing rather than the operands.
+            //
+            // An owner parameter is an input operand even on a control-flow line:
+            // the test's own local of that name (`doc = "v=1"`) or a field the
+            // owner stores straight from it (`self.doc = doc`, read as `e.doc`)
+            // matches the token without observing which branch ran (#17434), so
+            // parameter names are left out of the fallback. They are kept apart
+            // in `fallback_parameter_tokens` for the one reader that does observe
+            // the branch outcome: an exception assertion whose body passes the
+            // parameter sees whether the guarded raise fired (#18850's argument
+            // gate then checks the message it expects).
             if delta.is_empty() {
                 if changed_line_is_control_flow {
                     // A conditional expression assigned to a function local
@@ -1642,11 +1657,18 @@ pub(super) fn sink_alignment_and_rows(
                     // read; the same word in an assertion (`response.code`) is
                     // another object's field, not this sink (#17644).
                     let local_target = function_local_assignment_target(line_text, owner);
-                    change_only
+                    let (parameters, others): (Vec<String>, Vec<String>) = change_only
                         .iter()
                         .filter(|token| local_target != Some(token.as_str()))
                         .cloned()
-                        .collect()
+                        .partition(|token| {
+                            owner
+                                .parameters
+                                .iter()
+                                .any(|parameter| parameter.name == *token)
+                        });
+                    fallback_parameter_tokens = parameters;
+                    others
                 } else {
                     Vec::new()
                 }
@@ -2108,6 +2130,16 @@ pub(super) fn sink_alignment_and_rows(
                     owner_name_reference::references_method_in_code(&unit.text, token)
                 }) || method_result_local_observed(unit))
                     && binds_method_receiver(unit)
+                    // The call must run the owner: a test that replaces the
+                    // method on the receiver never does, and a changed field
+                    // store the result does not carry is not observed by it
+                    // (#19409, RIPR-SPEC-0238).
+                    && !unreturned_field_store
+                    && !unit.test.is_some_and(|test| {
+                        method_name_token.as_ref().is_some_and(|method| {
+                            super::bound_receiver_guard::test_replaces_method(test, method)
+                        })
+                    })
                     && !asserts_foreign_receiver(unit)
                     && result_gates_ok(unit)
             },
@@ -2149,7 +2181,9 @@ pub(super) fn sink_alignment_and_rows(
             "changed_sink_token",
             "strong_oracle_observes_changed_sink_token",
             &|unit| {
-                observes_body_scoped(unit, &delta_tokens)
+                (observes_body_scoped(unit, &delta_tokens)
+                    || (matches!(unit.kind, OracleKind::ExactErrorVariant)
+                        && observes_body_scoped(unit, &fallback_parameter_tokens)))
                     && change_only_credit_ok(unit)
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).

@@ -5591,8 +5591,97 @@ struct WholeValueField {
     string_from_may_be_rebound: bool,
     /// #12394 item 5: the changed field's initializer before and after the
     /// diff, when both read as the closed integer subset. A pinned field value
-    /// that neither computes for the call fails on both versions.
+    /// that neither computes for the call fails on both versions. When the
+    /// diff changes the owner beyond the field line, #19190 replaces main's
+    /// mixed reading here with the exact one (or `None`), and keeps the mixed
+    /// one in [`Self::closed_mixed`].
     closed: Option<Box<super::owner_value::ClosedChange>>,
+    /// What [`Self::closed`] was read from, kept so a diff that changes the
+    /// owner beyond the field line can read the old version from the owner's
+    /// old text instead (#19190).
+    closed_input: Option<ClosedFieldInput>,
+    /// #19190: the diff changes the owner beyond the field line and the exact
+    /// old reading cannot be formed (the diff shows no exact old owner, or
+    /// the old field line is not whole there) while a reading of some version
+    /// would have been. The pin is then not credited at all.
+    old_owner_unknown: bool,
+    /// #19190: the diff's exact old owner, when [`Self::closed`] was read
+    /// from it (not the mixed or sole-change reading), so an old version that
+    /// cannot run the call is a real fact about the old code.
+    closed_exact_old: Option<String>,
+    /// #19190: main's mixed reading (the old field line through the new
+    /// owner's `let`s), kept when the exact one replaces it. Its refusal is
+    /// kept too: the exact reading only adds refusals. Crediting a pin the
+    /// mixed reading refuses would need a proof that the whole old version
+    /// passes the test, which twelve review rounds could not make sound
+    /// (sibling fields, statements and `let`s the reader does not model), so
+    /// such an honest old-value pin stays refused: a missed credit.
+    closed_mixed: Option<Box<super::owner_value::ClosedChange>>,
+}
+
+/// The inputs of the field's closed readings: main's mixed
+/// [`super::owner_value::ClosedChange::read_field`] and #19190's exact
+/// [`super::owner_value::ClosedChange::read_field_from_old_owner`].
+struct ClosedFieldInput {
+    definition: String,
+    name: String,
+    changed_line: usize,
+    before: String,
+    field: String,
+    field_ty: String,
+}
+
+impl ClosedFieldInput {
+    /// The field's two versions, main's mixed reading: the old field line
+    /// reads its earlier statements from the new owner.
+    fn read(&self) -> Option<Box<super::owner_value::ClosedChange>> {
+        super::owner_value::ClosedChange::read_field(
+            &self.definition,
+            &self.name,
+            self.changed_line,
+            &self.before,
+            &self.field,
+            &self.field_ty,
+        )
+        .map(Box::new)
+    }
+
+    /// The field's two versions against the old owner rebuilt from the diff:
+    /// the old field line is that owner's own line, which must end the
+    /// initializer (#19190 review: a wrapped old initializer is not read).
+    fn read_old_owner(&self, old_owner: &str) -> Option<Box<super::owner_value::ClosedChange>> {
+        super::owner_value::ClosedChange::read_field_from_old_owner(
+            &self.definition,
+            old_owner,
+            &self.name,
+            self.changed_line,
+            &self.before,
+            &self.field,
+            &self.field_ty,
+        )
+        .map(Box::new)
+    }
+
+    /// Whether `old_owner`'s field line holds the whole old initializer.
+    fn old_line_is_whole(&self, old_owner: &str) -> bool {
+        super::owner_value::ClosedChange::old_field_line_is_whole(
+            old_owner,
+            self.changed_line,
+            &self.before,
+            &self.field,
+        )
+    }
+
+    /// Whether the field's new version reads in the closed subset.
+    fn after_reads(&self) -> bool {
+        super::owner_value::ClosedChange::field_after_reads(
+            &self.definition,
+            &self.name,
+            self.changed_line,
+            &self.field,
+            &self.field_ty,
+        )
+    }
 }
 
 /// #8480: records constructed in exit positions of `body`: the block
@@ -5918,6 +6007,60 @@ impl OwnerReturnPin {
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
+    }
+
+    /// #19190: a whole-value field pin's closed reading takes the old field
+    /// line from the diff but its earlier `let`s from the new owner, which
+    /// is one version only when the field line is the owner's only change.
+    /// When the diff changes the owner elsewhere (`sole_change` is false) the
+    /// old statements come from `old_owner`, the owner with every changed
+    /// line up to the field line restored. When that old owner is not shown (`None`) and the new
+    /// field line reads in the closed subset, or the old owner is shown but
+    /// does not read where the mixed reading did, the pin is refused outright
+    /// (`old_owner_unknown`): the reading is the gate's only refusal, so
+    /// dropping it would turn a refusal into a credit. Every other gate is
+    /// unchanged.
+    pub(in crate::analysis) fn reading_old_owner(
+        mut self,
+        sole_change: bool,
+        old_owner: Option<&str>,
+    ) -> Self {
+        if sole_change {
+            return self;
+        }
+        if let ReturnPathGate::WholeValueField(gate) = &mut self.path {
+            let had_reading = gate.closed.is_some();
+            gate.closed_mixed = gate.closed.take();
+            gate.closed = old_owner
+                .zip(gate.closed_input.as_ref())
+                .and_then(|(old, input)| input.read_old_owner(old));
+            gate.closed_exact_old = gate.closed.as_ref().and(old_owner).map(str::to_string);
+            gate.old_owner_unknown = gate.closed.is_none()
+                && match old_owner {
+                    // The old owner is shown. A pin whose mixed reading
+                    // existed (and could have refused) loses its credit; so
+                    // does one whose rebuilt old field line does not hold the
+                    // whole old initializer (wrapped, or paired with another
+                    // line) while the new side reads, since the mixed reading
+                    // may be missing only because that line names a `let`
+                    // the new owner lacks (#19190 review round 5).
+                    Some(old) => {
+                        had_reading
+                            || gate.closed_input.as_ref().is_some_and(|input| {
+                                input.after_reads() && !input.old_line_is_whole(old)
+                            })
+                    }
+                    // Not shown: any field whose new side reads could have
+                    // had a reading, including one whose old line names a
+                    // `let` only the old owner has (the mixed reading then
+                    // fails too, so `had_reading` cannot tell).
+                    None => gate
+                        .closed_input
+                        .as_ref()
+                        .is_some_and(ClosedFieldInput::after_reads),
+                };
+        }
+        self
     }
 
     /// #14387: bind a guard-return pin to the diff's real old owner. The
@@ -6382,6 +6525,7 @@ impl OwnerReturnPin {
         let FunctionContainer::TraitImpl {
             trait_path,
             self_ty,
+            ..
         } = &owner.item.container
         else {
             return None;
@@ -6541,22 +6685,20 @@ impl OwnerReturnPin {
                 .find(|candidate| candidate.name.as_deref() == Some(field))
                 .map(|candidate| candidate.ty.clone())
         });
-        let closed = probe
+        let closed_input = probe
             .before
             .as_deref()
             .zip(field_ty.as_deref())
             .filter(|_| owner_file_keeps_integer_names(owner, index))
-            .and_then(|(before, field_ty)| {
-                super::owner_value::ClosedChange::read_field(
-                    &owner.body,
-                    &owner.name,
-                    changed_line,
-                    before,
-                    field,
-                    field_ty,
-                )
-                .map(Box::new)
+            .map(|(before, field_ty)| ClosedFieldInput {
+                definition: owner.body.to_string(),
+                name: owner.name.clone(),
+                changed_line,
+                before: before.to_string(),
+                field: field.to_string(),
+                field_ty: field_ty.to_string(),
             });
+        let closed = closed_input.as_ref().and_then(ClosedFieldInput::read);
         let call = pin_call(owner, index)?;
         // #15345: an associated constructor (`Cfg::new()`) pins its fields
         // through the same `T::name(..)` call identity a return value uses
@@ -6576,6 +6718,10 @@ impl OwnerReturnPin {
                 constructor_names: declared_constructor_names(index),
                 string_from_may_be_rebound: wrapper_may_be_rebound("String", index),
                 closed,
+                closed_input,
+                old_owner_unknown: false,
+                closed_exact_old: None,
+                closed_mixed: None,
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -7887,6 +8033,15 @@ impl OwnerReturnPin {
         {
             return false;
         }
+        // #19190: the diff changes this owner beyond the field line and shows
+        // no exact old owner, so neither version's value can be read for the
+        // pin. The gate refuses only on a closed reading, so an unread one
+        // must not credit: fail closed, for every pinned value.
+        if let ReturnPathGate::WholeValueField(gate) = &self.path
+            && gate.old_owner_unknown
+        {
+            return false;
+        }
         // #12394 item 5: the same for a whole-value field pin. The field's
         // pinned value is read against both versions of the changed field's
         // initializer; a value neither computes for the call's literal
@@ -7902,7 +8057,25 @@ impl OwnerReturnPin {
             // An awaited call evaluates like its bare call, as in the
             // #12716 check above, and so does a verified polling helper's
             // `helper(owner(..))` (#7894 review).
-            && closed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
+            && (closed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
+                || gate
+                    .closed_exact_old
+                    .as_deref()
+                    .zip(gate.closed_input.as_ref())
+                    .is_some_and(|(old_owner, input)| {
+                        closed.exact_old_cannot_pass(
+                            old_owner,
+                            &self.name,
+                            input.changed_line,
+                            &input.field_ty,
+                            self.polled_call_text(&call),
+                            &pinned,
+                        )
+                    })
+                // Main's own refusal stands (see `closed_mixed`).
+                || gate.closed_mixed.as_deref().is_some_and(|mixed| {
+                    mixed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
+                }))
         {
             return false;
         }
@@ -9531,6 +9704,7 @@ fn pin_call(owner: &FunctionSummary, index: &RustIndex) -> Option<PinCall> {
             FunctionContainer::TraitImpl {
                 trait_path,
                 self_ty,
+                ..
             },
             true,
         ) => PinCall::Method {
@@ -19662,6 +19836,8 @@ fn workspace_module_names(index: &RustIndex) -> BTreeSet<String> {
         let masked = mask_comments_and_strings(&facts.source);
         for offset in whole_word_offsets(&masked, "mod") {
             let rest = masked[offset + "mod".len()..].trim_start();
+            // `mod r#nested` declares `nested`.
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
             let end = rest
                 .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
                 .unwrap_or(rest.len());
@@ -19845,6 +20021,12 @@ fn named_or_slice(
     // module scope — in its own file (#6905) or in an out-of-line parent
     // module (#6950) — binds a different type than the workspace declaration.
     let source = test_source?;
+    // #19560: a multi-segment annotation whose qualifier is shown foreign
+    // (`std::path::Path`) is not the workspace's `Path` that shares its last
+    // segment.
+    if annotation_qualifier_is_foreign(type_text, source, index) {
+        return None;
+    }
     // `r#Window` denotes `Window`: a raw-identifier alias rebinds the name
     // too (#7067, mirroring the #7051 parent-root check).
     let raw = format!("r#{base}");
@@ -19858,6 +20040,165 @@ fn named_or_slice(
         return None;
     }
     Some(ReceiverType::Named(base.to_string()))
+}
+
+/// #19560: the first path segment of a multi-segment type annotation, after
+/// an optional `&`, lifetime, `mut` and leading `::`. `None` for a path with no
+/// qualifier (a single segment has none; the import and shadow gates of
+/// `named_or_slice` own it).
+fn annotation_first_segment(type_text: &str) -> Option<&str> {
+    let mut path = type_text.split('<').next().unwrap_or(type_text).trim();
+    // Peel every reference layer (`& &'a mut std::path::Path`), each with an
+    // optional lifetime and `mut`.
+    while let Some(rest) = path.strip_prefix('&') {
+        let rest = rest.trim_start();
+        let rest = match rest.strip_prefix('\'') {
+            Some(lifetime) => lifetime
+                .trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
+                .trim_start(),
+            None => rest,
+        };
+        path = rest
+            .strip_prefix("mut")
+            .filter(|after| after.starts_with(char::is_whitespace))
+            .map_or(rest, str::trim_start);
+    }
+    let path = path.strip_prefix("::").map_or(path, str::trim_start);
+    let (first, _) = path.split_once("::")?;
+    let first = first.trim();
+    // `r#std` denotes `std`.
+    Some(first.strip_prefix("r#").unwrap_or(first))
+}
+
+/// #19560: whether a multi-segment type annotation's path qualifier is SHOWN
+/// foreign, so the annotation cannot name a workspace type that merely shares
+/// its last segment. Anything not shown foreign keeps the last-segment
+/// reading. With FIRST the qualifier's first segment, it is shown foreign when
+/// (a) FIRST is `std`, `core` or `alloc` and the file neither binds nor
+/// declares that name; (b) the test's file binds FIRST by a
+/// `use` or `extern crate` whose path root (through `as` aliases and brace
+/// groups, and an optional leading `::`) is itself shown foreign, and no
+/// `mod FIRST` declares it; or (c) FIRST is bound by nothing in the file, is
+/// not `crate`/`self`/`super`/`Self` or a workspace crate name, and the file
+/// has no glob import that could bring a module of that name into scope, so
+/// only the extern prelude can supply it. A binding anywhere in the file counts
+/// (a nested module's bindings err toward "not shown foreign").
+fn annotation_qualifier_is_foreign(type_text: &str, source: &str, index: &RustIndex) -> bool {
+    let Some(first) = annotation_first_segment(type_text) else {
+        return false;
+    };
+    if !is_plain_identifier(first) {
+        return false;
+    }
+    FileNameBindings::read(source).is_foreign(first, index, 0)
+}
+
+/// What a test file's `use`, `extern crate` and `mod` items bind, read once
+/// for [`annotation_qualifier_is_foreign`].
+struct FileNameBindings {
+    /// Bound name -> the root segment of each `use`/`extern crate` that binds it.
+    roots: BTreeMap<String, Vec<String>>,
+    /// Names declared by a `mod` item.
+    modules: BTreeSet<String>,
+    /// Whether any `use` imports a glob (`use super::*`, `use mycrate::*`).
+    has_glob: bool,
+}
+
+impl FileNameBindings {
+    fn read(source: &str) -> Self {
+        let mut bindings = Self {
+            roots: BTreeMap::new(),
+            modules: BTreeSet::new(),
+            has_glob: false,
+        };
+        for import in super::reveal::flattened_use_paths(source) {
+            let path = import.path.trim_start_matches("::");
+            if path.ends_with('*') {
+                bindings.has_glob = true;
+                continue;
+            }
+            let segments: Vec<&str> = path.split("::").collect();
+            let bound = match import.alias.as_deref() {
+                Some("_") => continue,
+                Some(alias) => alias,
+                None => match segments.as_slice() {
+                    [.., previous, "self"] => previous,
+                    [.., last] => last,
+                    [] => continue,
+                },
+            };
+            let root = segments.first().copied().unwrap_or_default();
+            bindings
+                .roots
+                .entry(bound.strip_prefix("r#").unwrap_or(bound).to_string())
+                .or_default()
+                .push(root.to_string());
+        }
+        let masked = mask_comments_and_strings(source);
+        for offset in whole_word_offsets(&masked, "extern") {
+            let rest = &masked[offset + "extern".len()..];
+            let statement = &rest[..rest.find(';').unwrap_or(rest.len())];
+            let mut words = statement.split_whitespace();
+            if words.next() != Some("crate") {
+                continue;
+            }
+            let Some(name) = words.next() else {
+                continue;
+            };
+            let bound = match (words.next(), words.next()) {
+                (Some("as"), Some(alias)) if alias != "_" => alias,
+                (Some("as"), Some(_)) => continue,
+                _ => name,
+            };
+            bindings
+                .roots
+                .entry(bound.strip_prefix("r#").unwrap_or(bound).to_string())
+                .or_default()
+                .push(name.to_string());
+        }
+        for offset in whole_word_offsets(&masked, "mod") {
+            let rest = masked[offset + "mod".len()..].trim_start();
+            // `mod r#nested` declares `nested`.
+            let rest = rest.strip_prefix("r#").unwrap_or(rest);
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len());
+            if end > 0 {
+                bindings.modules.insert(rest[..end].to_string());
+            }
+        }
+        bindings
+    }
+
+    fn is_foreign(&self, name: &str, index: &RustIndex, depth: usize) -> bool {
+        let name = name.strip_prefix("r#").unwrap_or(name);
+        if matches!(name, "" | "crate" | "self" | "super" | "Self")
+            || index.root_library_name.as_deref() == Some(name)
+            || index
+                .workspace_member_crates()
+                .iter()
+                .any(|member| member == name || member.replace('-', "_") == name)
+            || self.modules.contains(name)
+        {
+            return false;
+        }
+        match self.roots.get(name) {
+            // Every binding must lead to a foreign root; a cycle or a deep
+            // chain is not shown foreign.
+            Some(roots) => {
+                depth < 8
+                    && roots
+                        .iter()
+                        .all(|root| self.is_foreign(root, index, depth + 1))
+            }
+            // The sysroot crates are foreign unless the file itself binds or
+            // declares that name (`use mycrate::core;`, `mod core;`); a glob
+            // does not rebind them here, so `use mycrate::*;` beside
+            // `std::path::Path` stays foreign.
+            None if matches!(name, "std" | "core" | "alloc") => true,
+            None => name.starts_with(|c: char| c.is_ascii_lowercase()) && !self.has_glob,
+        }
+    }
 }
 
 /// #9638: the workspace type name a test's receiver expression is established to

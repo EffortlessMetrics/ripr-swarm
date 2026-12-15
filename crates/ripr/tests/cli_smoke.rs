@@ -16559,7 +16559,7 @@ fn doctor_json_reports_no_config_defaults_for_an_unloadable_config() -> Result<(
 
 #[test]
 #[cfg(feature = "lang-typescript")]
-fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), String> {
+fn doctor_json_process_keeps_enabled_missing_node_runtime_advisory() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
     std::fs::write(
         workspace.join("ripr.toml"),
@@ -16591,7 +16591,14 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
             .map_err(|error| format!("make node runtime shim executable: {error}"))?;
     }
 
-    let search_path = std::env::join_paths([shim_dir])
+    // Keep git reachable so only node is missing: the shim directory comes
+    // first, so `node` resolves to the failing shim even if git's directory
+    // also holds a real node.
+    let git_name = if cfg!(windows) { "git.exe" } else { "git" };
+    let git_dir = std::env::var_os("PATH")
+        .and_then(|path| std::env::split_paths(&path).find(|dir| dir.join(git_name).is_file()))
+        .ok_or_else(|| "git is not on the test PATH".to_string())?;
+    let search_path = std::env::join_paths([shim_dir, git_dir])
         .map_err(|error| format!("build isolated runtime PATH: {error}"))?;
     let search_path = search_path.to_string_lossy().into_owned();
     let root = workspace.display().to_string();
@@ -16603,14 +16610,17 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
     )
     .map_err(|error| format!("run doctor process: {error}"))?;
 
-    if output.status.success() {
+    // `ripr check` parses TypeScript in-process and never runs node, so a
+    // missing node is advisory: doctor still passes (#17341, RIPR-SPEC-0007).
+    if !output.status.success() {
         return Err(format!(
-            "enabled TypeScript without a working node runtime must fail doctor; stdout: {}",
-            String::from_utf8_lossy(&output.stdout)
+            "enabled TypeScript without a working node runtime must not fail doctor; stdout: {}; stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         ));
     }
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("doctor failure JSON did not parse: {error}"))?;
+        .map_err(|error| format!("doctor JSON did not parse: {error}"))?;
     let node_probe = report["runtime_probes"]
         .as_array()
         .and_then(|probes| {
@@ -16618,10 +16628,10 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
                 .iter()
                 .find(|probe| probe["language"] == "typescript" && probe["tool"] == "node")
         })
-        .ok_or_else(|| format!("doctor JSON omitted the required node probe: {report}"))?;
-    if node_probe["required"] != true || node_probe["status"] != "fail" {
+        .ok_or_else(|| format!("doctor JSON omitted the node probe: {report}"))?;
+    if node_probe["required"] != false || node_probe["status"] != "fail" {
         return Err(format!(
-            "required node probe did not fail closed: {node_probe}"
+            "the missing node probe must report fail and stay advisory: {node_probe}"
         ));
     }
 
@@ -25592,8 +25602,8 @@ fn artifact_input_commands_do_not_advertise_defaults_they_refuse_to_use() -> Res
     let cases: [(&[&str], &str, &str); 2] = [
         (
             &["first-action"],
-            "  ripr first-action [--root .] (--pr-guidance",
-            "ripr first-action [--root .] [--pr-guidance",
+            "  ripr first-action [--root PATH] (--pr-guidance",
+            "ripr first-action [--root PATH] [--pr-guidance",
         ),
         (
             &["pr-review", "front-panel"],
@@ -38469,6 +38479,25 @@ fn assert_input_limit_refusal(output: &Output, subject: &str) {
     );
 }
 
+/// A named device (`/dev/zero`) is refused before any read as not a regular
+/// file (#19227); a source that still streams hits the shared input limit.
+/// Either way the command ends with exit 2 instead of reading forever.
+fn assert_bounded_input_refusal(output: &Output, subject: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{subject} must fail as a usage/input error (exit 2):\n{stderr}"
+    );
+    assert!(
+        stderr.contains(NOT_REGULAR_FILE_REFUSAL)
+            || stderr.contains("268435456 byte input limit (256 MiB)"),
+        "{subject} must name the non-regular-file refusal or the input limit:\n{stderr}"
+    );
+}
+
+const NOT_REGULAR_FILE_REFUSAL: &str = "is not a regular file (FIFO, device or socket)";
+
 /// #4480: `ripr check --diff /dev/zero` read forever. The real CLI `check`
 /// path must refuse it at the shared input cap with exit 2.
 #[cfg(unix)]
@@ -38533,7 +38562,7 @@ fn outcome_artifacts_from_endless_device_are_refused_at_input_limit() -> Result<
         Stdio::null(),
         ENDLESS_INPUT_BUDGET,
     )?;
-    assert_input_limit_refusal(&output, "outcome --before /dev/zero");
+    assert_bounded_input_refusal(&output, "outcome --before /dev/zero");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("read /dev/zero failed"),
@@ -38837,7 +38866,7 @@ fn artifact_flags_from_endless_device_are_refused_at_input_limit() -> Result<(),
         for args in cases {
             let output =
                 run_ripr_with_deadline_in(Some(&cwd), args, Stdio::null(), ENDLESS_INPUT_BUDGET)?;
-            assert_input_limit_refusal(&output, &args.join(" "));
+            assert_bounded_input_refusal(&output, &args.join(" "));
         }
         Ok(())
     })();
@@ -38934,7 +38963,7 @@ fn first_pr_artifact_flags_from_endless_device_reach_the_input_limit()
             Stdio::null(),
             ENDLESS_INPUT_BUDGET,
         )?;
-        assert_input_limit_refusal(&check_output, "first-pr --check-output /dev/zero");
+        assert_bounded_input_refusal(&check_output, "first-pr --check-output /dev/zero");
         let ledger = run_ripr_with_deadline_in(
             Some(&root),
             &[
@@ -38958,7 +38987,8 @@ fn first_pr_artifact_flags_from_endless_device_reach_the_input_limit()
         );
         assert!(
             stdout.contains("State: malformed artifact")
-                && stdout.contains("268435456 byte input limit (256 MiB)"),
+                && (stdout.contains("268435456 byte input limit (256 MiB)")
+                    || stdout.contains(NOT_REGULAR_FILE_REFUSAL)),
             "the packet must name the limit, not the wrong-root recovery:\n{stdout}"
         );
         Ok(())
@@ -39006,7 +39036,7 @@ fn receipt_check_ledger_from_endless_device_is_refused_at_input_limit() -> Resul
         ENDLESS_INPUT_BUDGET,
     );
     let _ = std::fs::remove_dir_all(&cwd);
-    assert_input_limit_refusal(&output?, "receipt check --ledger /dev/zero");
+    assert_bounded_input_refusal(&output?, "receipt check --ledger /dev/zero");
     Ok(())
 }
 

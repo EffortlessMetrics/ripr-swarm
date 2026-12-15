@@ -1539,6 +1539,8 @@ tests = [
   "crates/ripr/src/output/doctor/tests.rs::a_symlink_into_an_unreadable_directory_is_not_reported_as_a_file",
   "crates/ripr/src/output/doctor/tests.rs::doctor_root_path_recovery_guidance_does_not_borrow_sibling_wording",
   "crates/ripr/src/cli/commands/doctor_tests.rs::source_build_profile_keeps_enabled_language_runtime_failure_advisory",
+  "crates/ripr/src/cli/commands/doctor_tests.rs::missing_primary_runtime_is_advisory_and_still_recommends_check",
+  "crates/ripr/src/cli/commands/doctor_tests.rs::configured_primary_runtime_failure_stays_advisory",
   "crates/ripr/src/cli/commands/doctor_tests.rs::path_command_in_ignores_a_repo_local_prove_cmd",
   "crates/ripr/src/cli/commands/doctor_tests.rs::path_command_in_prefers_path_prove_over_repo_local_prove_cmd",
   "crates/ripr/src/cli/commands/doctor_tests.rs::path_command_in_windows_prefers_pathext_over_extensionless",
@@ -4404,6 +4406,10 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_only_a_store_or_delete_target_then_the_test_does_not_relate",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_a_read_of_the_attribute_then_the_name_heuristic_is_kept",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_a_call_of_the_method_then_the_call_relation_is_unchanged",
+  "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_the_target_text_in_a_string_or_comment_then_nothing_changes",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registered_machine_reads_static_unknown",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::registered_machine_with_settings_attribute_reads_static_unknown",
   "crates/ripr/src/analysis/language/python/generated_machine_tests.rs::reach_stage_is_unknown_not_no",
@@ -8637,7 +8643,17 @@ tests = [
   "crates/ripr/tests/cli_smoke.rs::check_file_replaced_by_symlink_discloses_the_type_change",
   "crates/ripr/src/output/github/tests.rs::render_no_scope_outcome_is_a_warning_not_a_clean_notice",
   "crates/ripr/src/output/human/agent_tests.rs::agent_no_scope_outcome_is_not_done_but_complete_no_findings_is",
-  "crates/ripr/tests/cli_smoke.rs::check_empty_diff_file_is_not_a_clean_result_in_agent_and_github"
+  "crates/ripr/tests/cli_smoke.rs::check_empty_diff_file_is_not_a_clean_result_in_agent_and_github",
+  "crates/ripr/src/git/tests.rs::outside_root_note_for_an_unchanged_root_keeps_its_original_wording",
+  "crates/ripr/src/git/tests.rs::outside_root_note_for_a_changed_root_says_the_files_were_not_analyzed",
+  "crates/ripr/tests/nested_root_outside_changes.rs::root_with_findings_names_changed_files_outside_it_in_human_output",
+  "crates/ripr/tests/nested_root_outside_changes.rs::an_all_clear_root_is_not_an_all_clear_while_outside_files_are_left_out",
+  "crates/ripr/tests/nested_root_outside_changes.rs::human_full_states_the_partial_scope_once",
+  "crates/ripr/tests/nested_root_outside_changes.rs::root_with_findings_prints_the_stderr_note_and_keeps_json_stdout_valid",
+  "crates/ripr/tests/nested_root_outside_changes.rs::root_with_findings_and_no_outside_changes_has_no_scope_note",
+  "crates/ripr/tests/nested_root_outside_changes.rs::explicit_base_keeps_the_scope_note_off_when_the_root_has_findings",
+  "crates/ripr/tests/nested_root_outside_changes.rs::the_suggested_rerun_reads_the_named_file_when_the_nested_base_differs",
+  "crates/ripr/src/git/tests.rs::outside_root_command_names_the_base_the_files_were_listed_against"
 ]
 fixtures = []
 code = [
@@ -19684,6 +19700,7 @@ id = "RIPR-SPEC-0238"
 name = "Python oracle and reach rules"
 spec = "docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/tests.rs::empty_delta_predicate_change_does_not_credit_a_parameter_named_token",
   "crates/ripr/src/analysis/language/python/related_tests/method_result_local_tests.rs::a_result_bound_from_a_bound_receiver_is_the_methods_output",
   "crates/ripr/src/analysis/language/python/related_tests/method_result_local_tests.rs::a_result_from_another_receiver_or_a_partial_value_is_not",
   "crates/ripr/src/analysis/language/python/related_tests/bound_receiver_tests.rs::a_second_construction_of_the_class_keeps_the_receiver_bound",
@@ -19918,6 +19935,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/membership_activation_tests.rs",
 ]
 fixtures = [
+  "fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit",
+  "fixtures/python_predicate_parameter_token_owner_call_control",
   "fixtures/python_method_result_local_subscript_exposed",
   "fixtures/python_method_result_local_other_receiver_weak",
   "fixtures/python_local_receiver_expected_instance_exposed",
@@ -20008,6 +20027,8 @@ code = [
   "crates/ripr/src/analysis/language/python/membership_activation.rs",
 ]
 outputs = [
+  "fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/expected/check.json",
+  "fixtures/python_predicate_parameter_token_owner_call_control/expected/check.json",
   "docs/specs/RIPR-SPEC-0238-python-oracle-and-reach-rules.md",
 ]
 metrics = [
@@ -21453,6 +21474,23 @@ tests = [
   "crates/ripr/tests/indirect_owner_limit.rs::a_comment_separated_macro_invocation_keeps_the_limit",
   "crates/ripr/tests/indirect_owner_limit.rs::an_include_expansion_keeps_a_local_macro_live",
   "crates/ripr/tests/indirect_owner_limit.rs::a_path_module_keeps_a_local_macro_live",
+  "crates/ripr/tests/indirect_owner_limit.rs::a_blanket_impl_hop_the_pin_cannot_read_is_a_limit_not_a_gap",
+  "crates/ripr/tests/indirect_owner_limit.rs::a_direct_weak_call_beside_a_blanket_hop_withholds_instead_of_keeping_the_gap",
+  "crates/ripr/tests/indirect_owner_limit.rs::a_direct_weak_call_with_no_blanket_test_keeps_the_gap",
+  "crates/ripr/tests/indirect_owner_limit.rs::a_blanket_bound_on_another_modules_trait_of_the_same_name_is_not_reach",
+  "crates/ripr/tests/indirect_owner_limit.rs::a_blanket_bound_on_a_different_trait_argument_is_not_reach",
+  "crates/ripr/tests/indirect_owner_limit.rs::an_unrelated_trait_with_the_entry_methods_name_is_not_reach",
+  "crates/ripr/tests/indirect_owner_limit.rs::two_bare_traits_of_one_name_in_sibling_modules_are_not_reach",
+  "crates/ripr/tests/indirect_owner_limit.rs::a_blanket_call_on_another_receiver_type_is_not_reach",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_blanket_in_another_module_than_the_bound_trait_is_not_reach",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_concrete_impl_of_the_entry_trait_is_a_rival_to_the_blanket",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_call_inside_stringify_does_not_establish_blanket_reach",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_call_inside_a_nested_evaluating_macro_is_still_discarded",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_multibyte_separator_before_a_macro_does_not_split_its_name",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs::tests::an_evaluating_macro_is_not_discarded_and_a_negation_is_not_a_macro",
+  "crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_discarded_owner_call_does_not_combine_with_an_executable_other_call",
+  "crates/ripr/tests/indirect_owner_limit.rs::a_blanket_hop_beside_an_unrelated_same_name_call_still_withholds",
+  "crates/ripr/tests/indirect_owner_limit.rs::a_partial_index_does_not_withhold_the_blanket_hop",
   "crates/ripr/tests/operator_call_credit.rs::block_statements_followed_by_minus_stay_unrelated",
   "crates/ripr/tests/operator_call_credit.rs::standalone_add_assign_keeps_typed_operand_and_unique_impl_gates",
   "crates/ripr/tests/proximity_oracle_credit.rs::unrelated_same_file_assertion_cannot_supply_the_oracle",
