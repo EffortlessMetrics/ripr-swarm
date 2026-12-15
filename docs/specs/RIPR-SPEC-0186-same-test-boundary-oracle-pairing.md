@@ -122,9 +122,13 @@ test file's own `fn check`, `L::check(10)` on a test-file type, and a line that
 also holds such a call (`C::check(50) && !check(10)`) supply no boundary input,
 whether they sit in the test that runs the owner, another test or another test
 file. A test with no such call reads as before. A type path the reader cannot
-settle (a renaming import of the type, `<C as Tr>::check`, `Tr::check`) also
-supplies none, so it can only withhold. Free-function owners keep their own
-bare and module-path identity rules above.
+settle also supplies none, so it can only withhold: a renaming import of the
+type, `<C as Tr>::check`, `Tr::check`, a leading `::demo::C::check`, a generic
+`C::<u8>::check`, and `C::check(10)` for a trait-declared default owner. This
+rule adds no receiver proof: a method call settles by its syntax alone, so for
+a trait-impl or trait default owner `L.check(10)` on another type that defines
+`check` still reads as an owner input (#19647). Free-function owners keep
+their own bare and module-path identity rules above.
 
 An owner-call argument is a boundary input only when it is the literal itself
 (including a type suffix such as `10u32`), a named local bound to that literal,
