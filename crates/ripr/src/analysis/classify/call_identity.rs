@@ -186,6 +186,9 @@ pub(crate) struct CallIdentityMemos {
     /// #9209: the workspace's non-plain `Drop` impls, read once per index so
     /// `drop_is_plain` is a lookup instead of a per-probe corpus parse.
     drop_impls: std::sync::OnceLock<super::element_field_pin::DropImplIndex>,
+    /// The whole-index tables behind the tested-production-caller walk,
+    /// read once per index instead of once per probe.
+    production_caller_links: std::sync::OnceLock<super::reach::ProductionCallerLinks>,
     /// #9638: how many `struct`/`enum`/`union`/`type` items of each name the
     /// workspace declares, read once per index so a receiver-type check is a
     /// lookup instead of a masked scan of every indexed file.
@@ -791,6 +794,14 @@ impl CallIdentityMemos {
         build: impl FnOnce() -> super::element_field_pin::DropImplIndex,
     ) -> &super::element_field_pin::DropImplIndex {
         self.drop_impls.get_or_init(build)
+    }
+
+    /// The memoized production-caller tables, built by `build` on first use.
+    pub(super) fn production_caller_links(
+        &self,
+        build: impl FnOnce() -> super::reach::ProductionCallerLinks,
+    ) -> &super::reach::ProductionCallerLinks {
+        self.production_caller_links.get_or_init(build)
     }
 }
 
