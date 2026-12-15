@@ -1768,3 +1768,87 @@ fn a_relative_root_refuses_a_directory_that_escapes_it() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&outer);
     Ok(())
 }
+
+fn canonical_listing_workspace(name: &str) -> Result<PathBuf, String> {
+    let root = temp_workspace(
+        name,
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"app\", \"sib\"]\n"),
+            ("app/Cargo.toml", "[package]\nname='app'\nversion='0.1.0'\n"),
+            ("app/src/lib.rs", ""),
+            ("app/src/bin/worker.rs", "fn main() {}\n"),
+            (
+                "sib/Cargo.toml",
+                "[package]\nname='sib'\nversion='0.1.0'\n[lib]\npath='../app/src/bin/worker.rs'\n",
+            ),
+        ],
+    )?;
+    // On Windows the canonical form is verbatim (`\\?\C:\..`), the spelling
+    // that #19665 broke; elsewhere it is an ordinary absolute path.
+    std::fs::canonicalize(&root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_canonical_root_lists_manifests_relative_to_itself() -> Result<(), String> {
+    let root = canonical_listing_workspace("listing-relative")?;
+    let mut directories = crate::analysis::workspace::target_manifest_directories(&root)
+        .ok_or("listing must be complete")?;
+    directories.sort();
+    assert_eq!(
+        directories,
+        [PathBuf::new(), PathBuf::from("app"), PathBuf::from("sib")]
+    );
+    let manifests = read_tree_manifests(&root).ok_or("manifests must be read")?;
+    let mut names: Vec<_> = manifests.iter().map(|(dir, _)| dir.clone()).collect();
+    names.sort();
+    assert_eq!(names, directories);
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
+fn a_canonical_root_selects_library_roots_in_its_own_spelling() -> Result<(), String> {
+    let root = canonical_listing_workspace("listing-library-roots")?;
+    let lexical_root = lexical(&root);
+    let roots = selected_library_roots(&root).ok_or("library inventory must be known")?;
+    let expected: BTreeSet<PathBuf> = [
+        lexical_root.join("app/src/lib.rs"),
+        lexical_root.join("app/src/bin/worker.rs"),
+    ]
+    .into();
+    assert_eq!(roots, expected);
+    let members = MemberCrates::new(&root);
+    let mut files = members
+        .library_root_files()
+        .ok_or("library roots must be known")?;
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            PathBuf::from("app/src/bin/worker.rs"),
+            PathBuf::from("app/src/lib.rs")
+        ]
+    );
+    // The sibling mounts the binary root as its library: the consumers
+    // compare like with like, so it is seen and the binary claim fails
+    // closed instead of certifying the root.
+    assert!(members.may_be_selected_library_root(Path::new("app/src/bin/worker.rs")));
+    assert!(!members.may_be_selected_library_root(Path::new("app/src/other.rs")));
+    assert!(!members.is_binary_target_root(Path::new("app/src/bin/worker.rs")));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_root_with_a_literal_backslash_leaves_the_inventory_unknown() -> Result<(), String> {
+    let base = temp_workspace("listing-backslash", &[("x/Cargo.toml", ROOT)])?;
+    let odd = base.join("a\\b");
+    std::fs::create_dir_all(&odd).map_err(|error| error.to_string())?;
+    std::fs::write(odd.join("Cargo.toml"), PRICING).map_err(|error| error.to_string())?;
+    assert!(crate::analysis::workspace::target_manifest_directories(&odd).is_none());
+    assert!(read_tree_manifests(&odd).is_none());
+    assert!(selected_library_roots(&odd).is_none());
+    let _ = std::fs::remove_dir_all(&base);
+    Ok(())
+}
