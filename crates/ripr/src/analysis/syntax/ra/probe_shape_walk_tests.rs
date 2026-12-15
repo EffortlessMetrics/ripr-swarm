@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 //! Frozen nine-walk oracle from main 14afcde1c; do not optimize this oracle.
 //! Behavior changes follow production: #18664 added the `Err(..)` payload
 //! error-path shape (`call_is_err_payload`).

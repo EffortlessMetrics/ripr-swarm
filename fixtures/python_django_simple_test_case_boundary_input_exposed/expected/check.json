@@ -1,0 +1,137 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_django_simple_test_case_boundary_input_exposed/input",
+  "config_path": "<cwd>/fixtures/python_django_simple_test_case_boundary_input_exposed/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:ec987f444a928e0a","base_revision":null,"input_identity":"sha256:27fd35d1a97c66cc45fd19cb920cd05e2536cad00d1076994d8cbaf11a0035c7","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:app_orders.py:python_preview:fa4bc956",
+      "canonical_gap_id": "gap:python:app/orders.py:is_bulk:predicate_boundary:predicate:quantity>=10",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:app/orders.py:is_bulk:predicate_boundary:predicate:quantity>=10",
+        "language": "python",
+        "file": "app/orders.py",
+        "owner": "is_bulk",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "quantity>=10"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 0.60,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:app_orders.py:python_preview:fa4bc956",
+        "family": "predicate",
+        "delta": "control",
+        "file": "app/orders.py",
+        "line": 2,
+        "expression": "    return quantity >= 10",
+        "owner": "python:app/orders.py::is_bulk"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `is_bulk`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python expression can alter preview-classified predicate behavior: `return quantity >= 10`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"yes","confidence":"low","summary":"Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"yes","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `is_bulk`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `return quantity >= 10`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches unknown sink: return quantity >= 10 (line 2)", "related test tests/test_orders.py:7 test_is_bulk uses strong exact value oracle: self.assertEqual(is_bulk(10), True)", "source function argument value quantity = 10 at line 8", "source function argument value quantity == 10 at line 8"],
+      "flow_sinks": [
+        {"kind":"unknown","text":"return quantity >= 10","line":2}
+      ],
+      "evidence": ["owner: is_bulk", "owner_kind: function", "test_framework: unittest (test_is_bulk)", "test_verify_command: python -m unittest tests.test_orders.IsBulkTests.test_is_bulk (test_is_bulk)", "related_test_relation: syntactic_call (test_is_bulk)", "test_oracle: exact_value strong (test_is_bulk)"],
+      "missing": ["Related Python test reaches `is_bulk` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
+      "assertion_texts": {
+        "8": "self.assertEqual(is_bulk(10), True)"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 8,
+            "value": "quantity = 10",
+            "context": "function_argument"
+          },
+          {
+            "line": 8,
+            "value": "quantity == 10",
+            "context": "function_argument",
+            "provenance": "self.assertEqual(is_bulk(10), True) | quantity = 10; literal operand 10"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 8,
+          "value": "quantity = 10",
+          "context": "function_argument"
+        },
+        {
+          "line": 8,
+          "value": "quantity == 10",
+          "context": "function_argument",
+          "provenance": "self.assertEqual(is_bulk(10), True) | quantity = 10; literal operand 10"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_is_bulk",
+          "file": "tests/test_orders.py",
+          "line": 7,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "self.assertEqual(is_bulk(10), True)"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "quantity",
+      "observed_sink": "self.assertEqual(is_bulk(10), True)",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["app/orders.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/orders.py","digest":"sha256:335ed66a64c762beeeba7fe80749985f6b0d24641083ddda4f056ce5b2ab19e3"}]}
+}

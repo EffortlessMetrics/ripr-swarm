@@ -345,23 +345,15 @@ size_tier = "python_ts"
 # three-file edit in src/vs/platform/agentHost (5,328 files). Before the
 # per-file fact store wrote each shared list once, one test file persisted a
 # 267 MB envelope and the 256 MiB store budget was spent before the workspace
-# was warm (about four runs). The ceilings are a regression gate set above the
-# measured second run (48.6 s, 457 MiB on 4 cores), not the 2 s target; tighten
-# them as the steady-state costs come down.
+# was warm (about four runs).
 #
-# The hosted nightlies recorded this row's warm check as `incomplete`
-# (`partial_with_limitations`), so its 4.7 s / 345 MiB were not admissible
-# values. A release build of main on the pinned commit shows why (#12743): the
-# outcome is `partial_with_limitations` from ten typed `language_scope_unsupported`
-# limitations only (47 test files with unindexed shapes, 9,459 workspace files
-# refused by the TypeScript read caps, and per-file read-budget exhaustion), with
-# 26 `no_static_path` findings. The row declares that typed partial result, as
-# `typescript-compiler` does, so the ceilings below are measured on the outcome
-# the default caps produce; a complete result or any other limitation beside it
-# fails the row (#12052). The ceilings stay at their local calibration. The
-# route to a complete result is the read-cap cost work in #11676 and #11767
-# (raising the caps to 2 GiB did not finish in 500 s); the DI-factory
-# receiver miss behind the 26 `no_static_path` findings is #12755.
+# Seven GitHub-hosted four-core nightlies (2026-12-05 through 2026-12-11,
+# runs 47493484188 through 48736103719) measured warm p50s of 3.72–5.84 s
+# and peak RSS of 393–422 MiB. The 7.5 s ceiling leaves 28% above the slowest
+# p50. The 512 MiB tier bar leaves 21% above peak memory (#12052).
+# Only the declared partial result qualifies. The pinned edit encounters
+# unindexed tests and workspace read limits (#12743). A complete result or
+# any limitation outside language_scope_unsupported fails the row.
 [[corpus]]
 id = "vscode-typescript"
 url = "https://github.com/microsoft/vscode"
@@ -369,34 +361,21 @@ sha = "c198526d8e64ba6f9944e9f7bcc079ed1f6d7fcc"
 language = "typescript"
 note = "very large TypeScript application (5,328 files); commit edits agentHostChangesetCoordinator.ts, agentHostChangesetFileMonitorCoordinator.ts and the coordinator test"
 heavy = true
-ceilings = { "speed.warm_check_ms" = 90000, "speed.warm_check_peak_rss_mb" = 1024 }
+ceilings = { "speed.warm_check_ms" = 7500, "speed.warm_check_peak_rss_mb" = 512 }
 expected_partial = "language_scope_unsupported"
 size_tier = "python_ts"
-memory_ratchet = "2026-11-04: ceiling 1024 MB, ladder bar 512 MB; measured 457 MiB on 4 cores (second run); tighten to 512 MB once the persisted-facts steady state is re-measured"
 
-# The TypeScript compiler's own repository: the workspace walk stops at the
-# 20,000-entry cap, so the row pins the refusal rather than a verdict (#11794).
-# The pinned diff's findings are `static_unknown` with the named
-# `typescript_workspace_discovery_truncated` limit; before #11794 the same diff
-# reported zero findings because the changed file was never discovered. Measured
-# on 4 cores: 16.1 s cold, 2.6 s warm, 62 MiB. The ceilings are a regression
-# gate above those numbers, not a claim that the 2 s bar is met.
+# The compiler pin originally hit the 20,000-entry walk cap (#11794).
+# Pruning tests/baselines/reference (#11984) removed that cause. Skipped
+# generated baselines, unindexed tests and a fixture parse failure still
+# make this a typed partial analysis. Every limitation must be
+# language_scope_unsupported. A complete outcome, a new truncation or an
+# incomplete run fails admission. The contradiction scan stays outside the
+# declared scope (#10809).
 #
-# At this pin the walk no longer reaches the 20,000-entry cap (the
-# `tests/baselines/reference` prune, #11984), but the analysis is still
-# `partial_with_limitations`: the diff adds generated baseline `.js` files the
-# preview adapter skips, a test file registers tests the extractor does not
-# index, and the added test fixture does not parse. All three are typed
-# `language_scope_unsupported` limitations. A warm-check sample is admitted only
-# from a complete analysis, so both hosted nightlies of 2026-11-01 and the
-# 2026-11-02 run recorded this row's `speed.warm_check_*` as `incomplete`.
-# `expected_partial` declares the intended outcome: the sample is admitted only
-# when the analysis is the typed partial outcome and its only limitations are
-# of the declared kind. A complete result, or any other limitation kind
-# beside it, fails the row. The admitted row stays visibly partial and is
-# never scanned for contradictions; its contradiction sample is not_measured
-# (out of declared scope), not a lost completion (#10809).
-# The ceilings stay (#12052).
+# The same seven hosted runs measured warm p50s of 2.35–3.66 s and peak
+# RSS of 161–197 MiB. Keep 5 s and 256 MiB, respectively 37% and 30%
+# above the observed maxima (#12052).
 [[corpus]]
 id = "typescript-compiler"
 url = "https://github.com/microsoft/TypeScript"

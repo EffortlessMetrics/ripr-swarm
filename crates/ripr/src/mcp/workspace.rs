@@ -523,7 +523,11 @@ pub(crate) enum SourceCustody {
     /// A committed snapshot: unchanged contract, no worktree custody claim.
     NotApplicable,
     /// A worktree snapshot whose producers were not shown to agree.
-    NotEstablished { reason: String },
+    /// `source_moved` is set only when the saved source or `HEAD` changed
+    /// between the findings pass and the seam inventory pass: the snapshot
+    /// then describes no single saved state, so it is not fresh for the
+    /// working tree and a refresh, not a producer fact, settles it.
+    NotEstablished { reason: String, source_moved: bool },
     /// A committed snapshot taken over a checkout whose tracked source or test
     /// files carry uncommitted edits: the findings read HEAD content while the
     /// seam inventory and cards read the live files, and the two were not
@@ -675,6 +679,22 @@ impl ScopeFacts {
 }
 
 impl Snapshot {
+    /// The withheld-custody reason when this worktree snapshot's saved source
+    /// or `HEAD` changed between its findings and seam inventory passes, so
+    /// reads route the agent to refresh again instead of to a producer fact.
+    pub(crate) fn source_moved_during_refresh(&self) -> Option<&str> {
+        match &self.custody {
+            SourceCustody::NotEstablished {
+                reason,
+                source_moved: true,
+            } => Some(reason),
+            SourceCustody::NotEstablished { .. }
+            | SourceCustody::NotApplicable
+            | SourceCustody::CommittedOverUncommitted { .. }
+            | SourceCustody::Established { .. } => None,
+        }
+    }
+
     /// Bind one completed analysis output into a snapshot. Closed incomplete
     /// outcomes (`unsupported_input`, `analysis_failed`) stay failures and
     /// never become snapshots; partial outcomes commit with their typed
@@ -689,6 +709,7 @@ impl Snapshot {
             RefreshSource::Committed => SourceCustody::NotApplicable,
             RefreshSource::Worktree => SourceCustody::NotEstablished {
                 reason: "no producer agreement on consumed source bytes was evaluated".to_string(),
+                source_moved: false,
             },
         };
         Self::from_output_with_custody(output, root_identity, admission, source, custody)
@@ -1010,6 +1031,34 @@ fn freshness_state(session: &WorkspaceSession) -> &'static str {
     }
 }
 
+/// Marks a retained last-good summary or scope as unverified when the latest
+/// attempt failed (#17007), on the fields an agent reads first. Additive: the
+/// retained data keeps its shape; `stale`, `freshness_state`, `retained_from`
+/// and `failed_request_base` say it does not answer the latest request. A
+/// null value stays null. The one marker owner for every document served from
+/// the retained snapshot: refresh and status, and at the document root of the
+/// gap list, gap, limitation, snapshot resource, repair card and prepare
+/// reads (#18296), so no read of the same snapshot looks fresher than status.
+pub(crate) fn mark_stale_after_failure(value: &mut Value, session: &WorkspaceSession) {
+    if session.last_failure.is_none() || session.last_good.is_none() {
+        return;
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.insert("stale".to_string(), json!(true));
+        object.insert(
+            "freshness_state".to_string(),
+            json!(freshness_state(session)),
+        );
+        object.insert("retained_from".to_string(), json!("last_good"));
+        // The base the FAILED request named, recorded on the failure itself so
+        // a newer in-flight request cannot relabel it; `default` when none.
+        object.insert(
+            "failed_request_base".to_string(),
+            json!(session.last_failure_base.as_deref().unwrap_or("default")),
+        );
+    }
+}
+
 /// Mutable session state. `in_flight` marks a running attempt; `last_good`
 /// is the last-known-good completed snapshot; `last_failure` is the most
 /// recent terminal failure. A failure never replaces `last_good`.
@@ -1021,6 +1070,10 @@ pub(crate) struct WorkspaceSession {
     pub(crate) in_flight: bool,
     pub(crate) last_good: Option<Arc<Snapshot>>,
     pub(crate) last_failure: Option<AttemptFailure>,
+    /// The explicit base revision of the request that produced `last_failure`
+    /// (`None` for a default-base request), captured when the failure is
+    /// recorded so a later request cannot relabel it (#17007).
+    pub(crate) last_failure_base: Option<String>,
     /// The explicit base revision of the most recent refresh request, `None`
     /// when it asked for the default branch (or none was requested yet).
     pub(crate) desired_base: Option<String>,
@@ -1559,6 +1612,8 @@ impl WorkspaceSession {
         if let Some(disclosure) = owner_opt_outs {
             document["owner_opt_outs"] = disclosure;
         }
+        // #18296: in the shell too, so the page budget measures the marker.
+        mark_stale_after_failure(&mut document, self);
         // Additive (#14327): with no `class` filter the list leaves out
         // `exposed` items refused as `seam_already_gripped`. Disclose the
         // count and the route; absent when zero or when `class` was named.
@@ -1581,6 +1636,7 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
+        mark_stale_after_failure(&mut document, self);
         // A live session transaction binds the reserved repair-attempt link;
         // without one the link stays the explicit null the projection sets.
         if let Some(attempt_id) =
@@ -1649,10 +1705,9 @@ impl WorkspaceSession {
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
-        bounded_document(
-            item.limitation_document(&snapshot.snapshot_id),
-            RECOVERY_LIMITATION_TOO_LARGE,
-        )
+        let mut document = item.limitation_document(&snapshot.snapshot_id);
+        mark_stale_after_failure(&mut document, self);
+        bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)
     }
 
     /// The `ripr://snapshot/{snapshot_id}` evidence resource: snapshot
@@ -1711,6 +1766,7 @@ impl WorkspaceSession {
         if let Some(disclosure) = owner_opt_outs {
             document["owner_opt_outs"] = disclosure;
         }
+        mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_SNAPSHOT_TOO_LARGE)
     }
 
@@ -1735,6 +1791,10 @@ impl WorkspaceSession {
             }
             disclose_owner_opt_outs(&mut summary, snapshot);
             tag_source(summary, snapshot)
+        });
+        let last_completed = last_completed.map(|mut summary| {
+            mark_stale_after_failure(&mut summary, self);
+            summary
         });
         let analysis_outcome = self
             .last_good
@@ -1767,6 +1827,12 @@ impl WorkspaceSession {
         if self.desired_source == RefreshSource::Worktree {
             desired_input["source"] = json!(RefreshSource::WORKTREE_NAME);
         }
+        let mut scope = self
+            .last_good
+            .as_ref()
+            .and_then(|snapshot| scope_disclosure(snapshot))
+            .unwrap_or(Value::Null);
+        mark_stale_after_failure(&mut scope, self);
         let mut document = json!({
             "schema_version": SESSION_SCHEMA_VERSION,
             "attempt_state": self.attempt_state(),
@@ -1779,11 +1845,7 @@ impl WorkspaceSession {
             "last_completed_snapshot": last_completed,
             "last_known_good": last_known_good,
             "last_failure": last_failure,
-            "scope": self
-                .last_good
-                .as_ref()
-                .and_then(|snapshot| scope_disclosure(snapshot))
-                .unwrap_or(Value::Null),
+            "scope": scope,
             "freshness": {
                 "state": freshness_state(self),
                 "note": "the server does not watch the worktree; the snapshot is current as of its last completed ripr_refresh, a later failed attempt leaves it unverified for that attempt, so refresh again after edits",
@@ -1952,7 +2014,7 @@ fn worktree_scope_disclosure(snapshot: &Snapshot) -> Value {
             "note": format!(
                 "this snapshot analyzed saved staged and unstaged tracked edits as the producer read them during the refresh; unsaved editor buffers and gitignored files are outside it, and untracked files are never analyzed as findings. The consumed source bytes of the findings and the seam inventory were not shown to agree{}, so edits after the refresh are not detected (refresh again) and repair cards and repair readiness are withheld",
                 match &snapshot.custody {
-                    SourceCustody::NotEstablished { reason } => format!(" ({reason})"),
+                    SourceCustody::NotEstablished { reason, .. } => format!(" ({reason})"),
                     SourceCustody::Established { .. }
                     | SourceCustody::NotApplicable
                     | SourceCustody::CommittedOverUncommitted { .. } => String::new(),
@@ -2282,6 +2344,16 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
         disclose_owner_opt_outs(&mut summary, snapshot);
         tag_source(summary, snapshot)
     });
+    let snapshot = snapshot.map(|mut summary| {
+        mark_stale_after_failure(&mut summary, session);
+        summary
+    });
+    let mut scope = session
+        .last_good
+        .as_ref()
+        .and_then(|snapshot| scope_disclosure(snapshot))
+        .unwrap_or(Value::Null);
+    mark_stale_after_failure(&mut scope, session);
     // `requested_base` appears only when the request named one, so a base-less
     // refresh keeps the unchanged v1 shape.
     let mut document = json!({
@@ -2295,11 +2367,7 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
                 .unwrap_or(Value::Null),
         },
         "snapshot": snapshot,
-        "scope": session
-            .last_good
-            .as_ref()
-            .and_then(|snapshot| scope_disclosure(snapshot))
-            .unwrap_or(Value::Null),
+        "scope": scope,
         "last_known_good": session
             .last_good
             .as_ref()
@@ -2315,12 +2383,21 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     // had no uncommitted edits outside the analysis; `false` after a failed
     // attempt or with edits the analysis cannot see; `null` with no snapshot
     // (audit finding 2).
+    // A snapshot whose saved source moved while it ran, or a committed one
+    // whose producers saw uncommitted bytes, describes no single saved state
+    // of the working tree, so it is never fresh for it (#17764).
     document["fresh_for_working_tree"] = match (&session.last_good, &session.last_failure) {
         (None, _) => Value::Null,
         (Some(_), Some(_)) => json!(false),
-        (Some(snapshot), None) => {
-            json!(snapshot.source == RefreshSource::Worktree || !snapshot.scope.uncommitted_edits)
-        }
+        (Some(snapshot), None) => json!(
+            snapshot.source_moved_during_refresh().is_none()
+                && !matches!(
+                    snapshot.custody,
+                    SourceCustody::CommittedOverUncommitted { .. }
+                )
+                && (snapshot.source == RefreshSource::Worktree
+                    || !snapshot.scope.uncommitted_edits)
+        ),
     };
     // The re-check follows the analysed subject: the retained snapshot's base,
     // else the caller's latest request (#13196).
@@ -2733,7 +2810,10 @@ fn run_worktree_check(
     // A cancelled attempt still fails; any other inventory failure degrades.
     let custody = match custody {
         Err(Err(failure)) => return Err(failure),
-        Err(Ok(reason)) => Err(reason),
+        Err(Ok(reason)) => Err(CustodyMiss {
+            reason,
+            source_moved: false,
+        }),
         Ok(inventory) => worktree_custody(&output, &findings_sources, &inventory)
             .map(|commitment| (commitment, inventory)),
     };
@@ -2758,7 +2838,10 @@ fn run_worktree_check(
             super::repair_card::bind_snapshot_card_producers(&root, inventory, &mut snapshot)?;
             return Ok(snapshot);
         }
-        Err(reason) => {
+        Err(CustodyMiss {
+            reason,
+            source_moved,
+        }) => {
             let admission = super::repair_admission::SeamAdmission::withheld(
                 &output.findings,
                 super::repair_admission::SEAM_WORKTREE_SOURCE,
@@ -2769,13 +2852,23 @@ fn run_worktree_check(
                 root_identity,
                 &admission,
                 RefreshSource::Worktree,
-                SourceCustody::NotEstablished { reason },
+                SourceCustody::NotEstablished {
+                    reason,
+                    source_moved,
+                },
             )?
         }
     };
     snapshot.base = base.map(str::to_string);
     snapshot.language_view = language_view;
     Ok(snapshot)
+}
+
+/// Why a worktree refresh did not establish custody, and whether the cause is
+/// the saved source (or `HEAD`) changing while the refresh ran.
+struct CustodyMiss {
+    reason: String,
+    source_moved: bool,
 }
 
 /// Compare what the findings producer and the seam inventory consumed.
@@ -2786,12 +2879,15 @@ fn worktree_custody(
     output: &crate::app::CheckOutput,
     findings_sources: &crate::analysis::consumed_source::ConsumedRustSources,
     inventory: &super::repair_card::SeamInventory,
-) -> Result<String, String> {
+) -> Result<String, CustodyMiss> {
+    use crate::analysis::consumed_source::CustodyRefusal;
     if output.findings.is_empty() {
-        return Err(
-            "the refresh produced no findings, so no consumed-source claim was needed or bound"
-                .to_string(),
-        );
+        return Err(CustodyMiss {
+            reason:
+                "the refresh produced no findings, so no consumed-source claim was needed or bound"
+                    .to_string(),
+            source_moved: false,
+        });
     }
     // The card binds the head the inventory resolved; the producer observed
     // its own. A head the producer did not observe, or one that moved between
@@ -2801,17 +2897,23 @@ fn worktree_custody(
         .as_ref()
         .and_then(|revisions| revisions.head_commit.as_deref());
     if producer_head != Some(inventory.repository_head.as_str()) {
-        return Err(
-            "the repository head the findings producer observed does not match the head the seam inventory bound, or was not observed"
+        return Err(CustodyMiss {
+            reason: "the repository head the findings producer observed does not match the head the seam inventory bound, or was not observed"
                 .to_string(),
-        );
+            // An observed head that differs moved during the refresh; an
+            // unobserved one is a missing fact, not a race.
+            source_moved: producer_head.is_some(),
+        });
     }
     crate::analysis::consumed_source::ConsumedRustSources::establish_agreement(
         findings_sources,
         &inventory.consumed_sources,
     )
     .map(|commitment| commitment.as_str().to_string())
-    .map_err(|refusal| refusal.describe())
+    .map_err(|refusal| CustodyMiss {
+        reason: refusal.describe(),
+        source_moved: matches!(refusal, CustodyRefusal::Moved(_)),
+    })
 }
 
 /// Why a committed refresh cannot vouch that its findings (committed content)
