@@ -553,3 +553,31 @@ fn a_path_leaving_the_root_withholds_the_identity() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #19616: a file reached through an in-root `include` is neither scanned nor
+/// hashed, so the `include` withholds the identity whatever that file holds:
+/// an outside source directory, or bytes that change between checkouts.
+#[test]
+fn an_included_configuration_file_never_carries_the_identity() -> Result<(), String> {
+    let include = "include = [\"extra.toml\"]\n";
+    for (name, extra) in [
+        (
+            "included file naming an outside source directory",
+            "[source.vendored]\ndirectory = \"../../vendor\"\n",
+        ),
+        ("included file with in-root bytes", "[build]\njobs = 2\n"),
+        ("included file with changed bytes", "[build]\njobs = 4\n"),
+    ] {
+        let root = scratch("included-file")?;
+        write_tree(&root)?;
+        assert!(identity(&root).is_some(), "{name}: control");
+        write(&root, ".cargo/extra.toml", extra)?;
+        assert!(
+            identity(&root).is_some(),
+            "{name}: an unreferenced file is not read"
+        );
+        write(&root, ".cargo/config.toml", include)?;
+        assert_eq!(identity(&root), None, "{name}");
+    }
+    Ok(())
+}
