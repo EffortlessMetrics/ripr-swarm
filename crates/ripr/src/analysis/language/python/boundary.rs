@@ -146,6 +146,9 @@ pub(super) enum BoundaryActivation {
     /// Strong related calls bind literal owner inputs, but none places the
     /// operands on the boundary (or an operand cannot be resolved).
     Missing,
+    /// A strong call supplies an input, but the compared operand cannot be
+    /// evaluated for that input. Its assertion may already cover the edit.
+    UnplacedOperand,
     /// No strong related call binds a literal owner input, so static evidence
     /// cannot see the activating inputs either way.
     Unresolved,
@@ -672,7 +675,7 @@ fn boundary_evidence_from_test_calls(
             )
         };
         return Some(PythonBoundaryEvidence {
-            activation: BoundaryActivation::Missing,
+            activation: BoundaryActivation::UnplacedOperand,
             observed_calls: Default::default(),
             discriminator,
             observed_values,
@@ -743,7 +746,7 @@ fn boundary_evidence_from_test_calls(
         });
     // An unresolved operand no call binds (a rebound module constant such
     // as `DISCOUNT_THRESHOLD`) is not an unplaced call: the calls are
-    // placed, and the observed-values reason below names that operand as
+    // placed, and the boundary diagnostic below names that operand as
     // unresolved (#11103). Only a gap in the calls themselves, or an
     // unresolved call-bound operand (a parameter, its attribute, or a
     // comprehension local over a parameter), makes placement unknown.
@@ -956,10 +959,11 @@ fn boundary_evidence_from_test_calls(
     // so no repair card asks for a test that may already exist.
     let unresolved_operand = [(&left, &left_values), (&right, &right_values)]
         .into_iter()
-        .any(|(operand, values)| {
-            static_operand(operand, &constants).is_none() && values.is_empty()
+        .find_map(|(operand, values)| {
+            (static_operand(operand, &constants).is_none() && values.is_empty())
+                .then(|| operand.to_owned())
         });
-    let discriminator = if observed || (!unresolved_operand && !unplaced_call) {
+    let discriminator = if observed || (unresolved_operand.is_none() && !unplaced_call) {
         discriminator
     } else {
         None
@@ -973,6 +977,10 @@ fn boundary_evidence_from_test_calls(
     } else if let Some(channel) = &setup_side {
         format!(
             "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
+        )
+    } else if let Some(operand) = unresolved_operand.as_deref() {
+        format!(
+            "static evidence cannot bind `{operand}` to a test input, so the boundary equality cannot become a repair target"
         )
     } else if unplaced_call_input {
         format!(
@@ -1024,6 +1032,8 @@ fn boundary_evidence_from_test_calls(
         observed_calls,
         activation: if observed {
             BoundaryActivation::Observed
+        } else if unresolved_operand.is_some() {
+            BoundaryActivation::UnplacedOperand
         } else {
             BoundaryActivation::Missing
         },
@@ -1679,7 +1689,7 @@ pub(super) fn python_return_comparison(line_text: &str) -> Option<&str> {
 /// Byte offset and length of every relational comparison operator outside
 /// string literals. Shift (`<<`, `>>`), arrow (`->`) and comparison-equality
 /// (`==`, `!=`) operators are not relational boundaries.
-fn relational_operators(text: &str) -> Vec<(usize, usize)> {
+pub(super) fn relational_operators(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut operators = Vec::new();
     let mut quote: Option<u8> = None;
