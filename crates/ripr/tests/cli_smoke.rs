@@ -320,6 +320,11 @@ mod verify_execute_root;
 #[path = "cli_smoke/workflow_directory.rs"]
 mod workflow_directory;
 
+// #18958: kept in its own group so its hunk stays clear of the sorted
+// groups above, which other PRs insert into.
+#[path = "cli_smoke/root_anchored_ledger_outputs.rs"]
+mod root_anchored_ledger_outputs;
+
 // All plain fixture-setup git invocations below route through the shared
 // hardened helper (deadline + one idempotent retry + commit reconcile,
 // #3742 Slice 1). Raw `run_command("git", …)` remains only where a test
