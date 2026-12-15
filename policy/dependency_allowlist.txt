@@ -46,6 +46,7 @@ benchmarks/agent-discrimination/**/Cargo.toml|fixture_input|agent-efficiency-ben
 crates/**/Cargo.toml|rust_package_manifest|rust|Cargo package manifests.
 crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.lock|fixture_input|analysis-fixtures|Exact proptest 1.11.0 provider graph for the registered singleton property and native discrimination controls (#10839).
 crates/ripr/tests/fixtures/bolero_singleton/Cargo.lock|fixture_input|analysis-fixtures|Exact bolero 0.13.7 provider graph for the registered runner-to-property fixture (#10758).
+crates/ripr/tests/fixtures/vitest_for_boundary/package.json|fixture_input|analysis-fixtures|Pins Vitest 4.1.11 for the test.for boundary and callback binding controls (#10760).
 crates/ripr/tests/fixtures/proptest_empty_string/input/Cargo.lock|fixture_input|analysis-fixtures|Exact proptest 1.11.0 graph and local generator for the unchanged real empty-property integration fixture (#10843); no product dependency change.
 .github/ovsx/package-lock.json|editor_extension_lockfile|lsp/editor|Pinned npm graph for the ovsx publisher (publish-extension.yml Open VSX job).
 .github/ovsx/package.json|editor_extension_manifest|lsp/editor|Manifest pinning the ovsx publisher.
@@ -59,23 +60,29 @@ benchmarks/stub_quality/cases/**/Cargo.toml|fixture_input|analysis-fixtures|Stub
 fixtures/**/package-lock.json|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: npm lockfile is intentional discovery input.
 fixtures/**/package.json|fixture_input|analysis-fixtures|TypeScript adapter package-discovery fixtures: package.json is intentional discovery input.
 fixtures/**/pnpm-lock.yaml|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: pnpm lockfile is intentional discovery input.
+fixtures/go-judged-corpus/input/*/go.mod|fixture_input|analysis-fixtures|Go judged-corpus case module markers (#6545) are analyzed inputs; never built, no go.sum, and their require lines exist only as test-framework detection input.
 fixtures/blind_journey_installed_python/**/pyproject.toml|fixture_input|analysis-fixtures|Installed-Python blind journey fixture needs a project marker as analyzed input (#4518).
 fixtures/first_successful_pr/python-preview-gap/pyproject.toml|fixture_input|analysis-fixtures|First successful PR Python preview fixture needs a project marker as analyzed input.
 fixtures/python/basic/pyproject.toml|fixture_input|analysis-fixtures|Python project detection fixture needs a project marker as analyzed input.
 fixtures/python_coarse_sign/input/pyproject.toml|fixture_input|analysis-fixtures|Python coarse-projection honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#12126).
 fixtures/python_membership_removed_member/input/pyproject.toml|fixture_input|analysis-fixtures|Python membership-member honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#15632).
+fixtures/python_attribute_unpack_keeps_helper_reach/input/pyproject.toml|fixture_input|analysis-fixtures|Python attribute-unpack helper-reach honesty control needs a dependency-free project marker as analyzed input (#17645).
 fixtures/python_parent_collected_test_shadow/input/svc/a/pyproject.toml|fixture_input|analysis-fixtures|Python parent collected-test shadow honesty control needs a dependency-free project marker as analyzed input (#14083).
 fixtures/python_package_alias_attribute_write/input/pyproject.toml|fixture_input|analysis-fixtures|Python package-bound alias honesty witness keeps a dependency-free project marker with a src pythonpath as analyzed input (#13927).
 fixtures/python_package_alias_nested_root/input/pyproject.toml|fixture_input|analysis-fixtures|Python package-bound alias honesty witness keeps a dependency-free project marker with a src pythonpath as analyzed input (#13927).
+fixtures/python_property_based_sibling_exact_table/input/pyproject.toml|fixture_input|analysis-fixtures|Python property-based sibling exact-table honesty control needs a dependency-free project marker as analyzed input (#17646).
 fixtures/python_coarse_residue/input/pyproject.toml|fixture_input|analysis-fixtures|Python coarse-projection honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#12126).
 fixtures/python_coarse_text_length/input/pyproject.toml|fixture_input|analysis-fixtures|Python coarse-projection honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#12126).
 fixtures/python_no_config_repair_gap/input/pyproject.toml|fixture_input|analysis-fixtures|Python no-config repair-routing fixture needs a project marker as analyzed input.
 fixtures/python_empty_sink_module_comparison/input/pyproject.toml|fixture_input|analysis-fixtures|Python empty-token module comparison honesty control needs the original project marker as analyzed input (#7526).
+fixtures/python_operator_method_helper_reach/input/pyproject.toml|fixture_input|analysis-fixtures|Python operator-method helper-reach honesty control needs a dependency-free project marker as analyzed input (#17472).
 fixtures/python_empty_sink_observed_short_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python genuine short-function observation control needs the original project marker as analyzed input (#7526).
 fixtures/python_empty_sink_unrelated_short_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python unrelated short-function oracle honesty control needs the original project marker as analyzed input (#7526).
 fixtures/python_src_layout_repair_gap/input/pyproject.toml|fixture_input|analysis-fixtures|Python src-layout repair-routing fixture needs a project marker as analyzed input.
 fixtures/python_doctest_glob_text_file_reach/input/pyproject.toml|fixture_input|analysis-fixtures|Python --doctest-glob text-file reach fixture needs a dependency-free project marker carrying the pytest addopts it reads (#17649).
 fixtures/python_doctest_glob_skipped_text/input/pyproject.toml|fixture_input|analysis-fixtures|Python --doctest-glob skipped text-file control needs a dependency-free project marker carrying the pytest addopts it reads (#18140).
+fixtures/python_protocol_entry_both_sides_relational/input/pyproject.toml|fixture_input|analysis-fixtures|Python protocol-entry both-sides relational fixture needs a dependency-free project marker with a src pythonpath as analyzed input (#17849).
+fixtures/python_protocol_entry_literal_expectation_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python protocol-entry literal-expectation control needs a dependency-free project marker with a src pythonpath as analyzed input (#17849).
 fixtures/rust-verdict-corpus/subjects/**/Cargo.lock|fixture_input|verdict-corpus|Authored subjects that pin registry crates retain a hash-checked Cargo.lock so relabel can replay with --locked (#7000).
 fixtures/python-verdict-corpus/subjects/**/pyproject.toml|fixture_input|analysis-fixtures|Python verdict corpus subjects need a project marker so ripr enables Python the way a new user's repository does (RIPR-SPEC-0245).
 metrics/rust-judged-behavior-panel/subjects/**/Cargo.lock|fixture_input|rust-judged-panel|Governed replay subjects pin their empty Cargo dependency graphs for deterministic offline materialization.
@@ -104,3 +111,6 @@ examples/*/project/package.json|starter_example|docs|Starter TypeScript example 
 evals/Cargo.toml|rust_workspace_manifest|evals|Tier 2 excluded evals workspace manifest (#14643); excluded from root Cargo.toml.
 evals/Cargo.lock|rust_workspace_lockfile|evals|Pinned Cargo dependency graph for the Tier 2 excluded evals workspace (#14643).
 evals/**/Cargo.toml|rust_package_manifest|evals|Tier 2 excluded evals workspace member manifests (#14643).
+fixtures/python_builtin_call_not_module_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
+fixtures/python_builtin_named_function_imported_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
+fixtures/python_nested_in_method_not_module_function_test/input/pyproject.toml|fixture_input|analysis-fixtures|Python nested-def-in-method honesty fixture needs a dependency-free project marker as analyzed input (#19074).

@@ -246,6 +246,39 @@ fn a_diff_that_also_changes_the_guard_keeps_the_pin_unproven() -> Result<(), Str
     Ok(())
 }
 
+/// #19590: both versions return the value-carrying variant, so a pin naming
+/// the other variant fails on either one and credits nothing. A pin on the
+/// variant the owner does return keeps its reading.
+#[test]
+fn a_pin_on_the_variant_neither_version_returns_is_not_exposed() -> Result<(), String> {
+    for (returns, wrapper, other) in [
+        ("Option<u32>", "Some", "None"),
+        ("Result<u32, ()>", "Ok", "Err(())"),
+    ] {
+        let after =
+            format!("pub fn part(a: u32, b: u32) -> {returns} {{\n    {wrapper}(a / b)\n}}");
+        let before = after.replace("(a / b)", "(a / b + 1)");
+        let class = |assertions: &str| -> Result<ExposureClass, String> {
+            let findings = TempRepo::create(&lib(&after, assertions), &fn_diff(&before, &after))?
+                .findings()?;
+            Ok(finding_on_line(&findings, 2, "a / b")?.class.clone())
+        };
+        assert_ne!(
+            class(&format!("assert_eq!(part(7, 3), {other});"))?,
+            ExposureClass::Exposed,
+            "{returns}"
+        );
+        for pinned in [2, 3] {
+            assert_eq!(
+                class(&format!("assert_eq!(part(7, 3), {wrapper}({pinned}));"))?,
+                ExposureClass::Exposed,
+                "{returns}: {pinned}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn one_line_shipping_findings(before: &str, assertions: &str) -> Result<Vec<Finding>, String> {
     let after = "pub fn shipping(weight: u32) -> u32 {
     if weight > 25 { 18 } else { 5 }
@@ -518,6 +551,150 @@ fn an_exact_pin_on_a_changed_tail_branch_value_is_exposed_only_where_it_runs() -
             changed.class == ExposureClass::Exposed,
             expected_exposed,
             "{assertion}: {changed:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The owner's one `return_value` class for `assertions`, with `new` on the
+/// changed line where the old version had `old`.
+fn arithmetic_class(
+    after: &str,
+    new: &str,
+    old: &str,
+    assertions: &str,
+) -> Result<ExposureClass, String> {
+    let before = after.replace(new, old);
+    let findings =
+        TempRepo::create(&lib(after, assertions), &fn_diff(&before, after))?.findings()?;
+    let mut classes = findings
+        .iter()
+        .filter(|finding| finding.probe.family == ProbeFamily::ReturnValue);
+    match (classes.next(), classes.next()) {
+        (Some(finding), None) => Ok(finding.class.clone()),
+        other => Err(format!(
+            "premise: one return_value finding, got {other:?} in {findings:?}"
+        )),
+    }
+}
+
+const GUARDED_REM: &str = "pub fn rem(a: i32, b: i32) -> i32 {
+    if b < 0 {
+        return a % b;
+    }
+    0
+}";
+const TAIL_REM: &str = "pub fn rem(a: i32, b: i32) -> i32 {
+    a % b
+}";
+const TAIL_DIV: &str = "pub fn rem(a: i32, b: i32) -> i32 {
+    a / b
+}";
+
+/// #19571: `i32::MIN % -1`, `i32::MIN / -1` and a zero divisor panic in Rust
+/// on both versions, so the test has one outcome whichever version runs and
+/// no pinned literal credits the change. The closed reader evaluated the
+/// remainder in `i128` as an in-range `0` and read the pin as telling the
+/// versions apart.
+#[test]
+fn a_call_both_versions_panic_on_credits_no_pin() -> Result<(), String> {
+    for (after, new, old) in [
+        (GUARDED_REM, "return a % b;", "return a % b + 1;"),
+        (TAIL_REM, "    a % b", "    a % b + 1"),
+        (TAIL_DIV, "    a / b", "    a / b + 1"),
+    ] {
+        for call in ["rem(-2147483648, -1)", "rem(5, 0)"] {
+            // The guarded owner returns its tail `0` for a zero divisor.
+            if after == GUARDED_REM && call == "rem(5, 0)" {
+                continue;
+            }
+            for pinned in ["0", "1", "7"] {
+                let assertions = format!("assert_eq!({call}, {pinned});");
+                assert_ne!(
+                    arithmetic_class(after, new, old, &assertions)?,
+                    ExposureClass::Exposed,
+                    "{new}: {assertions}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Controls for #19571: one step from the minimum both versions return, and
+/// the pin of either value still credits; a value neither returns does not.
+#[test]
+fn a_call_beside_the_signed_minimum_keeps_its_pin() -> Result<(), String> {
+    for (after, new, old) in [
+        (GUARDED_REM, "return a % b;", "return a % b + 1;"),
+        (TAIL_REM, "    a % b", "    a % b + 1"),
+    ] {
+        for pinned in ["0", "1"] {
+            let assertions = format!("assert_eq!(rem(-2147483647, -1), {pinned});");
+            assert_eq!(
+                arithmetic_class(after, new, old, &assertions)?,
+                ExposureClass::Exposed,
+                "{new}: {assertions}"
+            );
+        }
+        assert_ne!(
+            arithmetic_class(after, new, old, "assert_eq!(rem(-2147483647, -1), 7);")?,
+            ExposureClass::Exposed,
+            "{new}"
+        );
+    }
+    // A version that returns where the other panics is told apart by the pin
+    // of the returned value: the old tail guarded nothing, the new one does.
+    let after = "pub fn rem(a: i32, b: i32) -> i32 {
+    a / (b + 1)
+}";
+    assert_eq!(
+        arithmetic_class(
+            after,
+            "    a / (b + 1)",
+            "    a / b",
+            "assert_eq!(rem(5, 0), 5);"
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// #19591 review: one version panics on `i32::MIN` by `-1` and the other
+/// returns a value. A test without `should_panic` fails on the panic, so a
+/// pin of a value the returning version does not compute fails on both
+/// versions; main withheld it only because it read `MIN % -1` as `0`. The
+/// pin of the returned value still credits.
+#[test]
+fn a_call_one_version_panics_on_credits_only_the_returned_value() -> Result<(), String> {
+    for (after, new, old, returned) in [
+        (
+            "pub fn rem(a: i32, b: i32) -> i32 {
+    a % (b - 1)
+}",
+            "    a % (b - 1)",
+            "    a % b",
+            "0",
+        ),
+        (
+            "pub fn rem(a: i32, b: i32) -> i32 {
+    a / (b - 1)
+}",
+            "    a / (b - 1)",
+            "    a / b",
+            "1073741824",
+        ),
+    ] {
+        assert_ne!(
+            arithmetic_class(after, new, old, "assert_eq!(rem(-2147483648, -1), 7);")?,
+            ExposureClass::Exposed,
+            "{new}"
+        );
+        let assertions = format!("assert_eq!(rem(-2147483648, -1), {returned});");
+        assert_eq!(
+            arithmetic_class(after, new, old, &assertions)?,
+            ExposureClass::Exposed,
+            "{new}: {assertions}"
         );
     }
     Ok(())

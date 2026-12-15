@@ -97,9 +97,9 @@ pub(super) struct RowMissChange<'a> {
     /// The joined enclosing literal (new, old) of a multi-line literal element
     /// change, so a row is rechecked against the same element gate as the finding.
     pub(super) literal_pair: Option<&'a (String, String)>,
-    /// Names the owner declares `global` or `nonlocal` (#17644).
-    pub(super) scope_declared: &'a [String],
     pub(super) result_selectors: Option<&'a [String]>,
+    /// The changed line is a `self` field store the returned value cannot carry (#19409).
+    pub(super) unreturned_field_store: bool,
     pub(super) focus: &'a PythonAssertionFocus,
     /// The finding's changed-boundary fact. It describes the change, not a
     /// row: a row may carry it as `miss_support` only after that row's own
@@ -280,7 +280,7 @@ fn strong_row_miss(
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
             feeds_return: change.feeds_return,
-            scope_declared: change.scope_declared,
+            unreturned_field_store: change.unreturned_field_store,
         },
     );
     if alignment.observes() {
@@ -309,7 +309,7 @@ fn strong_row_miss(
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
             feeds_return: change.feeds_return,
-            scope_declared: change.scope_declared,
+            unreturned_field_store: change.unreturned_field_store,
         },
     );
     match row_states.first().map(|state| state.state) {

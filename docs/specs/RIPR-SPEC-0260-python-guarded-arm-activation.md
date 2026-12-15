@@ -121,6 +121,20 @@ bind:
   exact binding lines, so a non-ASCII local does not give a new gap there,
   and an NFKC rebinding stays unread by them and by the lookup-table
   subscript reading (`binds_name`).
+  The same scan reads four more statement shapes as rebindings (#19502): an
+  `as name` target that does not end its line (`with a() as name, b():`, a
+  parenthesized `with` item on a line of its own) or sits in a bracketed
+  target list (`as (name, other)`, `as [name]`); any bare mention of the
+  name on a line that starts with `case` (a capture such as `case (name,):`;
+  a name the pattern's guard only reads, a call statement `case(name)` and
+  ` as name` inside a string count too); an `async for` target; and an
+  `import` statement that binds the name. Before, the guard was evaluated
+  against the call-time argument although the statement had replaced it, and
+  a test that enters the branch read as excluded. `owner_binding_lines`,
+  which the gap-reporting readers use, is unchanged. Still missed: a capture
+  or `for` target on a continuation line of a multi-line header
+  (`case (` / `    name,` / `):`), and an import line with a trailing
+  comment (`from m import name  # note`).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).
@@ -163,7 +177,12 @@ an `and` chain (split outside quotes and brackets) may be:
   annotation, a use inside a call or subscript key, a comparison, a
   right-hand-side, iterable or context-expression read and a plain
   `for x in items` / `with ctx() as x` are not rebindings (#12183, #12206,
-  #12222, #12592, #12593, #12591);
+  #12222, #12592, #12593, #12591), and neither is text inside a string
+  literal (`f"cannot convert to bool: {val!r}"`), unless the line holds a
+  walrus, which can bind inside an f-string (#17393). A literal list, tuple,
+  set or dict display bound to `NAME` satisfies none of these classes
+  (`to_bool([])` never enters `if isinstance(val, str):`, #17393); a class
+  outside the list (`list`, a user class) is still not read;
 - a `for TARGET in NAME:` header, read as `len(NAME) > 0` over a literal
   display or string, so a loop body never runs for `total([])`.
 
@@ -237,6 +256,15 @@ pattern. For example, removing `'yes'` from `case [1, 2] | 'yes'` needs a
 row on `'yes'`. If a retained pattern could itself take that input, such as
 `str()`, the evaluator withholds credit and leaves the distinguishing value
 unknown (#16300).
+
+For a whole unpaired `case a | b`, each changed probe from the header through
+its suite uses the case on the side that contains it. One distinguishing
+member suffices. For an isolated edit in a directly entered match, a direct
+literal assertion can pin either of the two different singleton returns
+(`True`, `False`, or `None`) from that arm and its first matching successor.
+A row that takes a surviving arm leaves both the deleted header and its suite
+`weakly_exposed`. A guarded or unreadable selection, compound edit, or equal
+return supplies no witness (#16300).
 
 ## Guarded self-field credit (#9833, #9868)
 

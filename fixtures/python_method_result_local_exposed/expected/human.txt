@@ -22,7 +22,7 @@ Start here:
   Changed behavior: if now <= ttl:
   Check (observed, advisory): Related Python test reaches `expire` with an `exact_value` oracle.
     Static evidence suggests the changed behavior is observed under an exact-value check
-  Related test: tests/test_queue.py:7 test_expire
+  Observing test not singled out: the exposed verdict rests on related-test evidence, but the retained rows do not say which test observes the change (1 matched before the display limit).
   Next step — Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion yes
     Terms: rerun with `--legend` for the stage, state and summary definitions

@@ -2065,6 +2065,7 @@ fn manifest_builds_no_check_subject(root: &Path, manifest: &Path, text: &str) ->
             text,
             manifest_dir,
         ))
+        .chain(auto_discovered_bin_roots(manifest_dir, text))
         .filter(|crate_root| manifest_dir.join(crate_root).is_file())
         .map(|crate_root| relative_dir.join(crate_root))
         .collect();
@@ -2078,6 +2079,38 @@ fn manifest_builds_no_check_subject(root: &Path, manifest: &Path, text: &str) ->
     !crate_roots
         .iter()
         .any(|crate_root| crate::analysis::seeds_diff_probes(crate_root, &context))
+}
+
+/// Cargo also builds binaries it auto-discovers under `src/bin` (`*.rs` and
+/// `*/main.rs`) unless `[package] autobins = false`. The manifest's explicit
+/// `path` entries miss them, so without this a package whose only production
+/// code is an auto-discovered binary would be demoted as having no check
+/// subject. An unreadable `src/bin` yields nothing here; the other roots still
+/// decide, and an empty root list never demotes.
+fn auto_discovered_bin_roots(manifest_dir: &Path, text: &str) -> Vec<PathBuf> {
+    let autobins_off = toml::from_str::<toml::Value>(text).ok().and_then(|value| {
+        value
+            .get("package")
+            .and_then(|package| package.get("autobins"))
+            .and_then(toml::Value::as_bool)
+    }) == Some(false);
+    if autobins_off {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(manifest_dir.join("src/bin")) else {
+        return Vec::new();
+    };
+    let mut roots = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let path = entry.path();
+        if path.is_dir() {
+            roots.push(Path::new("src/bin").join(&name).join("main.rs"));
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            roots.push(Path::new("src/bin").join(&name));
+        }
+    }
+    roots
 }
 
 /// Locate the Cargo.toml the `cargo_toml` check should credit.

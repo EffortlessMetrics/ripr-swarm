@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_value"))]
 use super::*;
 
 const DIV: &str = "pub fn checked_div(a: u32, b: u32) -> Result<u32, ()> {\n    if b == 0 {\n        return Err(());\n    }\n    Ok(a / b)\n}\n";
@@ -281,6 +282,32 @@ fn a_pinned_variant_the_owner_returns_is_not_a_mismatch() {
     assert!(!differs(half, "half", "half(4)", "3"));
 }
 
+/// #19590: an owner that returned `Some(..)` or `Ok(..)` cannot satisfy a pin
+/// naming the other variant of that enum, on either version.
+#[test]
+fn a_pin_on_the_other_variant_than_the_owner_returned_is_a_mismatch() {
+    let half = "fn half(n: u32) -> Option<u32> {\n    if n % 2 == 1 {\n        return None;\n    }\n    Some(n / 2)\n}\n";
+    assert!(differs(half, "half", "half(4)", "None"));
+    assert!(!differs(half, "half", "half(5)", "None"));
+    assert!(differs(DIV, "checked_div", "checked_div(17, 5)", "Err(())"));
+    assert!(!differs(
+        DIV,
+        "checked_div",
+        "checked_div(17, 0)",
+        "Err(())"
+    ));
+    // A pin on the other enum does not compile, so it is no evidence.
+    assert!(!differs(half, "half", "half(4)", "Err(())"));
+    assert!(!differs(DIV, "checked_div", "checked_div(17, 5)", "None"));
+
+    let change = ClosedChange::read(DIV, "checked_div", 4, "    Ok(a / b + 1)");
+    assert!(change.is_some_and(|change| {
+        change.provably_unpinned("checked_div", "checked_div(17, 5)", "Err(())")
+            && !change.provably_unpinned("checked_div", "checked_div(17, 0)", "Err(())")
+            && !change.provably_unpinned("checked_div", "checked_div(17, 5)", "Ok(3)")
+    }));
+}
+
 #[test]
 fn signed_arithmetic_truncates_toward_zero() {
     let neg = "fn q(a: i32, b: i32) -> i32 {\n    a / b\n}\n";
@@ -288,6 +315,157 @@ fn signed_arithmetic_truncates_toward_zero() {
     assert!(differs(neg, "q", "q(-7, 2)", "-4"));
     let rem = "fn r(a: i32, b: i32) -> i32 {\n    a % b\n}\n";
     assert!(!differs(rem, "r", "r(-7, 2)", "-1"));
+}
+
+/// #19571: `MIN % -1` and `MIN / -1` overflow at the declared signed width, so
+/// the call panics and no pin is read as differing from a computed value.
+#[test]
+fn signed_minimum_by_minus_one_does_not_run() {
+    let rem = "fn r(a: i32, b: i32) -> i32 {\n    a % b\n}\n";
+    assert!(differs(rem, "r", "r(-2147483647, -1)", "5"));
+    assert!(!differs(rem, "r", "r(-2147483647, -1)", "0"));
+    assert!(!differs(rem, "r", "r(-2147483648, -1)", "5"));
+    let wide = "fn r(a: i64, b: i64) -> i64 {\n    a % b\n}\n";
+    assert!(differs(wide, "r", "r(-2147483648, -1)", "5"));
+    assert!(!differs(wide, "r", "r(-9223372036854775808, -1)", "5"));
+    let small = "fn r(a: i8, b: i8) -> i8 {\n    (a - 1) % b\n}\n";
+    assert!(differs(small, "r", "r(-126, -1)", "5"));
+    assert!(!differs(small, "r", "r(-127, -1)", "5"));
+    let div = "fn q(a: i32, b: i32) -> i32 {\n    a / b\n}\n";
+    assert!(!differs(div, "q", "q(-2147483648, -1)", "5"));
+    assert!(differs(div, "q", "q(-2147483647, -1)", "5"));
+}
+
+/// #19571: a call both versions stop on with the same arithmetic panic gives
+/// the test one outcome on either version, whatever it pins.
+#[test]
+fn both_versions_stopping_on_one_arithmetic_panic_are_unpinned() {
+    let read =
+        |definition: &str, line: usize, old: &str| ClosedChange::read(definition, "r", line, old);
+    let rem = read(
+        "fn r(a: i32, b: i32) -> i32 {\n    a % b\n}\n",
+        1,
+        "    a % b + 1",
+    );
+    assert!(rem.is_some(), "both versions are in the subset");
+    let Some(rem) = rem else { return };
+    for pinned in ["0", "1", "7"] {
+        assert!(
+            rem.provably_unpinned("r", "r(-2147483648, -1)", pinned),
+            "{pinned}"
+        );
+        assert!(rem.provably_unpinned("r", "r(5, 0)", pinned), "{pinned}");
+    }
+    // One step from the minimum both versions return: 0 after, 1 before.
+    assert!(!rem.provably_unpinned("r", "r(-2147483647, -1)", "0"));
+    assert!(!rem.provably_unpinned("r", "r(-2147483647, -1)", "1"));
+    assert!(rem.provably_unpinned("r", "r(-2147483647, -1)", "7"));
+
+    // `&&` skips the remainder a zero divisor would stop on, so the tail's
+    // division is the panic.
+    let skipped = read(
+        "fn r(a: i32, b: i32) -> i32 {\n    if b != 0 && a % b == 0 {\n        return 0;\n    }\n    a / b\n}\n",
+        4,
+        "    a / b + 1",
+    );
+    assert!(skipped.is_some_and(|change| change.provably_unpinned("r", "r(5, 0)", "0")));
+    let returned = read(
+        "fn r(a: i32, b: i32) -> i32 {\n    if b == 0 || a % b == 0 {\n        return 0;\n    }\n    a / b\n}\n",
+        4,
+        "    a / b + 1",
+    );
+    // The value readings evaluate both sides of `||`, so this call stays
+    // unread: it is neither a panic nor a value.
+    assert!(returned.is_some_and(|change| {
+        !change.provably_unpinned("r", "r(5, 0)", "0")
+            && !change.provably_unpinned("r", "r(5, 0)", "9")
+    }));
+
+    // A pin admitted here sits in a test without `should_panic`, so any
+    // panic fails it: two different panics, or a panic on one version and a
+    // value other than the pin on the other, fail the pin on both versions.
+    // The pin of the value the returning version computes still credits.
+    let kinds = read(
+        "fn r(a: i32, b: i32) -> i32 {\n    a / b\n}\n",
+        1,
+        "    a % b",
+    );
+    assert!(kinds.is_some_and(|change| change.provably_unpinned("r", "r(5, 0)", "9")));
+    let one_side = read(
+        "fn r(a: i32, b: i32) -> i32 {\n    a / b\n}\n",
+        1,
+        "    a / (b + 1)",
+    );
+    assert!(
+        one_side
+            .as_ref()
+            .is_some_and(|change| change.provably_unpinned("r", "r(5, 0)", "9"))
+    );
+    assert!(one_side.is_some_and(|change| !change.provably_unpinned("r", "r(5, 0)", "5")));
+    // #19591 review: the same for the signed minimum by `-1`. Main read the
+    // old remainder as `0` and withheld a pin of `7`; the panic keeps that.
+    for (definition, old) in [
+        (
+            "fn r(a: i32, b: i32) -> i32 {\n    a % (b - 1)\n}\n",
+            "    a % b",
+        ),
+        (
+            "fn r(a: i32, b: i32) -> i32 {\n    a / (b - 1)\n}\n",
+            "    a / b",
+        ),
+    ] {
+        let mixed = read(definition, 1, old);
+        assert!(mixed.is_some(), "{old}");
+        let Some(mixed) = mixed else { return };
+        assert!(
+            mixed.provably_unpinned("r", "r(-2147483648, -1)", "7"),
+            "{old}"
+        );
+    }
+    let rem_mixed = read(
+        "fn r(a: i32, b: i32) -> i32 {\n    a % (b - 1)\n}\n",
+        1,
+        "    a % b",
+    );
+    // `MIN % -2` is `0` after the change.
+    assert!(rem_mixed.is_some_and(|change| !change.provably_unpinned(
+        "r",
+        "r(-2147483648, -1)",
+        "0"
+    )));
+    let div_mixed = read(
+        "fn r(a: i32, b: i32) -> i32 {\n    a / (b - 1)\n}\n",
+        1,
+        "    a / b",
+    );
+    // `MIN / -2` is `1073741824` after the change.
+    assert!(div_mixed.is_some_and(|change| !change.provably_unpinned(
+        "r",
+        "r(-2147483648, -1)",
+        "1073741824"
+    )));
+
+    // An overflow that panics only with overflow checks on is not read as a
+    // panic. A pointer-sized owner's 32-bit minimum is not its minimum on a
+    // 64-bit target, so that call keeps its values: 0 after, 1 before.
+    let checked = read(
+        "fn r(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
+        1,
+        "    a + b + 1",
+    );
+    assert!(checked.is_some_and(|change| !change.provably_unpinned("r", "r(2147483647, 1)", "9")));
+    let pointer = read(
+        "fn r(a: isize, b: isize) -> isize {\n    a % b\n}\n",
+        1,
+        "    a % b + 1",
+    );
+    assert!(pointer.is_some_and(|change| {
+        !change.provably_unpinned("r", "r(-2147483648, -1)", "0")
+            && !change.provably_unpinned("r", "r(-2147483648, -1)", "1")
+            && change.provably_unpinned("r", "r(-2147483648, -1)", "7")
+            && change.pin_discriminates("r", "r(-2147483648, -1)", "0")
+            && change.provably_unpinned("r", "r(5, 0)", "7")
+    }));
 }
 
 #[test]

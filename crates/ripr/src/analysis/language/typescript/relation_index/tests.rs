@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::super::admission::TypeScriptAssertionAdmission;
 use super::super::types::{TypeScriptImport, TypeScriptMethodKind};
 use super::*;
@@ -58,7 +59,7 @@ fn owner(name: &str) -> TypeScriptOwner {
         params: Vec::new(),
         method_kind: TypeScriptMethodKind::Ordinary,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
