@@ -428,6 +428,11 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
             "import pytest\nfrom src import helpers\nfrom src.shop import lookup\n\n\ndef check_ids(v):\n    helpers.reset()\n    return str(v)",
             "@pytest.mark.parametrize(\"v\", [\"a\"], ids=check_ids)\ndef test_lookup(v):\n    assert lookup(\"gold\") == 10\n".to_string(),
         ),
+        // The unittest `load_tests` protocol runs before the module's tests.
+        (
+            "from src import helpers\nfrom src.shop import lookup\n\n\ndef load_tests(loader, tests, pattern):\n    helpers.reset()\n    return tests",
+            present.to_string(),
+        ),
         // A `pytest_*` hook bound on a test class by assignment.
         (
             "from src import helpers\nfrom src.shop import lookup",

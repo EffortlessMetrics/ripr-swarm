@@ -2020,7 +2020,11 @@ pub(super) fn module_setup_reach(
         || has_runner_called_method(statements)
         || statements.iter().any(|statement| match statement {
             // A `pytest_*` function in a test module is a live hook, like conftest's.
-            Stmt::FunctionDef(function) => function.name.as_str().starts_with("pytest_"),
+            // `load_tests` is the unittest loader protocol, run before any
+            // test of the module (#19567 review).
+            Stmt::FunctionDef(function) => {
+                function.name.as_str().starts_with("pytest_") || function.name.as_str() == "load_tests"
+            }
             Stmt::AsyncFunctionDef(function) => function.name.as_str().starts_with("pytest_"),
             _ => false,
         })

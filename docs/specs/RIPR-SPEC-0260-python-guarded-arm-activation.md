@@ -241,7 +241,8 @@ The same all-rows-excluded rule covers two more branch shapes, in
   test whose rows are not read, or whose rows name such a helper, is not read
   either. A helper the test does not mention, even one that calls the owner,
   leaves the rule in place. A helper reached by a name built at run time
-  (`getattr(self, f"_prep_{k}")`), an alias of the table, its name in a
+  (`getattr(self, f"_prep_{k}")`), a test-file fixture applied only by an
+  ini `usefixtures` option, an alias of the table, its name in a
   string (`getattr(m, "TABLE")`), a helper imported from another module and
   an earlier test that changes the table are not seen (#19200).
 
