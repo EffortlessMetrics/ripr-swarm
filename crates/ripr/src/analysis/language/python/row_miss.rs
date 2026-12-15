@@ -95,6 +95,8 @@ pub(super) struct RowMissChange<'a> {
     /// change, so a row is rechecked against the same element gate as the finding.
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// The changed line is a `self` field store the returned value cannot carry (#19409).
+    pub(super) unreturned_field_store: bool,
     pub(super) focus: &'a PythonAssertionFocus,
     /// The finding's changed-boundary fact. It describes the change, not a
     /// row: a row may carry it as `miss_support` only after that row's own
@@ -285,6 +287,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            unreturned_field_store: change.unreturned_field_store,
         },
     );
     if alignment.observes() {
@@ -313,6 +316,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            unreturned_field_store: change.unreturned_field_store,
         },
     );
     match row_states.first().map(|state| state.state) {

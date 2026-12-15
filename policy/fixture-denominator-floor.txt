@@ -332,6 +332,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_receiver_rebound
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_same_line_mask
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_unicode_rebound
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_method_replaced_by_test_no_same_stem
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_backslash_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_continuation_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_generator_test
@@ -1836,6 +1837,7 @@ golden fixtures/python_message_pin_no_exposed_credit/expected human-full.txt hum
 golden fixtures/python_metaclass_limit/expected human.txt
 golden fixtures/python_metaprogramming_limit/expected human.txt
 golden fixtures/python_method_owner/expected human.txt
+golden fixtures/python_method_replaced_by_test_no_same_stem/expected human-full.txt human.txt
 golden fixtures/python_missing_import_graph_limit/expected human.txt
 golden fixtures/python_mixed_language_no_cross_route/expected human.txt
 golden fixtures/python_mock_assert_called/expected human.txt
@@ -2443,7 +2445,12 @@ golden fixtures/unwrap_err_variant_single_line/expected human.txt
 golden fixtures/verification_prelude_glob_plain_import/expected human.txt
 golden fixtures/weak_error_oracle/expected human-full.txt human.txt
 golden fixtures/weak_error_oracle_assert_matches/expected human.txt
+golden fixtures/whole_value_earlier_let_mixed_pin/expected human-full.txt human.txt
+golden fixtures/whole_value_earlier_let_old_only_let/expected human-full.txt human.txt
+golden fixtures/whole_value_earlier_let_old_pin/expected human-full.txt human.txt
+golden fixtures/whole_value_earlier_let_unshown_old_pin/expected human-full.txt human.txt
 golden fixtures/whole_value_string_from_shadow/expected human-full.txt human.txt
+golden fixtures/whole_value_wrapped_old_renamed_let/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_exact_original/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_exact_wrong/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_guarded_original/expected human-full.txt human.txt
