@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 fn args(values: &[&str]) -> Vec<String> {
@@ -1050,6 +1051,7 @@ fn timed_out_pilot_removes_prior_run_packet_siblings() -> Result<(), String> {
         PilotStdoutFormat::Human,
         output::pilot::PilotSummaryContext {
             root: &root,
+            config: None,
             mode: &Mode::Draft,
             config_path: None,
             max_seams: 5,

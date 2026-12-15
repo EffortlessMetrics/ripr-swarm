@@ -103,9 +103,11 @@ Additive optional fields:
 - `confidence_basis` (list of `{code, summary}`) and `confidence_why_capped`
   (one line): why a preview finding's per-class constant `confidence` is
   capped (#10700). Omitted when empty, which is always the case for Rust.
-  Stable `code` values: `preview_stages_not_modeled` and
-  `syntax_first_no_type_resolution` (every preview finding), then at most one
-  evidence reason chosen in this order: `discriminator_not_established`
+  The stable codes start with `preview_stages_not_modeled` followed by
+  `syntax_first_no_type_resolution`. When a direct comparison establishes
+  both intermediate stages (RIPR-SPEC-0243), only the syntax cap applies.
+  At most one additional evidence reason follows, in order of precedence.
+  The choices are `discriminator_not_established`
   (`static_unknown`), `infection_not_established` (`infection_unknown`),
   `propagation_not_established` (`propagation_unknown`), `no_related_test`, `oracle_below_strong` (no strong
   oracle, including for `exposed`), `boundary_input_not_matched`,

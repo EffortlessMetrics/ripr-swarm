@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::{ClientApplication, client_receivers, fixture_client_app_name};
 
 /// The application a receiver's client is built over, spelled as the test

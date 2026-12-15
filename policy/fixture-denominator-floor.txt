@@ -332,6 +332,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_receiver_rebound
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_same_line_mask
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_unicode_rebound
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_method_replaced_by_test_no_same_stem
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_backslash_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_continuation_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_generator_test
@@ -347,6 +348,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_patched_callee_reachable_unrevealed
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_python_classes_collected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_test_subclass_collected
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_rebound_owner_class_receiver
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_reload_rebind_propagation_static_unknown
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_adjacent_list_tokens
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_compact_loop
@@ -1835,6 +1837,7 @@ golden fixtures/python_message_pin_no_exposed_credit/expected human-full.txt hum
 golden fixtures/python_metaclass_limit/expected human.txt
 golden fixtures/python_metaprogramming_limit/expected human.txt
 golden fixtures/python_method_owner/expected human.txt
+golden fixtures/python_method_replaced_by_test_no_same_stem/expected human-full.txt human.txt
 golden fixtures/python_missing_import_graph_limit/expected human.txt
 golden fixtures/python_mixed_language_no_cross_route/expected human.txt
 golden fixtures/python_mock_assert_called/expected human.txt
@@ -1897,6 +1900,7 @@ golden fixtures/python_raises_bare_owner_outside_body_no_credit/expected human-f
 golden fixtures/python_range_discriminating_input/expected human-full.txt human.txt
 golden fixtures/python_ranking_noise_control/expected human.txt
 golden fixtures/python_rebound_constant_boundary_limit/expected human.txt
+golden fixtures/python_rebound_owner_class_receiver/expected human-full.txt human.txt
 golden fixtures/python_related_test_name_similarity/expected human.txt
 golden fixtures/python_return_comparison_boundary/expected human-full.txt human.txt
 golden fixtures/python_return_value_shape/expected human.txt
