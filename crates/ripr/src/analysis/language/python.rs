@@ -2935,6 +2935,8 @@ mod dunder_entry_tests;
 mod dunder_truthiness_tests;
 #[cfg(test)]
 mod generated_machine_tests;
+#[cfg(test)]
+mod method_store_reference_tests;
 
 #[cfg(test)]
 mod module_field_tests;
@@ -2998,6 +3000,8 @@ mod value_helper_tests;
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
+#[cfg(test)]
+mod foreign_receiver_boundary_tests;
 #[cfg(test)]
 mod forwarder_tests;
 #[cfg(test)]
