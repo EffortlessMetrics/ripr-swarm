@@ -282,6 +282,10 @@ pub(in crate::analysis) struct ArmSelector {
     /// The source of each test file, for the skip list a table loop opens
     /// with (`syntax::skipping_table_column`).
     test_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
+    /// Each related test file (and the owner's file) that declares a
+    /// `const`/`static` item, keyed by file: a bare input of such a name
+    /// is that constant, not the variant it is named like (#19656).
+    constant_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
     /// The variants of the scrutinee's enum, once `in_workspace` finds its
     /// declaration in the owner's file (`declared_enum_variants`) or in the
     /// one workspace file the owner's import of it names
@@ -684,6 +688,7 @@ impl ArmSelector {
             owner_file: owner.file.clone(),
             test_imports: None,
             test_sources: std::collections::BTreeMap::new(),
+            constant_sources: std::collections::BTreeMap::new(),
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
         })
@@ -755,6 +760,11 @@ impl ArmSelector {
                 imports
                     .entry(file.to_path_buf())
                     .or_insert_with(|| flattened_use_paths(&facts.source));
+                if facts.source.contains("const") || facts.source.contains("static") {
+                    self.constant_sources
+                        .entry(file.to_path_buf())
+                        .or_insert_with(|| std::sync::Arc::clone(&facts.source));
+                }
                 if facts.source.contains("contains(&") {
                     self.test_sources
                         .entry(file.to_path_buf())
@@ -902,6 +912,19 @@ impl ArmSelector {
         else {
             return false;
         };
+        // #19656: a bare input named by a `const`/`static` in the test's
+        // file (or the owner's, which a `use super::*` brings in) is that
+        // constant, compared by value, even when a variant shares its name:
+        // the item shadows a glob-imported variant.
+        if input_qualifier(input).is_none()
+            && [&test.file, &self.owner_file].into_iter().any(|file| {
+                self.constant_sources
+                    .get(file)
+                    .is_some_and(|source| declares_constant(source, &name))
+            })
+        {
+            return true;
+        }
         let lead = match input_qualifier(input) {
             Some(_) if input_path_root(input).is_some() => return false,
             Some(qualifier) => qualifier.to_string(),
@@ -1396,6 +1419,14 @@ impl ArmSelector {
             PatternHead::UncasedVariant { qualifier, .. } if qualifier == "Self" => {
                 PatternHead::Opaque
             }
+            // #19656: a bare name that is no variant of the scrutinee's type
+            // (`Zero` for an `Option<u32>`) can only be a constant, compared
+            // by value, so it does not rule an arm in or out.
+            PatternHead::Variant {
+                ref name,
+                bare: true,
+                ..
+            } if !self.bare_input_may_be_variant(name) => PatternHead::Opaque,
             head => self.resolve_head(head),
         };
         let input = match (self.arithmetic, input) {
@@ -1424,6 +1455,25 @@ impl ArmSelector {
                 }
             }
             Some(None) => ArmSelection::Unknown,
+        }
+    }
+
+    /// Whether a bare input name (`Zero`, `None`) may be a variant of the
+    /// scrutinee's type (#19656): one of the enum the owner's file declares
+    /// for it, or a prelude variant of an `Option`/`Result` scrutinee. Any
+    /// other scrutinee type keeps the earlier reading.
+    fn bare_input_may_be_variant(&self, name: &str) -> bool {
+        if let Some(variants) = &self.declared_variants {
+            return variants.contains(name);
+        }
+        let base = self.scrutinee_type.as_deref().map(|scrutinee| {
+            let head = scrutinee.split('<').next().unwrap_or(scrutinee).trim();
+            head.rsplit("::").next().unwrap_or(head)
+        });
+        match base {
+            Some("Option") => matches!(name, "Some" | "None"),
+            Some("Result") => matches!(name, "Ok" | "Err"),
+            _ => true,
         }
     }
 

@@ -538,6 +538,15 @@ implies but does not spell out:
   `Zero` arm takes `Some(0)`, so that input cannot rule it out (#18857).
   `None` is demoted only by an explicit declaration or import of that
   name. Otherwise the arm is not provable;
+- the same holds on the input side (#19656): a bare CamelCase test input
+  (`reason(Zero)`) is read as a variant only when it names one of the
+  scrutinee's variants (a variant of the enum the owner's file declares for
+  it, or `Some`/`None` and `Ok`/`Err` for an `Option`/`Result` scrutinee)
+  and no `const` or `static` of that name sits in the test's file or the
+  owner's file, which would shadow a glob-imported variant. Otherwise the
+  input is not provable, so with `const Zero: Option<u32> = Some(0);` in the
+  test file `reason(Zero)` neither rules out the `Some(_)` arm nor selects a
+  later one. A scrutinee of another type keeps the earlier reading;
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);
