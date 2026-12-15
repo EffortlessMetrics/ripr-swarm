@@ -1725,7 +1725,8 @@ which pins the trait impl `strongly_gripped` and the inherent seam
 
 A differently named trait method on the name path no longer stands the rule
 down for a free or inherent owner when its text shows no way to run that owner
-(#19631): every function of that name calls no other name on the path, invokes
+(#19631): every function of that name calls or mentions no other name on the
+path (a helper passed as `apply(scale, x)` counts), invokes
 no macro and holds no `use`, `type` or `as`, and mentions the owner's name only
 in calls `T::name(..)` where `T` is neither the owner's type nor `Self`, and is
 a primitive type (`u64::add(..)` in `impl Mul for Meters`) or a type with its

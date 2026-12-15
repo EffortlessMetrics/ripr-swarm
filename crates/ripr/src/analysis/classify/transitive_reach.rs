@@ -1884,8 +1884,9 @@ impl OwnerReach<'_, '_> {
     /// mul(..) { u64::add(..) } }` beside an inherent `Size::add` owner.
     ///
     /// Withhold-only: it can only drop a stand-down, which lets the
-    /// constant-name rule refuse a grip. Each such function must call no
-    /// other reaching name, invoke no macro and hold no `use`, `type` or `as`,
+    /// constant-name rule refuse a grip. Each such function must call or
+    /// mention no other reaching name, invoke no macro and hold no `use`,
+    /// `type` or `as`,
     /// and every mention of the owner's name in its body must be a call
     /// `T::name(..)` where `T` is neither the owner's type nor `Self`, and is
     /// a primitive type or a type with its own inherent function of that name
@@ -1959,8 +1960,14 @@ impl OwnerReach<'_, '_> {
                 // A macro may expand to any call; the call facts do not
                 // always list it (`println!`), so read the body text.
                 macro_invocations_in_text(&function.body, function.start_line).is_empty()
-                    && !identifier_runs(&function.body)
-                        .any(|word| matches!(word, "use" | "type" | "as"))
+                    && !identifier_runs(&function.body).any(|word| {
+                        matches!(word, "use" | "type" | "as")
+                            // A reaching helper named without a call
+                            // (`apply(scale, x)`) may still run the owner.
+                            || (word != owner_name
+                                && word != function.name
+                                && self.reaching.contains(word))
+                    })
                     && calls_of(function).all(|call| {
                         !is_macro_call(&call.name)
                             && (call.name == owner_name

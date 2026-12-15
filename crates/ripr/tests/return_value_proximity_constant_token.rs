@@ -743,8 +743,8 @@ fn a_trait_method_calling_only_another_types_function_does_not_keep_the_repo_gri
 /// `Self::add` on the owner's type, an alias of the owner's type (also one
 /// named like a type whose inherent `add` sits in another module), a type
 /// with no inherent `add`, a same-named function that calls `add` again or a
-/// helper of the owner, a path to the owner not called in place, and a macro
-/// in the caller each keep it.
+/// helper of the owner, a path to the owner not called in place, a helper of
+/// the owner passed as a function, and a macro in the caller each keep it.
 #[test]
 fn a_trait_method_that_may_reach_the_owner_keeps_the_repo_grip() -> Result<(), String> {
     for extra in [
@@ -756,6 +756,7 @@ fn a_trait_method_that_may_reach_the_owner_keeps_the_repo_grip() -> Result<(), S
         "pub mod other {\n    pub struct Meters(pub u64);\n    impl Meters {\n        pub fn add(&self, n: u64) -> u64 {\n            self.0 + n\n        }\n    }\n}\n\npub mod b {\n    use super::Size as Meters;\n    pub struct W(pub u64);\n    impl std::ops::Mul for W {\n        type Output = W;\n        fn mul(self, o: W) -> W {\n            W(Meters::add(&Meters(self.0), o.0).0)\n        }\n    }\n}",
         "pub trait Plus {\n    fn add(self, o: u64) -> u64;\n}\n\npub fn helper(n: u64) -> u64 {\n    Size(1).add(n).0\n}\n\nimpl Plus for u64 {\n    fn add(self, o: u64) -> u64 {\n        helper(o)\n    }\n}\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(u64::add(self.0, other.0))\n    }\n}",
         "use std::ops::Add;\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        let f = Size::add;\n        let r = f(&Size(self.0), other.0);\n        Meters(u64::add(r.0, other.0))\n    }\n}",
+        "use std::ops::Add;\n\npub fn scale(x: u64) -> u64 {\n    Size(x).add(1).0\n}\n\npub fn apply(f: fn(u64) -> u64, x: u64) -> u64 {\n    f(x)\n}\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        let _ = u64::add(1, other.0);\n        Meters(apply(scale, self.0))\n    }\n}",
         "use std::ops::Add;\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        println!(\"{}\", other.0);\n        Meters(u64::add(self.0, other.0))\n    }\n}",
     ] {
         let grip = size_add_grip_beside(extra)?;
