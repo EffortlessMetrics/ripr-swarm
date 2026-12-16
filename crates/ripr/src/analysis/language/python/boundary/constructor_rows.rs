@@ -331,10 +331,13 @@ fn method_stores(
     // `__post_init__`: the call's arguments are then not the owner's inputs
     // (#18123 review).
     // A class-body assignment (`__init__ = initialize`) binds a method as
-    // surely as a `def`, and one to the owner's own name replaces it.
+    // surely as a `def`, and one to the owner's own name replaces it. The
+    // owner must be bound exactly once in the class scope: a second `def`
+    // under a class-level `if` can replace it too (#18123 review).
     if defines_method(&module, class, "__new__")
         || (owner.name == "__post_init__" && defines_method(&module, class, "__init__"))
         || assigns_method(&module, class, &owner.name)
+        || class_scope_bindings(&module, class, &owner.name) != 1
     {
         return None;
     }
