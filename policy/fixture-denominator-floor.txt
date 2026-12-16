@@ -1770,6 +1770,7 @@ golden fixtures/python_conditional_version_annotated_write/expected human-full.t
 golden fixtures/python_conditional_version_attribute_write/expected human-full.txt human.txt
 golden fixtures/python_conditional_walrus_replacement/expected human-full.txt human.txt
 golden fixtures/python_constructor_raise_argument_call_no_credit/expected human-full.txt human.txt
+golden fixtures/python_constructor_raise_sibling_assertion_no_credit/expected human-full.txt human.txt
 golden fixtures/python_cross_file_construct_call/expected human.txt
 golden fixtures/python_cross_file_import_reference/expected human.txt
 golden fixtures/python_cross_test_import_alias/expected human-full.txt human.txt
