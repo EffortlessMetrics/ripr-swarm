@@ -425,3 +425,66 @@ fn an_unread_indirect_test_keeps_agreeing_direct_tests_from_a_verdict() -> Resul
     }
     Ok(())
 }
+
+const WIDEN: &str = "pub fn widen(byte: u32) -> u32 {\n    let low = byte * 9;\n\n    low\n}\n";
+
+const WIDEN_EDIT: (&str, &str) = ("byte * 9", "byte * 8");
+
+const WIDEN_PIN: &str = "assert_eq!(widen(2), 18);";
+
+/// #18859: the pin that reads `exposed` when it runs is not read when it
+/// cannot run. Real `cargo test`, per shape: the running pin passes on the
+/// base and fails on the edit; every other placement passes on both.
+#[test]
+fn a_pin_that_never_runs_is_not_a_discriminator_in_any_shape() -> Result<(), String> {
+    let pair_items = [PAIR, SPLIT];
+    let table_items = [TABLES, BYTE2HEX];
+    let widen_items = [WIDEN];
+    let shapes: [(&str, &[&str], &str, (&str, &str)); 3] = [
+        ("struct field", &pair_items, PAIR_PIN, SPLIT_EDIT),
+        ("table parameter", &table_items, LOWER_PIN, TABLE_EDIT),
+        ("whole binding", &widen_items, WIDEN_PIN, WIDEN_EDIT),
+    ];
+    for (shape, items, pin, edit) in shapes {
+        let running = class_of(&source(items, "", &[pin]), &[edit], None)?;
+        assert_eq!(running, ExposureClass::Exposed, "{shape}: a running pin");
+
+        let attributed = |attribute: &str, body: &str| {
+            source(items, "", &[body]).replace(
+                "#[test]\n    fn case_0",
+                &format!("#[test]\n    {attribute}\n    fn case_0"),
+            )
+        };
+        let placements: [(&str, String); 6] = [
+            (
+                "an uncalled closure",
+                source(items, "", &[&format!("let _check = || {pin}")]),
+            ),
+            (
+                "a literal-false block",
+                source(items, "", &[&format!("if false {{ {pin} }}")]),
+            ),
+            (
+                "after a return",
+                source(items, "", &[&format!("return;\n        {pin}")]),
+            ),
+            (
+                "a should_panic test",
+                attributed(
+                    "#[should_panic]",
+                    &format!("{pin}\n        panic!(\"done\");"),
+                ),
+            ),
+            ("an ignored test", attributed("#[ignore]", pin)),
+            (
+                "a statement compiled out",
+                source(items, "", &[&format!("#[cfg(any())]\n        {pin}")]),
+            ),
+        ];
+        for (placement, old) in placements {
+            let class = class_of(&old, &[edit], None)?;
+            assert_ne!(class, ExposureClass::Exposed, "{shape}: {placement}");
+        }
+    }
+    Ok(())
+}

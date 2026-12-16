@@ -10,6 +10,7 @@ tests = [
   "crates/ripr/tests/aggregate_binding_return.rs::a_table_name_the_test_resolves_elsewhere_is_not_read",
   "crates/ripr/tests/aggregate_binding_return.rs::a_test_that_reaches_the_owner_through_a_caller_does_not_hide_a_direct_pin",
   "crates/ripr/tests/aggregate_binding_return.rs::an_unread_indirect_test_keeps_agreeing_direct_tests_from_a_verdict",
+  "crates/ripr/tests/aggregate_binding_return.rs::a_pin_that_never_runs_is_not_a_discriminator_in_any_shape",
   "crates/ripr/src/analysis/probes/binding_return/tests.rs::a_binding_that_is_one_struct_tail_field_is_a_struct_field_flow",
   "crates/ripr/src/analysis/probes/binding_return/tests.rs::a_struct_tail_that_transforms_repeats_or_updates_the_binding_is_not_a_flow",
   "crates/ripr/src/analysis/probes/binding_return/tests.rs::a_tail_spread_over_lines_that_is_not_a_struct_literal_reads_as_before",
