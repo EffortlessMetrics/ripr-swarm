@@ -1859,6 +1859,50 @@ fn python_preview_finding(line: usize, carded: bool) -> Finding {
 }
 
 #[test]
+fn nested_windows_pytest_adds_a_project_route_and_retains_the_generic_command() -> Result<(), String>
+{
+    use crate::output::python_repair_card::{ProjectPytestRoute, python_repair_card_json_value};
+    let mut finding = python_preview_finding(1, true);
+    let cwd = "Team's service";
+    let file = format!("{cwd}/tests/test_pricing.py");
+    let name = finding.related_tests[0].name.clone();
+    let node = format!("{file}::{name}");
+    let raw = crate::domain::python_pytest_verify_display_for("python", &file, &name, true)
+        .ok_or("no root command")?;
+    finding.related_tests[0].file = PathBuf::from(&file);
+    finding.evidence.retain(|line| {
+        !(line.starts_with("suggested_test_file: ")
+            || line.starts_with("suggested_verify_command: "))
+    });
+    finding.evidence.extend([
+        format!("suggested_test_file: {file}"),
+        format!("suggested_test_node_id: {node}"),
+        format!("suggested_verify_command: {raw}"),
+        format!("{}{cwd}", crate::domain::WINDOWS_PYTEST_PROJECT_CWD),
+    ]);
+    let card = crate::output::python_repair_card::python_repair_card(&finding).ok_or("no card")?;
+    let json = python_repair_card_json_value(&card);
+    assert_eq!(json["verify"]["command"], raw);
+    assert!(json["verify"].get("cwd").is_none());
+    let project = &json["verify"]["project"];
+    assert_eq!(project["cwd"], cwd);
+    assert_eq!(project["program"], "python");
+    assert_eq!(
+        project["args"],
+        serde_json::json!(["-m", "pytest", format!("tests/test_pricing.py::{name}")])
+    );
+    assert!(project["shells"]["powershell"].as_str().is_some());
+    assert!(project["shells"]["bash"].as_str().is_some());
+
+    // Duplicate evidence cannot replace the canonical selector by matching a prefix.
+    finding
+        .evidence
+        .push("suggested_verify_command: python -m pytest tests/test_other.py::test_other".into());
+    assert!(ProjectPytestRoute::from_finding(&finding).is_none());
+    Ok(())
+}
+
+#[test]
 fn conflicting_python_verify_metadata_is_not_rendered_as_a_command() {
     let mut finding = python_preview_finding(1, true);
     finding
@@ -6894,8 +6938,7 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
         "{explained}"
     );
     assert!(
-        explained
-            .contains("related tests (showing 5 of 9; more via ripr check, using its JSON format)"),
+        explained.contains("related tests (showing 5 of 9; the rest are under Why this verdict)"),
         "{explained}"
     );
     assert!(
@@ -6913,6 +6956,23 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
     assert!(
         checked.contains("related tests (showing 5 of 9; more in --format json)"),
         "{checked}"
+    );
+
+    // #18348: when ripr kept fewer rows than it matched, Why this verdict
+    // lists only the kept ones, so the pointer says so without a row count.
+    let mut capped = finding.clone();
+    capped.related_tests_matched_total = Some(14);
+    let capped_explained = super::render_finding_with_context_command(
+        &capped,
+        &crate::config::RiprConfig::default(),
+        "ripr context --at probe:x",
+        Path::new("."),
+    );
+    assert!(
+        capped_explained.contains(
+            "related tests (showing 5 of 14; the rest ripr kept are under Why this verdict)"
+        ),
+        "{capped_explained}"
     );
 
     for index in 0..28 {

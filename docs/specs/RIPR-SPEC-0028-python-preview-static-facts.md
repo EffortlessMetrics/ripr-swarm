@@ -1717,7 +1717,14 @@ Rust activation boundary rule. When a strong related test calls the owner with
 at least one literal argument, `exposed` requires one of those calls to bind
 both comparison operands to equal values: each operand is a literal or an owner
 parameter bound to a literal argument or literal default (positional, keyword,
-import-alias, and method calls after `self`). Literal owner arguments, and the
+import-alias, and method calls after `self`). A call whose result no strong
+assertion of its test reads is not one of those calls (#18243): a bare call
+statement (`cache.expire(3, 3)`), a call bound to plain names no other line
+of the test mentions, and a call inside a weaker assertion
+(`assertIsNotNone(cache.expire(3, 3))`) place the boundary input without
+observing what the owner returns there. Only statements of the test body
+itself are read this way: a call nested in a `with pytest.raises(...)`, a
+loop or another block, and any other statement shape, keeps the call. Literal owner arguments, and the
 boundary equality when observed, are recorded in `observed_values`. Otherwise
 the finding fails closed to `weakly_exposed` and the infection stage reads
 `weak`. A rewrite that keeps the predicate true on exactly the same integers
@@ -3102,6 +3109,46 @@ Tests: `route_identity_tests.rs::a_nested_fixture_client_over_the_owners_app_is_
 `literal_fixture_tests.rs::a_positional_only_test_parameter_is_not_a_fixture_request`,
 `route_identity_tests.rs::an_exit_whose_value_starts_with_punctuation_fails_the_chain_closed` and
 `route_identity_tests.rs::an_exit_the_reader_cannot_use_fails_the_chain_closed`.
+
+## Owner Re-entry Amendment (#19538)
+
+The rules that withhold `exposed` because every strong related call passes an
+input both versions treat alike (a changed numeric literal, #16973, and the
+call-variant edits of #16203) read only the inputs a test spells. When the
+owner calls a function of its own module that calls the owner back, the
+changed line runs again on another input: `months(1)` returns
+`default_months()`, which returns `months(137)`.
+
+Those rules therefore do not apply when the owner reaches itself through the
+functions of its module: the module's top-level functions and the methods of
+its top-level classes, starting from the owner's body, recursion included. A
+call is read from the tokens: a bare `name(`; `recv.name(` on any receiver when
+a method has that name; for a module function, `mod.name(` whose receiver
+chain starts at a name one of the module's imports binds; and an f-string
+replacement field that spells `name(`. The finding then keeps the verdict the
+other rules give. A method of another object (`"a-b".count("-")`,
+`text.count(sep)`), a mention in a comment, string literal or f-string text
+outside a field, and a caller of the owner that the owner never reaches do not
+stop the rules. Such a caller is a helper, which the existing caller scans read
+through its own tests.
+
+Limit: a function of another module that the owner calls and that calls the
+owner back is not seen, nor is a call through a module fetched at run time
+(`sys.modules[__name__].owner(...)`, `importlib.import_module(...).owner(...)`),
+through a variable bound to the module (`lib = src.lib`), or through an alias
+the module imports for its own function (`from src.lib import owner as
+other`). A function passed as a value (`map(fallback, xs)`), a class whose
+constructor or property calls the owner, and a `def` nested in a block other
+than a class body are not read as call-graph edges. An owner whose own `def`
+is not among the module's top-level functions and top-level class methods (a
+`def` inside an `if` or another function) keeps the other rules' verdict,
+since its calls cannot be walked. For a method owner, `recv.name(` on any
+receiver counts, so a reached function that calls a same-named method of
+another object also keeps that verdict.
+
+Tests:
+`constant_arithmetic_tests.rs::a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict`,
+`constant_arithmetic_tests.rs::only_a_call_back_from_a_function_the_owner_calls_keeps_exposed`.
 
 ## Route Factory and Router Inclusion Amendment (#14144, #14145)
 
