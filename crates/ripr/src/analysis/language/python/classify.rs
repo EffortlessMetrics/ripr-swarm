@@ -56,8 +56,9 @@ use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
     contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
     heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
-    module_object_rebind_limit, removed_decorator_limit, static_limit_for_focused_change,
-    unpinned_equality_dunder_limit, unresolved_pytest_fixture_names,
+    module_object_rebind_limit, opaque_decorated_caller_limit, removed_decorator_limit,
+    static_limit_for_focused_change, unpinned_equality_dunder_limit,
+    unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
@@ -1292,6 +1293,7 @@ fn classify_change_for_owner_inner<'a>(
             &helper_callers,
             cross_module_over_cap,
         )
+        .or_else(|| opaque_decorated_caller_limit(owner, owners, all_tests, &related_candidates))
         .or_else(|| {
             let method_caller = caller_chain_cut
                 .then(|| unfollowed_method_caller(owner, owners))

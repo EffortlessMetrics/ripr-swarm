@@ -736,7 +736,24 @@ string text make no edge, nor does a caller wrapped by any decorator
 `click.group` function (decorated only by those and `click.option` /
 `click.argument`, with `import click` in its module) is a caller as well, since
 its decorators build a command that runs the body; an `async def` caller is
-allowed (#4568, #9226).
+allowed (#4568, #9226). An imported `functools` memoization decorator
+(bare `cache` / `lru_cache`, or `functools.`-qualified with an explicit
+`import functools` that is not rebound, on a module-level non-nested
+function only; `@lru_cache(maxsize=<int|None>, typed=<bool>)` and the
+positional `@lru_cache(<int|None>[, <bool>])` keep it, keyed on the imported
+`functools` member rather than the alias spelling) and a bare module-level
+wrapper defined once in the same file that forwards the call unchanged (the `forwarding_decorator` reading:
+`def logged(fn)` returning an `inner(*args, **kwargs)` that does
+`return fn(*args, **kwargs)`) run the decorated function, so such a caller is
+followed too. A decorator that replaces the function, rewrites its arguments,
+comes from another module or is unreadable is not followed and grants no reach,
+and so are any `@cache(...)` call, an unknown `lru_cache` keyword, a
+non-literal `maxsize`, extra positionals, and a memoized method or nested def
+(these may pass a callable or be shadowed by a class-scope or parameter
+binding);
+when no test relates to the helper and a test calls such a decorated same-file
+caller of it (through followable callers, within the helper-caller depth), the finding names
+a `decorator_indirection` limit instead of `no_static_path` (#19076).
 A method of the helper's file that calls it is also reached through the
 protocol dunders of its own class that call the method through `self.`
 (`Version(1) < Version(2)` runs `__lt__`, which calls `self.compare`, which

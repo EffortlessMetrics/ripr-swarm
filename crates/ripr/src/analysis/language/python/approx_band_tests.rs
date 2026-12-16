@@ -248,6 +248,8 @@ fn functools_memoization_returns_the_decorated_result() -> Result<(), String> {
         MEMOIZED.to_string(),
         MEMOIZED.replace("(maxsize=None)", ""),
         MEMOIZED.replace("(maxsize=None)", "(maxsize=32, typed=True)"),
+        MEMOIZED.replace("(maxsize=None)", "(128)"),
+        MEMOIZED.replace("(maxsize=None)", "(None)"),
         "import functools\n\n\n@functools.cache\ndef band(x):\n    return x * 3\n".to_string(),
     ] {
         assert_eq!(memoized_edit(&owner, "x * 3 + 0.5")?, GAP, "{owner}");
@@ -262,6 +264,15 @@ fn a_decorator_that_may_change_the_result_keeps_abstaining() -> Result<(), Strin
         // A callable first argument makes `lru_cache` wrap that callable.
         MEMOIZED.replace("(maxsize=None)", "(other)"),
         MEMOIZED.replace("(maxsize=None)", "(maxsize=size)"),
+        MEMOIZED.replace("(maxsize=None)", "(replace)"),
+        // `cache` imported under the spelling `lru_cache` takes no call.
+        MEMOIZED
+            .replace("import lru_cache", "import cache as lru_cache")
+            .replace("(maxsize=None)", "(128)"),
+        // `cached_property` is a descriptor, whatever it is called.
+        MEMOIZED
+            .replace("import lru_cache", "import cached_property as lru_cache")
+            .replace("(maxsize=None)", ""),
         // The name is rebound after the import.
         MEMOIZED.replace(
             "\n\n\n@lru_cache",
