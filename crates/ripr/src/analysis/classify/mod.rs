@@ -108,8 +108,8 @@ pub(in crate::analysis) use activation::{
     owner_writes_field_only_at_probe, predicate_line_bool_guards, pushed_collection_compared_whole,
     pushed_literal_path, repo_seam_arm_direct_selections, repo_seam_arm_selected,
     repo_seam_enclosing_arms_selected, repo_seam_enclosing_if_unentered,
-    repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, signature_parameters,
-    test_binds_owner_type,
+    repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, returned_comparison_view,
+    signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use activation::{
     mounts_path_module, owner_named_outside_related_tests, tests_may_reach_owner_unread,
@@ -124,8 +124,8 @@ pub(in crate::analysis) use binding_return_flow::{
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, assertion_is_discriminating, has_same_test_boundary_oracle_pairing,
     helper_argument_is_boundary_call, observed_owner_call_rows_on_line,
-    same_test_pairing_missing_summary, test_helper_call_arguments, unpaired_return_gate,
-    wrapper_return_boundary_pinned,
+    same_test_pairing_missing_summary, test_helper_call_arguments, threshold_move_oracle_pairs,
+    unpaired_return_gate, wrapper_return_boundary_pinned,
 };
 pub(in crate::analysis) use builder_override::{
     constructor_starts_empty, function_returns_value, getter_plainly_reads,
