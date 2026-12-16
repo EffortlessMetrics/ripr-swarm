@@ -217,12 +217,18 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_local_receiver_other_branch_weak", Direct, 1),
     ("python_match_or_missing_alternative", Direct, 1),
     ("python_match_or_mixed_sequence", Direct, 1),
+    ("python_membership_computed_operand", Direct, 1),
     ("python_membership_removed_member", Direct, 1),
     ("python_message_pin_local_no_exposed_credit", Direct, 1),
     ("python_message_pin_no_exposed_credit", Direct, 1),
     ("python_method_owner", NoStrongOracle, 1),
     (
         "python_method_owner_same_named_class_other_module_weak",
+        Orthogonal,
+        1,
+    ),
+    (
+        "python_method_result_value_insensitive_input_no_exposed_credit",
         Orthogonal,
         1,
     ),
