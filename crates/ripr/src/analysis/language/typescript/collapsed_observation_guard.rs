@@ -115,22 +115,42 @@ impl TypeScriptChangedReturnLiteral {
         owner_names: &[&str],
         owner_receivers: &[String],
     ) -> bool {
-        let Some((base, projection)) = split_projection(observed.trim()) else {
-            return false;
-        };
+        self.projections_differ(observed, owner_names, owner_receivers) == Some(false)
+    }
+
+    /// `true` when `observed` is one owner call under a projection this
+    /// module computes, and the projection of the old literal differs from
+    /// the projection of the new one. The computed pair is the stronger
+    /// reading, so a rule that lowers a projection by its kind alone
+    /// (#18185: `.length`, `.includes(..)`) steps aside for it.
+    pub(crate) fn separated_by(
+        &self,
+        observed: &str,
+        owner_names: &[&str],
+        owner_receivers: &[String],
+    ) -> bool {
+        self.projections_differ(observed, owner_names, owner_receivers) == Some(true)
+    }
+
+    /// Whether the computed projection of the old literal differs from that
+    /// of the new one; `None` when `observed` is not one owner call under a
+    /// projection this module computes for both literals.
+    fn projections_differ(
+        &self,
+        observed: &str,
+        owner_names: &[&str],
+        owner_receivers: &[String],
+    ) -> Option<bool> {
+        let (base, projection) = split_projection(observed.trim())?;
         if !owner_names
             .iter()
             .any(|name| observed_is_one_owner_call_spelling(base, name, owner_receivers))
         {
-            return false;
+            return None;
         }
-        match (
-            project(&self.old, &projection),
-            project(&self.new, &projection),
-        ) {
-            (Some(old), Some(new)) => old == new,
-            _ => false,
-        }
+        let old = project(&self.old, &projection)?;
+        let new = project(&self.new, &projection)?;
+        Some(old != new)
     }
 }
 

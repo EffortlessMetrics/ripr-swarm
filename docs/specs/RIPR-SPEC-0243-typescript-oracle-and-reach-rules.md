@@ -3172,7 +3172,9 @@ Equal results (`role("bo").length` for `"user"` and `"mate"`,
 `tags("x")[0]` for `["a", "b"]` and `["a", "c"]`) mean the assertion reads a
 value the change does not move, so it does not confirm the observation and
 the finding does not read `exposed`. Different results (`.length` for
-`"user"` and `"member"`, `[1]` above) keep the existing credit. So does
+`"user"` and `"member"`, `[1]` above) keep the existing credit, also where
+rule #18185 would lower the projection by its kind alone: the computed pair
+is the stronger reading. So does
 everything this rule does not compute: a returned expression that is not a
 plain literal, an owner with a second `return`, a `return` inside a block, a
 nested function or class, a method, `async` or generator owner, a `finally`,
