@@ -408,7 +408,7 @@ fn imports_marker_module_as(module: &Mod) -> bool {
                 renamed |= import
                     .module
                     .as_deref()
-                    .is_some_and(|module| marker_module(module))
+                    .is_some_and(&marker_module)
                     && import.names.iter().any(|alias| alias.asname.is_some());
             }
             _ => {}
