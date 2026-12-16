@@ -2317,7 +2317,11 @@ impl<R> ResponseCountingReader<R> {
             if *byte == b'\n' {
                 let is_response = serde_json::from_slice::<serde_json::Value>(&self.line)
                     .ok()
-                    .is_some_and(|value| value.get("id").is_some());
+                    .is_some_and(|value| {
+                        // A server-to-client request also carries an id; only
+                        // a frame without a method answers one of ours.
+                        value.get("id").is_some() && value.get("method").is_none()
+                    });
                 self.line.clear();
                 if is_response {
                     self.seen += 1;
@@ -2530,9 +2534,12 @@ mod tests {
         let stream = concat!(
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n",
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n",
-            "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"roots/list\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}\r\n",
         );
-        // A notification carries no id, so it never counts toward the hold.
+        // A notification carries no id and a server request carries a
+        // method, so neither counts toward the hold. A CRLF line still
+        // parses: JSON treats the carriage return as whitespace.
         let (release, released) = super::mpsc::channel();
         let mut reader =
             super::ResponseCountingReader::new(Cursor::new(stream.as_bytes()), 3, release);
