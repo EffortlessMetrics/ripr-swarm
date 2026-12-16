@@ -140,6 +140,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         NoStrongOracle,
         1,
     ),
+    ("python_exit_above_guard_weakly_exposed", Direct, 1),
     (
         "python_expected_any_import_alias_weakly_exposed",
         NoStrongOracle,
@@ -302,6 +303,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_swallowed_assert", NoStrongOracle, 1),
     ("python_test_placement_verify", NoStrongOracle, 2),
     ("python_truthiness_swap_no_exposed_credit", Direct, 1),
+    ("python_try_handler_unentered_weakly_exposed", Direct, 1),
     (
         "python_uncredited_bool_assert_off_boundary",
         NoStrongOracle,
