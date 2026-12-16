@@ -70,6 +70,13 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- Start or Continue Repair and Copy Repair Packet at Cursor say why the line
+  has no repair instead of only "no repair gap". If a finding is there, they
+  point at its hover and Quick Fix. If the actionable profile hides the line's
+  findings, they name `ripr.diagnosticProfile`. If the file has unsaved
+  changes, they ask for a save
+  ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
 - After a save, the status bar no longer turns yellow `ripr: limited`. Saves
   always defer the spot inventory to stay fast, so that warning was the normal
   state. The status now reads `ripr: spots deferred` in the default colour,

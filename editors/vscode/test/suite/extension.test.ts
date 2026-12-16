@@ -1817,7 +1817,7 @@ suite('Extension Smoke', () => {
   ];
   for (const [index, blockedStart] of blockedFindingStarts.entries()) {
     const blocked = blockedStart !== undefined;
-    test(`startCurrentRepair ${blockedStart ? blockedStart.name : 'keeps the no-gap message for a finding the server names no blocker for'}`, async function (this: Mocha.Context) {
+    test(`startCurrentRepair ${blockedStart ? blockedStart.name : 'says the finding has no repair when the server names no blocker (#19689)'}`, async function (this: Mocha.Context) {
       skipUnlessTrustedTestHost(this);
       const reason = blockedStart?.reason ?? '';
       const context = createControllerTestContext({
@@ -1879,10 +1879,13 @@ suite('Extension Smoke', () => {
           );
           assert.ok(!context.infoMessages.some((message) => message.includes('No current ripr repair gap')));
         } else {
+          // #19689: the finding is on the selected line, so the message names
+          // it and points at its hover instead of saying nothing is here.
           assert.ok(
-            context.infoMessages.some((message) => message === 'No current ripr repair gap is available near the active selection.'),
+            context.infoMessages.some((message) => message.startsWith('The ripr finding on this line is not a test gap ripr can turn into a repair, so there is no repair to start.')),
             context.infoMessages.join(' | ')
           );
+          assert.ok(!context.infoMessages.some((message) => message.includes('No current ripr repair gap')), context.infoMessages.join(' | '));
         }
       } finally {
         collection.dispose();
