@@ -58,7 +58,8 @@ ripr init --agents codex --mcp
 # or add it to your user config for every project
 codex mcp add ripr -- ripr mcp --stdio
 
-# Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers
+# Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers;
+# it also writes ripr.toml, .mcp.json and the .cursor/rules/ripr.mdc rule file
 ripr init --agents cursor --mcp
 ```
 
@@ -88,14 +89,39 @@ starting a fresh session in the target repository.
 
 Every `ripr_refresh` result carries a top-level `fresh_for_working_tree`
 (`true` for a saved-worktree snapshot or a committed one with no uncommitted
-edits outside the analysis; `false` after a failed attempt or with edits the
-analysis cannot see; `null` with no snapshot) and a `verify` block naming
+edits outside the analysis; `false` after a failed attempt, with edits the
+analysis cannot see, or when saved source moved while the refresh ran; `null`
+with no snapshot) and a `verify` block naming
 `ripr_refresh {"source": "worktree"}` as the re-check after editing tests,
 except a failed refresh with no snapshot, which analyzed nothing and so
 omits `verify`; its failure `recovery` is the next step (#17486). ripr
 runs no tests; run them yourself. A refresh whose attempt failed returns
 `isError: true`; the document keeps the typed `attempt.failure` and the
-`last_known_good` snapshot. `ripr_get_gap` bounds
+`last_known_good` snapshot. After a failed attempt the retained `snapshot`
+and `scope` (and the status session's `last_completed_snapshot` and `scope`)
+additionally carry `stale: true`, `freshness_state:
+"stale_after_failed_attempt"`, `retained_from: "last_good"` and
+`failed_request_base` (the base the failed request named, or `"default"`), so
+they are not read as the answer to the failed request (#17007). The gap
+list, gap, top limitation, snapshot resource, repair card and prepare repair
+documents served from that retained snapshot carry the same four fields at
+their document root (#18296). A successful refresh clears the marker.
+A successful refresh that replaces an earlier
+snapshot in the same session also carries `since_previous` (#18063): the
+previous snapshot id, base and source, whether the two analyzed the same base
+(`comparable`; a committed refresh followed by a worktree one over the same
+base is the ordinary re-check), whether the new snapshot is `identical`, the canonical
+ids `added` and `removed`, each `class_changed` (`before`/`after`), each
+`related_tests_changed` count, how many items kept their class (`unchanged`,
+which still counts an item whose related-test count changed), those
+unchanged-class items that still carry a `static_limitation`, and a `note`.
+`comparable` compares the requested base as spelled, so a default base and
+the same branch named explicitly read as not comparable. Each list holds at
+most 20 entries beside its exact `*_total`. It is the re-check signal after a
+test edit: an unchanged class with a static limitation is expected while that
+limitation holds, and an identical snapshot means no evidence changed. It
+compares static readings only and says nothing about whether a test fails.
+The first refresh of a session and a failed refresh omit it. `ripr_get_gap` bounds
 `discriminator_availability.observed_values` to 12 entries (those at or just
 after a related test's line first) and reports `observed_values_total` and
 `observed_values_omitted`.
@@ -116,8 +142,12 @@ usual per-item gates, and the producer commitment is part of the snapshot
 identity. When a saved file or `HEAD` moved between the two producers, or any
 input was not observed (`not_established`, `withheld`), every item is
 `repair_packet_ready: false` with `worktree_source_not_committed` naming the
-cause and `ripr_get_repair_card` refuses with `incomplete_inventory`: refresh
-again once the edit settles. Untracked files stay excluded
+cause. When the cause is a saved file or `HEAD` that moved while the refresh
+ran, the snapshot describes no single saved state: `fresh_for_working_tree` is
+`false`, and `ripr_get_repair_card` and `ripr_prepare_repair` refuse with
+`stale_snapshot` and a `ripr_refresh` recovery (#17764); refresh again once
+the edit settles. Any other unobserved input refuses the card with
+`incomplete_inventory`. Untracked files stay excluded
 until `git add -N <paths>`. The server does not watch the worktree, so
 refresh again after edits.
 

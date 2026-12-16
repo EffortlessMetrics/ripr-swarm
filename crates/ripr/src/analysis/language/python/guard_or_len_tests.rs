@@ -432,3 +432,24 @@ fn a_grouped_decimal_bound_is_read() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn a_display_is_answered_only_for_classes_no_display_belongs_to() -> Result<(), String> {
+    // `[1]` is a list, so a guard that names a container class may hold.
+    for guard in ["isinstance(x, list)", "isinstance(x, (str, list))"] {
+        assert_eq!(
+            classify_line(&guarded(guard), 3, "size([1])", "10")?,
+            ExposureClass::Exposed,
+            "{guard}"
+        );
+    }
+    // No display is `bytes`, `complex` or a scalar class.
+    for guard in ["isinstance(x, bytes)", "isinstance(x, (str, complex))"] {
+        assert_eq!(
+            classify_line(&guarded(guard), 3, "size([1])", "1")?,
+            ExposureClass::WeaklyExposed,
+            "{guard}"
+        );
+    }
+    Ok(())
+}

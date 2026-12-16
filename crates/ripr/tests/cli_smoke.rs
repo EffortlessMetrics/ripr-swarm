@@ -178,6 +178,11 @@ mod parse_failure_path_outcome;
 mod partial_preview_disclosure;
 #[path = "cli_smoke/root_default_outputs.rs"]
 mod root_default_outputs;
+
+// #17756: kept in its own group so rustfmt keeps it here.
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/pr_target_base.rs"]
+mod pr_target_base;
 // Unix only: the test installs a `#!/bin/sh` git shim with `PermissionsExt`.
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/pilot_timeout_retry.rs"]
@@ -314,6 +319,11 @@ mod verify_execute_root;
 #[cfg(unix)]
 #[path = "cli_smoke/workflow_directory.rs"]
 mod workflow_directory;
+
+// #18958: kept in its own group so its hunk stays clear of the sorted
+// groups above, which other PRs insert into.
+#[path = "cli_smoke/root_anchored_ledger_outputs.rs"]
+mod root_anchored_ledger_outputs;
 
 // All plain fixture-setup git invocations below route through the shared
 // hardened helper (deadline + one idempotent retry + commit reconcile,
@@ -7524,7 +7534,7 @@ fn first_action_cli_writes_actionable_report() -> Result<(), Box<dyn std::error:
     );
     assert_eq!(
         json_pointer_str(&report, "/target/suggested_test_name")?,
-        "discounted_total_boundary_discriminator"
+        "discounted_total_boundary_test"
     );
     assert_eq!(
         json_pointer_str(&report, "/inputs/assistant_proof")?,
@@ -9701,7 +9711,7 @@ fn test_oracle_assistant_canonical_review_loop_fixture_pins_expected_surfaces()
     );
     assert_eq!(
         json_pointer_str(&agent_packet, "/top_seams/0/recommended_test/name")?,
-        "discounted_total_boundary_discriminator"
+        "discounted_total_boundary_test"
     );
     assert_eq!(
         json_pointer_str(
@@ -14239,6 +14249,85 @@ fn agent_receipt_writes_one_seam_handoff_json() -> Result<(), Box<dyn std::error
     assert!(text.contains(r#""kind": "improved""#));
     assert!(text.contains(r#""test_changed": "pricing_boundary""#));
     assert!(text.contains(r#""cargo test pricing_boundary""#));
+
+    let path = receipt.display().to_string();
+    let check = run_ripr(&["receipt", "check", "--path", &path]);
+    assert_eq!(check.status.code(), Some(2));
+    assert!(check.stdout.is_empty());
+    let stderr = String::from_utf8(check.stderr)?;
+    assert!(stderr.contains("ripr agent review-summary"), "{stderr}");
+    assert!(!stderr.contains("rewrite"), "{stderr}");
+
+    // #18231 review: `agent review-summary` reads only the default workflow
+    // receipt, so the same document checked from another path gets the step
+    // that puts it there, not a runnable route that reviews another file.
+    let custom = root.join("custom-agent-receipt.json");
+    std::fs::write(&custom, &text)?;
+    let custom_check = run_ripr(&[
+        "receipt",
+        "check",
+        "--path",
+        &custom.display().to_string(),
+        "--json",
+    ]);
+    assert_eq!(custom_check.status.code(), Some(2));
+    let custom_refusal: serde_json::Value = serde_json::from_slice(&custom_check.stdout)?;
+    assert_eq!(
+        custom_refusal["error"]["next"]["command"], "ripr receipt check --help",
+        "{custom_refusal}"
+    );
+    let custom_message = custom_refusal["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        custom_message.contains("reviews only target/ripr/reports/agent-receipt.json")
+            && custom_message.contains("copy this file to that path"),
+        "{custom_message}"
+    );
+
+    let workflow: serde_json::Value = serde_json::from_str(&text)?;
+    let mut foreign = workflow.clone();
+    foreign["kind"] = "other".into();
+    let mut partial = workflow.clone();
+    partial["provenance"]["verify_artifact"] = serde_json::Value::Null;
+    let lookalike =
+        serde_json::json!({"schema_version":"0.5","tool":"ripr","seam":{},"provenance":{}});
+    // #16329 review: a non-string `commands_run` element, and an outcome
+    // status paired with the wrong outcome shape, are not producer output.
+    let mut object_command = workflow.clone();
+    object_command["verification"]["commands_run"] = serde_json::json!([{}]);
+    let mut missing_with_object = workflow.clone();
+    missing_with_object["analysis_outcome_status"] = "missing".into();
+    missing_with_object["status"] = "incomplete".into();
+    missing_with_object["analysis_outcome"] = serde_json::json!({});
+    for (case, document, command) in [
+        (
+            "object command",
+            object_command,
+            "ripr receipt check --help",
+        ),
+        (
+            "missing status with outcome object",
+            missing_with_object,
+            "ripr receipt check --help",
+        ),
+        ("workflow", workflow, "ripr agent review-summary"),
+        ("lookalike", lookalike, "ripr receipt check --help"),
+        ("foreign kind", foreign, "ripr receipt check --help"),
+        ("missing provenance", partial, "ripr receipt check --help"),
+    ] {
+        std::fs::write(&receipt, serde_json::to_vec(&document)?)?;
+        let output = run_ripr(&["receipt", "check", "--path", &path, "--json"]);
+        assert_eq!(output.status.code(), Some(2), "{case}");
+        let refusal: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(refusal["error"]["code"], "input_unusable", "{case}");
+        assert_eq!(refusal["error"]["next"]["command"], command, "{case}");
+        assert_eq!(
+            refusal["error"]["message"]
+                .as_str()
+                .map(|m| format!("ripr: {m}")),
+            Some(String::from_utf8(output.stderr)?.trim_end().to_string()),
+            "{case}"
+        );
+    }
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
@@ -16475,7 +16564,7 @@ fn doctor_json_reports_no_config_defaults_for_an_unloadable_config() -> Result<(
 
 #[test]
 #[cfg(feature = "lang-typescript")]
-fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), String> {
+fn doctor_json_process_keeps_enabled_missing_node_runtime_advisory() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
     std::fs::write(
         workspace.join("ripr.toml"),
@@ -16507,7 +16596,14 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
             .map_err(|error| format!("make node runtime shim executable: {error}"))?;
     }
 
-    let search_path = std::env::join_paths([shim_dir])
+    // Keep git reachable so only node is missing: the shim directory comes
+    // first, so `node` resolves to the failing shim even if git's directory
+    // also holds a real node.
+    let git_name = if cfg!(windows) { "git.exe" } else { "git" };
+    let git_dir = std::env::var_os("PATH")
+        .and_then(|path| std::env::split_paths(&path).find(|dir| dir.join(git_name).is_file()))
+        .ok_or_else(|| "git is not on the test PATH".to_string())?;
+    let search_path = std::env::join_paths([shim_dir, git_dir])
         .map_err(|error| format!("build isolated runtime PATH: {error}"))?;
     let search_path = search_path.to_string_lossy().into_owned();
     let root = workspace.display().to_string();
@@ -16519,14 +16615,17 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
     )
     .map_err(|error| format!("run doctor process: {error}"))?;
 
-    if output.status.success() {
+    // `ripr check` parses TypeScript in-process and never runs node, so a
+    // missing node is advisory: doctor still passes (#17341, RIPR-SPEC-0007).
+    if !output.status.success() {
         return Err(format!(
-            "enabled TypeScript without a working node runtime must fail doctor; stdout: {}",
-            String::from_utf8_lossy(&output.stdout)
+            "enabled TypeScript without a working node runtime must not fail doctor; stdout: {}; stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         ));
     }
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("doctor failure JSON did not parse: {error}"))?;
+        .map_err(|error| format!("doctor JSON did not parse: {error}"))?;
     let node_probe = report["runtime_probes"]
         .as_array()
         .and_then(|probes| {
@@ -16534,10 +16633,10 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
                 .iter()
                 .find(|probe| probe["language"] == "typescript" && probe["tool"] == "node")
         })
-        .ok_or_else(|| format!("doctor JSON omitted the required node probe: {report}"))?;
-    if node_probe["required"] != true || node_probe["status"] != "fail" {
+        .ok_or_else(|| format!("doctor JSON omitted the node probe: {report}"))?;
+    if node_probe["required"] != false || node_probe["status"] != "fail" {
         return Err(format!(
-            "required node probe did not fail closed: {node_probe}"
+            "the missing node probe must report fail and stay advisory: {node_probe}"
         ));
     }
 
@@ -19579,11 +19678,9 @@ fn init_ci_github_dry_run_prints_config_and_workflow_without_writing() -> Result
     assert!(stdout.contains("Rerun without --dry-run to apply."));
     assert!(stdout.contains(".github"));
     assert!(stdout.contains("RIPR advisory reports"));
-    assert!(
-        stdout.contains(
-            "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/CI.md\n"
-        )
-    );
+    assert!(stdout.contains(
+        "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md\n"
+    ));
     assert!(stdout.contains(
         "  # Repository variables: Settings > Secrets and variables > Actions > Variables.\n  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
     ));
@@ -19659,7 +19756,7 @@ fn init_ci_github_writes_non_blocking_report_workflow() -> Result<(), String> {
     assert!(workspace.join("ripr.toml").exists());
     assert!(
         workflow.starts_with(
-            "name: RIPR\n\n# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/CI.md\non:\n"
+            "name: RIPR\n\n# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md\non:\n"
         ),
         "the adopter has no local CI guide; the generated header must give its public URL"
     );
@@ -23905,7 +24002,7 @@ fn check_python_finding_without_repair_card_names_the_terminal_manual_step() -> 
     )?;
     assert_eq!(
         line,
-        "  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+        "  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
     );
     Ok(())
 }
@@ -24628,7 +24725,10 @@ fn pilot_ranks_the_current_change_past_the_inventory_seam_limit() -> Result<(), 
     // own and count as analyzed.
     assert!(md.contains("- Seam limit reached: analyzed "), "{md}");
     assert!(!md.contains("ranked 1 of "), "{md}");
-    assert!(md.contains("analyzed 4 of 6 seams"), "{md}");
+    // The changed line `byte >= b'0' && byte < b'9'` holds three seams: one
+    // per comparison and one for the whole condition, which shares the first
+    // comparison's origin (#16996). With the kept seam that is 5 of 7.
+    assert!(md.contains("analyzed 5 of 7 seams"), "{md}");
     // `ripr check` never classifies the added seams, so the snapshot is not
     // its population and carries no comparable identity.
     let snapshot: serde_json::Value = serde_json::from_str(
@@ -25510,8 +25610,8 @@ fn artifact_input_commands_do_not_advertise_defaults_they_refuse_to_use() -> Res
     let cases: [(&[&str], &str, &str); 2] = [
         (
             &["first-action"],
-            "  ripr first-action [--root .] (--pr-guidance",
-            "ripr first-action [--root .] [--pr-guidance",
+            "  ripr first-action [--root PATH] (--pr-guidance",
+            "ripr first-action [--root PATH] [--pr-guidance",
         ),
         (
             &["pr-review", "front-panel"],
@@ -28752,6 +28852,15 @@ fn receipt_help_exits_zero_smoke() {
         stdout.contains("canonical repair receipts"),
         "help should describe the receipt command"
     );
+    assert!(stdout.contains("target/ripr/reports/agent-receipt.json"));
+    assert!(stdout.contains("ripr agent review-summary"));
+    assert!(!stdout.contains("legacy alias"), "{stdout}");
+
+    let write = run_ripr(&["receipt", "write", "--help"]);
+    assert_success(&write);
+    let help = String::from_utf8_lossy(&write.stdout);
+    assert!(help.contains("ripr receipt check --path"), "{help}");
+    assert!(!help.contains("legacy alias"), "{help}");
 }
 
 /// Smoke (RIPR-SPEC-0110 control 4): `ripr receipt check --ledger` where the
@@ -28959,22 +29068,15 @@ fn receipt_check_rejects_present_invalid_canonical_gap_id() -> Result<(), Box<dy
     Ok(())
 }
 
-/// Smoke: `ripr agent receipt` (legacy alias) still exits non-zero with a
-/// parse error rather than panicking or silently succeeding with no args —
-/// which confirms the alias is still wired.
+/// The workflow writer requires agent inputs when invoked without arguments.
 #[test]
-fn agent_receipt_legacy_alias_still_dispatches_smoke() {
-    // ripr agent receipt without any args should return a parse error, not panic.
+fn agent_receipt_requires_workflow_inputs_smoke() {
     let output = run_ripr(&["agent", "receipt"]);
-    assert_failure(&output);
+    assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let combined = format!("{stderr}{stdout}");
-    // Should say "requires --json" or "requires --verify-json" or similar — any
-    // parse error from the agent receipt handler means the alias is dispatching.
     assert!(
-        combined.contains("requires") || combined.contains("missing"),
-        "agent receipt should still dispatch and return a parse error; got: {combined}"
+        stderr.contains("agent receipt requires --verify-json"),
+        "{stderr}"
     );
 }
 
@@ -29517,7 +29619,8 @@ fn check_explicit_base_deletion_only_range_does_not_claim_no_behavior_changed() 
 /// all-limited; an owner nothing names reads as a gap instead (see
 /// `tests/agent_unreferenced_owner_gap.rs`).
 #[test]
-fn check_format_agent_all_static_limited_emits_a_route_without_records() -> Result<(), String> {
+fn check_format_agent_all_static_limited_names_each_finding_without_missing() -> Result<(), String>
+{
     let root = unique_temp_workspace("agent-format-all-limited");
     std::fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir: {e}"))?;
     run_git(&root, &["init", "-b", "main"])?;
@@ -29556,11 +29659,16 @@ fn check_format_agent_all_static_limited_emits_a_route_without_records() -> Resu
             "expected both new functions counted as no_static_path (predicate + return_value probes):\n{stdout}"
         ));
     }
-    // #13594: static-limited findings carry no concrete next step, so no
-    // `missing=-` record is printed; `limits=` and the drill-in carry the route.
-    if stdout.contains("no_static_path|src/lib.rs:") || stdout.contains("missing=-") {
+    // Static-limited findings carry no concrete discriminator, so their rows
+    // name the owner instead of `missing=` (#13594): the agent
+    // learns each finding exists and which function it is in.
+    if stdout.contains("missing=")
+        || !stdout.contains("no_static_path|src/lib.rs:5|pct >= 50|test=-|id=")
+        || !stdout.contains("\nowner=levy\n")
+        || !stdout.contains("\nowner=fee\n")
+    {
         return Err(format!(
-            "the all-limited run must not emit missing=- records:\n{stdout}"
+            "the all-limited run must name each finding with an owner= line, never missing=:\n{stdout}"
         ));
     }
     if !stdout.contains("next=ripr explain ") {
@@ -30158,16 +30266,14 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
         ));
     }
     let untracked_only_human = human(&["check", "--root", &root_str]);
-    if !untracked_only_human
-        .contains("Untracked files (src/new.rs) are not in either diff yet; stage them first")
+    if untracked_only_human.matches("git add -N").count() != 1
+        || untracked_only_human.contains("uncommitted source and test changes were not analyzed")
     {
         return Err(format!(
-            "the untracked-only default must print the #5258 note; got:\n{untracked_only_human}"
+            "untracked-only input needs one staging repair and no claim of tracked edits:\n{untracked_only_human}"
         ));
     }
-    // #11159: the committed-history header names the count and the repair
-    // beside `head:`, not only in the end-of-report note.
-    let header_line = "untracked: 1 file not analyzed (src/new.rs); run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`";
+    let header_line = "untracked: 1 file not analyzed (src/new.rs)";
     let header_head = untracked_only_human
         .lines()
         .position(|line| line.starts_with("head: HEAD "));
@@ -30221,8 +30327,8 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
     let empty_worktree = human(&["check", "--root", &root_str]);
     for expected in [
         "Note: deleted files, submodule pointer changes and files ripr does not analyze are not counted, so this empty result does NOT mean no behavior changed.",
-        "Safe next action: the working tree has no changed tracked files against `main`",
-        "Untracked files (src/new.rs) are not in the working-tree diff",
+        "Safe next action: run `git add -N <paths>` for the new files, then re-run `ripr check`",
+        "untracked: 1 file not analyzed (src/new.rs)",
     ] {
         if !empty_worktree.contains(expected) {
             return Err(format!(
@@ -30239,13 +30345,8 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
             "the empty working-tree read must not describe `main...HEAD` or advise `--worktree`; got:\n{empty_worktree}"
         ));
     }
-    if empty_worktree
-        .lines()
-        .any(|line| line.starts_with("untracked:"))
-    {
-        return Err(format!(
-            "a working-tree read must not print the committed-history untracked header line; got:\n{empty_worktree}"
-        ));
+    if empty_worktree.matches("git add -N").count() != 1 {
+        return Err(format!("expected one staging repair:\n{empty_worktree}"));
     }
 
     // (b) A tracked edit beside the untracked file flips the default to the
@@ -30273,9 +30374,9 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
         ));
     }
     let mixed_human = human(&["check", "--root", &root_str]);
-    if !mixed_human.contains(
-        "Untracked files (src/new.rs) are not in the working-tree diff, which covers tracked files only",
-    ) || !mixed_human.contains("`git add -N <path>`")
+    if !mixed_human
+        .contains("untracked: 1 file not analyzed (src/new.rs); run `git add -N <paths>`")
+        || mixed_human.matches("git add -N").count() != 1
     {
         return Err(format!(
             "a working-tree default run must name the untracked file and the intent-to-add repair; got:\n{mixed_human}"
@@ -30298,6 +30399,53 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
     {
         return Err(format!(
             "the GitHub stream must carry the untracked-files warning; got:\n{mixed_github}"
+        ));
+    }
+
+    // A tracked module declaration without changed behavior used to lead
+    // with a base guess while its untracked implementation was named last.
+    std::fs::write(root.join("src/lib.rs"), format!("pub mod new;\n{base_lib}"))
+        .map_err(|err| format!("write module declaration: {err}"))?;
+    let declaration = human(&["check", "--root", &root_str]);
+    let first_note = declaration.lines().find(|line| {
+        line.starts_with("untracked:") || line.starts_with("Hint:") || line.starts_with("Note:")
+    });
+    if !first_note.is_some_and(|line| line.contains("src/new.rs") && line.contains("git add -N"))
+        || declaration.contains("already includes the production change")
+    {
+        return Err(format!(
+            "expected the known untracked file before base advice:\n{declaration}"
+        ));
+    }
+
+    // The force-add remedy and the way to include tracked edits both survive
+    // deduplication on a committed read of a mixed dirty tree.
+    std::fs::write(root.join(".git/info/exclude"), "src/ignored.rs\n")
+        .map_err(|err| format!("exclude ignored file: {err}"))?;
+    std::fs::write(root.join("src/ignored.rs"), "pub fn ignored() {}\n")
+        .map_err(|err| format!("write ignored file: {err}"))?;
+    // #19403: an ignored file gets the force-add note only when a module
+    // declares it, so the crate root declares it here.
+    std::fs::write(
+        root.join("src/lib.rs"),
+        format!("pub mod new;\npub mod ignored;\n{base_lib}"),
+    )
+    .map_err(|err| format!("declare ignored module: {err}"))?;
+    let committed = human(&["check", "--root", &root_str, "--committed"]);
+    if committed.matches("git add -N").count() != 1
+        || !committed.contains("any staged or unstaged tracked edits")
+        || !committed.contains("src/ignored.rs")
+        || !committed.contains("git add -f -N")
+    {
+        return Err(format!(
+            "mixed committed input needs both distinct recoveries:\n{committed}"
+        ));
+    }
+    run_git(&root, &["add", "-N", "src/new.rs"])?;
+    let staged = human(&["check", "--root", &root_str, "--worktree"]);
+    if staged.contains("untracked:") || !staged.contains("src/new.rs") {
+        return Err(format!(
+            "intent-to-add must bring the new source into scope:\n{staged}"
         ));
     }
 
@@ -30333,13 +30481,13 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
     .map_err(|err| format!("write alpha manifest: {err}"))?;
     std::fs::write(
         root.join("crates/alpha/src/lib.rs"),
-        "pub fn kept() -> u8 { 1 }\n",
+        "mod ignored_gen;\nmod proto_out;\npub fn kept() -> u8 { 1 }\n",
     )
     .map_err(|err| format!("write alpha lib.rs: {err}"))?;
     std::fs::write(
         root.join(".gitignore"),
         "target/\ncrates/alpha/src/ignored_gen.rs\nnode_modules/\n.venv/\n\
-crates/alpha/src/proto_out.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
+crates/alpha/src/proto_out.rs\ncrates/alpha/src/stray.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
 src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
     )
     .map_err(|err| format!("write .gitignore: {err}"))?;
@@ -30370,6 +30518,14 @@ src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
         "pub fn built() -> u8 { 3 }\n",
     )
     .map_err(|err| format!("write bgen.rs: {err}"))?;
+    // #17747: an ignored Rust file that sits beside the crate root and that
+    // the root never declares is not part of the crate, so the note must not
+    // name it. `ignored_gen.rs` and `proto_out.rs` are declared in `lib.rs`.
+    std::fs::write(
+        root.join("crates/alpha/src/stray.rs"),
+        "pub fn stray() -> u8 { 5 }\n",
+    )
+    .map_err(|err| format!("write stray.rs: {err}"))?;
     // #17747: an ignored file whose header says a tool generated it is build
     // output (hatch-vcs / setuptools-scm `_version.py`, prost `@generated`),
     // so the `git add -f` advice must not name it. A file that only mentions
@@ -30459,6 +30615,14 @@ __version__ = version = '1.0'\n",
             ));
         }
     }
+    if ignored
+        .iter()
+        .any(|path| path == "crates/alpha/src/stray.rs")
+    {
+        return Err(format!(
+            "JSON must not name an ignored Rust file no module declares; got:\n{report}"
+        ));
+    }
     for generated in [
         "src/pkg/_version.py",
         "crates/alpha/src/proto_out.rs",
@@ -30525,7 +30689,7 @@ __version__ = version = '1.0'\n",
     // working-tree diff rather than the committed-history one.
     std::fs::write(
         root.join("crates/alpha/src/lib.rs"),
-        "pub fn kept() -> u8 { 2 }\n",
+        "mod ignored_gen;\nmod proto_out;\npub fn kept() -> u8 { 2 }\n",
     )
     .map_err(|err| format!("dirty alpha lib.rs: {err}"))?;
     let dirty = human(&["check", "--root", &root_str, "--worktree"]);
@@ -30575,6 +30739,15 @@ __version__ = version = '1.0'\n",
                 "worktree JSON must name the ignored source {expected}; got:\n{dirty_report}"
             ));
         }
+    }
+    if dirty_ignored
+        .iter()
+        .any(|path| path == "crates/alpha/src/stray.rs")
+        || dirty.contains("stray.rs")
+    {
+        return Err(format!(
+            "worktree read must not name an ignored Rust file no module declares; got:\n{dirty_report}"
+        ));
     }
     for generated in [
         "src/pkg/_version.py",
@@ -31230,9 +31403,12 @@ fn check_clean_base_branch_with_untracked_source_leads_with_staging_repair() -> 
         .lines()
         .find(|line| line.contains("Safe next action:"))
         .ok_or_else(|| format!("missing Safe next action line; got:\n{stdout}"))?;
-    if !safe_line.contains("src/extra.rs") || !safe_line.contains("git add -N") {
+    if !stdout.contains("untracked: 1 file not analyzed (src/extra.rs)")
+        || !safe_line.contains("git add -N")
+        || stdout.matches("git add -N").count() != 1
+    {
         return Err(format!(
-            "Start-here must name the untracked file and the staging repair; got: {safe_line}"
+            "the header must name the file and Start here must give its staging repair once; got: {stdout}"
         ));
     }
     if safe_line.contains("edit a tracked source file") {
@@ -35916,7 +36092,12 @@ fn pr_summary_help_exits_cleanly() {
 #[test]
 fn pr_summary_rendered_help_describes_selected_root() -> Result<(), String> {
     let output = run_ripr(&["pr-summary", "--help"]);
-    let help = String::from_utf8_lossy(&output.stdout);
+    // Option descriptions wrap at 80 columns (#17342), so read the help
+    // with whitespace runs collapsed.
+    let help = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if !output.status.success()
         || !help.contains("--root <path>")
         || !help.contains("default: current directory")
@@ -38349,6 +38530,25 @@ fn assert_input_limit_refusal(output: &Output, subject: &str) {
     );
 }
 
+/// A named device (`/dev/zero`) is refused before any read as not a regular
+/// file (#19227); a source that still streams hits the shared input limit.
+/// Either way the command ends with exit 2 instead of reading forever.
+fn assert_bounded_input_refusal(output: &Output, subject: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{subject} must fail as a usage/input error (exit 2):\n{stderr}"
+    );
+    assert!(
+        stderr.contains(NOT_REGULAR_FILE_REFUSAL)
+            || stderr.contains("268435456 byte input limit (256 MiB)"),
+        "{subject} must name the non-regular-file refusal or the input limit:\n{stderr}"
+    );
+}
+
+const NOT_REGULAR_FILE_REFUSAL: &str = "is not a regular file (FIFO, device or socket)";
+
 /// #4480: `ripr check --diff /dev/zero` read forever. The real CLI `check`
 /// path must refuse it at the shared input cap with exit 2.
 #[cfg(unix)]
@@ -38413,7 +38613,7 @@ fn outcome_artifacts_from_endless_device_are_refused_at_input_limit() -> Result<
         Stdio::null(),
         ENDLESS_INPUT_BUDGET,
     )?;
-    assert_input_limit_refusal(&output, "outcome --before /dev/zero");
+    assert_bounded_input_refusal(&output, "outcome --before /dev/zero");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("read /dev/zero failed"),
@@ -38717,7 +38917,7 @@ fn artifact_flags_from_endless_device_are_refused_at_input_limit() -> Result<(),
         for args in cases {
             let output =
                 run_ripr_with_deadline_in(Some(&cwd), args, Stdio::null(), ENDLESS_INPUT_BUDGET)?;
-            assert_input_limit_refusal(&output, &args.join(" "));
+            assert_bounded_input_refusal(&output, &args.join(" "));
         }
         Ok(())
     })();
@@ -38814,7 +39014,7 @@ fn first_pr_artifact_flags_from_endless_device_reach_the_input_limit()
             Stdio::null(),
             ENDLESS_INPUT_BUDGET,
         )?;
-        assert_input_limit_refusal(&check_output, "first-pr --check-output /dev/zero");
+        assert_bounded_input_refusal(&check_output, "first-pr --check-output /dev/zero");
         let ledger = run_ripr_with_deadline_in(
             Some(&root),
             &[
@@ -38838,7 +39038,8 @@ fn first_pr_artifact_flags_from_endless_device_reach_the_input_limit()
         );
         assert!(
             stdout.contains("State: malformed artifact")
-                && stdout.contains("268435456 byte input limit (256 MiB)"),
+                && (stdout.contains("268435456 byte input limit (256 MiB)")
+                    || stdout.contains(NOT_REGULAR_FILE_REFUSAL)),
             "the packet must name the limit, not the wrong-root recovery:\n{stdout}"
         );
         Ok(())
@@ -38886,7 +39087,7 @@ fn receipt_check_ledger_from_endless_device_is_refused_at_input_limit() -> Resul
         ENDLESS_INPUT_BUDGET,
     );
     let _ = std::fs::remove_dir_all(&cwd);
-    assert_input_limit_refusal(&output?, "receipt check --ledger /dev/zero");
+    assert_bounded_input_refusal(&output?, "receipt check --ledger /dev/zero");
     Ok(())
 }
 
@@ -39869,6 +40070,61 @@ fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Resu
         "doctor must name the configured languages: {line}"
     );
     let _ = std::fs::remove_dir_all(&repo);
+    Ok(())
+}
+
+/// #17751: `ripr init` lists only the detected languages when the repository
+/// has no Rust, keeps `rust` first when it does, and keeps `["rust"]` when
+/// nothing is detected.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn init_dry_run_lists_rust_only_when_rust_is_detected() -> Result<(), String> {
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case<'_>; 4] = [
+        (
+            "ts-only",
+            &[
+                ("tsconfig.json", "{}\n"),
+                ("package.json", "{}\n"),
+                ("src/a.ts", "export const f = (x: number) => x;\n"),
+            ],
+            "enabled = [\"typescript\"]",
+        ),
+        (
+            "py-only",
+            &[("pyproject.toml", "[project]\nname = \"d\"\n")],
+            "enabled = [\"python\"]",
+        ),
+        (
+            "rust-py",
+            &[
+                ("Cargo.toml", "[package]\nname = \"d\"\n"),
+                ("pyproject.toml", "[project]\nname = \"d\"\n"),
+            ],
+            "enabled = [\"rust\", \"python\"]",
+        ),
+        ("empty", &[], "enabled = [\"rust\"]"),
+    ];
+    for (label, files, expected) in cases {
+        let repo = unique_temp_workspace(&format!("init-detected-{label}"));
+        std::fs::create_dir_all(&repo).map_err(|e| format!("mkdir: {e}"))?;
+        for (path, body) in files {
+            let target = repo.join(path);
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {path}: {e}"))?;
+            }
+            std::fs::write(&target, body).map_err(|e| format!("write {path}: {e}"))?;
+        }
+        let root = repo.display().to_string();
+        let output = run_ripr(&["init", "--root", &root, "--dry-run"]);
+        assert_success(&output);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.lines().any(|line| line.trim() == expected),
+            "{label}: expected `{expected}` in:\n{stdout}"
+        );
+        let _ = std::fs::remove_dir_all(&repo);
+    }
     Ok(())
 }
 

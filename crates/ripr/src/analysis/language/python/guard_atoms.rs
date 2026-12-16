@@ -441,8 +441,16 @@ impl Reader<'_> {
         let [subject, classes] = parts.as_slice() else {
             return None;
         };
-        let value = self.scalar(subject.trim())?;
-        let kind = scalar_kind(&value)?;
+        let subject = subject.trim();
+        // A list, tuple, set or dict display is an instance of none of the
+        // scalar classes, whatever its elements are and whether or not the
+        // owner later mutates it; only a rebinding (`stable`) could change
+        // its type before the guard (#17393).
+        let kind = if self.container_display(subject) {
+            None
+        } else {
+            Some(scalar_kind(&self.scalar(subject)?)?)
+        };
         let classes = classes.trim();
         let names: Vec<&str> = match classes.strip_prefix('(') {
             Some(tuple) => tuple.strip_suffix(')')?.split(',').map(str::trim).collect(),
@@ -458,6 +466,17 @@ impl Reader<'_> {
         }
         let mut matched = false;
         for name in names {
+            let Some(kind) = kind else {
+                // Which container class a display belongs to is not read
+                // here, so only the classes no display belongs to are
+                // answered.
+                match name {
+                    "int" | "float" | "str" | "bool" | "bytes" | "bytearray" | "complex" => {
+                        continue;
+                    }
+                    _ => return None,
+                }
+            };
             matched |= match name {
                 "int" => matches!(kind, ScalarKind::Int | ScalarKind::Bool),
                 "float" => kind == ScalarKind::Float,
@@ -470,6 +489,19 @@ impl Reader<'_> {
             };
         }
         Some(matched)
+    }
+
+    /// Whether this row binds the owner parameter `name` to a literal list,
+    /// tuple, set or dict display.
+    fn container_display(&self, name: &str) -> bool {
+        self.stable(name)
+            && self
+                .owner
+                .parameters
+                .iter()
+                .any(|parameter| parameter.name == name)
+            && !self.row.bindings.contains_key(name)
+            && (self.row.elements.contains_key(name) || self.row.dict_keys.contains_key(name))
     }
 }
 

@@ -66,3 +66,19 @@ pub(in crate::analysis) fn path_value_is_constant(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+/// #15274: `Enum::Variant` as exactly two plain identifier segments
+/// (surrounding whitespace aside), with no `Self`, `self`, `super` or
+/// `crate` qualifier. Whether it names a unit variant is the caller's
+/// question.
+pub(in crate::analysis) fn plain_enum_variant_path(text: &str) -> Option<(&str, &str)> {
+    let (owner, variant) = text.trim().split_once("::")?;
+    let plain = |segment: &str| {
+        segment.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && segment
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    };
+    (plain(owner) && plain(variant) && !["Self", "self", "super", "crate"].contains(&owner))
+        .then_some((owner, variant))
+}

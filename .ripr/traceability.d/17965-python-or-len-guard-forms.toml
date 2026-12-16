@@ -13,6 +13,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/guard_or_len_tests.rs::a_local_list_changed_before_the_call_keeps_credit",
   "crates/ripr/src/analysis/language/python/guard_or_len_tests.rs::only_the_classes_an_isinstance_guard_names_must_be_builtins",
   "crates/ripr/src/analysis/language/python/guard_or_len_tests.rs::a_grouped_decimal_bound_is_read",
+  "crates/ripr/src/analysis/language/python/guard_or_len_tests.rs::a_display_is_answered_only_for_classes_no_display_belongs_to",
 ]
 fixtures = [
   "fixtures/python_or_guard_unentered_weakly_exposed",
