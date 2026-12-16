@@ -1277,7 +1277,7 @@ impl TypeScriptAdapter {
             // makes every unresolved bare specifier unknown (#18253 review).
             aliases_modeled: options.resolve_tsconfig_paths
                 && alias_load_gap.is_none()
-                && !gap_reach::resolution_may_be_remapped(&options.root, alias_map_ref),
+                && !gap_reach::has_hidden_resolution(&options.root, alias_map_ref),
         };
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
