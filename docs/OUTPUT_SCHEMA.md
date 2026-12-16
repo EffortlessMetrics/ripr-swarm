@@ -1236,6 +1236,7 @@ and has no legend or repeated disclaimers.
 #ripr agent static-advisory base=BASE findings=N gaps=G [folded_gaps=F] [unconfirmed_gaps=U] [repairable=1] CLASS=COUNT ...
 CLASS|FILE:LINE|CHANGED EXPRESSION|missing=VALUE|test=tK|id=FINDING_ID
 stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
+owner=OWNER_NAME
 place=TEST|run=COMMAND|confidence=C
 tK=FILE:LINE TEST_NAME ORACLE_KIND `ORACLE TEXT` miss=MISS
 +M more gaps not shown; `--format json` lists all
@@ -1244,7 +1245,7 @@ next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
 ```
 
-- `place=` follows a limited record's `stages=` row (and its `owner=` line,
+- `place=` follows a record's `stages=` row (and its `owner=` line,
   when printed) when the finding has a Python repair route (#17795). A
   card-less routed finding prints a record without `missing=` (#18397), so its
   `place=` prints here too. The line carries the producer's suggested
@@ -1387,6 +1388,11 @@ verify=complete|outcome=O|findings=N|exposed=N
   names states only; the stage summaries and capping basis stay in
   `--format json` (`evidence_stages`). Records-free terminal runs print no
   `stages=` line.
+- `owner=NAME` follows a record's `stages=` row on gap, `open=` and limited
+  records alike, printed only when the owner differs from the previous printed
+  row's (#19717). It names the function the changed line belongs to, so an
+  agent reading only this report knows which function a test must call, even
+  when `missing=` already names the check and no `ripr explain` is needed.
 - `tK` rows name the first contributing related test of each listed gap,
   ranked by relation confidence first (a direct owner call ahead of a test
   linked only by file location), then by oracle strength (#13603), written
@@ -1426,8 +1432,7 @@ verify=complete|outcome=O|findings=N|exposed=N
   `CLASS|FILE:LINE|EXPR|limit=KIND|test=tK|id=ID` (`KIND` is the producer's
   static-limit kind; the `limit=` field is omitted when it named none, so the
   row carries neither `missing=` nor `limit=`; never `missing=-`), then its
-  `stages=` row and an `owner=NAME` line, printed only when the owner differs
-  from the previous printed row's. Rows here carry `limit=` inline, while
+  `stages=` row and its `owner=NAME` line (as for every record). Rows here carry `limit=` inline, while
   `explain --format agent` prints it as its own line. Discriminator-bearing
   records print first. `next=` drills into the first printed record (#13594).
 - Terminal states are one explicit line: `done=` (no weak or unobserved gap is

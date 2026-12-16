@@ -978,6 +978,52 @@ fn limited_rows_print_owner_only_when_it_changes() {
     assert_eq!(text.matches("|limit=").count(), 0, "{text}");
 }
 
+/// #19717: a gap row whose `missing=` names the check still names its owner,
+/// once per run of rows on one owner, so an agent reading only the find
+/// output knows which function to test without a `ripr explain` call.
+#[test]
+fn gap_rows_name_their_owner_once_per_owner() {
+    let mut findings = Vec::new();
+    for (id, line, owner) in [
+        ("probe:g1", 1, "src/lib.rs::levy"),
+        ("probe:g2", 2, "src/lib.rs::levy"),
+        ("probe:g3", 3, "src/lib.rs::fee"),
+    ] {
+        let mut gap = weak_gap(id, line);
+        gap.probe.owner = Some(crate::domain::SymbolId(owner.to_string()));
+        findings.push(gap);
+    }
+    let text = rendered(&output(findings));
+    assert!(text.contains("|missing=pct == 50|"), "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let owners: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("owner="))
+        .collect();
+    assert_eq!(owners, ["owner=levy", "owner=fee"], "{text}");
+    // Each owner line follows the `stages=` row of its first record.
+    let levy = lines.iter().position(|line| *line == "owner=levy");
+    let first_row = lines
+        .iter()
+        .position(|line| line.contains("|src/lib.rs:1|"));
+    assert_eq!(levy, first_row.map(|row| row + 2), "{text}");
+    assert!(
+        lines
+            .get(levy.map_or(0, |at| at - 1))
+            .is_some_and(|line| line.starts_with("stages=")),
+        "{text}"
+    );
+}
+
+/// A gap without a recorded owner prints no `owner=` line.
+#[test]
+fn a_gap_row_without_an_owner_prints_no_owner_line() {
+    let text = rendered(&output(vec![weak_gap("probe:g1", 1)]));
+    assert!(text.contains("|missing=pct == 50|"), "{text}");
+    assert!(!text.contains("owner="), "{text}");
+}
+
 /// #13238 measured repro: two no_static_path findings and no gaps. The agent
 /// surface must not collapse to a bare stop line while the human surface for
 /// the same run names a file, a gap id, and the co-located-test next step.

@@ -1665,6 +1665,16 @@ drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.
 
+### Owner Lines On Every Agent Record
+
+Every `check --format agent` record (gap, `open=` limited, and `stop=` limited
+alike, with or without `missing=`) is followed after its `stages=` row by an
+`owner=NAME` line when its owner differs from the previous printed row's
+(#19717). A row whose `missing=` already names the check needs no `ripr
+explain`, so without this line an agent reading only the find output could not
+tell which function its test must call. The line names the producer's probe
+owner and nothing else; it adds no verdict.
+
 ## Test Mapping
 
 - `crates/ripr/src/output/human/triage/removal_action.rs::tests::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
