@@ -237,11 +237,22 @@ Updated:
 ## Pending — inherent_receiver_async_function (21)
 
 Reason:
-RIPR-SPEC-0114: the reaching test is in the owner's own file, so the next step names the direct-test route (#18998)
+RIPR-SPEC-0118: qualify the unresolved-edge next step to tests through the public API (#17789)
 
 Command:
 `cargo xtask goldens bless inherent_receiver_async_function --reason "..."`
 
 Updated:
 - `expected/check.json`
+- `expected/human.txt`
+
+## Pending — inherent_receiver_async_function (22)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_async_function --reason "..."`
+
+Updated:
 - `expected/human.txt`

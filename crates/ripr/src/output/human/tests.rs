@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{push_after_paragraph, render_full_with_config};
 use super::{render, render_finding, render_header_summary, render_with_config, terminal_safe};
 use crate::analysis::PreviewLanguageAdvisory;
@@ -212,6 +213,13 @@ fn a_base_that_already_contains_head_names_that_cause_in_the_headline() -> Resul
             render_full_with_config(output, &config),
         ] {
             assert!(rendered.contains(headline), "{label}: {rendered}");
+            if (headline == CONTAINED || headline == EMPTY_DIFF)
+                && rendered.contains("submodule pointer changes")
+            {
+                return Err(format!(
+                    "{label}: skipped-file caveat on an empty range: {rendered}"
+                ));
+            }
             for other in [CONTAINED, EMPTY_DIFF, NO_LANGUAGE] {
                 if other != headline {
                     assert!(!rendered.contains(other), "{label}: {rendered}");
@@ -252,14 +260,16 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
             // #13036: a Git range whose base commit is HEAD is empty by
             // construction, so the headline names the empty diff.
             "Nothing to check: the diff against the comparison base is empty",
+            false,
         ),
         (
             &worktree,
             "Note: the working tree has no analyzable changed files against `HEAD`, so there was nothing to analyze.",
             "Nothing to check: no changed source file in a language ripr analyzes was available",
+            true,
         ),
     ];
-    for (output, expected, headline) in cases {
+    for (output, expected, headline, needs_caveat) in cases {
         for rendered in [
             render_with_config(output, &config),
             render_full_with_config(output, &config),
@@ -269,10 +279,9 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
             // not open with an all-clear style "No findings".
             assert!(rendered.contains(headline), "{rendered}");
             assert!(!rendered.contains("No findings:"), "{rendered}");
-            assert!(
-                rendered.contains("does NOT mean no behavior changed"),
-                "{rendered}"
-            );
+            if rendered.contains("submodule pointer changes") != needs_caveat {
+                return Err(format!("unexpected skipped-file caveat: {rendered}"));
+            }
             assert!(
                 !rendered.contains("contains no changed files"),
                 "{rendered}"
@@ -2169,6 +2178,47 @@ fn unconfirmed_reach_finding_renders_at_note_severity() {
     ));
 }
 
+/// #19531: a weak finding the TypeScript producer marked strong-but-untied
+/// renders `note`, not a configured `warning`; the same marker on any other
+/// class is ignored, an unmarked weak finding keeps `warning`, and a
+/// configured `off` passes through.
+#[test]
+fn untied_strong_oracle_finding_renders_at_note_severity() {
+    use crate::config::ConfigSeverity;
+    let default = RiprConfig::default();
+    let digest = |finding: &Finding, config: &RiprConfig| {
+        super::sections::render_finding_digest_with_config(finding, config, Path::new("."))
+    };
+    let mut plain = sample_finding();
+    plain.class = ExposureClass::WeaklyExposed;
+    assert_eq!(plain.ripr.reach.state, StageState::Yes, "fixture subject");
+    assert!(digest(&plain, &default).contains("severity: warning,"));
+
+    for reason in ["line_shape_unrecognised", "boundary_unwitnessed"] {
+        let mut untied = plain.clone();
+        untied.evidence.push(format!(
+            "{}{reason}",
+            crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+        ));
+        let rendered = digest(&untied, &default);
+        assert!(rendered.contains("severity: note,"), "{reason}: {rendered}");
+        assert!(render_finding(&untied).starts_with("NOTE "), "{reason}");
+        let mut config = RiprConfig::default();
+        config.severity.findings.weakly_exposed = ConfigSeverity::Off;
+        assert!(
+            digest(&untied, &config).contains("severity: off,"),
+            "{reason}"
+        );
+        // The marker only demotes a weak finding.
+        let mut other = untied.clone();
+        other.class = ExposureClass::ReachableUnrevealed;
+        assert!(
+            digest(&other, &default).contains("severity: warning,"),
+            "{reason}"
+        );
+    }
+}
+
 /// #15336: the `State:` words follow the selected finding's reach, and
 /// the first-run legend (the same render `--legend` forces), the repeat
 /// pointer and the `human-full` `Terms:` line never say these buckets
@@ -3945,8 +3995,8 @@ fn empty_live_output(no_scope_provided: bool) -> CheckOutput {
 }
 
 /// #5358: a committed-history run that left untracked files out names
-/// their count and the exact repair in the header, beside `head:`. The
-/// line is absent when nothing was left out, and on a working-tree read.
+/// their count and the exact repair beside `head:`. A working-tree read
+/// gives a rerun that keeps its existing working-tree mode.
 #[test]
 fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     let mut output = empty_live_output(false);
@@ -3959,7 +4009,7 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     let rendered = render(&output);
     assert!(
         rendered.contains(
-            "head: HEAD 1a2b3c4\nuntracked: 2 files not analyzed (tests/new.rs, src/new.rs); run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n"
+            "head: HEAD 1a2b3c4\nuntracked: 2 files not analyzed (tests/new.rs, src/new.rs); run `git add -N <paths>` for the new files, then `ripr check --worktree`"
         ),
         "{rendered}"
     );
@@ -3984,10 +4034,8 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     let mut worktree = empty_live_output(false);
     worktree.untracked_working_tree_source_paths = vec!["tests/new.rs".to_string()];
     assert!(
-        !render(&worktree)
-            .lines()
-            .any(|line| line.starts_with("untracked:")),
-        "a working-tree read carries its own disclosure"
+        render(&worktree).contains("untracked: 1 file not analyzed (tests/new.rs); run `git add -N <paths>` for the new files, then re-run `ripr check`"),
+        "an explicit working-tree read needs the staging remedy"
     );
 }
 
@@ -4017,14 +4065,12 @@ fn empty_working_tree_read_describes_the_working_tree_and_names_untracked_files(
     );
     assert!(
         rendered.contains(
-            "Safe next action: the working tree has no changed tracked files against `main`; make a change, or `git add -N <path>` a new file, and re-run"
+            "Safe next action: run `git add -N <paths>` for the new files, then re-run `ripr check`"
         ),
         "{rendered}"
     );
     assert!(
-        rendered.contains(
-            "Note: Untracked files (src/new.rs) are not in the working-tree diff, which covers tracked files only"
-        ),
+        rendered.contains("untracked: 1 file not analyzed (src/new.rs)"),
         "{rendered}"
     );
     assert!(!rendered.contains("main...HEAD"), "{rendered}");
@@ -4955,10 +5001,28 @@ fn preview_limited_safe_action_names_limitation_block_when_no_fields_missing() {
 
     assert!(rendered.contains("State: preview language, advisory only"));
     assert!(rendered.contains(
-        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n"
+        "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`\n"
     ));
     assert!(!rendered.contains("complete the missing repair-packet fields before acting"));
     assert!(!rendered.contains("the repair packet is complete but remains advisory"));
+}
+
+// #17693: a TypeScript limit raised from the changed production code is not
+// cleared by a test change, so the triage line must not say "rerun". A
+// test-side kind (MockedModule above) keeps the rerun wording.
+#[test]
+fn preview_limited_safe_action_says_test_cannot_clear_production_side_limit() {
+    let mut finding = typescript_preview_finding(false);
+    finding
+        .evidence
+        .retain(|line| !line.starts_with("missing_actionability_fields: "));
+    finding.static_limit_kind = Some(crate::domain::StaticLimitKind::DynamicDispatch);
+    let rendered = render(&single_finding_output(finding));
+
+    assert!(rendered.contains(
+        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand\n"
+    ), "{rendered}");
+    assert!(!rendered.contains("resolve the limitation and rerun preview evidence"));
 }
 
 // Guard against over-crediting the limitation arm: the same blocked
@@ -4982,7 +5046,7 @@ fn preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind
         ),
         "{rendered}"
     );
-    assert!(!rendered.contains("blocked by the named static limitation"));
+    assert!(!rendered.contains("a named analysis limit, not a missing field"));
     assert!(!rendered.contains("complete the missing repair-packet fields"));
 }
 
@@ -8982,6 +9046,64 @@ fn render_python_not_enabled_note_uses_typed_nested_packages() {
     );
     let none = render_with(".", &[], "services/a/x.py");
     assert!(!none.contains("--root"), "got:\n{none}");
+    // #17537: the one-package hint says the other packages' tests go unread.
+    assert!(
+        picked.contains("`; tests in the other packages are then not read."),
+        "got:\n{picked}"
+    );
+}
+
+/// #17537: changes in two nested packages name both and point back at
+/// enabling Python at this root; no single `--root <package>` is offered.
+#[test]
+fn render_python_not_enabled_note_names_every_changed_package() {
+    if !cfg!(feature = "lang-python") {
+        return;
+    }
+    let mut output = CheckOutput {
+        value_origins: Default::default(),
+        harness_projections: Vec::new(),
+        schema_version: "0.1".to_string(),
+        tool: "ripr".to_string(),
+        mode: Mode::Draft,
+        root: PathBuf::from("."),
+        base: None,
+        summary: Summary::default(),
+        findings: vec![],
+        preview_language_advisories: vec![PreviewLanguageAdvisory {
+            language: "python".to_string(),
+            file_count: 2,
+            sample_paths: vec![
+                "services/a/src/x.py".to_string(),
+                "services/b/src/y.py".to_string(),
+            ],
+            javascript_file_count: 0,
+            enabled: false,
+            nested_packages: vec!["services/a".to_string(), "services/b".to_string()],
+        }],
+        language_runs: Vec::new(),
+        no_scope_provided: false,
+        unanalyzed_working_tree: false,
+        untracked_working_tree_source_paths: Vec::new(),
+        ignored_working_tree_source_paths: Vec::new(),
+        unlinked_python_tests: None,
+        outside_root_changes: None,
+        owner_opt_outs: Vec::new(),
+        file_fact_cache: None,
+        suppression: None,
+        analysis_outcome: None,
+        partial_scope: None,
+        analyzed_revisions: None,
+    };
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("Your changes are in `services/a`, `services/b`;"),
+        "got:\n{rendered}"
+    );
+    assert!(!rendered.contains("ripr check --root "), "got:\n{rendered}");
+    output.preview_language_advisories[0].sample_paths = vec!["services/b/src/y.py".to_string()];
+    let one = render(&output);
+    assert!(!one.contains("Your changes are in"), "got:\n{one}");
 }
 
 #[test]
@@ -10771,4 +10893,35 @@ fn untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it() {
         plain.contains("Why no path: no related test was found that reaches this change"),
         "{plain}"
     );
+}
+
+/// #17440: an explicit `--base` whose range is empty puts the untracked
+/// repair under Start here, once, and leaves the header line as a plain
+/// disclosure (the `no_scope_provided` case is covered above).
+#[test]
+fn explicit_empty_range_puts_the_untracked_repair_under_start_here_once() -> Result<(), String> {
+    let mut output = empty_range_output(
+        Some("main"),
+        crate::analysis_outcome::AnalysisOutcomeKind::NoScope,
+        0,
+    )?;
+    output.unanalyzed_working_tree = true;
+    output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("untracked: 1 file not analyzed (src/new.rs)\n"),
+        "the header must not carry the repair here:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "Safe next action: run `git add -N <paths>` for the new files, then `ripr check --worktree`"
+        ),
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered.matches("git add -N <paths>").count(),
+        1,
+        "{rendered}"
+    );
+    Ok(())
 }

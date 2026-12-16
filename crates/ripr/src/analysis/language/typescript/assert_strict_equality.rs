@@ -64,7 +64,20 @@ pub(crate) fn strict_equality_truthiness_assertion(
             .get(span.start as usize..span.end as usize)
             .map(|text| text.trim().to_string())
     };
+    let observed_expression = text(actual)?;
     let expected_value = Some(text(expected)?);
+    // RIPR-SPEC-0243 rule 9b (#18871): `assert(Boolean(x) === true)` and
+    // `assert((x > 0) === true)` pin a boolean projection, not the value, so
+    // they keep the truthiness reading they had before #17786.
+    let exact = (OracleKind::ExactValue, OracleStrength::Strong);
+    if demote_boolean_projection(
+        exact.clone(),
+        Some(&observed_expression),
+        expected_value.as_deref(),
+    ) != exact
+    {
+        return None;
+    }
     let oracle_strength = OracleStrength::Strong;
     let oracle_confidence = derive_oracle_confidence(&oracle_strength, &expected_value, method);
     Some(TypeScriptAssertion {
@@ -76,7 +89,7 @@ pub(crate) fn strict_equality_truthiness_assertion(
         mock_payload: None,
         error_payload: None,
         observed_start: Some(actual.span().start),
-        observed_expression: Some(text(actual)?),
+        observed_expression: Some(observed_expression),
         expected_value_or_variant: expected_value,
         has_dynamic_matcher_arg: false,
         dynamic_expected_text: None,
@@ -84,6 +97,7 @@ pub(crate) fn strict_equality_truthiness_assertion(
         rendered_call: Some(format!("{callee_text}(... === ...)")),
         loose_number_expected: false,
         expected_object_const: None,
+        loose_literal_pin: false,
         // `===` is the comparison `assert.strictEqual` makes.
         compares_reference_identity: true,
     })

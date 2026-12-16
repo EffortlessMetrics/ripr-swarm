@@ -1,0 +1,15 @@
+# Committed-history name-only test targets survive worktree alternate layouts (#16054).
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs::committed_view_recovers_dropped_name_only_target",
+  "crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs::committed_view_recovers_workspace_member_name_only_target",
+  "crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs::committed_git_probe_enables_name_only_test_target",
+  "crates/ripr/tests/committed_name_only_test_target.rs::committed_check_credits_smoke_when_alternate_layout_is_staged",
+  "crates/ripr/tests/committed_name_only_test_target.rs::committed_check_credits_smoke_when_alternate_layout_is_untracked",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/cargo_targets.rs",
+  "crates/ripr/src/analysis/committed_source.rs",
+  "crates/ripr/src/analysis/workspace/module_graph.rs",
+]
