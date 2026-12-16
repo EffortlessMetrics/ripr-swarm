@@ -1188,9 +1188,9 @@ pub(super) fn has_explicit_functools_memoization_provenance(
         return false;
     }
     match decorator.rsplit_once('.') {
-        Some((receiver, _)) => imports.iter().any(|import| {
-            import_binds_stdlib_functools_module(import) && import.alias == receiver
-        }),
+        Some((receiver, _)) => imports
+            .iter()
+            .any(|import| import_binds_stdlib_functools_module(import) && import.alias == receiver),
         None => true,
     }
 }
