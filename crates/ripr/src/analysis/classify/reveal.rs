@@ -2025,6 +2025,30 @@ fn twin_call_follows(word: &str, after: &str) -> bool {
         || (after.starts_with("::<") && word.starts_with(|ch: char| ch.is_lowercase() || ch == '_'))
 }
 
+/// Whether a name is the callee of a parenthesized call: `(make_bag)(20)`
+/// or `((make_bag))(20)` runs `make_bag` like `make_bag(20)` (#19677).
+/// `before` is the text ahead of the name and `after` the text after it.
+/// The opening parenthesis must group (not follow a callee, an index,
+/// another group, a turbofish or a macro name), so the argument in
+/// `apply(make_bag)(20)` is not read as the callee. A keyword (`return`,
+/// `if`, `match`), `=>`, `->`, a spaced comparison or a prefix `!` still
+/// groups.
+fn twin_parenthesized_call(before: &str, after: &str) -> bool {
+    let mut before = before.trim_end();
+    let mut after = after.trim_start();
+    let mut wrapped = false;
+    while let (Some(open), Some(close)) = (before.strip_suffix('('), after.strip_prefix(')')) {
+        let ahead = open.trim_end();
+        if twin_paren_follows_callee(ahead, open.len() > ahead.len()) {
+            return false;
+        }
+        before = ahead;
+        after = close.trim_start();
+        wrapped = true;
+    }
+    wrapped && after.starts_with('(')
+}
+
 /// `text` up to the first `;` outside brackets (`vec![20; n]` keeps its
 /// repeat count).
 fn twin_statement(text: &str) -> &str {
@@ -2142,6 +2166,30 @@ fn twin_path_step(before: &str) -> bool {
 }
 
 /// A keyword that may be followed by a parenthesized expression.
+/// Whether an opening parenthesis after `ahead` (its text with trailing
+/// space trimmed; `spaced` when space was trimmed) calls or indexes into
+/// what `ahead` ends with rather than grouping.
+fn twin_paren_follows_callee(ahead: &str, spaced: bool) -> bool {
+    let mut back = ahead.chars().rev();
+    match (back.next(), back.next()) {
+        (Some(ch), _) if twin_ident(ch) => {
+            let word_start = ahead
+                .char_indices()
+                .rev()
+                .take_while(|(_, ch)| twin_ident(*ch))
+                .last()
+                .map_or(0, |(at, _)| at);
+            !twin_keyword_before_paren(&ahead[word_start..])
+        }
+        (Some(')' | ']'), _) => true,
+        // `f::<T>(..)` calls; `=>`, `->` and a spaced `a > (..)` group.
+        (Some('>'), Some(prev)) => !(matches!(prev, '=' | '-') || spaced || prev.is_whitespace()),
+        // `name!(..)` is a macro; a prefix `!(..)` negates a group.
+        (Some('!'), Some(prev)) => twin_ident(prev),
+        _ => false,
+    }
+}
+
 fn twin_keyword_before_paren(word: &str) -> bool {
     matches!(
         word,
@@ -2217,6 +2265,7 @@ impl TwinIndependence<'_> {
         let needs_resolution = twin_tokens(&masked).into_iter().any(|(from, to)| {
             let name = &masked[from..to];
             twin_call_follows(name, &masked[to..])
+                || twin_parenthesized_call(&masked[..from], &masked[to..])
                 || (twin_macro_call(&masked, to) && !twin_std_macro(name))
                 || (!twin_path_step(masked[..from].trim_end()) && self.is_local(name))
         });
@@ -2391,7 +2440,8 @@ impl TwinIndependence<'_> {
                     // a let-bound one (#19377): its callee must be resolvable
                     // and owner-free, and not a local closure.
                     if word != binding
-                        && twin_call_follows(word, after)
+                        && (twin_call_follows(word, after)
+                            || twin_parenthesized_call(before, after))
                         && !twin_keyword_before_paren(word)
                         // A tuple-struct or variant constructor (`EmbSku(..)`)
                         // has no body to run the owner; its arguments are
@@ -2653,7 +2703,8 @@ impl TwinIndependence<'_> {
                 if twin_macro_call(&masked, to) {
                     return twin_std_macro(word);
                 }
-                let called = twin_call_follows(word, &masked[to..]);
+                let called = twin_call_follows(word, &masked[to..])
+                    || twin_parenthesized_call(&masked[..from], &masked[to..]);
                 !called
                     || self.callee_owner_free_on(
                         word,
@@ -2712,7 +2763,7 @@ impl TwinIndependence<'_> {
             if word.chars().next().is_some_and(|c| c.is_ascii_digit()) {
                 return true;
             }
-            if twin_call_follows(word, after) {
+            if twin_call_follows(word, after) || twin_parenthesized_call(before, after) {
                 let method = before.ends_with('.');
                 let qualified = before.ends_with("::");
                 // A call through a local (a closure) hides its body.
