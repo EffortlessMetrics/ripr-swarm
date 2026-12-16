@@ -3370,11 +3370,20 @@ fn unresolved_reach_limit_for_owner(
     reach_summary: &str,
 ) -> Option<StaticLimitKind> {
     match reach_state {
-        StageState::Opaque | StageState::Weak => owner_fn
-            .and_then(|owner| reach_limit::unresolved_reach_evidence(owner, context))
-            .filter(|(summary, _kind)| reach_summary.contains(summary.as_str()))
-            .map(|(_summary, kind)| kind)
-            .or_else(|| reach_limit::summary_limit_kind(reach_summary)),
+        StageState::Opaque | StageState::Weak => {
+            // Every producer summary embeds its own limit-kind token, one of
+            // the five `summary_limit_kind` reads. A stage summary with none
+            // of them therefore carries no producer witness and has no token
+            // fallback either, so the producer is not asked: its trait-dispatch
+            // tier builds the whole-index type-mention table, which a `weak`
+            // reach with another cause would pay for only to discard.
+            let fallback = reach_limit::summary_limit_kind(reach_summary)?;
+            owner_fn
+                .and_then(|owner| reach_limit::unresolved_reach_evidence(owner, context))
+                .filter(|(summary, _kind)| reach_summary.contains(summary.as_str()))
+                .map(|(_summary, kind)| kind)
+                .or(Some(fallback))
+        }
         _ => None,
     }
 }
