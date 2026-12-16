@@ -121,6 +121,20 @@ bind:
   exact binding lines, so a non-ASCII local does not give a new gap there,
   and an NFKC rebinding stays unread by them and by the lookup-table
   subscript reading (`binds_name`).
+  The same scan reads four more statement shapes as rebindings (#19502): an
+  `as name` target that does not end its line (`with a() as name, b():`, a
+  parenthesized `with` item on a line of its own) or sits in a bracketed
+  target list (`as (name, other)`, `as [name]`); any bare mention of the
+  name on a line that starts with `case` (a capture such as `case (name,):`;
+  a name the pattern's guard only reads, a call statement `case(name)` and
+  ` as name` inside a string count too); an `async for` target; and an
+  `import` statement that binds the name. Before, the guard was evaluated
+  against the call-time argument although the statement had replaced it, and
+  a test that enters the branch read as excluded. `owner_binding_lines`,
+  which the gap-reporting readers use, is unchanged. Still missed: a capture
+  or `for` target on a continuation line of a multi-line header
+  (`case (` / `    name,` / `):`), and an import line with a trailing
+  comment (`from m import name  # note`).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).
@@ -197,7 +211,16 @@ The same all-rows-excluded rule covers two more branch shapes, in
 - An edit that changes only the literal default of `TABLE.get(key, default)`,
   where `TABLE` is one module-level dict literal of scalar keys that nothing
   in the file but `.get` reads touches and no related test mentions or
-  rebinds. A row is excluded when its literal key equals a table key.
+  rebinds. A row is excluded when its literal key equals a table key. A
+  related test with setup it does not name (a fixture or hook in a
+  `conftest.py` up its directory chain, an autouse fixture or setup hook in
+  its own module) can have the table emptied before the call, so the rule
+  does not read the table for it. The same holds when the test's file spells
+  the table's own name outside its test functions (a fixture the test
+  requests, a helper it calls), or when that code cannot be read for names
+  (an f-string field holding a quote). An alias of the table, its name in a
+  string (`getattr(m, "TABLE")`), a helper imported from another module and
+  an earlier test that changes the table are not seen (#19200).
 
 Both fail open exactly like the guard rule: an unbound call row, a `*args`
 unpack, a non-literal input or any unreadable structure keeps the existing

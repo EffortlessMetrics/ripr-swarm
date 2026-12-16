@@ -8,6 +8,10 @@ use crate::agent::command_specs::{command_display_is_nonblank, command_displays_
 use crate::agent::loop_commands::shell_arg_for;
 use crate::domain::{CommandRole, CommandSpec, EvidenceState};
 use crate::output::gap_source_subject::{self, GapSourceSubject};
+use crate::output::receipt_lifecycle::{
+    RECEIPT_MOVEMENT_IMPROVED, RECEIPT_MOVEMENT_UNCHANGED, receipt_movement_is_recognized,
+    recognized_receipt_movement_lifecycle,
+};
 use crate::output::receipt_write::receipt_write_command;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -636,6 +640,15 @@ fn repo_exposure_analysis_coverage(
         "analysis_inputs".to_string(),
         source.get("analysis_inputs")?.clone(),
     );
+    // #10166: the checkout-path independent workspace identity, when the
+    // producer could describe the tree by itself. Absent otherwise.
+    if let Some(identity) = source.get("portable_workspace_identity")
+        && identity.as_str().is_some_and(|text| !text.is_empty())
+    {
+        corpus
+            .as_object_mut()?
+            .insert("portable_workspace_identity".to_string(), identity.clone());
+    }
     let corpus = &corpus;
     if !corpus_identity_is_well_formed(corpus)
         || crate::output::gap_source_subject::analyzed_production_files(corpus).is_none()
@@ -2870,6 +2883,14 @@ fn gap_record_from_python_no_repair_card_finding(
             )
         })
         .flatten();
+    // The producer distinguishes an unreadable computed operand from an established
+    // missing boundary. Read its stable code, independent of the Missing prose.
+    let unplaced = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
+    let unplaced_operand = finding["confidence_basis"].as_array().is_some_and(|basis| {
+        basis
+            .iter()
+            .any(|cap| cap["code"].as_str() == Some(unplaced.as_str()))
+    });
     // #11103: the boundary decline already names the equality in the Missing
     // check but cannot bind one operand to a test input, so no repair card
     // exists. Name that operand instead of the generic line; routing stays
@@ -2883,6 +2904,11 @@ fn gap_record_from_python_no_repair_card_finding(
         .filter(|_| first_missing_discriminator_value(finding).is_none());
     let reason = if let Some(repo_reason) = repo_reason.as_deref() {
         repo_reason.to_string()
+    } else if unplaced_operand {
+        missing
+            .first()
+            .cloned()
+            .unwrap_or_else(|| unplaced.summary(Some(crate::domain::LanguageId::Python)))
     } else if let Some(predicate) = multi_comparison {
         predicate.reason()
     } else if let Some(operand) = unresolved_operand {
@@ -2894,8 +2920,13 @@ fn gap_record_from_python_no_repair_card_finding(
     } else {
         "its test placement or related-test evidence is incomplete".to_string()
     };
+    let manual_step = if unplaced_operand {
+        crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
+    } else {
+        "add or strengthen a test by hand"
+    };
     let detail = format!(
-        "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+        "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`"
     );
     let behavior_kind = string_at(finding, &["canonical_gap", "behavior_kind"])
         .or_else(|| string_at(finding, &["probe", "family"]))
@@ -3720,7 +3751,14 @@ fn parse_record_array(records: &[Value]) -> Result<Vec<GapRecord>, String> {
 }
 
 fn parse_record(record: &Value) -> Result<GapRecord, String> {
-    serde_json::from_value(record.clone()).map_err(|err| format!("invalid GapRecord: {err}; regenerate the input with the command that wrote it, then rerun"))
+    let mut record: GapRecord = serde_json::from_value(record.clone()).map_err(|err| format!("invalid GapRecord: {err}; regenerate the input with the command that wrote it, then rerun"))?;
+    // Saved ledgers used the gap-state spelling for this receipt movement.
+    if let Some(receipt) = &mut record.receipt
+        && receipt.movement.as_deref() == Some("unchanged_after_attempt")
+    {
+        receipt.movement = Some("unchanged".to_string());
+    }
+    Ok(record)
 }
 
 /// The one displayed summary bucket a record belongs to. Precedence is
@@ -3794,21 +3832,15 @@ fn summarize_records(records: &[GapRecord]) -> GapDecisionLedgerSummary {
         if record.kind == "MissingOutputContract" {
             summary.missing_output_contract_total += 1;
         }
-        if record
+        match record
             .receipt
             .as_ref()
             .and_then(|receipt| receipt.movement.as_deref())
-            == Some("improved")
+            .and_then(recognized_receipt_movement_lifecycle)
         {
-            summary.receipt_improved_total += 1;
-        }
-        if record
-            .receipt
-            .as_ref()
-            .and_then(|receipt| receipt.movement.as_deref())
-            == Some("unchanged_after_attempt")
-        {
-            summary.receipt_unchanged_after_attempt_total += 1;
+            Some(RECEIPT_MOVEMENT_IMPROVED) => summary.receipt_improved_total += 1,
+            Some(RECEIPT_MOVEMENT_UNCHANGED) => summary.receipt_unchanged_after_attempt_total += 1,
+            _ => {}
         }
     }
     summary
@@ -3869,6 +3901,17 @@ fn validate_record(record: &GapRecord, warnings: &mut Vec<String>) {
     if record.scope == "artifact_missing" && record.regeneration_commands.is_empty() {
         warnings.push(format!(
             "gap record {} has artifact_missing scope but no regeneration_commands",
+            fallback_gap_id(record)
+        ));
+    }
+    if let Some(movement) = record
+        .receipt
+        .as_ref()
+        .and_then(|receipt| receipt.movement.as_deref())
+        && !receipt_movement_is_recognized(movement)
+    {
+        warnings.push(format!(
+            "gap record {} has unknown receipt movement `{movement}`",
             fallback_gap_id(record)
         ));
     }

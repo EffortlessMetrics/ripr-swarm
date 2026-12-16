@@ -20,14 +20,16 @@ mod source_role;
 
 pub(crate) use assertion_dependency::{
     AnyhowIdentity, JsonRootEligibilityMemo, MetadataProbeFailure, ProviderPass,
-    config_snapshot_identity, locked_at_audited_version,
+    config_snapshot_identity, locked_audited_version,
 };
 #[cfg(test)]
 pub(crate) use assertion_dependency::{
-    verified_anyhow_identity, verified_bolero_identity, verified_proptest_identity,
+    locked_at_audited_version, verified_anyhow_identity, verified_bolero_identity,
+    verified_proptest_identity,
 };
 pub(crate) use cargo_input_identity::{
-    cargo_configuration_may_select_a_target, cargo_input_identity,
+    cargo_configuration_may_select_a_target, cargo_input_identity, in_root_configuration_identity,
+    root_depends_on_ancestor_cargo_inputs,
 };
 pub(in crate::analysis) use cargo_targets::manifest_targets_scanned;
 pub(crate) use cargo_targets::{

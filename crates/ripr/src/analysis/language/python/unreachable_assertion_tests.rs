@@ -920,6 +920,204 @@ fn ordered_handler_classification_distinguishes_reraise_swallow_and_unknown() ->
     Ok(())
 }
 
+fn strong_exact_count(imports: &str, body: &str) -> usize {
+    first(&format!(
+        "{imports}from m import f\n\ndef test_x():\n{body}"
+    ))
+    .assertions
+    .iter()
+    .filter(|assertion| {
+        assertion.oracle_kind == OracleKind::ExactValue
+            && assertion.oracle_strength == OracleStrength::Strong
+    })
+    .count()
+}
+
+#[test]
+fn given_a_with_that_swallows_assertion_errors_when_it_wraps_an_assert_then_no_strong_oracle_is_read()
+ {
+    // #17971: the assert cannot fail under suppress, and must fail under raises.
+    for (imports, header) in [
+        (
+            "import contextlib\n",
+            "    with contextlib.suppress(AssertionError):\n",
+        ),
+        (
+            "from contextlib import suppress\n",
+            "    with suppress(ValueError, AssertionError):\n",
+        ),
+        (
+            "import pytest\n",
+            "    with pytest.raises(AssertionError):\n",
+        ),
+        ("import pytest\n", "    with pytest.raises(Exception):\n"),
+        (
+            "import unittest\n",
+            "    with self.assertRaises(BaseException):\n",
+        ),
+    ] {
+        let body = format!("{header}        assert f(3) == 21\n");
+        assert_eq!(strong_exact_count(imports, &body), 0, "{header}");
+    }
+}
+
+#[test]
+fn given_a_with_whose_exception_type_is_unbounded_when_it_wraps_an_assert_then_it_is_not_strong() {
+    let body = "    with pytest.raises(make_error()):\n        assert f(3) == 21\n";
+    assert_eq!(strong_exact_count("import pytest\n", body), 0);
+}
+
+#[test]
+fn given_a_with_that_cannot_swallow_assertion_errors_then_the_assert_stays_strong() {
+    for (imports, header) in [
+        ("", "    with open('x') as handle:\n"),
+        (
+            "import contextlib\n",
+            "    with contextlib.suppress(KeyError):\n",
+        ),
+        ("import pytest\n", "    with pytest.raises(KeyError):\n"),
+    ] {
+        let body = format!("{header}        assert f(3) == 21\n");
+        assert_eq!(strong_exact_count(imports, &body), 1, "{header}");
+    }
+    assert_eq!(strong_exact_count("", "    assert f(3) == 21\n"), 1);
+}
+
+#[test]
+fn given_a_raises_block_when_an_assert_follows_the_raising_statement_then_it_is_not_read() {
+    // #17971: `1 / 0` raises, so the assert after it never runs.
+    let after =
+        "    with pytest.raises(ZeroDivisionError):\n        1 / 0\n        assert f(3) == 21\n";
+    assert_eq!(strong_exact_count("import pytest\n", after), 0);
+    // #18162 carry-over: a trailing non-raising statement does not move the
+    // raise to the end of the block.
+    let trailing = "    with pytest.raises(ZeroDivisionError):\n        1 / 0\n        assert f(3) == 21\n        pass\n";
+    assert_eq!(strong_exact_count("import pytest\n", trailing), 0);
+    // A statement that cannot raise does not end the live prefix.
+    let before = "    with pytest.raises(ZeroDivisionError):\n        value = 3\n        assert f(3) == 21\n        1 / 0\n";
+    assert_eq!(strong_exact_count("import pytest\n", before), 1);
+}
+
+#[test]
+fn given_a_raises_block_when_the_first_raising_statement_is_compound_then_its_asserts_are_not_read()
+{
+    // #17971 review: a raise nested in the first compound statement ends the
+    // block there, so the assert after it in the same body never runs.
+    for body in [
+        "        if True:\n            1 / 0\n            assert f(3) == 21\n",
+        "        with open('x'):\n            1 / 0\n            assert f(3) == 21\n",
+        "        try:\n            1 / 0\n            assert f(3) == 21\n        finally:\n            pass\n",
+        "        for _ in range(1):\n            1 / 0\n            assert f(3) == 21\n",
+    ] {
+        let source = format!("    with pytest.raises(ZeroDivisionError):\n{body}");
+        assert_eq!(strong_exact_count("import pytest\n", &source), 0, "{body}");
+    }
+}
+
+#[test]
+fn given_a_raises_block_when_a_binding_can_raise_then_it_ends_the_read_prefix() {
+    // `d[5] = 1` can raise IndexError and `x = y` can raise NameError.
+    for line in [
+        "        d[5] = 1\n",
+        "        x = y\n",
+        "        x: int = y\n",
+    ] {
+        let source =
+            format!("    with pytest.raises(IndexError):\n{line}        assert f(3) == 21\n");
+        assert_eq!(strong_exact_count("import pytest\n", &source), 0, "{line}");
+    }
+    let literal = "    with pytest.raises(IndexError):\n        x = 3\n        y: int = 4\n        assert f(3) == 21\n";
+    assert_eq!(strong_exact_count("import pytest\n", literal), 1);
+}
+
+#[test]
+fn given_a_suppress_block_when_an_assert_follows_a_raising_statement_then_it_is_not_read() {
+    // #17971 review: a suppressed raise leaves the block, so the assert after
+    // `1 / 0` or a call never runs.
+    for line in ["        1 / 0\n", "        g()\n"] {
+        let source = format!(
+            "    with contextlib.suppress(ZeroDivisionError):\n{line}        assert f(3) == 21\n"
+        );
+        assert_eq!(
+            strong_exact_count("import contextlib\n", &source),
+            0,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn given_a_suppress_spelling_then_its_import_binding_decides_the_credit() {
+    // #17971 review: the binding, not the spelling, says what swallows.
+    let wrapped = |header: &str| format!("{header}        assert f(3) == 21\n");
+    // `suppress as quiet` swallows under another name.
+    let quiet = wrapped("    with quiet(AssertionError):\n");
+    assert_eq!(
+        strong_exact_count("from contextlib import suppress as quiet\n", &quiet),
+        0
+    );
+    // An aliased module still names `contextlib.suppress`; a KeyError catch
+    // cannot swallow the assert.
+    let aliased = wrapped("    with cl.suppress(KeyError):\n");
+    assert_eq!(strong_exact_count("import contextlib as cl\n", &aliased), 1);
+    // `nullcontext as suppress` lets the failure out: the assert is kept, not
+    // dropped as swallowed, but no binding proves which object it is.
+    for imports in [
+        "from contextlib import nullcontext as suppress\n",
+        "from mylib import suppress\n",
+        "from contextlib import suppress\nsuppress = make_manager()\n",
+    ] {
+        let test = first(&format!(
+            "{imports}from m import f\n\ndef test_x():\n{}",
+            wrapped("    with suppress(AssertionError):\n")
+        ));
+        assert_eq!(test.assertions.len(), 1, "{imports}");
+        assert_eq!(
+            test.assertions[0].oracle_strength,
+            OracleStrength::Unknown,
+            "{imports}"
+        );
+    }
+}
+
+#[test]
+fn given_an_aliased_or_prebuilt_suppress_manager_then_the_assert_is_not_strong() {
+    // #17971 third review: aliases through assignments, a subclass, and a
+    // manager built before the `with` keep the body assert below strong.
+    for (prelude, header) in [
+        (
+            "from contextlib import suppress\ns = suppress\nt = s\n",
+            "    with t(AssertionError):\n",
+        ),
+        (
+            "import contextlib\nclass Quiet(contextlib.suppress):\n    pass\n",
+            "    with Quiet(AssertionError):\n",
+        ),
+        (
+            "from contextlib import suppress\ncm = suppress(AssertionError)\n",
+            "    with cm:\n",
+        ),
+    ] {
+        let test = first(&format!(
+            "{prelude}from m import f\n\ndef test_x():\n{header}        assert f(3) == 21\n"
+        ));
+        assert_eq!(test.assertions.len(), 1, "{prelude}");
+        assert_eq!(
+            test.assertions[0].oracle_strength,
+            OracleStrength::Unknown,
+            "{prelude}"
+        );
+    }
+    // An ordinary prebuilt manager keeps full credit.
+    assert_eq!(
+        strong_exact_count(
+            "import threading\nlock = threading.Lock()\n",
+            "    with lock:\n        assert f(3) == 21\n"
+        ),
+        1
+    );
+}
+
 #[test]
 fn decorators_use_imports_that_reached_the_definition() {
     let extract = |imports: &str| {

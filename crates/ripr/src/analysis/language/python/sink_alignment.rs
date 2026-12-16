@@ -499,7 +499,9 @@ pub(super) fn blank_quoted_strings(text: &str) -> String {
 /// A whole-collection comparison (RIPR-SPEC-0238 rule 10): `<owner result> == {…}`
 /// or `== […]` where the display holds only literals (a display that subscripts,
 /// calls or `.get`s other data supplies no whole-output evidence) and the other
-/// operand is not itself a literal wrapper such as `list((10,))`.
+/// operand is not itself a literal wrapper such as `list((10,))`. Equality is
+/// symmetric, so the display may also be written first, `assert {…} == result`
+/// (#18369): the display must then be the whole left operand.
 pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
     let blanked = blank_quoted_strings(oracle);
     blanked.match_indices("==").any(|(at, _)| {
@@ -507,52 +509,182 @@ pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
         if before.is_some_and(|c| matches!(c, '=' | '!' | '<' | '>')) {
             return false;
         }
-        let right = blanked[at + 2..].trim_start();
-        let Some(open) = right.chars().next().filter(|c| matches!(c, '{' | '[')) else {
+        if blanked[at + 2..].starts_with('=') {
             return false;
-        };
-        let close = if open == '{' { '}' } else { ']' };
-        let mut depth = 0usize;
-        let Some(end) = right.char_indices().find_map(|(i, c)| {
-            if c == open || c == '{' || c == '[' {
-                depth += 1;
-            } else if c == close || c == '}' || c == ']' {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            None
-        }) else {
-            return false;
-        };
-        let display = &right[..=end];
-        // A `(` is a call only after a name, `)` or `]`; a tuple display opens one
-        // after `:`, `,` or another bracket.
-        let calls = display.char_indices().any(|(i, c)| {
-            c == '('
-                && display[..i]
-                    .trim_end()
-                    .chars()
-                    .next_back()
-                    .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ')' | ']'))
-        });
-        let reads_other_data = calls
-            || display.contains(".get")
-            || display.char_indices().any(|(i, c)| {
-                c == '['
-                    && display[..i].chars().next_back().is_some_and(|p| {
-                        p.is_alphanumeric() || matches!(p, '_' | ']' | ')' | '"' | '\'')
-                    })
-            });
+        }
         let left = blanked[..at].trim_start();
         let left = left.strip_prefix("assert").unwrap_or(left);
-        let mut residue = left.to_string();
-        for wrapper in ["frozenset", "sorted", "tuple", "list", "dict", "set"] {
-            residue = residue.replace(wrapper, "");
+        let right = blanked[at + 2..].trim_start();
+        // Expected last: `result == {…}`.
+        if let Some(display) = leading_literal_display(right)
+            && !display_reads_other_data(display)
+            && operand_names_data(left)
+        {
+            return true;
         }
-        !reads_other_data && residue.chars().any(char::is_alphabetic)
+        // Expected first: `{…} == result`; the display is the whole left operand
+        // and the right operand ends before a message, comment, boolean
+        // connective or conditional; a chained `==` observes only its middle.
+        let left = left.trim();
+        leading_literal_display(left).is_some_and(|display| {
+            display.len() == left.len()
+                && !display_reads_other_data(display)
+                && leading_operand(right).is_some_and(|operand| {
+                    leading_literal_display(operand).is_none()
+                        && !erases_order(operand)
+                        && operand_names_data(&strip_string_prefixes(operand))
+                })
+        })
     })
+}
+
+/// The comparison operand `text` opens with: up to a depth-0 `,`, `;`,
+/// newline, `#` or `and`. `None` when a depth-0 comparison follows
+/// (`a == b == c` compares only its middle operand) or an `or` / conditional
+/// tail lets the assertion pass without the equality, including one after an
+/// `and` (`== r and c or d` parses as `(== r and c) or d`). A keyword counts at
+/// any identifier boundary (`build()\tor ok`, `build()or ok`), and a backslash
+/// line continuation does not end the operand.
+fn leading_operand(text: &str) -> Option<&str> {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut depth = 0usize;
+    // Where the operand ends once an `and` conjunct follows; later conjuncts
+    // may compare, but an `or` or conditional still bypasses the equality.
+    let mut and_at: Option<usize> = None;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            '\n' if text[..i].trim_end().ends_with('\\') => {}
+            ',' | ';' | '\n' | '#' => return Some(text[..and_at.unwrap_or(i)].trim()),
+            '=' | '!' | '<' | '>' if and_at.is_none() => return None,
+            _ if is_ident(c) && !text[..i].chars().next_back().is_some_and(is_ident) => {
+                let word_end = text[i..]
+                    .char_indices()
+                    .find(|&(_, w)| !is_ident(w))
+                    .map_or(text.len(), |(j, _)| i + j);
+                match &text[i..word_end] {
+                    // `== r or x` and `== r if c else d` need not hold.
+                    "or" | "if" => return None,
+                    "in" | "is" | "not" if and_at.is_none() => return None,
+                    "and" => {
+                        and_at.get_or_insert(i);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(text[..and_at.unwrap_or(text.len())].trim())
+}
+
+/// Whether `operand` is wrapped in a call that erases order or multiplicity
+/// (`set(build())`), so the comparison cannot observe a reorder or duplicate.
+fn erases_order(operand: &str) -> bool {
+    fn call_of<'a>(text: &'a str, wrapper: &str) -> Option<&'a str> {
+        text.strip_prefix(wrapper)
+            .and_then(|rest| rest.trim_start().strip_prefix('('))
+            .map(str::trim_start)
+    }
+    let mut operand = operand.trim_start();
+    operand = operand
+        .strip_prefix("await ")
+        .unwrap_or(operand)
+        .trim_start();
+    // An order-keeping `list(...)` / `tuple(...)` layer keeps the inner
+    // erasure: `tuple(sorted(build()))`.
+    while let Some(inner) = ["list", "tuple"]
+        .iter()
+        .find_map(|wrapper| call_of(operand, wrapper))
+    {
+        operand = inner;
+    }
+    [
+        "set",
+        "frozenset",
+        "sorted",
+        "Counter",
+        "collections.Counter",
+    ]
+    .iter()
+    .any(|wrapper| call_of(operand, wrapper).is_some())
+}
+
+/// `operand` without the `f`/`b`/`r`/`u` prefix letters of its (blanked)
+/// string literals, so a bare f-string does not read as named data.
+fn strip_string_prefixes(operand: &str) -> String {
+    let mut out = String::with_capacity(operand.len());
+    let mut word = String::new();
+    for c in operand.chars() {
+        if c.is_alphanumeric() || c == '_' {
+            word.push(c);
+            continue;
+        }
+        let is_prefix = (1..=2).contains(&word.len())
+            && word
+                .chars()
+                .all(|w| matches!(w.to_ascii_lowercase(), 'f' | 'b' | 'r' | 'u'));
+        if !(is_prefix && matches!(c, '"' | '\'')) {
+            out.push_str(&word);
+        }
+        word.clear();
+        out.push(c);
+    }
+    out.push_str(&word);
+    out
+}
+
+/// The balanced `{…}` / `[…]` display that `text` opens with, if any.
+fn leading_literal_display(text: &str) -> Option<&str> {
+    let open = text.chars().next().filter(|c| matches!(c, '{' | '['))?;
+    let close = if open == '{' { '}' } else { ']' };
+    let mut depth = 0usize;
+    let end = text.char_indices().find_map(|(i, c)| {
+        if c == open || c == '{' || c == '[' {
+            depth += 1;
+        } else if c == close || c == '}' || c == ']' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        None
+    })?;
+    Some(&text[..=end])
+}
+
+/// Whether a literal display subscripts, calls or `.get`s other data.
+fn display_reads_other_data(display: &str) -> bool {
+    // A `(` is a call only after a name, `)` or `]`; a tuple display opens one
+    // after `:`, `,` or another bracket.
+    let calls = display.char_indices().any(|(i, c)| {
+        c == '('
+            && display[..i]
+                .trim_end()
+                .chars()
+                .next_back()
+                .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ')' | ']'))
+    });
+    calls
+        || display.contains(".get")
+        || display.char_indices().any(|(i, c)| {
+            c == '['
+                && display[..i].chars().next_back().is_some_and(|p| {
+                    p.is_alphanumeric() || matches!(p, '_' | ']' | ')' | '"' | '\'')
+                })
+        })
+}
+
+/// Whether the other operand names data beyond literal wrappers such as
+/// `list((10,))`.
+fn operand_names_data(operand: &str) -> bool {
+    let mut residue = operand.to_string();
+    for wrapper in ["frozenset", "sorted", "tuple", "list", "dict", "set"] {
+        residue = residue.replace(wrapper, "");
+    }
+    residue.chars().any(char::is_alphabetic)
 }
 
 /// Whether byte offset `start` of `text` lies inside a quoted string literal.
@@ -890,6 +1022,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// The changed line is a `self.<field>` store that no `return`/`yield`
+    /// able to follow it reads, so the returned value cannot carry it (#19409).
+    pub(super) unreturned_field_store: bool,
 }
 
 /// Per-finding state that does not depend on the related rows: the test index
@@ -1324,6 +1459,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        unreturned_field_store,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -1431,6 +1567,16 @@ pub(super) fn sink_alignment_and_rows(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
+    // A function nested in a method (#19075) runs only through the enclosing
+    // method, so the test's identity is that method's: the same bound-receiver
+    // rule decides it, and the class and method names are not identity tokens
+    // of the nested function itself (a bare `render(` of a module function or
+    // a mentioned `Box` is not the enclosing method).
+    let nested_in_method: Option<(String, String)> = super::related_tests::nested_reach_root(owner)
+        .and_then(|root| {
+            root.class
+                .map(|class| (class.to_string(), root.name.to_string()))
+        });
     let owner_class_token: Option<String> = if is_method_owner {
         owner
             .qualified_name
@@ -1439,9 +1585,9 @@ pub(super) fn sink_alignment_and_rows(
             .filter(|class| !class.is_empty() && *class != "<module>")
             .map(str::to_string)
     } else {
-        None
+        nested_in_method.as_ref().map(|(class, _)| class.clone())
     };
-    let mut identity_tokens: Vec<String> = if is_method_owner {
+    let mut identity_tokens: Vec<String> = if is_method_owner || nested_in_method.is_some() {
         Vec::new()
     } else {
         owner
@@ -1459,7 +1605,7 @@ pub(super) fn sink_alignment_and_rows(
         if is_method_owner && !owner.name.is_empty() && owner.name != "<module>" {
             Some(owner.name.clone())
         } else {
-            None
+            nested_in_method.as_ref().map(|(_, method)| method.clone())
         };
     let owner_aliases_in = |test: &PythonTest| owner_import_aliases(owner, test);
     let mut alias_tokens: Vec<String> = prep.alias_tokens.clone();
@@ -1480,6 +1626,7 @@ pub(super) fn sink_alignment_and_rows(
     // not the behavior delta; an oracle observing only such an operand does not
     // discriminate the change. When the old line is unavailable (a pure addition),
     // every token is part of the delta.
+    let mut fallback_parameter_tokens: Vec<String> = Vec::new();
     let delta_tokens: Vec<String> = match old_line_text {
         Some(old) => {
             let old_tokens: std::collections::BTreeSet<String> =
@@ -1503,6 +1650,16 @@ pub(super) fn sink_alignment_and_rows(
             // `changed_sink_token` on an input operand there is the false-`exposed`
             // (e.g. `return count + 1` -> `count - 1` with `assert count == 5`), so
             // for non-control empty deltas we credit nothing rather than the operands.
+            //
+            // An owner parameter is an input operand even on a control-flow line:
+            // the test's own local of that name (`doc = "v=1"`) or a field the
+            // owner stores straight from it (`self.doc = doc`, read as `e.doc`)
+            // matches the token without observing which branch ran (#17434), so
+            // parameter names are left out of the fallback. They are kept apart
+            // in `fallback_parameter_tokens` for the one reader that does observe
+            // the branch outcome: an exception assertion whose body passes the
+            // parameter sees whether the guarded raise fired (#18850's argument
+            // gate then checks the message it expects).
             if delta.is_empty() {
                 if changed_line_is_control_flow {
                     // A conditional expression assigned to a function local
@@ -1510,11 +1667,18 @@ pub(super) fn sink_alignment_and_rows(
                     // read; the same word in an assertion (`response.code`) is
                     // another object's field, not this sink (#17644).
                     let local_target = function_local_assignment_target(line_text, owner);
-                    change_only
+                    let (parameters, others): (Vec<String>, Vec<String>) = change_only
                         .iter()
                         .filter(|token| local_target != Some(token.as_str()))
                         .cloned()
-                        .collect()
+                        .partition(|token| {
+                            owner
+                                .parameters
+                                .iter()
+                                .any(|parameter| parameter.name == *token)
+                        });
+                    fallback_parameter_tokens = parameters;
+                    others
                 } else {
                     Vec::new()
                 }
@@ -1976,6 +2140,16 @@ pub(super) fn sink_alignment_and_rows(
                     owner_name_reference::references_method_in_code(&unit.text, token)
                 }) || method_result_local_observed(unit))
                     && binds_method_receiver(unit)
+                    // The call must run the owner: a test that replaces the
+                    // method on the receiver never does, and a changed field
+                    // store the result does not carry is not observed by it
+                    // (#19409, RIPR-SPEC-0238).
+                    && !unreturned_field_store
+                    && !unit.test.is_some_and(|test| {
+                        method_name_token.as_ref().is_some_and(|method| {
+                            super::bound_receiver_guard::test_replaces_method(test, method)
+                        })
+                    })
                     && !asserts_foreign_receiver(unit)
                     && result_gates_ok(unit)
             },
@@ -2017,7 +2191,9 @@ pub(super) fn sink_alignment_and_rows(
             "changed_sink_token",
             "strong_oracle_observes_changed_sink_token",
             &|unit| {
-                observes_body_scoped(unit, &delta_tokens)
+                (observes_body_scoped(unit, &delta_tokens)
+                    || (matches!(unit.kind, OracleKind::ExactErrorVariant)
+                        && observes_body_scoped(unit, &fallback_parameter_tokens)))
                     && change_only_credit_ok(unit)
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).

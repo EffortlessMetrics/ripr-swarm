@@ -132,6 +132,20 @@ fn unique_alias(module: &str, taken: &mut BTreeSet<String>) -> String {
     alias
 }
 
+/// `true` when the file binds or writes the CommonJS `require` identifier
+/// anywhere (a declaration, parameter or destructured name `require`, an
+/// assignment to it, or a top-level read of `arguments`, which can replace
+/// the module wrapper's `require` in sloppy mode). A literal
+/// `require("...")` in such a file may call a local fixture loader instead
+/// of the module system, so a relation that trusts the call's specifier
+/// refuses (#6940 review). `createRequire` bindings count too; that only
+/// withholds.
+pub(crate) fn file_binds_require(program: &Program<'_>) -> bool {
+    let mut finder = Finder::default();
+    finder.visit_program(program);
+    finder.binds_require
+}
+
 struct Site {
     /// Byte range of the whole `require("...")` call.
     call: std::ops::Range<usize>,

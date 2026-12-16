@@ -108,6 +108,7 @@ fn receipt_from_repo_exposure_summary_extracts_counts() -> Result<(), String> {
     let receipt = ripr_plus_receipt_from_repo_exposure_summary_json_with_source(
         &summary.to_string(),
         "deadbeef",
+        "ripr check --root .",
         "ripr plus --repo-exposure-summary summary.json",
         Some(Path::new("summary.json")),
     )?;
@@ -173,6 +174,7 @@ fn receipt_from_repo_exposure_summary_rejects_wrong_basis() -> Result<(), String
     match ripr_plus_receipt_from_repo_exposure_summary_json_with_source(
         &summary.to_string(),
         "deadbeef",
+        "ripr check --root .",
         "src",
         None,
     ) {
@@ -202,7 +204,12 @@ fn receipt_from_badge_composes_unresolved_and_suppressed() -> Result<(), String>
         reason_counts: BTreeMap::new(),
         warnings: Vec::new(),
     };
-    let receipt = ripr_plus_receipt_from_badge(&badge, "deadbeef", Some(Path::new("ledger.json")))?;
+    let receipt = ripr_plus_receipt_from_badge(
+        &badge,
+        "deadbeef",
+        "ripr check --root .",
+        Some(Path::new("ledger.json")),
+    )?;
     assert_eq!(receipt["unresolved"], 2);
     assert_eq!(receipt["suppressed"], 2);
     assert_eq!(receipt["raw_inventory"]["raw_seams"], 4);
@@ -231,7 +238,7 @@ fn receipt_from_badge_rejects_seam_native_basis() -> Result<(), String> {
         reason_counts: BTreeMap::new(),
         warnings: Vec::new(),
     };
-    match ripr_plus_receipt_from_badge(&badge, "deadbeef", None) {
+    match ripr_plus_receipt_from_badge(&badge, "deadbeef", "ripr check --root .", None) {
         Err(msg) if msg.contains("canonical actionable or gap decision ledger basis") => Ok(()),
         other => Err(format!("expected basis error, got {other:?}")),
     }
@@ -255,6 +262,7 @@ fn unreadable_gap_ledger_writes_indeterminate_receipt_and_fails() -> Result<(), 
         repo_exposure_summary: None,
         gap_ledger: Some(repo.join("nope.json")),
         check: false,
+        root: None,
     };
     let result = compose_and_write_receipt(&repo, &options, "deadbeef");
     let written = fs::read_to_string(repo.join(RIPR_PLUS_JSON));
@@ -291,6 +299,7 @@ fn unrecognized_gap_ledger_fails_and_receipt_is_indeterminate() -> Result<(), St
         repo_exposure_summary: None,
         gap_ledger: Some(ledger),
         check: false,
+        root: None,
     };
     let result = compose_and_write_receipt(&repo, &options, "deadbeef");
     let written = fs::read_to_string(repo.join(RIPR_PLUS_JSON));
@@ -331,6 +340,7 @@ fn failed_run_keeps_the_previous_real_receipt_beside_the_indeterminate_one() -> 
         repo_exposure_summary: None,
         gap_ledger: Some(ledger),
         check: false,
+        root: None,
     };
 
     let first = compose_and_write_receipt(&repo, &options, "deadbeef");
@@ -809,6 +819,7 @@ fn composed_receipt_is_kept_when_a_later_run_fails() -> Result<(), String> {
             repo_exposure_summary: Some(summary),
             gap_ledger: None,
             check: false,
+            root: None,
         },
         "deadbeef",
     );
@@ -820,6 +831,7 @@ fn composed_receipt_is_kept_when_a_later_run_fails() -> Result<(), String> {
             repo_exposure_summary: None,
             gap_ledger: Some(repo.join("missing.json")),
             check: false,
+            root: None,
         },
         "deadbeef",
     );
@@ -1000,5 +1012,61 @@ fn git_head_forwards_its_deadline_to_git() -> Result<(), String> {
         Ok(())
     })();
     let _ = remove_fixture_tree(&repo);
+    result
+}
+
+#[test]
+fn regeneration_hint_names_the_selected_root_not_the_current_directory() {
+    let command = bound_check_command(Path::new("repo with space"));
+    // The quoting is the host's shell rule (single quotes on Unix, double on
+    // Windows), so the expectation is built from the same helper.
+    let expected = format!(
+        "ripr check --root {}",
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+            "repo with space"
+        ))
+    );
+    assert_eq!(command, expected);
+    let quote = if cfg!(windows) { '"' } else { '\'' };
+    assert!(
+        command.starts_with(&format!("ripr check --root {quote}"))
+            && command.ends_with(&format!("repo with space{quote}")),
+        "{command}"
+    );
+    assert!(!command.contains("--root ."), "{command}");
+    assert_eq!(bound_check_command(Path::new(".")), "ripr check --root .");
+}
+
+#[test]
+fn refused_summary_hint_uses_the_root_bound_check_command() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("ripr-plus-refused-hint-{}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|err| format!("create {}: {err}", dir.display()))?;
+    let summary = dir.join("summary.json");
+    let result = (|| {
+        fs::write(&summary, r#"{"run_status":"refused","basis":"x"}"#)
+            .map_err(|err| format!("write summary: {err}"))?;
+        let bound = bound_check_command(Path::new("repo with space"));
+        let err = read_repo_exposure_summary_artifact(&summary, &bound)
+            .err()
+            .ok_or_else(|| "a refused summary must be refused".to_string())?;
+        if !err.contains(&format!(
+            "rerun `{bound} --format repo-exposure-summary-json`"
+        )) {
+            return Err(format!("hint must carry the bound command: {err}"));
+        }
+        if err.contains("--root .") {
+            return Err(format!("hint must not print the dot root: {err}"));
+        }
+        // Control: the dot root keeps the portable spelling.
+        let dot =
+            read_repo_exposure_summary_artifact(&summary, &bound_check_command(Path::new(".")))
+                .err()
+                .ok_or_else(|| "a refused summary must be refused".to_string())?;
+        if !dot.contains("rerun `ripr check --root . --format repo-exposure-summary-json`") {
+            return Err(format!("dot-root control: {dot}"));
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_dir_all(&dir);
     result
 }

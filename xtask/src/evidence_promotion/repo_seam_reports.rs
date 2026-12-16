@@ -45,10 +45,15 @@ const REPO_SEAM_ASSERTIONS: [&str; 3] = [
     "expected_repo_seam_limitation",
 ];
 
-/// A seam's identity within one report: file, line, column and kind. The
+/// A seam's identity within one report: file, line, column, kind and its
+/// rank among the seams at that position, shortest expression first. The
 /// `seam_id` hash is deliberately not the key, so a change to how ids are
-/// derived does not read as a different seam set.
-type SeamKey = (String, u64, u64, String);
+/// derived does not read as a different seam set. The rank tells apart
+/// seams that share a position: a one-line `a > 0 && b < 3` condition and
+/// its first comparison `a > 0` both start at the same column (#16996). A
+/// position with one seam has rank 0, so an edited expression there still
+/// reads as a changed expression, not as a different seam.
+type SeamKey = (String, u64, u64, String, usize);
 
 #[derive(Debug, PartialEq, Eq)]
 struct JudgedSeam {
@@ -93,14 +98,28 @@ fn judged_seams(
     let Some(seams) = report.get("seams").and_then(Value::as_array) else {
         return Err("report has no `seams` array".to_string());
     };
-    let mut judged = BTreeMap::new();
-    for seam in seams {
-        let key = (
+    let position = |seam: &Value| {
+        (
             string_field(seam, "file"),
             seam.get("line").and_then(Value::as_u64).unwrap_or(0),
             seam.get("column").and_then(Value::as_u64).unwrap_or(0),
             string_field(seam, "kind"),
-        );
+        )
+    };
+    let extent = |seam: &Value| {
+        let text = string_field(seam, "expression");
+        (text.chars().filter(|ch| !ch.is_whitespace()).count(), text)
+    };
+    let mut judged = BTreeMap::new();
+    for seam in seams {
+        let (file, line, column, kind) = position(seam);
+        let own = extent(seam);
+        let rank = seams
+            .iter()
+            .filter(|other| position(other) == (file.clone(), line, column, kind.clone()))
+            .filter(|other| extent(other) < own)
+            .count();
+        let key = (file, line, column, kind, rank);
         let mut stages: Vec<(String, String)> = seam
             .get("evidence")
             .and_then(Value::as_object)
@@ -152,8 +171,8 @@ fn judged_seams(
         };
         if judged.insert(key.clone(), entry).is_some() {
             return Err(format!(
-                "two seams share file `{}` line {} column {} kind `{}`",
-                key.0, key.1, key.2, key.3
+                "two seams share file `{}` line {} column {} kind `{}` expression `{}`",
+                key.0, key.1, key.2, key.3, own.1
             ));
         }
     }
@@ -189,7 +208,7 @@ pub(super) fn compare_reports(
     };
     let mut violations = Vec::new();
     for (key, stored) in &committed {
-        let location = format!("{}:{} ({})", key.0, key.1, key.3);
+        let location = format!("{}:{} ({} `{}`)", key.0, key.1, key.3, stored.expression);
         let Some(fresh) = regenerated.get(key) else {
             violations.push(format!(
                 "{case_label}: committed report has a seam at {location} that the current analyzer no longer produces"
@@ -240,11 +259,11 @@ pub(super) fn compare_reports(
             ));
         }
     }
-    for key in regenerated.keys() {
+    for (key, fresh) in &regenerated {
         if !committed.contains_key(key) {
             violations.push(format!(
-                "{case_label}: the current analyzer reports a seam at {}:{} ({}) that the committed report does not carry",
-                key.0, key.1, key.3
+                "{case_label}: the current analyzer reports a seam at {}:{} ({} `{}`) that the committed report does not carry",
+                key.0, key.1, key.3, fresh.expression
             ));
         }
     }
@@ -292,6 +311,52 @@ pub(super) fn repo_seam_cases(
         }
     }
     regenerable
+}
+
+/// The seams a grip or related-test selector judges: every seam of `owner`
+/// whose expression contains `expression`, except a seam that encloses
+/// another selected seam at the same file, line, column and kind. A one-line
+/// `a > 0 && b < 3` condition and its first comparison `a > 0` share that
+/// position (#16996); the selector `a > 0` names the comparison, and the
+/// enclosing condition is its own seam with its own grip. Seams of another
+/// kind or position that contain the text (the returned value `a > 0`, a
+/// struct literal around a field) stay selected as before.
+pub(super) fn seams_selected_by<'a>(
+    seams: &'a [Value],
+    owner: &str,
+    expression: &str,
+) -> Vec<&'a Value> {
+    let position = |seam: &Value| {
+        (
+            string_field(seam, "file"),
+            seam.get("line").and_then(Value::as_u64),
+            seam.get("column").and_then(Value::as_u64),
+            string_field(seam, "kind"),
+        )
+    };
+    let contained: Vec<&Value> = seams
+        .iter()
+        .filter(|seam| {
+            seam.get("owner").and_then(Value::as_str) == Some(owner)
+                && seam
+                    .get("expression")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.contains(expression))
+        })
+        .collect();
+    contained
+        .iter()
+        .copied()
+        .filter(|seam| {
+            let text = string_field(seam, "expression");
+            !contained.iter().any(|other| {
+                let other_text = string_field(other, "expression");
+                position(other) == position(seam)
+                    && other_text.len() < text.len()
+                    && text.contains(other_text.as_str())
+            })
+        })
+        .collect()
 }
 
 /// Judge a typed limitation independently of the seam's unchanged grip class.
@@ -1513,5 +1578,73 @@ mod tests {
         let mut violations = Vec::new();
         assert!(repo_seam_cases(&[other], &mut violations).is_empty());
         assert!(violations.is_empty(), "{violations:?}");
+    }
+
+    fn seam_at(column: u64, kind: &str, expression: &str) -> Value {
+        json!({
+            "seam_id": format!("{column}-{expression}"),
+            "file": "src/lib.rs", "line": 4, "column": column, "kind": kind,
+            "owner": "src/lib.rs::ship", "expression": expression,
+            "grip_class": "weakly_gripped", "evidence": {"reach": "yes"}
+        })
+    }
+
+    fn selected(seams: &[Value], expression: &str) -> Vec<String> {
+        seams_selected_by(seams, "src/lib.rs::ship", expression)
+            .into_iter()
+            .map(|seam| string_field(seam, "expression"))
+            .collect()
+    }
+
+    /// #16996: a one-line compound condition and its first comparison share
+    /// one position; the comparison's selector names the comparison only.
+    #[test]
+    fn selector_skips_a_same_position_seam_enclosing_the_selected_one() {
+        let seams = [
+            seam_at(8, "predicate_boundary", "cents >= LIMIT"),
+            seam_at(8, "predicate_boundary", "cents >= LIMIT && !express"),
+            seam_at(5, "return_value", "return cents >= LIMIT && !express"),
+        ];
+        assert_eq!(
+            selected(&seams, "cents >= LIMIT"),
+            ["cents >= LIMIT", "return cents >= LIMIT && !express"],
+            "the enclosing same-position predicate is its own seam; another kind still matches"
+        );
+        assert_eq!(
+            selected(&seams, "&& !express"),
+            [
+                "cents >= LIMIT && !express",
+                "return cents >= LIMIT && !express"
+            ],
+            "a selector only the enclosing seam holds still selects it"
+        );
+    }
+
+    /// Two seams sharing a position must not collide in the staleness key
+    /// (#16996): the expression tells them apart, and a dropped enclosing
+    /// seam reads as a changed seam set.
+    #[test]
+    fn same_position_seams_are_judged_separately() -> Result<(), String> {
+        let mut committed = report("weakly_gripped", "yes", "strong");
+        let mut outer = committed["seams"][0].clone();
+        outer["expression"] = json!("a > b && c");
+        if let Some(seams) = committed["seams"].as_array_mut() {
+            seams.push(outer);
+        }
+        let judged = judged_seams(&committed, true)?;
+        if judged.len() != 2 {
+            return Err(format!("expected two judged seams, got {}", judged.len()));
+        }
+        let regenerated = report("weakly_gripped", "yes", "strong");
+        let violations = compare_reports("case", &committed, &regenerated, CURRENT_GENERATION);
+        if !violations
+            .iter()
+            .any(|violation| violation.contains("a > b && c"))
+        {
+            return Err(format!(
+                "a dropped same-position seam must be named, got {violations:?}"
+            ));
+        }
+        Ok(())
     }
 }
