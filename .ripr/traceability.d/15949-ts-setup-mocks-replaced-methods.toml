@@ -21,8 +21,17 @@ tests = [
   "crates/ripr/tests/typescript_replaced_methods.rs::a_method_copied_on_by_object_assign_withholds",
   "crates/ripr/src/analysis/language/typescript/method_replacement_guard/tests.rs::a_replacement_call_must_name_the_member_as_its_second_argument",
 ]
+fixtures = [
+  "fixtures/typescript_object_assign_replaced_method",
+]
 code = [
   "crates/ripr/src/analysis/language/typescript/setup_file_mocks.rs::apply_setup_file_mocks",
   "crates/ripr/src/analysis/language/typescript/method_replacement_guard.rs::method_replaced_in_test",
   "crates/ripr/src/analysis/language/typescript/related_tests.rs::unrebound_constructed_receivers",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_object_assign_replaced_method",
 ]

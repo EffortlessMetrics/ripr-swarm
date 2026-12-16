@@ -1,0 +1,11 @@
+diff --git a/src/app.service.ts b/src/app.service.ts
+index 8c91455..61fa982 100644
+--- a/src/app.service.ts
++++ b/src/app.service.ts
+@@ -1,5 +1,5 @@
+ export class AppService {
+   getHello(): string {
+-    return 'Hello, World!';
++    return 'Hello, Earth!';
+   }
+ }
