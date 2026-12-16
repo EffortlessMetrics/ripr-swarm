@@ -70,21 +70,24 @@ Change type
   gap id (for scripts): gap:rust:src/lib.rs:delay_ms:return_value:return_value:base_ms*2u64.pow_attempt_.min_5_000
 
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  weakly_exposed (warning, confidence 0.84)
 
 Evidence
   - reach yes: Related tests appear to reach delay_ms: early_attempts_double_the_base
   - infection weak: Every related test calls the owner with literal inputs at which the changed expression and its baseline evaluate to the same value, so no test input reaches a difference
   - propagation yes: Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000) (line 4)
-  - related test tests/backoff.rs:2 early_attempts_double_the_base uses strong exact value oracle: assert_eq!(invisible_change_module_const_clamp::delay_ms(0), 100);
-  - related test tests/backoff.rs:2 early_attempts_double_the_base uses strong exact value oracle: assert_eq!(invisible_change_module_const_clamp::delay_ms(2), 400);
+  - related test tests/backoff.rs:2 early_attempts_double_the_base uses strong exact value oracle: assert_eq!(invisible_change_module_const_clamp::delay_ms(0), 100); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test tests/backoff.rs:2 early_attempts_double_the_base uses strong exact value oracle: assert_eq!(invisible_change_module_const_clamp::delay_ms(2), 400); unconfirmed
   - source assertion argument value 100 at line 3
   - source function argument value attempt = 0 at line 3
   - source assertion argument value 400 at line 4
   - source function argument value attempt = 2 at line 4
+
+Weakness
+  - No strong discriminator was detected
 
 Next step
   The related test `early_attempts_double_the_base` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
