@@ -92,10 +92,10 @@ Command:
 Updated:
 - `expected/human.txt`
 
-## Pending — same_line_call_inputs_masked (9)
+## Pending - same_line_call_inputs_masked (9)
 
 Reason:
-RIPR-SPEC-0001: #17872 assert_eq!(band(9) * 0, 0) folds to 0 on both versions, so it is no longer reported as a strong oracle; class is unchanged
+RIPR-SPEC-0094: #17872 a literal-zero multiplication masks the owner call value through owner_value_sink; the arithmetic row's `band(9) * 0` oracle moves from strong to weak with `observation_unconfirmed` (classification remains `weakly_exposed`; human output unchanged)
 
 Command:
 `cargo xtask goldens bless same_line_call_inputs_masked --reason "..."`

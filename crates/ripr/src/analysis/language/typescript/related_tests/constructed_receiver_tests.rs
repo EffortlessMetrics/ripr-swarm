@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 fn names(items: &[&str]) -> Vec<String> {
@@ -53,4 +54,35 @@ fn inline_new_member_call_requires_the_named_class_and_method() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn generic_constructor_matchers_agree_with_plain_constructor() {
+    let ctors = vec!["C".to_string()];
+    assert!(contains_new_constructor_call("x = new C<number>(2)", "C"));
+    assert!(!contains_new_constructor_call("x = new C<a + b>(2)", "C"));
+    assert!(!contains_new_constructor_call(
+        "x = new CFactory<T>(2)",
+        "C"
+    ));
+    assert!(declared_by_direct_construction(
+        "const c = new C<number>(2);\nc.m();",
+        "c",
+        &ctors
+    ));
+    assert!(!declared_by_direct_construction(
+        "const c = new C<a + b>(2);\nc.m();",
+        "c",
+        &ctors
+    ));
+    assert!(receiver_initializer_is_exact_constructor(
+        "const c = new C<number>(2);",
+        "c",
+        &ctors
+    ));
+    assert!(!receiver_initializer_is_exact_constructor(
+        "const c = new C<T(2);",
+        "c",
+        &ctors
+    ));
 }

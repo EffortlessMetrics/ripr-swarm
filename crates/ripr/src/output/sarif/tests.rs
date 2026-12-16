@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
 use crate::analysis::test_grip_evidence::{
@@ -714,6 +715,76 @@ fn sarif_discloses_incomplete_zero_finding_outcome_at_run_level() -> Result<(), 
         props["analysis_outcome"]["limitations"][0]["kind"],
         "unresolved_conflict_markers"
     );
+    // #17337: code scanning reads `invocations`, not ripr's properties, so
+    // the incomplete run also carries a notification there; input ripr could
+    // not analyze is an unsuccessful execution with an error.
+    let invocation = &sarif["runs"][0]["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], false);
+    let notification = &invocation["toolExecutionNotifications"][0];
+    assert_eq!(notification["level"], "error");
+    assert_eq!(notification["descriptor"]["id"], "analysis_incomplete");
+    assert_eq!(
+        notification["properties"]["analysis_outcome"],
+        "unsupported_input"
+    );
+    assert_eq!(
+        sarif["runs"][0]["tool"]["driver"]["notifications"][0]["id"],
+        "analysis_incomplete"
+    );
+
+    // A producer failure is an unsuccessful execution.
+    let mut failed = sample_output();
+    failed.findings.clear();
+    failed.analysis_outcome = Some(AnalysisOutcome::new(
+        AnalysisOutcomeKind::AnalysisFailed,
+        Default::default(),
+        AnalysisOutcomeCounts::default(),
+        incomplete_outcome()?.limitations,
+    )?);
+    let failed = parse_json(&render_findings_sarif(&failed, &RiprConfig::default(), &[]))?;
+    assert_eq!(
+        failed["runs"][0]["invocations"][0]["executionSuccessful"],
+        false
+    );
+
+    // A partial run keeps findings yet still discloses its outcome, and the
+    // compact renderer carries the same invocation.
+    let mut partial = sample_output();
+    partial.analysis_outcome = Some(AnalysisOutcome::new(
+        AnalysisOutcomeKind::PartialWithLimitations,
+        Default::default(),
+        AnalysisOutcomeCounts::default(),
+        incomplete_outcome()?.limitations,
+    )?);
+    let partial = parse_json(&render_findings_sarif_compact_with_budget(
+        &partial,
+        &RiprConfig::default(),
+        &[],
+        None,
+    ))?;
+    let partial_invocation = &partial["runs"][0]["invocations"][0];
+    assert_eq!(partial_invocation["executionSuccessful"], true);
+    assert_eq!(
+        partial_invocation["toolExecutionNotifications"][0]["level"],
+        "warning"
+    );
+    assert_eq!(
+        partial_invocation["toolExecutionNotifications"][0]["properties"]["analysis_outcome"],
+        "partial_with_limitations"
+    );
+
+    // Negative control: a complete run states no invocation notification.
+    let mut complete = sample_output();
+    complete.analysis_outcome = Some(complete_with_findings_outcome(1)?);
+    let complete = parse_json(&render_findings_sarif(
+        &complete,
+        &RiprConfig::default(),
+        &[],
+    ))?;
+    assert!(
+        complete["runs"][0].get("invocations").is_none(),
+        "{complete}"
+    );
     Ok(())
 }
 
@@ -1019,8 +1090,10 @@ fn sarif_projects_perl_preview_card_properties() -> Result<(), String> {
     let sarif = parse_json(&rendered)?;
     let result = first_result(&sarif)?;
     let card = &result["properties"]["perl_preview_card"];
-    let shared = perl_preview_card_json(&output.findings[0])
-        .ok_or_else(|| "expected shared perl_preview_card_json projection".to_string())?;
+    let shared = crate::output::perl_gap_record_projection::perl_preview_projection_json(
+        &output.findings[0],
+    )
+    .ok_or_else(|| "expected shared Perl preview projection".to_string())?;
     assert_eq!(
         card, &shared,
         "SARIF must embed the same shared JSON projection as check JSON (#3225)"
@@ -1039,7 +1112,9 @@ fn sarif_projects_perl_preview_card_properties() -> Result<(), String> {
     assert_eq!(card["agent_packet_ready"], false);
     assert_eq!(card["gate_candidate"], false);
     assert_eq!(card["badge_candidate"], false);
+    assert_eq!(card["baseline_candidate"], false);
     assert_eq!(card["ripr_zero_candidate"], false);
+    assert_eq!(card["ripr_plus_candidate"], false);
     assert_eq!(card["packet_id"], "perl-preview:gap-return");
     assert_eq!(
         card["canonical_gap_id"],
@@ -1305,6 +1380,53 @@ weakly_exposed = "note"
 
     assert_eq!(result["level"], "note");
     assert_eq!(result["properties"]["severity"], "note");
+    Ok(())
+}
+
+/// #17756: a reached-class finding whose reach is not established is a
+/// `note` result, the level the human report prints, not a configured
+/// `warning`. Reach `yes` keeps `warning` (above), a configured `off` still
+/// drops the result, and the JSON contract's configured severity is not
+/// this renderer's concern.
+#[test]
+fn sarif_lowers_an_unconfirmed_reach_warning_to_note_like_the_human_report() -> Result<(), String> {
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        for reach in [
+            stage(StageState::Weak, "tests share only a name token"),
+            stage(StageState::Unknown, "reach not established"),
+            stage(
+                StageState::Yes,
+                &format!(
+                    "{}: observes_callee_outcome",
+                    crate::domain::CALLEE_ONLY_REACH_PREFIX
+                ),
+            ),
+        ] {
+            let mut output = sample_output();
+            let finding = output.findings.first_mut().ok_or("missing finding")?;
+            finding.class = class.clone();
+            finding.ripr.reach = reach;
+            let rendered = render_findings_sarif(&output, &RiprConfig::default(), &[]);
+            let sarif = parse_json(&rendered)?;
+            let result = first_result(&sarif)?;
+            assert_eq!(result["level"], "note", "{class:?}");
+            assert_eq!(result["properties"]["severity"], "note", "{class:?}");
+
+            let mut off = RiprConfig::default();
+            off.severity.findings.weakly_exposed = crate::config::ConfigSeverity::Off;
+            off.severity.findings.reachable_unrevealed = crate::config::ConfigSeverity::Off;
+            let rendered = render_findings_sarif(&output, &off, &[]);
+            let sarif = parse_json(&rendered)?;
+            assert_eq!(
+                sarif["runs"][0]["results"].as_array().map(Vec::len),
+                Some(0),
+                "{class:?}"
+            );
+        }
+    }
     Ok(())
 }
 
@@ -2574,6 +2696,42 @@ fn seam_message_is_one_bounded_line() {
         .nth(1)
         .map_or(0, |quote| quote.chars().count());
     assert!(quoted <= MAX_EXPRESSION_CHARS, "{message}");
+}
+
+/// #18960: code scanning renders the alert text as Markdown in its PR
+/// comment, so a backtick inside the changed code must not close the quote.
+#[test]
+fn alert_messages_keep_a_changed_backtick_inside_one_code_span() {
+    let mut finding = sample_finding();
+    finding.probe.expression =
+        "Err(format!(\"couldn't parse `{value}` into a <ByteSize>\"))".to_string();
+    let message = finding_message(&finding);
+    assert!(
+        message.contains(
+            "Changed code ``Err(format!(\"couldn't parse `{value}` into a <ByteSize>\"))`` "
+        ),
+        "{message}"
+    );
+
+    let seam = classified_seam_at(
+        SeamGripClass::WeaklyGripped,
+        "src/parse.rs",
+        "parse::from_str",
+        SeamKind::ErrorVariant,
+        (32, 9),
+        "Err(`x`)",
+    );
+    let message = seam_message(&seam);
+    assert!(message.ends_with(": ``Err(`x`)``."), "{message}");
+
+    // Text without a backtick is byte-identical to the plain quote.
+    let mut plain = sample_finding();
+    plain.probe.expression = "amount >= limit".to_string();
+    assert!(
+        finding_message(&plain).contains("Changed code `amount >= limit` "),
+        "{}",
+        finding_message(&plain)
+    );
 }
 
 /// #15374 review: the next step keeps spaces inside a quoted literal.
