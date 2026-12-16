@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a builtin name on a changed line, such as the `str` in `self._label: str = "flags=" + str(flags) if flags else ""`, no longer lets an assertion that also spells `str` credit the change as `exposed`. Builtin names (`str`, `int`, `len`, `isinstance` and the rest of Python's builtins) are no longer read as the changed sink. In a real mutation run on schema, 12 mutants of such a line that no test caught read `exposed`; they now read `weakly_exposed` (#19068).
