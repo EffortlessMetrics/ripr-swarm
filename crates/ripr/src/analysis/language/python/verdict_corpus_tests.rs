@@ -3251,6 +3251,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let marker_alias = "from dataclasses import dataclass\nfrom typing import ClassVar as CV\n\n\n@dataclass\nclass Config:\n    marker: CV[int] = 1\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let conditional_init = "def _other(self, n):\n    self.retries = n\n\n\nclass Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        __init__ = _other\n";
     let conditional_new = "class Config:\n    if True:\n        def __new__(cls, *args, **kwargs):\n            return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let conditional_redefinition = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        def __init__(self, retries=3):\n            self.retries = 0\n";
     for (owner, line) in [
         (with_new, 7),
         (own_init, 13),
@@ -3263,6 +3264,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (marker_alias, 11),
         (conditional_init, 8),
         (conditional_new, 8),
+        (conditional_redefinition, 4),
     ] {
         let finding = classify_finding_with_source(
             owner,
