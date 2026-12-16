@@ -2389,25 +2389,25 @@ fn fifo_kani_input_is_refused() -> Result<(), String> {
     let scratch = Scratch::new("fifokani")?;
     let root = scratch.path.join("r");
     repo(&root, change_lib)?;
-    let as_str = |path: &Path| -> Result<String, String> {
-        path.to_str()
-            .map(str::to_owned)
-            .ok_or_else(|| format!("{} is not UTF-8", path.display()))
-    };
     let input = root.join("kani-native.json");
     plant_fifo(&input)?;
     let binding = root.join("kani-binding.json");
     fs::write(&binding, "{}\n").map_err(|e| format!("write failed: {e}"))?;
-    let (input_arg, binding_arg) = (as_str(&input)?, as_str(&binding)?);
+    let input_arg = input
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", input.display()))?;
+    let binding_arg = binding
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", binding.display()))?;
     let ran = ripr(
         &root,
         &[
             "reports",
             "kani",
             "--input",
-            input_arg.as_str(),
+            input_arg,
             "--binding",
-            binding_arg.as_str(),
+            binding_arg,
         ],
         &[],
     )?;
