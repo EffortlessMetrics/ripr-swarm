@@ -83,7 +83,9 @@ fn crlf_line_endings_are_kept() {
 }
 
 /// The pins are only a regression guard while the pinned goldens actually
-/// carry the legend pointer and both caveat classes.
+/// carry both caveat classes. Since #18710 a run that prints the legend block
+/// prints no legend pointer, so the pinned legend golden must stay without it:
+/// a pointer coming back there is the regression the pin exists to catch.
 #[test]
 fn pinned_goldens_cover_every_shared_line_class() -> Result<(), String> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures");
@@ -100,7 +102,10 @@ fn pinned_goldens_cover_every_shared_line_class() -> Result<(), String> {
             }
         }
     }
-    assert!(legend, "no pinned golden carries the legend pointer");
+    assert!(
+        !legend,
+        "a pinned golden prints the legend pointer again (#18710)"
+    );
     assert_eq!(
         classes.into_iter().collect::<Vec<_>>(),
         vec!["<empty-result caveat>", "<findings caveat>"]

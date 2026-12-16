@@ -10,7 +10,8 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const LEGEND: &str = "Stages (static evidence)";
 const POINTER: &str = "Terms: rerun with `--legend`";
 /// Heading of the full legend block, printed once above `Start here:`
-/// (#10481, #17835); the digest itself always keeps the `POINTER` line.
+/// (#10481, #17835). A run that prints this block omits the `POINTER`
+/// line: it would tell the reader to rerun for the legend already shown.
 const BLOCK: &str = "\n  Evidence terms:\n";
 const FANOUT_DRIFT: &str = "ripr: --output-dir input drift: diff, config, source, suppression, date or rendering environment changed; retry on stable inputs";
 
@@ -59,12 +60,14 @@ fn legend_prints_on_the_first_run_then_collapses_to_a_pointer() -> TestResult {
     let first = check(&project, &[])?;
     assert!(first.contains(LEGEND), "{first}");
     assert!(first.contains(BLOCK), "{first}");
-    // The digest keeps the pointer beside the evidence. The full block closes
-    // the report header, above the action block, so the run ends on the
-    // finding's routes and not on twelve lines of definitions (#17835).
-    let pointer_at = first
-        .find(POINTER)
-        .ok_or("first run lost the Terms pointer")?;
+    // The full block closes the report header, above the action block, so
+    // the run ends on the finding's routes and not on twelve lines of
+    // definitions (#17835), and the run prints no pointer telling the reader
+    // to rerun for the legend it already shows.
+    assert!(!first.contains(POINTER), "{first}");
+    let evidence_at = first
+        .find("  Evidence: reach ")
+        .ok_or("first run lost the Evidence line")?;
     let next_at = first
         .find("\nNext: ")
         .ok_or("first run lost the Next: routes")?;
@@ -75,7 +78,7 @@ fn legend_prints_on_the_first_run_then_collapses_to_a_pointer() -> TestResult {
         .find("\nStart here:\n")
         .ok_or("first run lost the Start here block")?;
     assert!(
-        block_at < start_at && start_at < pointer_at && pointer_at < next_at,
+        block_at < start_at && start_at < evidence_at && evidence_at < next_at,
         "{first}"
     );
     // What an 80x24 terminal still shows when the command returns: the last
@@ -103,17 +106,19 @@ fn legend_prints_on_the_first_run_then_collapses_to_a_pointer() -> TestResult {
     assert!(!second.contains(LEGEND), "{second}");
     assert!(second.contains(POINTER), "{second}");
     assert!(!second.contains(BLOCK), "{second}");
-    // Only the Evidence terms block (its heading and eleven legend lines) is
-    // dropped; the finding and its pointer line are unchanged.
+    // Later runs drop the Evidence terms block (its heading and eleven
+    // legend lines) and gain the one pointer line; the finding is unchanged.
     assert_eq!(
-        first.lines().count() - 12,
+        first.lines().count() - 11,
         second.lines().count(),
-        "later runs must drop exactly the twelve-line legend block"
+        "later runs must swap the twelve-line legend block for one pointer line"
     );
 
     let forced = check(&project, &["--legend"])?;
     assert!(forced.contains(LEGEND), "{forced}");
     assert!(forced.contains(BLOCK), "{forced}");
+    // `--legend` itself never says "rerun with `--legend`".
+    assert!(!forced.contains(POINTER), "{forced}");
     // #15336: the forced legend does not gloss the reached buckets as proof
     // that a test reaches the change.
     assert!(

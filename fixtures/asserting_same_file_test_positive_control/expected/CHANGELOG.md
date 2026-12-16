@@ -244,7 +244,7 @@ Updated:
 ## Pending — asserting_same_file_test_positive_control (20)
 
 Reason:
-RIPR-SPEC-0122: first-run Evidence terms legend prints above Start here (#17835)
+RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
 
 Command:
 `cargo xtask goldens bless asserting_same_file_test_positive_control --reason "..."`

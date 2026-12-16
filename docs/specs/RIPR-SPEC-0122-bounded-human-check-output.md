@@ -330,13 +330,15 @@ decisive stages behind a remainder count (#4324):
     Terms: rerun with `--legend` for the stage, state and summary definitions
 ```
 
-The digest keeps that one `Terms:` pointer beside the compact line on every run,
-so the finding, its missing evidence and its next step stay adjacent. On a
-first run the full legend prints once, under an `Evidence terms:` heading
-(#10481). It closes the report header, above `Start here:`, so the last rows
-of the report are the finding's own routes (`Next:` drill-down and any repair
-or stub start) and an 80x24 terminal ends on the next action, not on the
-glossary (#17835):
+The digest keeps that one `Terms:` pointer beside the compact line on runs that
+print no legend block, so the finding, its missing evidence and its next step
+stay adjacent. On a first run (and on `--legend`) the full legend prints once,
+under an `Evidence terms:` heading (#10481), and the `Terms:` pointer is
+omitted: telling the reader to rerun with `--legend` beside the legend the same
+output already shows is a doubled, circular line (#17342). The block closes the
+report header, above `Start here:`, so the last rows of the report are the
+finding's own routes (`Next:` drill-down and any repair or stub start) and an
+80x24 terminal ends on the next action, not on the glossary (#17835):
 
 ```text
   Evidence terms:
@@ -371,7 +373,8 @@ callers and an unwritable output tree always get the full legend (#10481).
 No legend block renders when there is no selected digest (empty, all-suppressed,
 base-side-only, or unresolved-currentness-only findings). The block adds a fixed
 twelve lines (the `Evidence terms:` heading and eleven legend lines) above
-`Start here:`; it does not expand the per-stage detail window. Full human and
+`Start here:` and replaces the one `Terms:` pointer line, so a first run is eleven lines
+longer than a later run; it does not expand the per-stage detail window. Full human and
 machine formats retain their existing contracts. This addresses item 1 and #9244
 item 4 only; the shared class vocabulary and per-class discoverability in items 2
 and 3 are unchanged.
