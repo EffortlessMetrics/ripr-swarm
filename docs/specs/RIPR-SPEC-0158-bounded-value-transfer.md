@@ -89,7 +89,25 @@ exercised boundary from a missing one.
   weakly asserted call is not read as pinning the guard), and each row is
   readable; one unreadable row keeps the unknown reading. The credit covers
   the guard's negation, `== 1` and constant `true`/`false` mutants; it does
-  not claim neighbours such as `len() < 2`, which need a one-character row. Rows may come from direct calls or from the cells of a constant
+  not claim neighbours such as `len() < 2`, which need a one-character row.
+  The credit is withheld when the empty and non-empty rows are shown to
+  agree (#19477): for every pair of an empty row and a non-empty row, the
+  two `assert_eq!` expected operands are both literals that normalise to one
+  value however spelled (`'?'` and `'\u{3f}'`, `1`, `0x1` and `1u8`, `"a"`
+  and `r"a"` or `r#"a"#`; string contents compare exactly; floats and a
+  raw string holding a quote are not read). Agreement is read from the
+  asserted values only, so it may also withhold rows whose fall-through
+  branch would compute another value; the reading only withholds. The
+  unknown then says the rows on both sides assert one expected value, rather
+  than asking for inputs the tests already pass. A path,
+  a constant, a local or a call is never shown equal, even in one identical
+  spelling, because one spelling can hold two values. A table row's expected
+  value is the cell of its constant column, read the same way. An expected
+  value that is not such a literal or cannot be located (a macro other than
+  `assert_eq!`, operands that do not split, the owner call on both sides or
+  neither, an unreadable table) is not shown equal, so the rows that were
+  credited stay credited unless they are shown to agree. Rows may come
+  from direct calls or from the cells of a constant
   `for` table, where a whole string literal cell is an exact input
   for this guard alone; any other string-valued column stays unread.
   Rows on one side only, a literal other than `0`, a compound condition and
@@ -97,8 +115,11 @@ exercised boundary from a missing one.
   guard (#12771), the single comparison `text.len() % K == R` or `!= R` with
   a plain decimal modulus of 2 or more and a plain decimal remainder below
   it, credits on the same terms: some row's remainder is `R` and some row's
-  is not. The credit covers the guard's negation and constant `true`/`false`
-  mutants; another modulus or remainder is a neighbour the rows do not
+  is not, and the credit is withheld when the rows with remainder `R` and the
+  rows without are shown to agree, read exactly as for the emptiness guard
+  (#19477). The credit covers the guard's negation and constant
+  `true`/`false` mutants; another modulus or remainder is a neighbour the
+  rows do not
   separate. A length with arithmetic of its own (`(text.len() + 1) % 2`), a
   method chain before `.len()` and rows on one side only stay unknown. For
   both guards, only the owner call's own argument list is checked for a call

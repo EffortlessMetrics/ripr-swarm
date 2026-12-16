@@ -1231,6 +1231,20 @@
       ]
     },
     {
+      "id": "python_membership_computed_operand",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_membership_computed_operand",
+      "vector": "literal_collection_member_added_on_computed_operand_without_an_evaluating_row_does_not_promote",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"},
+        {"type": "expected_finding_owner", "owner": "python:ordinals/convert.py::ordinal"}
+      ]
+    },
+    {
       "id": "typescript_jest_only_literal_timeout_push_argument_length",
       "language": "typescript",
       "tier": "pure",
@@ -13784,6 +13798,34 @@
           "strength": "strong",
           "relation_reason": "weak_token_substring"
         }
+      ]
+    },
+    {
+      "id": "rust_empty_guard_same_expected_value_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_empty_guard_same_expected",
+      "vector": "emptiness_guard_rows_on_both_sides_asserted_at_one_value_never_promoted",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "infection_unknown"}
+      ]
+    },
+    {
+      "id": "rust_empty_guard_differing_expected_value_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_empty_guard_differing_expected",
+      "vector": "emptiness_guard_rows_on_both_sides_asserted_at_different_values",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
       ]
     },
     {
