@@ -718,11 +718,13 @@ string text make no edge, nor does a caller wrapped by any decorator
 its decorators build a command that runs the body; an `async def` caller is
 allowed (#4568, #9226). An imported `functools` memoization decorator
 (bare `cache` / `lru_cache`, or `functools.`-qualified with an explicit
-`import functools` that is not rebound; `@lru_cache(maxsize=..)`,
-`@lru_cache(<int literal>)` and `@lru_cache(None)` keep it, while any
-`@cache(...)` call and an `lru_cache` positional argument that is not an
-integer literal or `None` may pass a callable that replaces the function and
-are not followed) and a bare module-level wrapper defined once in the
+`import functools` that is not rebound, on a module-level non-nested
+function only; `@lru_cache(maxsize=<int|None>, typed=<bool>)` and the
+positional `@lru_cache(<int|None>[, <bool>])` keep it, while any `@cache(...)`
+call (keyed on the imported `functools` member, not the alias spelling), an
+unknown keyword, a non-literal `maxsize`, extra positionals and a method or
+nested def may pass a callable or be shadowed by a class-scope or parameter
+binding and are not followed) are not followed) and a bare module-level wrapper defined once in the
 same file that forwards the call unchanged (the `forwarding_decorator` reading:
 `def logged(fn)` returning an `inner(*args, **kwargs)` that does
 `return fn(*args, **kwargs)`) run the decorated function, so such a caller is

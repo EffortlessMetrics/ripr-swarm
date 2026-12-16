@@ -1503,7 +1503,15 @@ fn given_a_memoization_call_form_that_passes_a_callable_then_the_helper_is_not_f
     let body = "def helper(x):\n    return x > 0\n\n\n";
     let tail = "\ndef make(x):\n    return helper(x)\n";
     let head = "from functools import cache, lru_cache\n\n\n";
-    for decorator in ["@cache(replace)", "@cache()", "@lru_cache(replace)"] {
+    for decorator in [
+        "@cache(replace)",
+        "@cache()",
+        "@lru_cache(replace)",
+        "@lru_cache(maxsize=replace)",
+        "@lru_cache(maxsize=replace, typed=True)",
+        "@lru_cache(128, True, 1)",
+        "@lru_cache(unknown=1)",
+    ] {
         let source = format!("{head}{body}{decorator}{tail}");
         assert!(
             helper_relations(&source, tests, "helper")?.is_empty(),
@@ -1522,6 +1530,32 @@ fn given_a_memoization_call_form_that_passes_a_callable_then_the_helper_is_not_f
             helper_relations(&source, tests, "helper")?.len(),
             1,
             "{decorator}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_an_aliased_or_scope_shadowed_memoization_decorator_then_the_helper_is_not_followed()
+-> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let helper = "def helper(x):\n    return x > 0\n\n\n";
+    // `cache` imported under the spelling `lru_cache` still takes no call.
+    let aliased = format!(
+        "from functools import cache as lru_cache\n\n\n{helper}@lru_cache(128)\ndef make(x):\n    return helper(x)\n"
+    );
+    // A class-scope `def cache` shadows the module import for the method.
+    let class_shadow = format!(
+        "from functools import cache\n\n\n{helper}class Box:\n    def cache(fn):\n        return fn\n\n    @cache\n    def make(self, x):\n        return helper(x)\n"
+    );
+    // A parameter named `cache` shadows it for a nested def.
+    let param_shadow = format!(
+        "from functools import cache\n\n\n{helper}def build(cache):\n    @cache\n    def make(x):\n        return helper(x)\n    return make\n"
+    );
+    for source in [aliased, class_shadow, param_shadow] {
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{source}"
         );
     }
     Ok(())

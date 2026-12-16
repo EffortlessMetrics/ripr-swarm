@@ -774,32 +774,57 @@ impl OwnerDefinition {
     }
 }
 
+/// Whether an `lru_cache(...)` call passes only literals that cannot be the
+/// decorated function: `maxsize` (first positional or keyword) an int or
+/// `None`, `typed` (second positional or keyword) a bool, no other keyword,
+/// no further positional, no `*`/`**` unpacking. A callable `maxsize` with a
+/// bool `typed` is treated by CPython as the user function and replaces it.
+pub(super) fn lru_cache_arguments_are_size_literals(call: &ast::ExprCall) -> bool {
+    let is_size = |value: &Expr| {
+        matches!(
+            value,
+            Expr::Constant(constant)
+                if matches!(constant.value, ast::Constant::Int(_) | ast::Constant::None)
+        )
+    };
+    let is_flag = |value: &Expr| {
+        matches!(
+            value,
+            Expr::Constant(constant) if matches!(constant.value, ast::Constant::Bool(_))
+        )
+    };
+    let positional = call
+        .args
+        .iter()
+        .enumerate()
+        .all(|(index, arg)| match index {
+            0 => is_size(arg),
+            1 => is_flag(arg),
+            _ => false,
+        });
+    positional
+        && call.keywords.iter().all(|keyword| {
+            match keyword.arg.as_ref().map(|name| name.as_str()) {
+                Some("maxsize") => is_size(&keyword.value),
+                Some("typed") => is_flag(&keyword.value),
+                _ => false,
+            }
+        })
+}
+
 /// `functools.lru_cache` / `functools.cache` return the decorated function's
 /// own result for equal arguments, and this evaluation reads only arithmetic
 /// over the arguments, so the cache cannot change the value (#13723). The
 /// name must resolve to `functools` (the shared transparency check) and be
 /// bound once in the owner's module; `lru_cache` may be called with only a
-/// literal `maxsize` and `typed` (a callable first argument makes it wrap
-/// that callable instead). `cached_property` turns the function into a
+/// literal `maxsize` and `typed` (a callable argument makes it wrap that
+/// callable instead; see `lru_cache_arguments_are_size_literals`). `cached_property` turns the function into a
 /// descriptor and is not read.
 fn memoizing_decorator(decorator: &Expr, owner: &PythonOwner, facts: &ModuleBindingFacts) -> bool {
     let (target, arguments_read) = match decorator {
         Expr::Call(call) => (
             call.func.as_ref(),
-            call.args.is_empty() && call.keywords.iter().all(|keyword| {
-                match keyword.arg.as_ref().map(|name| name.as_str()) {
-                    Some("maxsize") => matches!(
-                        &keyword.value,
-                        Expr::Constant(constant)
-                            if matches!(constant.value, ast::Constant::Int(_) | ast::Constant::None)
-                    ),
-                    Some("typed") => matches!(
-                        &keyword.value,
-                        Expr::Constant(constant) if matches!(constant.value, ast::Constant::Bool(_))
-                    ),
-                    _ => false,
-                }
-            }),
+            lru_cache_arguments_are_size_literals(call),
         ),
         other => (other, true),
     };

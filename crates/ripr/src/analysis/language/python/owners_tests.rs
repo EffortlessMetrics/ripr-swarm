@@ -69,6 +69,7 @@ pub(super) fn collect_owners_from_statements(
         file,
         source,
         class_context,
+        nested_in_function: function_context.is_some(),
         imports,
         module_constants,
     };
@@ -183,6 +184,7 @@ pub(super) fn collect_owners_from_statements(
                         file,
                         source,
                         class_context,
+                        nested_in_function: function_context.is_some(),
                         imports,
                         module_constants,
                     },
@@ -242,6 +244,7 @@ struct PythonOwnerContext<'a> {
     file: &'a Path,
     source: &'a SourceText<'a>,
     class_context: Option<&'a str>,
+    nested_in_function: bool,
     imports: &'a [PythonImport],
     module_constants: &'a [PythonModuleConstant],
 }
@@ -549,26 +552,31 @@ fn text_without_ranges(
 /// Whether a memoization decorator's call form still returns the decorated
 /// function's own behavior. `functools.cache` takes no arguments, so any
 /// `@cache(...)` call passes its argument as the function and replaces it.
-/// `@lru_cache(x)` takes a positional `maxsize`: an integer literal or `None`
-/// is a size, anything else may be a callable that `lru_cache` treats as the
-/// function. Followable: bare `@cache` / `@lru_cache`, `@lru_cache(maxsize=..)`
-/// (keyword only), `@lru_cache(<int literal>)` and `@lru_cache(None)`. A
-/// starred argument, a `**` unpacking or a call-of-a-call callee fails closed.
-fn memoization_call_form_followable(decorator: &Expr, name: &str) -> bool {
+/// The decision keys on the canonical functools member the name imports (so
+/// `from functools import cache as lru_cache` is still `cache`), not on the
+/// spelling. `lru_cache(...)` is followable only with literal size/flag
+/// arguments (`approx_band::lru_cache_arguments_are_size_literals`): a
+/// callable `maxsize` with a bool `typed` is taken as the function. A
+/// call-of-a-call callee fails closed.
+fn memoization_call_form_followable(
+    decorator: &Expr,
+    name: &str,
+    imports: &[PythonImport],
+) -> bool {
     let Expr::Call(call) = decorator else {
         return true;
     };
-    if name.rsplit('.').next() != Some("lru_cache") || matches!(call.func.as_ref(), Expr::Call(_)) {
+    if matches!(call.func.as_ref(), Expr::Call(_)) {
         return false;
     }
-    call.keywords.iter().all(|keyword| keyword.arg.is_some())
-        && call.args.iter().all(|arg| {
-            matches!(
-                arg,
-                Expr::Constant(constant)
-                    if matches!(constant.value, Constant::Int(_) | Constant::None)
-            )
-        })
+    let member = match name.rsplit_once('.') {
+        Some((_, member)) => Some(member),
+        None => imports
+            .iter()
+            .find(|import| import.alias == name && import.source_module == "functools")
+            .map(|import| import.imported.as_str()),
+    };
+    member == Some("lru_cache") && super::approx_band::lru_cache_arguments_are_size_literals(call)
 }
 
 fn owner_from_function(
@@ -600,8 +608,16 @@ fn owner_from_function(
         // `functools = Fake()`, `functools.cache = fake`), so the spelling's
         // leading name must be bound exactly once and no later segment
         // assigned as an attribute in the module.
-        if super::static_limits::is_imported_functools_memoization_decorator(&name, context.imports)
-            && memoization_call_form_followable(decorator, &name)
+        // Only module-level, non-nested owners: the module-scope binding
+        // check cannot see a class-scope `def cache` or a parameter named
+        // `cache`, so a method or nested def stays opaque.
+        if context.class_context.is_none()
+            && !context.nested_in_function
+            && super::static_limits::is_imported_functools_memoization_decorator(
+                &name,
+                context.imports,
+            )
+            && memoization_call_form_followable(decorator, &name, context.imports)
             && super::forwarding_decorator::module_name_bound_once(&name, context.source)
         {
             return true;
