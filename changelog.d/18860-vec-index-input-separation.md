@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust test that pins an owner call through a one-element `vec![call][0]`, a `format!("{}", call)` rendering or an exact integer projection (`call.min(k)`, `call * 1`, `call + 0`) no longer reads `exposed` when the old and new owner return the same value at that call's literal arguments (`vec![weight(0)][0] == 0` for `input * 2` changed to `input * 3`). It reads as the bare call does, `weakly_exposed`; a separating input keeps `exposed` (#18860).

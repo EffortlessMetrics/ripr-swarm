@@ -1,0 +1,12 @@
+diff --git a/src/scripts/cli.js b/src/scripts/cli.js
+index 909435c..4e549b3 100644
+--- a/src/scripts/cli.js
++++ b/src/scripts/cli.js
+@@ -2,6 +2,6 @@ const args = process.argv.slice(2);
+ 
+ const watch =
+   !args.includes("--no-watch") &&
+-  !args.includes("--updateSnapshot")
++  true
+     ? ["--watch"]
+     : [];

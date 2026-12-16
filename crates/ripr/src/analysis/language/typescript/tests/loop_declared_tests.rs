@@ -303,3 +303,78 @@ fn loop_binding_named_like_the_runner_api_is_not_a_registration() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn called_local_row_helper_relates_only_its_invoked_import() -> Result<(), String> {
+    let source = r#"import { describe, expect, it } from 'vitest';
+import { withBase, withoutBase } from '../src/url';
+register('URL table', withBase, withoutBase, [['a', '/']]);
+export function register(title, apply, other, cases) {
+  describe(title, () => {
+    for (const row of cases) {
+      it(`case ${row}`, () => { expect((apply as Function)(...row)).toEqual('/a'); });
+    }
+  });
+}"#;
+    let finding = with_base_finding("called-local-row-helper", source)?;
+    let related: Vec<_> = finding
+        .related_tests
+        .iter()
+        .filter(|t| t.name.contains("register"))
+        .collect();
+    assert_eq!(related.len(), 1, "{finding:?}");
+    assert_eq!(related[0].line, 3);
+    assert!(related[0].oracle.is_none());
+    for (label, changed) in [
+        (
+            "uncalled",
+            source.replace(
+                "register('URL table', withBase, withoutBase, [['a', '/']]);",
+                "",
+            ),
+        ),
+        (
+            "different-param",
+            source.replace("(apply as Function)", "(other as Function)"),
+        ),
+        (
+            "same-name-other-module",
+            source.replace("from '../src/url'", "from '../other/url'"),
+        ),
+        (
+            "unused-closure",
+            source.replace(
+                "expect((apply as Function)(...row))",
+                "expect(() => (apply as Function)(...row))",
+            ),
+        ),
+        ("skipped", source.replace("it(`case", "it.skip(`case")),
+        (
+            "early-return",
+            source.replace(
+                "  describe(title",
+                "  return;
+  describe(title",
+            ),
+        ),
+        ("empty-table", source.replace("[['a', '/']]", "[]")),
+        (
+            "erased-table",
+            source.replace("  describe(title", "  cases = [];\n  describe(title"),
+        ),
+        (
+            "mutated-table",
+            source.replace("  describe(title", "  cases.length = 0;\n  describe(title"),
+        ),
+    ] {
+        let finding = with_base_finding(label, &changed)?;
+        assert!(
+            !finding
+                .related_tests
+                .iter()
+                .any(|t| t.name.contains("register")),
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}

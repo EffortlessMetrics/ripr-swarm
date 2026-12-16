@@ -96,6 +96,8 @@ pub use ripr_contract::domain::LanguageStatus;
 pub(crate) use ripr_contract::domain::MISSING_DISCRIMINATOR_VALUE_PREFIX;
 pub use ripr_contract::domain::MissingDiscriminatorFact;
 pub(crate) use ripr_contract::domain::NO_STATIC_PATH_NEXT_STEP;
+/// Diff guidance when the complete Rust workspace index contains no tests.
+pub(crate) const NO_INDEXED_RUST_TESTS_NEXT_STEP: &str = "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.";
 pub use ripr_contract::domain::NetworkPolicy;
 pub use ripr_contract::domain::ORACLE_ALIGNMENT_VALUES;
 pub(crate) use ripr_contract::domain::ObligationSatisfaction;
@@ -263,6 +265,8 @@ pub(crate) use next_action::{
 #[cfg(feature = "lang-python")]
 pub(crate) use python_owner_result_field::python_owner_result_field_unread_line;
 pub(crate) use python_owner_result_field::python_unread_owner_result_field;
+#[cfg(test)]
+pub(crate) use repair_card::REPAIR_CARD_NO_CONTENT_DIGEST;
 pub use repair_card::{
     AgentCardRefusalKind, CardCurrentnessGoal, DEFAULT_REPAIR_CARD_MAX_DETAIL_ITEMS,
     DEFAULT_REPAIR_CARD_MAX_INLINE_DETAIL_BYTES, DEFAULT_REPAIR_CARD_MAX_SERIALIZED_BYTES,
@@ -296,3 +300,25 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
+
+/// Evidence-line prefix the TypeScript preview classifier writes on a
+/// `weakly_exposed` finding whose related tests already hold a strong oracle
+/// on the changed owner, where the only shortfall is that static evidence
+/// cannot tie that oracle to the changed line: the line shape is not
+/// recognised, or the predicate boundary is not witnessed and no missing
+/// boundary input is named (#19531). On the Stryker corpus these readings are
+/// missed at about the `exposed` rate, so reader-facing surfaces show them as
+/// a possible gap (`note`) ranked behind other findings. The class, counts and
+/// JSON severity are unchanged.
+pub(crate) const UNTIED_STRONG_ORACLE_PREFIX: &str = "untied_strong_oracle: ";
+
+/// Whether `finding` is a `weakly_exposed` finding the producer marked with
+/// [`UNTIED_STRONG_ORACLE_PREFIX`]. Any other class never qualifies, so a later
+/// pass that changes the class drops the demotion with it.
+pub(crate) fn is_untied_strong_oracle(finding: &Finding) -> bool {
+    finding.class == ExposureClass::WeaklyExposed
+        && finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with(UNTIED_STRONG_ORACLE_PREFIX))
+}

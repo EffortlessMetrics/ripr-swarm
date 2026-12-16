@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis::seams::{ExpectedSink, RepoSeam, RequiredDiscriminator, SeamKind};
 use crate::analysis::test_grip_evidence::{
@@ -1089,8 +1090,10 @@ fn sarif_projects_perl_preview_card_properties() -> Result<(), String> {
     let sarif = parse_json(&rendered)?;
     let result = first_result(&sarif)?;
     let card = &result["properties"]["perl_preview_card"];
-    let shared = perl_preview_card_json(&output.findings[0])
-        .ok_or_else(|| "expected shared perl_preview_card_json projection".to_string())?;
+    let shared = crate::output::perl_gap_record_projection::perl_preview_projection_json(
+        &output.findings[0],
+    )
+    .ok_or_else(|| "expected shared Perl preview projection".to_string())?;
     assert_eq!(
         card, &shared,
         "SARIF must embed the same shared JSON projection as check JSON (#3225)"
@@ -1109,7 +1112,9 @@ fn sarif_projects_perl_preview_card_properties() -> Result<(), String> {
     assert_eq!(card["agent_packet_ready"], false);
     assert_eq!(card["gate_candidate"], false);
     assert_eq!(card["badge_candidate"], false);
+    assert_eq!(card["baseline_candidate"], false);
     assert_eq!(card["ripr_zero_candidate"], false);
+    assert_eq!(card["ripr_plus_candidate"], false);
     assert_eq!(card["packet_id"], "perl-preview:gap-return");
     assert_eq!(
         card["canonical_gap_id"],
@@ -2691,6 +2696,42 @@ fn seam_message_is_one_bounded_line() {
         .nth(1)
         .map_or(0, |quote| quote.chars().count());
     assert!(quoted <= MAX_EXPRESSION_CHARS, "{message}");
+}
+
+/// #18960: code scanning renders the alert text as Markdown in its PR
+/// comment, so a backtick inside the changed code must not close the quote.
+#[test]
+fn alert_messages_keep_a_changed_backtick_inside_one_code_span() {
+    let mut finding = sample_finding();
+    finding.probe.expression =
+        "Err(format!(\"couldn't parse `{value}` into a <ByteSize>\"))".to_string();
+    let message = finding_message(&finding);
+    assert!(
+        message.contains(
+            "Changed code ``Err(format!(\"couldn't parse `{value}` into a <ByteSize>\"))`` "
+        ),
+        "{message}"
+    );
+
+    let seam = classified_seam_at(
+        SeamGripClass::WeaklyGripped,
+        "src/parse.rs",
+        "parse::from_str",
+        SeamKind::ErrorVariant,
+        (32, 9),
+        "Err(`x`)",
+    );
+    let message = seam_message(&seam);
+    assert!(message.ends_with(": ``Err(`x`)``."), "{message}");
+
+    // Text without a backtick is byte-identical to the plain quote.
+    let mut plain = sample_finding();
+    plain.probe.expression = "amount >= limit".to_string();
+    assert!(
+        finding_message(&plain).contains("Changed code `amount >= limit` "),
+        "{}",
+        finding_message(&plain)
+    );
 }
 
 /// #15374 review: the next step keeps spaces inside a quoted literal.
