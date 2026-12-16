@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 //! Behaviour of the step summary the generated workflow prints.
 //!
 //! These replace the text pins on the retired shell step. The complete
@@ -783,7 +784,7 @@ fn given_ci_summary_why_markup_when_rendered_then_one_literal_span() -> TestResu
 
 /// Legacy field spelling is retained outside the explicitly repaired fields.
 #[test]
-fn field_values_are_escaped_into_one_inline_code_span() -> TestResult {
+fn field_values_are_fenced_into_one_inline_code_span() -> TestResult {
     let fixture = Fixture::new("inline")?;
     fixture.json(
         "target/ripr/reports/first-useful-action.json",
@@ -791,8 +792,11 @@ fn field_values_are_escaped_into_one_inline_code_span() -> TestResult {
     )?;
     let summary = fixture.render(&[])?;
     let first_run = block(&summary, "#### First-run status");
-    // Trailing newlines drop, inner ones become spaces, backticks escape.
-    assert!(first_run.contains("- Title: `a \\`b\\` c `"), "{first_run}");
+    // Trailing newlines drop and inner ones become spaces. A backslash does
+    // not escape a backtick inside a code span, so the value takes a fence
+    // longer than its own backtick runs instead (#17514).
+    assert!(first_run.contains("- Title: ``a `b` c ``"), "{first_run}");
+    assert!(!first_run.contains("\\`"), "{first_run}");
     assert!(first_run.contains("- Why: `7`"));
     assert!(
         first_run.contains("- Safe next action: `[   \"x\" ]`"),
@@ -821,8 +825,10 @@ fn malformed_and_mistyped_artifacts_keep_their_fallbacks() -> TestResult {
     assert!(gate.contains("- Mode: `unknown`"));
     assert!(gate.contains("- Counts: blocking=`0`, acknowledged=`0`"));
     assert!(gate.contains("- Active PR labels: `unknown`"));
-    // jq printed nothing for an empty input and succeeded.
-    assert!(block(&summary, "### Waiver aging").contains("- Status: ``"));
+    // jq printed nothing for an empty input and succeeded. An empty value
+    // renders as `markdown::code_span("")`, a one-space span: a bare pair of
+    // backticks is not a code span in CommonMark and shows as literal text.
+    assert!(block(&summary, "### Waiver aging").contains("- Status: ` `"));
     let zero = block(&summary, "### RIPR Zero status");
     assert!(zero.contains("- State: `unknown`"), "{zero}");
     assert!(zero.contains("- Visible unresolved: `0`"));
@@ -991,7 +997,7 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
     assert!(sarif.starts_with("- Diff SARIF: generated\n- Repo seam SARIF: generated\n- Badge JSON: generated\n- Badge Shields JSON: missing or skipped\n"), "{sarif}");
     // An uploaded diff SARIF becomes code-scanning review comments that
     // `RIPR_COMMENT_MODE` does not control; the summary says so.
-    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`; findings ripr could not judge are left out of the upload and stay in the `ripr-reports` artifact. `RIPR_COMMENT_MODE` does not control these comments; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
+    const CODE_SCANNING: &str = "- Code scanning shows each uploaded diff finding on a changed line as a review comment from `github-advanced-security[bot]`; findings ripr could not judge, and findings that tests appear to notice, are left out of the upload and stay in the `ripr-reports` artifact. `RIPR_COMMENT_MODE` does not control these comments; set `RIPR_UPLOAD_SARIF` to `\"false\"` in the workflow to stop them.\n";
     assert!(sarif.contains(CODE_SCANNING), "{sarif}");
     let disabled = fixture.render_with(&[], "false", "", "plan`x")?;
     let disabled_sarif = block(&disabled, "### SARIF and badge status");
@@ -1013,7 +1019,7 @@ fn workflow_settings_choose_the_sarif_baseline_and_comment_lines() -> TestResult
         "{no_diff_sarif}"
     );
     let comments = block(&disabled, "### PR inline comments");
-    assert!(comments.starts_with("- Mode: `plan\\`x`\n- Status: `planned`\n- Counts: publishable=`1`, skipped=`0`, blocked=`0`\n- Safe to publish: `true`\n"), "{comments}");
+    assert!(comments.starts_with("- Mode: ``plan`x``\n- Status: `planned`\n- Counts: publishable=`1`, skipped=`0`, blocked=`0`\n- Safe to publish: `true`\n"), "{comments}");
 
     let empty = Fixture::new("settings-empty")?;
     let without = empty.render_with(&[], "", "", "")?;

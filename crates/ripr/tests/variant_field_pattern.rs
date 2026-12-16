@@ -197,6 +197,83 @@ fn a_variant_production_code_builds_under_another_name_stays_unconfirmed() -> Re
 }
 
 #[test]
+fn a_variant_a_macro_builds_from_its_name_stays_unconfirmed() -> Result<(), String> {
+    // #18242: `bad!(BadDigit)` builds a `BadDigit` value through
+    // `ParseError::$v { .. }`, so no second `BadDigit {` head is spelled.
+    let macro_items = |builder: &str, call: &str| {
+        format!(
+            "\nmacro_rules! bad {{\n    ($v:ident) => {{\n        {builder} {{ pos: 0 }}\n    }};\n}}\n\npub fn first_bad() -> ParseError {{\n    {call}\n}}\n"
+        )
+    };
+    let assertion = "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));";
+    // Whitespace between macro tokens builds the same variant, so every
+    // spelling refuses the credit.
+    for (builder, call) in [
+        ("ParseError::$v", "bad!(BadDigit)"),
+        ("ParseError:: $v", "bad!(BadDigit)"),
+        ("ParseError :: $ v", "bad!(BadDigit)"),
+        ("ParseError::$v", "bad ! (BadDigit)"),
+        ("ParseError::\n        $v", "bad !\n    (BadDigit)"),
+    ] {
+        let finding = pos_finding(assertion, &macro_items(builder, call), "")?;
+        assert_ne!(
+            finding["classification"], "exposed",
+            "{builder} / {call}: {finding}"
+        );
+    }
+    // A whole `$v:path` or `$v:ty` fragment builds the variant, and a
+    // production macro whose name merely contains `assert` is no assertion.
+    for (arm, call) in [
+        (
+            "($v:path) => { $v { pos: 0 } }",
+            "bad!(ParseError::BadDigit)",
+        ),
+        ("($v:ty) => { $v { pos: 0 } }", "bad!(ParseError::BadDigit)"),
+    ] {
+        let items = format!(
+            "\nmacro_rules! bad {{\n    {arm};\n}}\n\npub fn first_bad() -> ParseError {{\n    {call}\n}}\n"
+        );
+        let finding = pos_finding(assertion, &items, "")?;
+        assert_ne!(finding["classification"], "exposed", "{arm}: {finding}");
+    }
+    // The fields forwarded through another parameter, and a build in the
+    // test body, are macro-built values too.
+    let items = "\nmacro_rules! bad {\n    ($v:ident, $b:tt) => {\n        ParseError::$v $b\n    };\n}\n\npub fn first_bad() -> ParseError {\n    bad!(BadDigit, { pos: 0 })\n}\n";
+    let finding = pos_finding(assertion, items, "")?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    let items =
+        "\nmacro_rules! bad {\n    ($v:ident) => {\n        ParseError::$v { pos: 0 }\n    };\n}\n";
+    let finding = pos_finding(
+        &format!("let _x = bad!(BadDigit);\n        {assertion}"),
+        items,
+        "",
+    )?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    let items = "\nmacro_rules! reassert {\n    ($v:ident) => {\n        ParseError::$v { pos: 0 }\n    };\n}\n\npub fn first_bad() -> ParseError {\n    reassert!(BadDigit)\n}\n";
+    let finding = pos_finding(assertion, items, "")?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    // A Unicode metavariable, and a crate-local macro shadowing `assert!`,
+    // build the variant too.
+    let finding = pos_finding(
+        assertion,
+        &macro_items("ParseError::$変数", "bad!(BadDigit)").replace("($v:ident)", "($変数:ident)"),
+        "",
+    )?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    let items = "\nmacro_rules! assert {\n    ($v:ident) => {\n        ParseError::$v { pos: 0 }\n    };\n}\n\npub fn first_bad() -> ParseError {\n    assert!(BadDigit)\n}\n";
+    let finding = pos_finding(assertion, items, "")?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    // A macro call that names another variant leaves the reading as it was.
+    let finding = pos_finding(
+        assertion,
+        &macro_items("ParseError:: $v", "bad ! (Other)"),
+        "",
+    )?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
+    Ok(())
+}
+
+#[test]
 fn a_test_side_build_or_input_stays_unconfirmed() -> Result<(), String> {
     for (assertions, test_items) in [
         // A test-module helper builds the variant and might feed the owner.

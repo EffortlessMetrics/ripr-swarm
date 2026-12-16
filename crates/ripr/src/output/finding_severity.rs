@@ -9,7 +9,11 @@
 //!   candidate edit target (#9004);
 //! - a reached-class finding (`weakly_exposed`, `reachable_unrevealed`) whose
 //!   reach the evidence does not establish: a possible gap, not a confirmed
-//!   one (#15336).
+//!   one (#15336);
+//! - a TypeScript `weakly_exposed` finding whose related tests already hold a
+//!   strong oracle the analyzer cannot tie to the changed line
+//!   (`domain::is_untied_strong_oracle`): on the Stryker corpus these are
+//!   missed at about the `exposed` rate, so they are possible gaps (#19531).
 //!
 //! A configured `off`, `info` or `note` is kept, so nothing is ever shown more
 //! severely than configured. Classification, counts and the JSON `severity`
@@ -39,8 +43,9 @@ pub(crate) fn reach_claim_is_unsupported(class: &ExposureClass, ripr: &RiprEvide
 }
 
 /// The configured severity for the finding's file and class, with a
-/// configured `warning` lowered to `note` for base-side evidence and for an
-/// unsupported reach claim. Never raises a severity.
+/// configured `warning` lowered to `note` for base-side evidence, an
+/// unsupported reach claim and a strong-but-untied TypeScript weak finding.
+/// Never raises a severity.
 pub(crate) fn effective_finding_severity(finding: &Finding, config: &RiprConfig) -> ConfigSeverity {
     lower_unsupported_warning(
         config
@@ -59,7 +64,8 @@ pub(crate) fn lower_unsupported_warning(
 ) -> ConfigSeverity {
     if configured == ConfigSeverity::Warning
         && (finding.source_currentness.is_base_side()
-            || reach_claim_is_unsupported(&finding.class, &finding.ripr))
+            || reach_claim_is_unsupported(&finding.class, &finding.ripr)
+            || crate::domain::is_untied_strong_oracle(finding))
     {
         ConfigSeverity::Note
     } else {
