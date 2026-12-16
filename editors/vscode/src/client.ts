@@ -436,6 +436,8 @@ export interface RiprTargetedTestBriefTarget {
 }
 
 export interface RiprAgentLoopCommandTarget {
+  project_verify?: unknown;
+  shell?: unknown;
   command?: string;
   label?: string;
   root?: string;

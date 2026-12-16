@@ -4970,6 +4970,109 @@ fn gap_code_actions_project_python_pytest_skeleton_and_target_file() -> Result<(
     Ok(())
 }
 
+/// #17657 (Devin finding on #18802): every Python ledger record carries the
+/// preview static limit, which withholds repair-ready actions. The two
+/// project pytest copy commands are advisory and must still be offered,
+/// without unlocking the repair actions the limit withholds.
+#[test]
+#[cfg(feature = "lang-python")]
+fn gap_code_actions_offer_project_pytest_copies_under_the_python_preview_limit()
+-> Result<(), String> {
+    let root = unique_lsp_test_root("gap-python-project-pytest-actions")?;
+    let uri = file_uri_for_path(&root.path().join("src/pricing.py"))?;
+    let mut diagnostic = gap_action_diagnostic();
+    let data = diagnostic
+        .data
+        .as_mut()
+        .ok_or_else(|| "missing diagnostic data".to_string())?;
+    data["static_limit_kind"] =
+        serde_json::json!(crate::output::gap_decision_ledger::PYTHON_PREVIEW_STATIC_LIMIT_KIND);
+    data["project_verify"] = serde_json::json!({
+        "cwd": "svc/a",
+        "program": "python",
+        "args": ["-m", "pytest", "tests/test_pricing.py::test_total"],
+        "shells": {
+            "powershell": "powershell.exe -NoProfile -Command { exit 0 }",
+            "bash": "(cd -P -- ./svc/a && python -m pytest tests/test_pricing.py::test_total)",
+        },
+    });
+    let mut snapshot = sample_analysis_snapshot(
+        root.path().to_path_buf(),
+        uri.clone(),
+        vec![diagnostic.clone()],
+        Vec::new(),
+    );
+    snapshot.gap_artifacts = vec![validated_gap_artifact()];
+
+    let actions = code_action_response(
+        &code_action_params_for(
+            uri.clone(),
+            diagnostic.range.start.line,
+            vec![diagnostic.clone()],
+        )?,
+        Some(&snapshot),
+        &vscode_client_features()?,
+    );
+    let commands = code_action_commands(&actions)?;
+    for (title, shell) in [
+        (
+            "Verify from Python project: copy PowerShell command",
+            "powershell",
+        ),
+        ("Verify from Python project: copy Git Bash command", "bash"),
+    ] {
+        let target = commands
+            .iter()
+            .find(|(candidate, _, _)| candidate == title)
+            .and_then(|(_, _, args)| args.first())
+            .ok_or_else(|| format!("missing {title:?}: {commands:?}"))?;
+        assert_eq!(target["shell"], shell);
+        assert_eq!(target["project_verify"]["cwd"], "svc/a");
+    }
+    assert!(
+        !commands
+            .iter()
+            .any(|(title, _, _)| title == "Copy repair instructions for an AI agent"),
+        "the preview limit must still withhold repair actions: {commands:?}"
+    );
+
+    // Control: without a published project route, neither copy appears.
+    data_without_project(&mut diagnostic)?;
+    snapshot = sample_analysis_snapshot(
+        root.path().to_path_buf(),
+        uri.clone(),
+        vec![diagnostic.clone()],
+        Vec::new(),
+    );
+    snapshot.gap_artifacts = vec![validated_gap_artifact()];
+    let actions = code_action_response(
+        &code_action_params_for(uri, diagnostic.range.start.line, vec![diagnostic])?,
+        Some(&snapshot),
+        &vscode_client_features()?,
+    );
+    let commands = code_action_commands(&actions)?;
+    assert!(
+        !commands
+            .iter()
+            .any(|(title, _, _)| title.starts_with("Verify from Python project")),
+        "{commands:?}"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "lang-python")]
+fn data_without_project(
+    diagnostic: &mut tower_lsp_server::ls_types::Diagnostic,
+) -> Result<(), String> {
+    diagnostic
+        .data
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or_else(|| "expected object data".to_string())?
+        .remove("project_verify");
+    Ok(())
+}
+
 #[test]
 #[cfg(feature = "lang-python")]
 fn gap_code_actions_omit_partial_or_invalid_typed_specs() -> Result<(), String> {
