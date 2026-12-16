@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::element_field_pin"))]
 use super::*;
 use crate::analysis::facts::FunctionSummary;
 use crate::domain::{DeltaKind, ProbeFamily, ProbeId, SourceLocation};

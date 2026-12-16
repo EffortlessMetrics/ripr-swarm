@@ -70,6 +70,7 @@ pub(crate) struct OutcomeOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct EvidenceHealthOptions {
     pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) out: PathBuf,
     pub(crate) out_md: PathBuf,
     pub(crate) mutation_calibration: Option<PathBuf>,
@@ -96,6 +97,8 @@ pub(crate) struct GateOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BaselineCreateOptions {
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) from: PathBuf,
     /// `from` is a whole-repository `ripr check` JSON artifact
     /// (`--from-check`), not a gate decision (`--from`).
@@ -106,6 +109,8 @@ pub(crate) struct BaselineCreateOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BaselineDiffOptions {
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) baseline: PathBuf,
     pub(crate) current: PathBuf,
     pub(crate) out: PathBuf,
@@ -113,6 +118,8 @@ pub(crate) struct BaselineDiffOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BaselineUpdateOptions {
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) baseline: PathBuf,
     pub(crate) current: PathBuf,
     pub(crate) out: Option<PathBuf>,
@@ -122,6 +129,8 @@ pub(crate) struct BaselineUpdateOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RiprZeroStatusOptions {
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) baseline: Option<PathBuf>,
     pub(crate) delta: PathBuf,
     pub(crate) gap_ledger: Option<PathBuf>,
@@ -134,6 +143,7 @@ pub(crate) struct RiprZeroStatusOptions {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PolicyReadinessOptions {
     pub(crate) root: String,
+    pub(crate) root_explicit: bool,
     pub(crate) gate_decision: Option<PathBuf>,
     pub(crate) baseline_delta: Option<PathBuf>,
     pub(crate) recommendation_calibration: Option<PathBuf>,
@@ -206,6 +216,8 @@ pub(crate) struct PolicySuppressionHealthOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PrEvidenceLedgerOptions {
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) pr_number: String,
     pub(crate) base: String,
     pub(crate) head: String,

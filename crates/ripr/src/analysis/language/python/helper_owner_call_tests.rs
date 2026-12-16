@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the weak `helper_owner_call` relation (#4568): a test that calls
 //! a same-module caller of a changed top-level helper, when no test calls the
 //! helper itself, is related with reach-only evidence and never earns an
@@ -5,6 +6,7 @@
 
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
+use crate::domain::RelatedTestMiss;
 use std::path::Path;
 
 const VERSION_PY: &str = "def _validate_epoch(epoch):\n    if epoch >= 0:\n        return epoch\n    raise ValueError('bad')\n\n\nclass Version:\n    def __init__(self, text):\n        self.epoch = _validate_epoch(int(text))\n";
@@ -54,11 +56,14 @@ fn given_a_test_that_constructs_the_caller_class_when_the_private_helper_changes
     assert_eq!(finding.related_tests.len(), 1);
     let row = &finding.related_tests[0];
     assert_eq!(row.name, "test_epoch_zero");
+    // #17855: the caller-side assertion is shown, never graded.
     assert_eq!(
-        row.oracle, None,
-        "a helper_owner_call row carries no oracle"
+        row.oracle.as_deref(),
+        Some("assert Version('0').epoch == 0"),
+        "a helper_owner_call row shows the assertion on the caller's result"
     );
     assert_eq!(row.oracle_strength, OracleStrength::Unknown);
+    assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
     for expected in [
         "related_test_relation: helper_owner_call (test_epoch_zero)",
         "related_test_uncertain: helper_owner_call (test_epoch_zero)",
@@ -93,11 +98,258 @@ fn given_a_chain_of_top_level_callers_then_the_relation_follows_bounded_hops() -
         helper_relations(source, tests, "leaf")?,
         vec!["test_top via top as helper_owner_call".to_string()]
     );
+    Ok(())
+}
 
-    // Four hops exceed the bound of three.
-    let deep = "def leaf(x):\n    return x > 0\n\n\ndef a(x):\n    return leaf(x)\n\n\ndef b(x):\n    return a(x)\n\n\ndef c(x):\n    return b(x)\n\n\ndef d(x):\n    return c(x)\n";
-    let deep_tests = "from src.version import d\n\n\ndef test_d():\n    assert d(1)\n";
-    assert!(helper_relations(deep, deep_tests, "leaf")?.is_empty());
+/// `leaf`, then `depth` functions `f1..f<depth>` where `f1` calls `leaf` and
+/// each later one calls the one before it.
+fn caller_chain(depth: usize) -> String {
+    let mut source = String::from("def leaf(x):\n    return x > 0\n");
+    for hop in 1..=depth {
+        let callee = if hop == 1 {
+            "leaf".to_string()
+        } else {
+            format!("f{}", hop - 1)
+        };
+        source.push_str(&format!("\n\ndef f{hop}(x):\n    return {callee}(x)\n"));
+    }
+    source
+}
+
+fn chain_finding(source: &str, tests_source: &str) -> Result<Finding, String> {
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let tests = extract_tests(Path::new("tests/test_version.py"), tests_source);
+    classify_change(
+        Path::new("src/version.py"),
+        2,
+        "    return x > 0",
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "expected a finding for the changed leaf line".to_string())
+}
+
+#[test]
+fn given_a_test_six_calls_above_the_helper_then_it_is_reach_only_and_never_exposed()
+-> Result<(), String> {
+    // #18927: tomli's tests call `loads`, six bare-name calls above
+    // `parse_hex_char`.
+    let source = caller_chain(6);
+    let tests = "from src.version import f6\n\n\ndef test_top():\n    assert f6(1) == True\n";
+    assert_eq!(
+        helper_relations(&source, tests, "leaf")?,
+        vec!["test_top via f6 as helper_owner_call".to_string()]
+    );
+
+    let finding = chain_finding(&source, tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.static_limit_kind, None);
+    assert_eq!(finding.related_tests.len(), 1);
+    let row = &finding.related_tests[0];
+    assert_eq!(row.name, "test_top");
+    // #17855: the entry-point assertion is shown, never graded.
+    assert_eq!(row.oracle.as_deref(), Some("assert f6(1) == True"));
+    assert_eq!(
+        row.oracle_strength,
+        OracleStrength::Unknown,
+        "an exact assertion on the entry point is not an oracle for the leaf"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_the_deepest_followed_caller_then_the_relation_is_made_without_a_limit()
+-> Result<(), String> {
+    let depth = related_tests::MAX_HELPER_CALLER_DEPTH;
+    let source = caller_chain(depth);
+    let tests =
+        format!("from src.version import f{depth}\n\n\ndef test_top():\n    assert f{depth}(1)\n");
+    assert_eq!(
+        helper_relations(&source, &tests, "leaf")?,
+        vec![format!("test_top via f{depth} as helper_owner_call")]
+    );
+    let finding = chain_finding(&source, &tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+#[test]
+fn given_a_caller_past_the_depth_bound_then_the_edit_is_unresolved_not_a_gap() -> Result<(), String>
+{
+    let past = related_tests::MAX_HELPER_CALLER_DEPTH + 1;
+    let source = caller_chain(past);
+    let tests =
+        format!("from src.version import f{past}\n\n\ndef test_top():\n    assert f{past}(1)\n");
+    assert!(
+        helper_relations(&source, &tests, "leaf")?.is_empty(),
+        "a caller past the bound is not followed"
+    );
+
+    let finding = chain_finding(&source, &tests)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert!(finding.related_tests.is_empty(), "no reach is credited");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.starts_with("Static limit `python_transitive_reach_unresolved`")),
+        "{:?}",
+        finding.missing
+    );
+    assert!(
+        !finding
+            .missing
+            .iter()
+            .any(|line| line.starts_with(classify::NO_PYTHON_TEST_REFERENCE_PREFIX)),
+        "the finding must not say no test references the helper: {:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_fully_followed_chain_no_test_calls_then_it_stays_a_silent_no_static_path()
+-> Result<(), String> {
+    // The limitation is for a walk a bound stopped; a chain followed to its
+    // end with no test on it is a gap.
+    let source = caller_chain(related_tests::MAX_HELPER_CALLER_DEPTH);
+    let tests = "def test_other():\n    assert 1 == 1\n";
+    let finding = chain_finding(&source, tests)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+#[test]
+fn given_mutually_recursive_callers_then_each_is_followed_once() -> Result<(), String> {
+    // tomli: `parse_value`, `parse_array` and `parse_inline_table` call one
+    // another.
+    let source = "def leaf(x):\n    return x > 0\n\n\ndef value(x):\n    return array(x) or leaf(x)\n\n\ndef array(x):\n    return table(x)\n\n\ndef table(x):\n    return value(x) or leaf(x)\n\n\ndef loads(x):\n    return value(x)\n";
+    let tests = "from src.version import loads\n\n\ndef test_loads():\n    assert loads(1)\n";
+    assert_eq!(
+        helper_relations(source, tests, "leaf")?,
+        vec!["test_loads via loads as helper_owner_call".to_string()]
+    );
+    // A cycle with no test on it ends, and is not read as a cut walk.
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let leaf = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "leaf")
+        .ok_or("fixture must parse owner `leaf`")?;
+    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners));
+    Ok(())
+}
+
+#[test]
+fn given_more_callers_than_the_walk_follows_then_the_nearest_are_kept_and_the_rest_unresolved()
+-> Result<(), String> {
+    let wide = related_tests::MAX_HELPER_CALLERS + 1;
+    let mut source = String::from("def leaf(x):\n    return x > 0\n");
+    for index in 0..wide {
+        source.push_str(&format!("\n\ndef c{index:03}(x):\n    return leaf(x)\n"));
+    }
+    let last = wide - 1;
+    // A followed caller keeps the weak relation.
+    let near = "from src.version import c000\n\n\ndef test_near():\n    assert c000(1)\n";
+    assert_eq!(
+        helper_relations(&source, near, "leaf")?,
+        vec!["test_near via c000 as helper_owner_call".to_string()]
+    );
+    assert_eq!(chain_finding(&source, near)?.static_limit_kind, None);
+
+    // The caller past the cap is not followed, and the edit is not a gap.
+    let far = format!(
+        "from src.version import c{last:03}\n\n\ndef test_far():\n    assert c{last:03}(1)\n"
+    );
+    assert!(helper_relations(&source, &far, "leaf")?.is_empty());
+    let finding = chain_finding(&source, &far)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    Ok(())
+}
+
+fn wide_callers(count: usize) -> String {
+    let mut source = String::from("def leaf(x):\n    return x > 0\n");
+    for index in 0..count {
+        source.push_str(&format!("\n\ndef c{index:03}(x):\n    return leaf(x)\n"));
+    }
+    source
+}
+
+#[test]
+fn given_exactly_as_many_callers_as_the_walk_follows_then_nothing_is_cut() -> Result<(), String> {
+    let count = related_tests::MAX_HELPER_CALLERS;
+    let source = wide_callers(count);
+    let last = count - 1;
+    let tests = format!(
+        "from src.version import c{last:03}\n\n\ndef test_last():\n    assert c{last:03}(1)\n"
+    );
+    assert_eq!(
+        helper_relations(&source, &tests, "leaf")?,
+        vec![format!("test_last via c{last:03} as helper_owner_call")]
+    );
+    // With every caller followed and no test on any, the edit is a gap.
+    let finding = chain_finding(&source, "def test_other():\n    assert 1 == 1\n")?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+#[test]
+fn given_the_cap_reached_at_the_end_of_a_hop_then_a_caller_on_the_next_hop_is_cut()
+-> Result<(), String> {
+    let mut source = wide_callers(related_tests::MAX_HELPER_CALLERS);
+    source.push_str("\n\ndef top(x):\n    return c000(x)\n");
+    let tests = "from src.version import top\n\n\ndef test_top():\n    assert top(1)\n";
+    assert!(helper_relations(&source, tests, "leaf")?.is_empty());
+    let finding = chain_finding(&source, tests)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_duplicate_helper_name_past_the_bound_then_no_limit_is_named() -> Result<(), String> {
+    // The walk is not made for a name two definitions share, so no bound
+    // stopped it.
+    let mut source = caller_chain(related_tests::MAX_HELPER_CALLER_DEPTH + 1);
+    source.push_str("\n\ndef leaf(x):\n    return x > 1\n");
+    let owners = extract_owners(Path::new("src/version.py"), &source);
+    let leaf = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "leaf")
+        .ok_or("fixture must parse owner `leaf`")?;
+    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners));
+    Ok(())
+}
+
+#[test]
+fn given_a_method_that_calls_a_deep_caller_then_a_test_of_the_method_is_reach_only()
+-> Result<(), String> {
+    let mut source = caller_chain(5);
+    source.push_str("\n\nclass Box:\n    def check(self, x):\n        return f5(x)\n");
+    let tests =
+        "from src.version import Box\n\n\ndef test_box():\n    assert Box().check(1) == True\n";
+    assert_eq!(
+        helper_relations(&source, tests, "leaf")?,
+        vec!["test_box via Box.check as helper_owner_call".to_string()]
+    );
+    let finding = chain_finding(&source, tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    let row = &finding.related_tests[0];
+    assert_eq!(row.oracle.as_deref(), Some("assert Box().check(1) == True"));
+    assert_eq!(row.oracle_strength, OracleStrength::Unknown);
     Ok(())
 }
 
@@ -976,5 +1228,109 @@ fn given_a_large_test_set_then_the_parallel_scan_keeps_the_first_caller_per_test
     assert_eq!(callers.get("test_000"), Some(&"mid"));
     assert_eq!(callers.get("test_001"), Some(&"top"));
     assert_eq!(callers.get("test_002"), None);
+    Ok(())
+}
+
+const SLUG_PY: &str = "def _truncate(text, max_length):\n    if len(text) <= max_length:\n        return text\n    return text[:max_length - 1]\n\n\ndef _modern(text, max_length):\n    text = text.strip().lower().replace(' ', '-')\n    return _truncate(text, max_length)\n\n\ndef slugify(text, max_length=100):\n    return _modern(text, max_length)\n";
+const SLUG_TEST_PY: &str = "import unittest\n\nfrom pkg.slug import slugify\n\n\nclass SlugTest(unittest.TestCase):\n    def test_cut(self):\n        actual = slugify('ab cd', max_length=2)\n        self.assertEqual(actual, 'ab')\n";
+
+fn slug_finding(tests_source: &str) -> Result<Finding, String> {
+    let owners = extract_owners(Path::new("pkg/slug.py"), SLUG_PY);
+    let tests = extract_tests(Path::new("tests/test_slug.py"), tests_source);
+    assert!(
+        owners.iter().any(|owner| owner.name == "_truncate")
+            && owners.iter().any(|owner| owner.name == "_modern")
+            && owners.iter().any(|owner| owner.name == "slugify"),
+        "fixture must parse all three functions"
+    );
+    assert_eq!(tests.len(), 1, "fixture must parse the one test");
+    classify_change(
+        Path::new("pkg/slug.py"),
+        4,
+        "    return text[:max_length - 1]",
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "expected a finding for the changed helper line".to_string())
+}
+
+/// #17855: a test reaching the changed helper two hops away shows the exact
+/// assertion it makes on the public call and names the real call chain, but
+/// the assertion is never graded, so the finding stays weak.
+#[test]
+fn given_a_two_hop_caller_test_then_its_assertion_is_shown_ungraded_and_the_chain_is_named()
+-> Result<(), String> {
+    let finding = slug_finding(SLUG_TEST_PY)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
+    let row = &finding.related_tests[0];
+    assert_eq!(row.name, "test_cut");
+    assert_eq!(
+        row.oracle.as_deref(),
+        Some("self.assertEqual(actual, 'ab')")
+    );
+    assert_eq!(row.oracle_kind, OracleKind::ExactValue);
+    assert_eq!(row.oracle_strength, OracleStrength::Unknown);
+    assert_eq!(row.miss, Some(RelatedTestMiss::ObservationUnconfirmed));
+    let expected = "helper_owner_call: slugify calls _truncate through _modern (test_cut)";
+    assert!(
+        finding.evidence.iter().any(|line| line == expected),
+        "missing `{expected}` in {:?}",
+        finding.evidence
+    );
+    assert!(
+        !finding
+            .evidence
+            .iter()
+            .any(|line| line == "helper_owner_call: slugify calls _truncate (test_cut)"),
+        "the chain must not read as a direct call: {:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// #17855 control: a caller test with no assertion keeps an empty row; the
+/// shown assertion comes only from the test itself.
+#[test]
+fn given_a_two_hop_caller_test_without_an_assertion_then_the_row_shows_none() -> Result<(), String>
+{
+    let smoke = "import unittest\n\nfrom pkg.slug import slugify\n\n\nclass SlugTest(unittest.TestCase):\n    def test_cut(self):\n        slugify('ab cd', max_length=2)\n";
+    let finding = slug_finding(smoke)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(
+        finding.related_tests.iter().all(|row| row.oracle.is_none()
+            && row.oracle_kind == OracleKind::Unknown
+            && row.miss != Some(RelatedTestMiss::ObservationUnconfirmed)),
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_rebound_function_mid_chain_then_the_walk_stops_at_it() -> Result<(), String> {
+    // Devin review of #19080: `f4(1)` runs the second `def f1`, which never
+    // calls `leaf`, so a test of `f4` does not reach the changed line.
+    let tests = "from src.version import f4\n\n\ndef test_top():\n    assert f4(1) == True\n";
+    let chain = caller_chain(4);
+    assert_eq!(
+        helper_relations(&chain, tests, "leaf")?,
+        vec!["test_top via f4 as helper_owner_call".to_string()]
+    );
+
+    let redefined = format!("{chain}\n\ndef f1(x):\n    return True\n");
+    assert_eq!(
+        helper_relations(&redefined, tests, "leaf")?,
+        Vec::<String>::new()
+    );
+    let finding = chain_finding(&redefined, tests)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.static_limit_kind, None);
+
+    // A later module-level binding replaces the function the same way.
+    let rebound = format!("{chain}\n\nf2 = lambda x: True\n");
+    assert_eq!(
+        helper_relations(&rebound, tests, "leaf")?,
+        Vec::<String>::new()
+    );
     Ok(())
 }

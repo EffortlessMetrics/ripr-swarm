@@ -147,6 +147,7 @@ pub(crate) enum TestStubRefusal {
     OwnerGeneric,
     OwnerGenericImpl,
     ParameterUnsupported,
+    FormatterParameter,
     NoReturnValue,
     OpaqueReturn,
     OutOfLineTestModule,
@@ -172,6 +173,7 @@ impl TestStubRefusal {
             Self::OwnerGeneric => "owner_generic",
             Self::OwnerGenericImpl => "owner_generic_impl",
             Self::ParameterUnsupported => "parameter_unsupported",
+            Self::FormatterParameter => "formatter_parameter",
             Self::NoReturnValue => "no_return_value",
             Self::OpaqueReturn => "opaque_return",
             Self::OutOfLineTestModule => "out_of_line_test_module",
@@ -210,6 +212,9 @@ impl TestStubRefusal {
             }
             Self::ParameterUnsupported => {
                 "a parameter or the return type uses `impl Trait`, an unnamed pattern, a module-relative path the test cannot reach, or an associated type the stub cannot name through this impl"
+            }
+            Self::FormatterParameter => {
+                "a parameter is a `&mut fmt::Formatter`, which a test cannot build, and the text the owner writes leaves only through it; call the owner from a small type's `Display::fmt` in the test and assert on the formatted string"
             }
             Self::NoReturnValue => "the owner returns no value to assert on",
             Self::OpaqueReturn => "the owner returns `impl Trait`, which cannot be compared",
@@ -1117,11 +1122,25 @@ fn stub_body(
         // in a `#![no_std]` crate's test too, and the format string reaches
         // the trait impl even when an inherent `fn to_string(&self)` would
         // shadow `ToString::to_string`.
+        // #17744: an arm of `match f.align()` runs only when the spec names
+        // that alignment, and shows only when the width leaves room to pad.
+        let alignment = format_alignment::alignment_flag(seam, signature, source);
+        let spec = match alignment {
+            Some(flag) => format!(":{flag}width${}", spec.trim_start_matches(':')),
+            None => spec.to_string(),
+        };
         let rendered = format!("std::format!(\"{{{subject}{spec}}}\")");
         lines.insert(0, "extern crate std;".to_string());
+        if let Some(flag) = alignment {
+            let label = format!(
+                "ripr: choose a width wider than the unpadded text, so the `{flag}` alignment has padding to place"
+            );
+            lines.push(format!("let width: usize = todo!(\"{}\");", escape(&label)));
+            fill_ins.push(label);
+        }
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
-            before_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
+            after_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
         );
         lines.push(format!(
             "let expected: &str = todo!(\"{}\");",
@@ -1151,7 +1170,17 @@ fn stub_body(
         ));
     }
     let mut arguments = Vec::new();
+    // A free function or inherent method that takes a `&mut Formatter`
+    // has no value a test can write for it: `Formatter` has no public
+    // constructor, so `let mut f: Formatter = todo!()` could never be
+    // filled in (#18827). A trait's own `fmt` method is left to the
+    // format-trait rule above and its direct-call fallback.
+    let trait_fmt_method =
+        signature.name == "fmt" && matches!(signature.container, OwnerContainer::TraitImpl { .. });
     for (param, binding) in signature.params.iter().zip(bindings) {
+        if !trait_fmt_method && is_formatter_parameter(&param.ty) {
+            return Err(TestStubRefusal::FormatterParameter);
+        }
         let declared = impl_stand_in(&param.ty).unwrap_or_else(|| param.ty.clone());
         let ty = rebase_paths(
             &concrete_type(&declared, owner_self, owner_trait),
@@ -1321,7 +1350,7 @@ fn stub_body(
             } else {
                 discriminator_hint(seam, &input_names)
             };
-            let hint = before_predicate_change(seam, hint);
+            let hint = after_predicate_change(seam, hint);
             let label = match traits {
                 ValueTraits::Unknown => format!(
                     "ripr: assert that `actual` is the value `{}` should return{hint}",
@@ -1391,7 +1420,7 @@ fn stub_body(
         } else {
             format!(" for {}", inputs_text(&written_inputs))
         };
-        let hint = before_predicate_change(seam, hint);
+        let hint = after_predicate_change(seam, hint);
         for (binding, ty) in targets {
             let label = if pushed.as_ref().is_some_and(|(name, _)| name == &binding) {
                 format!(
@@ -2238,11 +2267,13 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
 }
 
 /// A predicate change alters which branch the written inputs reach, so the
-/// value the developer writes is the one the code returned before the change.
-/// The label says so instead of letting it read as the changed code's result.
-fn before_predicate_change(seam: &RepoSeam, hint: String) -> String {
+/// label names which side to pin: what the changed code returns now, the
+/// same rule as the repair card and the `ripr init --agents` block (#17726).
+/// Either side discriminates the change at the boundary input, but only the
+/// current value passes against the working tree the loop verifies.
+fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
-        format!("{hint} before the predicate change")
+        format!("{hint} after the predicate change (what the changed code returns now)")
     } else {
         hint
     }
@@ -2277,6 +2308,30 @@ fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
         }
         _ => format!(" for these inputs (`{}`)", one_line(seam.expression())),
     }
+}
+
+/// A `&mut Formatter` parameter, by any of the spellings the owner file can
+/// use for `std::fmt::Formatter`. A reference lifetime and the formatter's
+/// own lifetime argument are ignored, and so is a leading `::`. The match is
+/// by spelling: a file's own type named `Formatter` is refused too, which
+/// withholds a stub and never offers a wrong one.
+fn is_formatter_parameter(ty: &str) -> bool {
+    // The type is read as written: `&mut` may be followed by a newline and a
+    // path may space its `::` (`std :: fmt :: Formatter`), so collapse
+    // whitespace before the reference and drop it inside the path.
+    let ty = ty.split_whitespace().collect::<Vec<_>>().join(" ");
+    strip_mut_reference(&ty).is_some_and(|inner| {
+        let inner: String = inner.split_whitespace().collect();
+        let path = strip_generic_arguments(&inner);
+        matches!(
+            path.strip_prefix("::").unwrap_or(path),
+            "Formatter"
+                | "fmt::Formatter"
+                | "std::fmt::Formatter"
+                | "core::fmt::Formatter"
+                | "alloc::fmt::Formatter"
+        )
+    })
 }
 
 /// The format spec (`""` for `Display`, `":?"` for `Debug`, ...) when the
@@ -2592,12 +2647,12 @@ fn full_use_path(tree: &ast::UseTree) -> String {
 
 fn name_suffix(kind: SeamKind) -> &'static str {
     match kind {
-        SeamKind::PredicateBoundary => "boundary_discriminator",
+        SeamKind::PredicateBoundary => "boundary_test",
         SeamKind::ErrorVariant => "exact_error_variant",
-        SeamKind::ReturnValue => "return_value_discriminator",
-        SeamKind::FieldConstruction => "field_discriminator",
+        SeamKind::ReturnValue => "return_value_test",
+        SeamKind::FieldConstruction => "field_test",
         SeamKind::SideEffect => "side_effect_observer",
-        SeamKind::MatchArm => "match_arm_discriminator",
+        SeamKind::MatchArm => "match_arm_test",
         SeamKind::CallPresence => "call_presence_observer",
     }
 }
@@ -2685,8 +2740,10 @@ fn escape(text: &str) -> String {
 }
 
 mod expected_value;
+pub(in crate::analysis) use expected_value::condition_value;
+mod format_alignment;
 mod length_inputs;
-mod match_inputs;
+pub(in crate::analysis) mod match_inputs;
 mod receiver;
 mod reused_inputs;
 

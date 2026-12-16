@@ -12,9 +12,7 @@ use super::source_utils::{
 use super::{PythonFramework, PythonOwner, PythonTest, expr_full_name};
 use crate::domain::{LanguageId as DomainLanguageId, OwnerKind, StaticLimitKind};
 use rustpython_parser::{
-    Mode,
     ast::{self, Expr, Mod, Ranged, Stmt},
-    parse,
     text_size::{TextRange, TextSize},
 };
 use std::{
@@ -77,6 +75,15 @@ pub(super) struct PythonSourceFacts {
     /// again for them.
     #[serde(default)]
     pub(super) derived_bindings: Option<super::derived_expectation::FileBindings>,
+    /// What this non-test module's own level proves about route
+    /// applications: factories and router inclusions (`route_apps.rs`,
+    /// #14144/#14145). Default for a test file or one that does not parse.
+    #[serde(default)]
+    pub(super) route_apps: super::route_apps::RouteAppFacts,
+    /// Module-level `Name = Machine.TestCase` registrations of Hypothesis
+    /// state machines in a test file (#10761).
+    #[serde(default)]
+    pub(super) generated_machines: Vec<super::generated_machine::PythonGeneratedMachine>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -595,23 +602,17 @@ fn is_top_level_module_import_line(line: &str, module: &str) -> bool {
 
 /// Whether an INI-style file exists and contains the given section header.
 fn ini_section_present(path: &Path, section: &str) -> bool {
-    std::fs::read_to_string(path)
+    crate::bounded_input::read_repository_artifact(path)
         .map(|text| text.lines().any(|line| line.trim() == section))
         .unwrap_or(false)
 }
 
+/// Parse `source` as a Python module, memoized per thread (#17677).
+///
+/// Returns an owned copy of the shared tree; callers that only read the tree
+/// can borrow it through [`super::module_parse::parse_module_shared`] instead.
 pub(super) fn parse_module_result(path: &Path, source: &str) -> Result<Mod, String> {
-    if let Some(reason) = super::parse_budget::nesting_budget_reason(source) {
-        return Err(reason);
-    }
-    crate::analysis::work_counts::record_python_module_parse();
-    let source_path = path.to_string_lossy();
-    let module = parse(source, Mode::Module, source_path.as_ref())
-        .map_err(|err| format!("parse_error: {err}"))?;
-    match module {
-        Mod::Module(_) => Ok(module),
-        _ => Err("parse_error: expected Python module; fix the Python syntax error in the changed file and rerun".to_string()),
-    }
+    super::module_parse::parse_module_shared(path, source).map(|module| (*module).clone())
 }
 
 #[cfg(test)]
@@ -688,6 +689,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         star_facts: None,
         module_attribute_writes: Vec::new(),
         derived_bindings: None,
+        route_apps: super::route_apps::RouteAppFacts::default(),
+        generated_machines: Vec::new(),
     };
     let module = match parse_module_result(file, source) {
         Ok(Mod::Module(module)) => module,
@@ -773,11 +776,65 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     );
     let module_objects = module_object_bindings(source, &module.body);
     let module_rebound_names = super::module_constants::module_rebound_names(source, &module.body);
+    let import_time_called =
+        super::related_tests::import_time_calls::import_time_called_functions(&module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
+        owner.class_facts.import_time_called =
+            owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
+    }
+    // Calls through an attribute of a typed receiver (#19633), for the owners
+    // whose qualified name is theirs alone in this file.
+    let receiver_callees = super::receiver_attribute_calls::receiver_method_callees(
+        &module.body,
+        &module_rebound_names,
+    );
+    if !receiver_callees.is_empty() {
+        let mut names: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for owner in &snapshot.owners {
+            *names.entry(owner.qualified_name.as_str()).or_default() += 1;
+        }
+        let unique: Vec<bool> = snapshot
+            .owners
+            .iter()
+            .map(|owner| names.get(owner.qualified_name.as_str()) == Some(&1))
+            .collect();
+        for (owner, unique) in snapshot.owners.iter_mut().zip(unique) {
+            let expected = if owner.class_path.is_empty() {
+                owner.name.clone()
+            } else {
+                format!("{}.{}", owner.class_path, owner.name)
+            };
+            if unique
+                && owner.owner_kind.is_some()
+                && owner.qualified_name == expected
+                && let Some(callees) = receiver_callees.get(&owner.qualified_name)
+            {
+                owner.class_facts.receiver_method_callees = callees.clone();
+            }
+        }
+    }
+    super::blueprint_prefix::apply_blueprint_prefixes(
+        &module.body,
+        &module_rebound_names,
+        &mut snapshot.owners,
+    );
+    if !is_test_file(file) {
+        let route_receivers: Vec<&str> = snapshot
+            .owners
+            .iter()
+            .flat_map(|owner| owner.route_receivers.iter().map(String::as_str))
+            .collect();
+        snapshot.route_apps = super::route_apps::route_app_facts(
+            written,
+            &module.body,
+            &imports,
+            &module_rebound_names,
+            &route_receivers,
+        );
     }
     mark_rebound_decorators(source, &mut snapshot.owners);
     super::cli_subcommand::mark_cli_subcommands(
@@ -800,7 +857,8 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             body: &imports,
             definition: &[],
             module_values: &module_values,
-            standard_unittest_list: false,
+            standard_unittest_root: None,
+            almost_unittest_root: None,
             subclassed: false,
             async_case: false,
             admission: &PythonAdmissionContext::of_module(
@@ -812,6 +870,10 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         },
         &mut snapshot.tests,
     );
+    if is_test_file(file) {
+        snapshot.generated_machines =
+            super::generated_machine::collect_generated_machines(source, &module.body, &imports);
+    }
     snapshot.fixtures = super::fixtures::collect_fixture_defs(file, source, &module.body, &imports);
     snapshot.fixture_side_effects =
         super::fixtures::collect_fixture_side_effects(source, &module.body, &imports);
@@ -843,6 +905,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         source,
         &module.body,
         &imports,
+        &module_values,
         !snapshot.tests.is_empty()
             && super::owners_tests::module_case_ids_unresolved(
                 file,
@@ -854,6 +917,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                     class_opaque: false,
                 },
             ),
+        &mut snapshot.tests,
+    );
+    super::test_activation::apply_local_stub_decorators(
+        &module.body,
+        &module_values,
         &mut snapshot.tests,
     );
     super::test_activation::withhold_shadowed_skips(&module.body, &mut snapshot.tests);
