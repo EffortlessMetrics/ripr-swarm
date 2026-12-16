@@ -25,3 +25,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_exported_class_member_unreached (3)
+
+Reason:
+RIPR-SPEC-0250: adopt #18403's related-test wording after the main merge (#17560)
+
+Command:
+`cargo xtask goldens bless typescript_exported_class_member_unreached --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
