@@ -1389,8 +1389,9 @@ verify=complete|outcome=O|findings=N|exposed=N
   `--format json` (`evidence_stages`). Records-free terminal runs print no
   `stages=` line.
 - `owner=NAME` follows a record's `stages=` row on gap, `open=` and limited
-  records alike, printed only when the owner differs from the previous printed
-  row's (#19717). It names the function the changed line belongs to, so an
+  records alike, printed only when the owner differs from the directly
+  preceding record's (compared by the full owner id, so a same-named function
+  in another file prints its own line; #19717). It names the function the changed line belongs to, so an
   agent reading only this report knows which function a test must call, even
   when `missing=` already names the check and no `ripr explain` is needed.
 - `tK` rows name the first contributing related test of each listed gap,
@@ -1432,7 +1433,8 @@ verify=complete|outcome=O|findings=N|exposed=N
   `CLASS|FILE:LINE|EXPR|limit=KIND|test=tK|id=ID` (`KIND` is the producer's
   static-limit kind; the `limit=` field is omitted when it named none, so the
   row carries neither `missing=` nor `limit=`; never `missing=-`), then its
-  `stages=` row and its `owner=NAME` line (as for every record). Rows here carry `limit=` inline, while
+  `stages=` row and its `owner=NAME` line (as for every record). Rows here
+  carry `limit=` inline, while
   `explain --format agent` prints it as its own line. Discriminator-bearing
   records print first. `next=` drills into the first printed record (#13594).
 - Terminal states are one explicit line: `done=` (no weak or unobserved gap is

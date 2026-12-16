@@ -782,16 +782,21 @@ fn owner_line(finding: &Finding) -> Option<String> {
     (!name.is_empty()).then(|| format!("owner={}", field(name)))
 }
 
-/// Print `owner=` for `finding` unless the row before it already named the
-/// same owner: findings on one owner print one `owner=` line, not one per row.
+/// Print `owner=` for `finding` unless the row directly before it had the same
+/// owner: consecutive findings on one owner print one `owner=` line, not one
+/// per row. The comparison uses the producer's full owner id (`path::name`),
+/// so a same-named function in another file, or a row with no owner in
+/// between, still gets its own line.
 fn push_owner_once(out: &mut String, finding: &Finding, last_owner: &mut Option<String>) {
-    if let Some(line) = owner_line(finding)
-        && last_owner.as_deref() != Some(line.as_str())
+    let owner = finding.probe.owner.as_ref().map(|owner| owner.0.clone());
+    if owner.is_some()
+        && owner != *last_owner
+        && let Some(line) = owner_line(finding)
     {
         out.push_str(&line);
         out.push('\n');
-        *last_owner = Some(line);
     }
+    *last_owner = owner;
 }
 
 /// `before=TEXT`: the changed expression as it read on the base side, when the

@@ -1016,6 +1016,26 @@ fn gap_rows_name_their_owner_once_per_owner() {
     );
 }
 
+/// The dedupe compares the full owner id and only the directly preceding row:
+/// a same-named function in another file, or the same owner after a row
+/// with no owner, prints its own line.
+#[test]
+fn owner_dedupe_keys_on_the_full_owner_and_the_preceding_row() {
+    let mut findings = Vec::new();
+    for (id, line, owner) in [
+        ("probe:g1", 1, Some("src/lib.rs::run")),
+        ("probe:g2", 2, Some("src/other.rs::run")),
+        ("probe:g3", 3, None),
+        ("probe:g4", 4, Some("src/other.rs::run")),
+    ] {
+        let mut gap = weak_gap(id, line);
+        gap.probe.owner = owner.map(|owner| crate::domain::SymbolId(owner.to_string()));
+        findings.push(gap);
+    }
+    let text = rendered(&output(findings));
+    assert_eq!(text.matches("\nowner=run\n").count(), 3, "{text}");
+}
+
 /// A gap without a recorded owner prints no `owner=` line.
 #[test]
 fn a_gap_row_without_an_owner_prints_no_owner_line() {
@@ -2561,7 +2581,14 @@ fn the_maximum_report_with_long_ids_fits_the_pr_comment_ceiling() {
     let findings: Vec<Finding> = (0..200)
         .map(|index| {
             // Long ids stand in for real `probe:<path>:<line>:<kind>` ids.
-            weak_gap(&format!("probe:{}:g{index}", "p".repeat(110)), index + 1)
+            let mut gap = weak_gap(&format!("probe:{}:g{index}", "p".repeat(110)), index + 1);
+            // Every row on its own long-named owner: the worst case for the
+            // per-record `owner=` line (#19717).
+            gap.probe.owner = Some(crate::domain::SymbolId(format!(
+                "src/lib.rs::{}_{index}",
+                "owner".repeat(8)
+            )));
+            gap
         })
         .collect();
     let text = rendered(&output(findings));
@@ -2570,6 +2597,7 @@ fn the_maximum_report_with_long_ids_fits_the_pr_comment_ceiling() {
         MAX_GAP_LINES,
         "{text}"
     );
+    assert_eq!(text.matches("\nowner=").count(), MAX_GAP_LINES, "{text}");
     assert!(text.len() < 6000, "{} bytes", text.len());
 }
 

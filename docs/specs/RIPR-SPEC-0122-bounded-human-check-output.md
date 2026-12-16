@@ -1669,8 +1669,9 @@ assert.
 
 Every `check --format agent` record (gap, `open=` limited, and `stop=` limited
 alike, with or without `missing=`) is followed after its `stages=` row by an
-`owner=NAME` line when its owner differs from the previous printed row's
-(#19717). A row whose `missing=` already names the check needs no `ripr
+`owner=NAME` line when its owner differs from the directly preceding record's,
+compared by the producer's full owner id so a same-named function in another
+file still gets its own line (#19717). A row whose `missing=` already names the check needs no `ripr
 explain`, so without this line an agent reading only the find output could not
 tell which function its test must call. The line names the producer's probe
 owner and nothing else; it adds no verdict.
