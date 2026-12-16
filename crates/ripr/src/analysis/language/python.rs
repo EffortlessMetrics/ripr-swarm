@@ -380,6 +380,7 @@ mod nested_result;
 mod no_behavior;
 mod oracles;
 mod owner_exact;
+mod owner_method_result;
 mod owner_reentry;
 mod owner_result_field;
 mod owners_tests;
@@ -2998,6 +2999,8 @@ mod same_class_caller_reach_tests;
 
 #[cfg(test)]
 mod imported_literal_tests;
+#[cfg(test)]
+mod owner_method_result_tests;
 #[cfg(test)]
 mod owner_result_field_tests;
 #[cfg(test)]
