@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: when `typescript_path_alias_unresolved` names an import that plausibly targets the changed owner (including self-name `exports` → build output), the finding now reads `static_unknown` instead of the misleading `no_static_path` / “no related test” headline (#16971).

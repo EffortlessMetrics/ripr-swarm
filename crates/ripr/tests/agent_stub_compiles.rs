@@ -100,6 +100,10 @@ impl std::fmt::Display for Parser {
     }
 }
 
+pub fn write_size(n: usize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    if n > 16 { write!(f, "big") } else { write!(f, "small") }
+}
+
 pub type Res<T> = std::result::Result<T, AppError>;
 
 #[derive(Debug)]
@@ -507,6 +511,9 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         // A `Display::fmt` owner is observed by formatting the value
         // (`std::format!("{subject}")`): a test cannot build a `Formatter`.
         ("self.max > 3", Expect::StopsAtRiprTodo),
+        // A free helper writing through a `&mut Formatter` is refused by
+        // name: no test can fill in `let mut f: Formatter = todo!()` (#18827).
+        ("n > 16", Expect::Refused("formatter_parameter")),
         ("self != 71", Expect::Refused("parameter_unsupported")),
         ("self != 72", Expect::StopsAtRiprTodo),
         ("self != 73", Expect::StopsAtRiprTodo),
@@ -1262,8 +1269,8 @@ fn printed_seam_id_route_yields_its_stub_past_the_seam_cap() -> Result<(), Strin
 }
 
 /// #14369 review: `ripr agent repair --phase before` still reads the capped
-/// workspace inventory, so a seam-id stub for a seam past the cap must not
-/// name a repair start that phase would refuse. Inside the cap the same seam
+/// workspace inventory, so a seam-id or `--at` (#14377) stub for a seam past
+/// the cap must not name a repair start that phase would refuse. Inside the cap the same seam
 /// keeps its pointer, and the pointed-to start runs.
 #[test]
 fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it()
@@ -1350,6 +1357,28 @@ fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it(
     assert!(
         capped["next_repair"].is_null(),
         "no repair start the capped before phase would refuse: {capped}"
+    );
+
+    // #14377: the `--at FILE:LINE` form of the same seam past the cap
+    // stands too, without a start the capped before phase would refuse.
+    let capped_at = stub_json(&["--at", "src/zz.rs:2"], Some("1"))?;
+    assert_eq!(capped_at["seam_id"], seam_id.as_str(), "{capped_at}");
+    assert!(
+        capped_at["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the --at stub itself stands past the cap: {capped_at}"
+    );
+    assert!(
+        capped_at["next_repair"].is_null(),
+        "no --at repair start the capped before phase would refuse: {capped_at}"
+    );
+    // Control: uncapped, the `--at` stub keeps the same start.
+    assert!(
+        at["next_repair"]["start_command"]
+            .as_str()
+            .is_some_and(|start| start.ends_with(&format!("--seam-id {seam_id} --phase before"))),
+        "an in-cap --at stub names its start: {at}"
     );
 
     // Inside the cap the pointer is printed and its start runs.
@@ -2595,7 +2624,7 @@ fn same_line_match_arms_use_parser_spans_for_ambiguity() -> Result<(), String> {
             serde_json::from_slice(&selected.stdout).map_err(|error| error.to_string())?;
         assert_eq!(ready["state"], "ready");
         assert_eq!(ready["owner"], "src/lib.rs::classify");
-        assert_eq!(ready["test_name"], "classify_match_arm_discriminator");
+        assert_eq!(ready["test_name"], "classify_match_arm_test");
         assert_eq!(ready["written"], false);
 
         std::fs::write(root.join("src/lib.rs"), SOURCE).map_err(|error| error.to_string())?;
@@ -2655,7 +2684,7 @@ fn kind_not_found_refusal_preserves_the_requested_probe_family() -> Result<(), S
         serde_json::from_slice(&predicate.stdout).map_err(|error| error.to_string())?;
     assert_eq!(document["state"], "ready");
     assert_eq!(document["owner"], "src/lib.rs::plain");
-    assert_eq!(document["test_name"], "plain_boundary_discriminator");
+    assert_eq!(document["test_name"], "plain_boundary_test");
     assert_eq!(document["written"], false);
 
     let refused = run_bounded(
@@ -2982,7 +3011,7 @@ fn kind_not_found_without_a_matching_family_suggests_no_other_seams() -> Result<
             serde_json::from_slice(&ready.stdout).map_err(|error| error.to_string())?;
         assert_eq!(document["state"], "ready");
         assert_eq!(document["owner"], "src/lib.rs::plain");
-        assert_eq!(document["test_name"], "plain_boundary_discriminator");
+        assert_eq!(document["test_name"], "plain_boundary_test");
         assert_eq!(document["written"], false);
     }
 
