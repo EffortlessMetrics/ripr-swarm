@@ -26,8 +26,8 @@ Start here:
     reaches the changed arm
   Related test: test/index.test.ts:4 inRange
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
-    check `return value == value > 0 && value <= max`; no actionable repair packet is emitted until
-    verify, receipt, and edit-boundary fields are available
+    check `return value == (value > 0 && value <= max)`; no actionable repair packet is emitted
+    until verify, receipt, and edit-boundary fields are available
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `isInRange`
