@@ -730,12 +730,30 @@ kinds of token in the changed expression cannot:
 - a name the owner binds with `let`;
 - a numeric literal.
 
-A test never holds the owner's binding, and a number in the changed
-expression matches any test input with the same digits. Such a token
-confirms observation only in an assertion that calls the owner, as
-`tax(subtotal)` does for `fn tax(subtotal: i64)`. In
-`assert_eq!(subtotal(3, 100), 300)` the words `subtotal` and `100` are
-coincidence for a changed `subtotal * 8 / 100` in `tax`. Field names,
+A test never holds the owner's binding. In
+`let subtotal = 300; assert_eq!(tax(subtotal), 24)` the word is the test's
+own local; it may as well be a field of a test type, a check helper's
+parameter or a word on the expected side. A binding name therefore confirms
+only where the test's word is a `let` holding an owner result
+(`let subtotal = tax(300); assert_eq!(subtotal, 24)`), under the rebinding
+rule below (#19467). In every other position the same test with the local
+renamed reads the same class, also in an assertion that calls the owner:
+whether that assertion sees the changed value is the owner-return pin's
+decision (#4478). The result-holding route still depends on the spelling
+and is the #19475 residual.
+
+One more position names the owner's value: a parameter that is also the key
+of a struct-literal field the changed text initializes
+(`User { age: age + 1 }`), read as that field directly off an owner call or
+off an owner-result local (`make("a", 3).age`, `user.age`). The word there
+is the field of the owner's result. The same word as a field of any other
+value, a method call or a longer chain confirms nothing.
+
+A number in the changed expression matches any test input with the same
+digits. A numeric literal confirms observation only in an assertion that
+calls the owner. In `assert_eq!(subtotal(3, 100), 300)` the words
+`subtotal` and `100` are coincidence for a changed `subtotal * 8 / 100` in
+`tax`. Field names,
 called functions, methods and constants in the changed expression confirm
 as before. The constructed field's own name confirms even when it is also a
 parameter (`storage` in the shorthand `HirLet { storage }`), and an
@@ -768,6 +786,12 @@ that flip it, so `assert!(!thr(101))` still confirms. Known limits: unspaced
 operators, bit and shift operators, method forms (`.pow(100)`) and arithmetic
 inside a comparison keep the earlier token credit. Other routes, such as the
 owner-return and reached-tail pins, still credit an assertion they establish.
+
+Proof for the binding-name rule:
+`owner_parameter_name_confirms_only_as_a_local_holding_the_owner_result`,
+the old/renamed and field-read rows of `crates/ripr/tests/owner_binding_name_coincidence_19467.rs`,
+and the verdict-corpus pair `authored-19467-name-coincidence-shared-name` and
+`authored-19467-name-coincidence-other-name`, labeled by running their mutants.
 
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and
@@ -856,7 +880,7 @@ template. The `miss` token, class and strength are unchanged. Proof:
 `self_comparison_rows_name_what_was_not_established` and the two fixtures
 above that read weak.
 
-Proof: `owner_parameter_name_confirms_only_in_an_assertion_calling_the_owner`,
+Proof: `owner_parameter_name_confirms_only_as_a_local_holding_the_owner_result`,
 `a_type_qualified_expected_call_reaches_only_through_its_own_type`, the
 caller-walk tests in `classifier/evidence.rs` (including the six-hop bound),
 `return_path_gate_reads_the_tail_past_a_comment`, the

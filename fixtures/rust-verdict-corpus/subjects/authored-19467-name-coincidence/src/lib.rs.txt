@@ -1,0 +1,27 @@
+//! #19467: the same test twice. Only the name of the test's local differs:
+//! one spells it like the owner's parameter.
+
+pub fn count_adults(ages: &[u32]) -> usize {
+    ages.iter().filter(|a| **a >= 18).count()
+}
+
+pub fn count_seniors(ages: &[u32]) -> usize {
+    ages.iter().filter(|a| **a >= 65).count()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_adults_named_like_the_parameter() {
+        let ages = vec![40; 3];
+        assert_eq!(count_adults(&ages), 3);
+    }
+
+    #[test]
+    fn three_seniors_under_another_name() {
+        let group = vec![70; 3];
+        assert_eq!(count_seniors(&group), 3);
+    }
+}
