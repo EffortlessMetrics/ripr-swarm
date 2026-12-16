@@ -427,10 +427,7 @@ fn imports_marker_module_as(module: &Mod) -> bool {
                     .any(|alias| alias.asname.is_some() && marker_module(&alias.name));
             }
             Stmt::ImportFrom(import) => {
-                renamed |= import
-                    .module
-                    .as_deref()
-                    .is_some_and(&marker_module)
+                renamed |= import.module.as_deref().is_some_and(&marker_module)
                     && import.names.iter().any(|alias| alias.asname.is_some());
             }
             _ => {}
@@ -509,8 +506,9 @@ fn method_stores(
     // change the value a store writes (`__setattr__` clamping `retries`,
     // #18123 review).
     let definition = class_definition(&module, class)?;
-    let plain_base = |base: &Expr| matches!(base, Expr::Name(name) if name.id.as_str() == "object");
-    if !definition.bases.iter().all(plain_base)
+    // Any explicit base abstains, `object` included: the module can rebind
+    // that name to a class with hooks (#18123 review).
+    if !definition.bases.is_empty()
         || !definition.keywords.is_empty()
         || (owner.name == "__init__" && !definition.decorator_list.is_empty())
         || ATTRIBUTE_HOOKS
