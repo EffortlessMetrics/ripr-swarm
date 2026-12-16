@@ -77,10 +77,36 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Removes a temp repository on drop once `rendered` finished; a failed
+/// render keeps it and prints its path for debugging.
+struct TempRoot {
+    path: PathBuf,
+    keep: bool,
+}
+
+impl TempRoot {
+    fn new(path: PathBuf) -> Self {
+        Self { path, keep: true }
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        if self.keep {
+            eprintln!("kept gap ledger schema temp repo {}", self.path.display());
+        } else {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 /// A committed repository holding `fixtures/<name>/input` and, when the
 /// fixture has one, its `diff.patch`.
-fn fixture_repo(name: &str) -> Result<PathBuf, String> {
+fn fixture_repo(name: &str, roots: &mut Vec<TempRoot>) -> Result<PathBuf, String> {
     let root = unique(name);
+    // The guard owns the root before anything is written, so a failed copy or
+    // Git step is covered by the same cleanup rule as a finished render.
+    roots.push(TempRoot::new(root.clone()));
     let fixture = repo_path(&format!("fixtures/{name}"));
     copy_tree(&fixture.join("input"), &root)?;
     let patch = fixture.join("diff.patch");
@@ -170,8 +196,7 @@ fn rendered() -> Result<Rendered, String> {
     let mut forms = Vec::new();
     let mut roots = Vec::new();
     let result = (|| {
-        let js = fixture_repo(JS_FIXTURE)?;
-        roots.push(js.clone());
+        let js = fixture_repo(JS_FIXTURE, &mut roots)?;
         check_output(&js)?;
         forms.push(("check output", ledger(&js, "--check-output", "check.json")?));
         forms.push((
@@ -202,16 +227,14 @@ fn rendered() -> Result<Rendered, String> {
             ledger(&js, "--records", &corpus.to_string_lossy())?,
         ));
 
-        let py = fixture_repo(PY_FIXTURE)?;
-        roots.push(py.clone());
+        let py = fixture_repo(PY_FIXTURE, &mut roots)?;
         check_output(&py)?;
         forms.push((
             "nested python project",
             ledger(&py, "--check-output", "check.json")?,
         ));
 
-        let rust = fixture_repo(RUST_FIXTURE)?;
-        roots.push(rust.clone());
+        let rust = fixture_repo(RUST_FIXTURE, &mut roots)?;
         let exposure = run(
             &rust,
             &["check", "--root", ".", "--format", "repo-exposure-json"],
@@ -230,9 +253,12 @@ fn rendered() -> Result<Rendered, String> {
         ));
         Ok::<_, String>(())
     })();
-    for root in roots {
-        let _ = std::fs::remove_dir_all(root);
+    if result.is_ok() {
+        for root in &mut roots {
+            root.keep = false;
+        }
     }
+    drop(roots);
     result.map(|()| Rendered { forms })
 }
 
