@@ -2864,6 +2864,14 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         "max([qty], default=on_hand)",
         "\", \".join([\"a\"])",
         "pass",
+        // #19513: a display of constants holds no project object, and a
+        // lambda parameter or comprehension target shadows a builtin only
+        // inside that expression.
+        "{\"enabled\": False}.get(\"enabled\")",
+        "[1, 2].count(qty)",
+        "(1, (2, \"a\")).count(qty)",
+        "names = [max for max in [1]]\n    max(qty, 1)",
+        "pick = lambda max: max\n    max(qty, 1)",
     ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
@@ -2897,6 +2905,14 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         "sorted([qty], key=lambda max: max(1))",
         "if (max := registry.retry):\n        max(qty)",
         "[max(qty) for max in [registry.retry]]",
+        // #19513: a display that is not all constants, one handed a
+        // callable, and a call inside the lambda or comprehension that
+        // binds the name keep withholding.
+        "{\"a\": registry}.get(\"a\")",
+        "[*registry.items].count(qty)",
+        "[3, 1].sort(key=registry.score)",
+        "pick = lambda max: max(qty)\n    pick(registry.retry)",
+        "{max(qty) for max in [registry.retry]}",
     ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
