@@ -96,7 +96,9 @@ fn without_a_recorded_direct_route_the_limit_wording_stays() {
     ] {
         let step = reconcile_next_step(&helper_path_finding(kind, route));
         assert!(
-            step.starts_with("Tests cannot close this static-analysis limitation"),
+            step.starts_with(
+                "Tests through the public API cannot close this static-analysis limitation"
+            ),
             "{route:?}: {step}"
         );
     }
