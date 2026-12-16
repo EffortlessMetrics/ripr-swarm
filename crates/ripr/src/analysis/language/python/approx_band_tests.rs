@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! RIPR-SPEC-0238 rule 21 (#13723): the `approx` band shapes read beyond the
 //! keyword band on a one-statement function, and the neighbouring shapes that
 //! must keep abstaining.
@@ -543,6 +544,8 @@ fn a_bare_approx_is_read_with_pytests_default_band() -> Result<(), String> {
     for assertion in [
         "band(10) == pytest.approx(30)",
         "pytest.approx(30) == band(10)",
+        // `expected` passed by keyword leaves both tolerances at default.
+        "band(10) == pytest.approx(expected=30)",
     ] {
         // 30 -> 30.000000001 sits inside 30 * 1e-6.
         assert_eq!(

@@ -1227,7 +1227,9 @@ fn evidence_roots(
             auto_key,
             section,
         ) {
-            roots.extend(autodiscovered(&dir));
+            roots.extend(autodiscovered(&dir).into_iter().filter(|root| {
+                section != "test" || !autodiscovered_test_is_shadowed(manifest, package_dir, root)
+            }));
         } else {
             roots.extend(named_default_roots(
                 workspace_root,
@@ -1240,6 +1242,52 @@ fn evidence_roots(
         .into_iter()
         .map(|root| lexical(&normalize(&root)))
         .collect()
+}
+
+/// Whether an autodiscovered integration-test root (`tests/<name>.rs` or
+/// `tests/<name>/main.rs`) is shadowed: Cargo gives each discovered file the
+/// target name `<name>` and skips it when an explicit `[[test]]` already has
+/// that exact name with a `path` elsewhere, so the file is never built
+/// (#19189, measured with cargo 1.100.0). A same-named entry without `path`
+/// resolves to the discovered file itself and an entry whose `path` is this
+/// file is the target, so neither shadows. Names compare exactly: `my-api`
+/// and `my_api` are different targets. `package_dir` and `file` are in the
+/// same (root-relative or absolute) spelling.
+pub(crate) fn autodiscovered_test_is_shadowed(
+    manifest: &toml::Value,
+    package_dir: &Path,
+    file: &Path,
+) -> bool {
+    let file = lexical(&normalize(file));
+    let tests_dir = lexical(&normalize(&package_dir.join("tests")));
+    let name = if file.parent() == Some(tests_dir.as_path()) {
+        file.file_stem().and_then(|stem| stem.to_str())
+    } else if file.file_name().and_then(|name| name.to_str()) == Some("main.rs")
+        && file.parent().and_then(Path::parent) == Some(tests_dir.as_path())
+    {
+        file.parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+    } else {
+        None
+    };
+    let Some(name) = name else {
+        return false;
+    };
+    manifest
+        .get("test")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|entry| {
+            entry.get("name").and_then(toml::Value::as_str) == Some(name)
+                && entry
+                    .get("path")
+                    .and_then(toml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .is_some_and(|path| lexical(&normalize(&package_dir.join(path))) != file)
+        })
 }
 
 /// The default paths of declared targets that name no `path`:
@@ -1304,14 +1352,9 @@ fn named_default_roots(
         .collect()
 }
 
-/// Whether a candidate target root exists in the committed-source view the
-/// walk reads: `None` when it cannot be read.
+/// Whether a candidate target root exists at `HEAD` for name-only layout walks.
 fn root_present(workspace_root: &Path, file: &Path) -> Option<bool> {
-    match read_source(workspace_root, file) {
-        SourceRead::Text(_) => Some(true),
-        SourceRead::Absent => Some(false),
-        SourceRead::Unreadable => None,
-    }
+    crate::analysis::committed_source::head_regular_file_present(workspace_root, file)
 }
 
 /// Cargo's autodiscovery shapes under one directory: `<dir>/<name>.rs` and
@@ -2079,7 +2122,7 @@ fn read_source(workspace_root: &Path, file: &Path) -> SourceRead {
             }
         }
         // A module outside the analyzed workspace still belongs to the tree.
-        Err(_) => match std::fs::read(file) {
+        Err(_) => match crate::bounded_input::read_repository_file_bytes(file) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return SourceRead::Absent;

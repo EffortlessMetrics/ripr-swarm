@@ -324,6 +324,14 @@ fn boolean_assert_with_nested_macro_operand_credits_only_when_it_runs_and_cannot
             "assert!(approx_eq!(i32, compute_score(4), 8));",
             true,
         ),
+        // #19186: a statement that fails on every run leaves the test unable
+        // to notice the change, also on the path that trusts the nested
+        // comparison macro.
+        (
+            "live_nested_macro_then_always_failing",
+            "assert!(approx_eq!(i32, compute_score(4), 8));\nassert!(false);",
+            false,
+        ),
         (
             "nested_macro_with_exit",
             "assert!(approx_eq!(i32, compute_score(4), { return; }));",
