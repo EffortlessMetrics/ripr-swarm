@@ -65,32 +65,13 @@ const COLLAPSING_CALLS: &[&str] = &[
     "unsigned_abs",
 ];
 
-/// Whether the part of the changed tail `expression` that differs from its
-/// old text `before` passes through a collapsing step on its way to the
-/// tail's value, while the both-versions fold does not evaluate `owner`.
-/// Without a paired old text nothing is localized and the tail keeps its
-/// reading.
-///
-/// `change` is the owner's both-versions comparison, which the caller also
-/// keeps for its per-call reading; #19662 hands in the one that reads the
-/// owner's module integer consts when the plain one cannot fold.
-pub(super) fn change_may_collapse_unproven(
-    change: Option<&PointerReturnChange>,
-    expression: &str,
-    before: Option<&str>,
-) -> bool {
-    let Some(before) = before else {
-        return false;
-    };
-    changed_part_may_collapse(expression, before)
-        && !change.is_some_and(|change| change.folds_both_versions())
-}
-
 /// The owner's before/after comparison for the per-call readings. Where the
 /// plain owner text does not fold on both versions, #19662 reads the module
 /// integer consts it names as their literals and keeps that comparison when
 /// it folds, so the collapse gate and every per-call refusal evaluate the
-/// same two versions. Without the diff's lines the plain comparison stands.
+/// same two versions. The caller asks only once a collapsing step encloses
+/// the changed part ([`changed_part_may_collapse`]); a comparison that does
+/// not fold on both versions leaves the pin unconfirmed. Without the diff's lines the plain comparison stands.
 pub(super) fn both_versions_change(
     probe: &Probe,
     owner: &FunctionSummary,

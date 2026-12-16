@@ -6384,22 +6384,29 @@ impl OwnerReturnPin {
         }) {
             return None;
         }
-        let pointer_return_change =
-            value_collapse::both_versions_change(probe, owner, index, owner_file_changed_lines);
         // #17872: a value-collapsing call around the changed part of the
         // tail can return one value for both versions at the pinned input.
-        if matches!(
+        // #19662: the comparison that settles it reads the owner's module
+        // integer consts, and the pin keeps it for its per-call readings.
+        let collapse_change = if matches!(
             path,
             ReturnPathGate::Any | ReturnPathGate::FallbackReceiver(_)
         ) && probe.family == ProbeFamily::ReturnValue
-            && value_collapse::change_may_collapse_unproven(
-                pointer_return_change.as_ref(),
-                &probe.expression,
-                probe.before.as_deref(),
-            )
-        {
-            return None;
-        }
+            && probe.before.as_deref().is_some_and(|before| {
+                value_collapse::changed_part_may_collapse(&probe.expression, before)
+            }) {
+            let change =
+                value_collapse::both_versions_change(probe, owner, index, owner_file_changed_lines);
+            if !change
+                .as_ref()
+                .is_some_and(|change| change.folds_both_versions())
+            {
+                return None;
+            }
+            change
+        } else {
+            None
+        };
         if matches!(path, ReturnPathGate::ClosedGuardReturn { .. })
             && !owner_file_keeps_integer_names(owner, index)
         {
@@ -6472,7 +6479,13 @@ impl OwnerReturnPin {
                 &owner.body,
                 index,
             ),
-            pointer_return_change,
+            pointer_return_change: collapse_change.or_else(|| {
+                crate::analysis::test_grip_evidence::PointerReturnChange::new(
+                    owner,
+                    probe.before.as_deref(),
+                    &probe.expression,
+                )
+            }),
             tuple_projection,
             tuple_change,
             awaited: declares_async(owner, index),
