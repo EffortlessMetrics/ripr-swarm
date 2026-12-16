@@ -3343,7 +3343,7 @@ fn embedded_perl_preview_gap_record_rejects_each_smuggled_operational_field() ->
     // every rejection below is caused by its single mutation.
     assert_eq!(records_for(&embedded)?.len(), 1, "unmutated round-trip");
 
-    let record_mutations: [(&str, Mutation); 11] = [
+    let record_mutations: [(&str, Mutation); 12] = [
         ("seam_id", |record| {
             record.seam_id = Some("seam:smuggled".to_string());
         }),
@@ -3367,6 +3367,14 @@ fn embedded_perl_preview_gap_record_rejects_each_smuggled_operational_field() ->
         }),
         ("verify_cwd", |record| {
             record.verify_cwd = Some("nested".to_string());
+        }),
+        ("project_verify", |record| {
+            record.project_verify = serde_json::from_value(serde_json::json!({
+                "cwd": "nested",
+                "program": "python",
+                "args": ["-m", "pytest", "tests/test_x.py::test_x"],
+            }))
+            .ok();
         }),
         ("scope", |record| {
             record.scope = "repo".to_string();
