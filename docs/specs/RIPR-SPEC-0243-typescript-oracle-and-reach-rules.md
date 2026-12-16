@@ -2681,6 +2681,28 @@ are not read as mocks of the importing file, here or elsewhere. Actionability re
 (RIPR-SPEC-0087 F10); RIPR-SPEC-0087 orders actionability only and says
 nothing about the class.
 
+A mock limits the owner only when it is on the owner's path (#17574). Before
+the limit is chosen, a mock path is dropped when every related test file that
+declares it resolves it to a workspace module that is not the owner's module,
+that the owner's module does not import (directly or through other modules),
+and that does not import the owner's module. Such a mock (a data source a
+caller of the owner reads, say) replaces only an input; the owner's code runs
+for real, so the finding keeps its own reason. Import edges are read from the
+module source text: every single-line string literal starting with `.` or
+`/`, and every one after `from`, `import`, `require` or `require.resolve`,
+so static, side-effect, re-export and dynamic imports all count. The drop is
+fail-closed: an unreadable or bare specifier, a mock rule 8's matcher would
+pair with an owner import, a module without source, an unresolved relative
+or alias-like (`@/`, `~`, `#`, `$`, `/`) specifier, any unresolved bare
+specifier when tsconfig `paths` are not modelled or a config can remap a
+specifier beyond them (a Vite/Vitest `resolve.alias`, a Jest
+`moduleNameMapper`, `modulePaths` or `moduleDirectories`, an alias plugin,
+`baseUrl`, or an unloaded tsconfig; `@data` can name `src/store.ts`), any
+unresolved bare specifier whose last segment names the module sought (a bundler or
+test-runner alias such as `@app/store` that tsconfig does not carry), a
+computed, glob (`import.meta.glob`) or `require.context` load, and a walk
+past 512 modules all keep the mock.
+
 **Rule 19. A `require()` of a CommonJS function export is that function
 (#9181).** `module.exports = function (...) {}`, `module.exports = function
 name(...) {}`, `module.exports = (...) => ...` and `module.exports = name;`
@@ -3895,10 +3917,10 @@ keys); do not take the next number.
     130); });`: `exact_value` / strong, `exposed` (today
     `no_static_path`).
 24. `jest.mock("../src/other");` and `expect(price(150)).toBe(130)`; the
-    base `src/lib.ts` imports nothing: `exposed`,
-    `static_limit_kind: mocked_module`, `gap_state: static_limitation`,
-    no `typescript_mock_only_observer` (today the class and limit kind are
-    the same, and `typescript_mock_only_observer` is present).
+    base `src/lib.ts` imports nothing: `exposed`, no
+    `typescript_mock_only_observer`, and since #17574 no `mocked_module`
+    limit, because `src/other.ts` is off the owner's path (before #17574:
+    `static_limit_kind: mocked_module`, `gap_state: static_limitation`).
 25. `jest.mock("../src/lib");` and `expect(price(150)).toBe(130)`: no
     trusted relation, `weakly_exposed` through `test_name`,
     `mocked_module` (unchanged).
@@ -3932,8 +3954,9 @@ keys); do not take the next number.
     `static_limit_kind: mocked_module`, `gap_state: static_limitation`,
     `typescript_mock_only_observer` (today `exposed`, measured in review).
 32. Same `src/lib.ts` and change; the test mocks `"../src/unrelated"`
-    instead: `exposed`, `static_limit_kind: mocked_module`, no
-    `typescript_mock_only_observer` (today `exposed` with it).
+    instead: `exposed`, no `typescript_mock_only_observer`, and since
+    #17574 no `mocked_module` limit, because `src/unrelated.ts` is off the
+    owner's path (before #17574: `static_limit_kind: mocked_module`).
 33. Same `src/lib.ts` and change, two test files: `tests/a.test.ts`
     has no mock and `expect(price(150)).toBe(130)`; `tests/b.test.ts`
     has the example 31 `jest.mock` and `expect(price(150)).toBe(5)`:
