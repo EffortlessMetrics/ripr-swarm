@@ -45,9 +45,10 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// uniquely bound plain require destructures (#16493). `18`: assertions
 /// retain the original byte offset of their observed argument for repair
 /// binding (#16708). `19`: default-object reach records the exported property
-/// names (#17493). `20`: module entries carry `exported_class`, and members of
-/// exported classes reach the helpers they call (#17560).
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "20";
+/// names (#17493). `20`: tests carry `require_rebound_in_file` (#6940 review).
+/// `21`: module entries carry `exported_class`, and members of exported
+/// classes reach the helpers they call (#17560).
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "21";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips

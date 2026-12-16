@@ -234,6 +234,7 @@ fn watched_file_batch_preserves_config_and_workspace_graph_signals() -> Result<(
             config_changed: true,
             workspace_graph_changed: true,
             typescript_input_changed: false,
+            python_doctest_input_changed: false,
             diagnostics_input_changed: false,
         }
     );
@@ -629,8 +630,10 @@ fn watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire()
                 "{packages,apps,libs,libraries}/*/package.json",
                 "{packages,apps,libs,libraries}/*/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/lib/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/test/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
                 "{packages,apps,libs,libraries}/*/tests/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
+                "{packages,apps,libs,libraries}/*/__tests__/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}",
             ]
             .iter()
             .filter(|_| cfg!(feature = "lang-typescript"))
@@ -10911,6 +10914,56 @@ fn diagnostic_severity_tracks_static_exposure_class() {
     }
 }
 
+/// #17756: the editor shows an unconfirmed-reach `weakly_exposed` /
+/// `reachable_unrevealed` finding at the same effective level as the human
+/// report, GitHub (`notice`) and SARIF (`note`): Information, not Warning.
+/// Base-side evidence is lowered the same way. Reach `yes` (from
+/// `sample_finding`) is the control that keeps Warning.
+#[test]
+fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
+    use crate::domain::{Confidence, StageEvidence, StageState};
+    let root = Path::new("/workspace");
+    for class in [
+        ExposureClass::WeaklyExposed,
+        ExposureClass::ReachableUnrevealed,
+    ] {
+        let mut control = sample_finding();
+        control.class = class.clone();
+        assert_eq!(control.ripr.reach.state, StageState::Yes, "{class:?}");
+        assert_eq!(
+            diagnostic_for_finding(root, &control).severity,
+            Some(DiagnosticSeverity::WARNING),
+            "{class:?}: established reach keeps Warning"
+        );
+
+        let callee_only = format!(
+            "{}: observes_callee_outcome",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        for (state, summary) in [
+            (StageState::Weak, "tests share only a name token"),
+            (StageState::Unknown, "reach not established"),
+            (StageState::Yes, callee_only.as_str()),
+        ] {
+            let mut finding = control.clone();
+            finding.ripr.reach = StageEvidence::new(state, Confidence::Medium, summary);
+            assert_eq!(
+                diagnostic_for_finding(root, &finding).severity,
+                Some(DiagnosticSeverity::INFORMATION),
+                "{class:?}: {summary}"
+            );
+        }
+
+        let mut base_side = control.clone();
+        base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
+        assert_eq!(
+            diagnostic_for_finding(root, &base_side).severity,
+            Some(DiagnosticSeverity::INFORMATION),
+            "{class:?}: base-side evidence"
+        );
+    }
+}
+
 #[test]
 fn diagnostic_refresh_plan_clears_stale_previous_uris() -> Result<(), String> {
     let stale_uri = test_uri("file:///workspace/src/stale.rs")?;
@@ -17829,7 +17882,7 @@ fn sample_analysis_snapshot(
     }
 }
 
-fn sample_workspace_diagnostics(
+pub(super) fn sample_workspace_diagnostics(
     root: PathBuf,
     uri: tower_lsp_server::ls_types::Uri,
     diagnostics: Vec<tower_lsp_server::ls_types::Diagnostic>,
@@ -18487,7 +18540,11 @@ fn pretty_json(value: &serde_json::Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }
 
-fn hover_params(uri: tower_lsp_server::ls_types::Uri, line: u32, character: u32) -> HoverParams {
+pub(super) fn hover_params(
+    uri: tower_lsp_server::ls_types::Uri,
+    line: u32,
+    character: u32,
+) -> HoverParams {
     HoverParams {
         text_document_position_params: TextDocumentPositionParams {
             text_document: TextDocumentIdentifier::new(uri),
@@ -19884,6 +19941,8 @@ fn hover_for_position_reaches_a_coarse_zero_width_finding_diagnostic() -> Result
         let backend = service.inner();
         let mut diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
         diagnostic.range = coarse_range;
+        diagnostic.data.as_mut().ok_or("missing diagnostic data")?["line_level"] =
+            serde_json::json!(true);
         let uri = test_uri("file:///workspace/src/pricing.rs")?;
         let diagnostics = sample_workspace_diagnostics(
             PathBuf::from("/workspace"),
@@ -19949,6 +20008,8 @@ fn hover_for_position_prefers_a_precise_diagnostic_over_a_coarse_one_on_its_line
         coarse_finding.class = ExposureClass::NoStaticPath;
         let mut coarse = diagnostic_for_finding(Path::new("/workspace"), &coarse_finding);
         coarse.range = coarse_range;
+        coarse.data.as_mut().ok_or("missing diagnostic data")?["line_level"] =
+            serde_json::json!(true);
         assert!(
             precise.range.start != precise.range.end
                 && precise.range != crate::lsp::position::line_span_range(line),
@@ -19990,7 +20051,7 @@ fn hover_for_position_prefers_a_precise_diagnostic_over_a_coarse_one_on_its_line
 }
 
 #[test]
-fn diagnostic_at_position_prefers_a_precise_range_over_a_coarse_one() {
+fn diagnostic_at_position_prefers_a_precise_range_over_a_coarse_one() -> Result<(), String> {
     use super::hover::diagnostic_at_position;
 
     let finding = sample_finding();
@@ -20014,6 +20075,8 @@ fn diagnostic_at_position_prefers_a_precise_range_over_a_coarse_one() {
         let mut coarse = precise.clone();
         coarse.message = "coarse".to_string();
         coarse.range = coarse_range;
+        coarse.data.as_mut().ok_or("missing diagnostic data")?["line_level"] =
+            serde_json::json!(true);
 
         let both = vec![coarse.clone(), precise.clone()];
         assert_eq!(
@@ -20041,6 +20104,7 @@ fn diagnostic_at_position_prefers_a_precise_range_over_a_coarse_one() {
             .is_none()
         );
     }
+    Ok(())
 }
 
 #[test]
@@ -23211,6 +23275,14 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
         let backend = service.inner();
         seed_successful_snapshot(backend)?;
+        // #18179: both commands name the server's workspace root, never the
+        // portable `--root .` an editor terminal elsewhere would misread.
+        let root_arg = crate::agent::loop_commands::shell_arg_for(
+            &crate::agent::loop_commands::bound_root(&root.path().to_string_lossy()),
+            cfg!(windows),
+        );
+        let check_route = format!("`ripr check --root {root_arg}`");
+        let repair_route = format!("`ripr repair <id> --root {root_arg}` for Rust");
         for (arguments, subject) in [
             (vec![], "no repair packet:"),
             (
@@ -23233,10 +23305,11 @@ fn execute_command_collect_repair_packet_without_a_packet_source_names_the_route
             assert!(
                 reason.starts_with(subject)
                     && reason.contains("target/ripr/reports/actionable-gaps.json")
-                    && reason.contains("`ripr check --root .`")
+                    && reason.contains(&check_route)
                     && reason.contains("`ripr check` writes neither")
                     && reason.contains("the repair start it prints")
-                    && reason.contains("`ripr repair <id> --root .` for Rust")
+                    && reason.contains(&repair_route)
+                    && !reason.contains("--root .")
                     && !reason.contains("ripr pilot")
                     && !reason.contains("gap-ledger"),
                 "reason must name the sources and the check-then-repair route: {reason}"

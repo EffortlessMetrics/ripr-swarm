@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "process_owner"))]
 use super::{ProgramResolution, resolve_program_outside_root_in};
 use std::path::{Path, PathBuf};
 
