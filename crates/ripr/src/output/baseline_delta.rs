@@ -681,6 +681,20 @@ pub(crate) fn render_baseline_delta_markdown(report: &BaselineDeltaReport) -> St
             "Current run scope (propagated from the current run): `{scope}`\n"
         ));
     }
+    // #10166: a gate decision admitted on in-tree inputs only says so beside
+    // the scope it resolved entries under; the JSON already carries the field.
+    if let Some(scope) = report.analysis_scope.as_ref()
+        && scope
+            .get("workspace_inputs_compared")
+            .and_then(Value::as_str)
+            == Some("in_tree_only")
+        && let Some(note) = scope.get("workspace_inputs_note").and_then(Value::as_str)
+    {
+        out.push_str(&format!(
+            "Workspace inputs compared (propagated from the current run): `in_tree_only`. {}\n",
+            note.replace(['\n', '\r'], " ")
+        ));
+    }
     if let Some(limitations) = report.run_limitations.as_ref().and_then(Value::as_array) {
         let states = limitations
             .iter()
@@ -1622,11 +1636,12 @@ impl OwnerOptOutAbsence {
 ///
 /// A seam id hashes its byte offset, so inserting the attribute line gives
 /// the owner's seams new ids; the owner is matched too, by the rule `ripr
-/// outcome` uses. A same-named owner (`cfg` twins) carries a `#L<line>`
-/// suffix the inserted line moves, so a base-only or suffixed match names
-/// no single owner: that entry is disclosed as ambiguous rather than read as
-/// the opted-out owner's (a sibling's genuine change stays visible as not
-/// evaluated, never resolved and never silently opted out).
+/// outcome` uses. A same-named owner (`cfg` twins) carries a `#<n>` suffix
+/// (`#L<line>` before #18075) that adding or removing a twin renumbers, so a
+/// base-only or suffixed match names no single owner: that entry is disclosed
+/// as ambiguous rather than read as the opted-out owner's (a sibling's genuine
+/// change stays visible as not evaluated, never resolved and never silently
+/// opted out).
 pub(super) fn owner_opt_out_absence(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry: &AbsentBaselineEntry<'_>,

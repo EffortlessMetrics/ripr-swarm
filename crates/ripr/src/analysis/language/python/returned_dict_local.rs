@@ -21,7 +21,6 @@
 
 use super::PythonOwner;
 use super::discriminators::top_level_python_segments;
-use super::nested_result::is_effect_free_return;
 use super::sink_alignment::blank_quoted_strings;
 
 /// Calls that hand a function its local names by reflection: with one in the
@@ -152,7 +151,11 @@ fn plain_assignment(line: &str) -> Option<(&str, &str)> {
 }
 
 fn effect_free(expr: &str) -> bool {
-    is_effect_free_return(&format!("return {}", blank_quoted_strings(expr)))
+    let expr = blank_quoted_strings(expr);
+    !expr.contains(['(', ':'])
+        && !expr
+            .split(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
+            .any(|word| matches!(word, "await" | "yield" | "lambda"))
 }
 
 /// The identifier-shaped words of already string-blanked code.

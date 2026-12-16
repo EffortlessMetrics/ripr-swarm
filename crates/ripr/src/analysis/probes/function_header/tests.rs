@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::FunctionHeaders;
 
 const BASE: &str = "pub fn scaled<T>(value: T) -> u64\nwhere\n    T: Into<u64>,\n{\n    let v: u64 = value.into();\n    v * 2\n}\n";

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 #[test]
 fn review_comments_help_discloses_cooperative_budget_boundary() -> Result<(), String> {
     let text = super::help_text_for("review-comments").ok_or("missing review-comments help")?;
@@ -281,8 +282,9 @@ fn every_command_help_renders_its_catalog_example() -> Result<(), String> {
 }
 
 /// #9864: richer hand-written example sections are not replaced by the
-/// one-line catalog field. `check` owns the only hand-written `Examples:`
-/// sections today; both must render byte-identical to their constants.
+/// one-line catalog field. `check` owns hand-written `Examples:` sections
+/// that must render byte-identical to their constants (`gate` and `baseline`
+/// also carry hand-written examples, checked in cli_help_hierarchy).
 #[test]
 fn hand_written_examples_survive_the_catalog_renderer() {
     assert_eq!(
@@ -452,7 +454,7 @@ fn check_help_names_the_latency_trace_env_and_mode_cost_class() {
     assert!(CHECK_HELP.contains("Presence enables tracing"));
     // #4946(c): the --mode entry orients on the cost class, not only the
     // index scope, so a caller can predict the wall-clock difference.
-    assert!(CHECK_HELP.contains("Cost class: whole-workspace modes"));
+    assert!(flat(CHECK_HELP).contains("Cost class: whole-workspace modes"));
     assert!(CHECK_HELP.contains("order of magnitude longer"));
 }
 
@@ -466,12 +468,18 @@ fn repair_help_names_the_persist_latency_trace_env() {
     assert!(AGENT_REPAIR_HELP.contains("Presence enables"));
 }
 
+/// Help text with whitespace runs collapsed, so a prose phrase still matches
+/// after option descriptions wrap at 80 columns (#17342).
+fn flat(help: &str) -> String {
+    help.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[test]
 fn gate_family_help_states_file_backed_output_discipline() {
     assert!(GATE_HELP.contains("stdout contains human `Wrote ...` status lines"));
     assert!(GATE_HELP.contains("after a completed"));
     assert!(GATE_HELP.contains("`config_error` reports stay quiet"));
-    assert!(GATE_HELP.contains("Must be an existing directory"));
+    assert!(flat(GATE_HELP).contains("Must be an existing directory"));
     assert!(GATE_HELP.contains("message naming the root"));
     assert!(BASELINE_HELP.contains("ripr baseline create (--from PATH | --from-check PATH)"));
     assert!(BASELINE_HELP.contains("--from-check PATH"));
@@ -496,7 +504,7 @@ fn command_specific_help_usage_lines_are_stable() {
     // --force resets ripr.toml only for plain `ripr init`; with --ci/--mcp
     // the plan keeps it. The option line must not claim otherwise.
     assert!(
-        INIT_HELP.contains("With --ci, --mcp or --agents, ripr.toml is"),
+        flat(INIT_HELP).contains("With --ci, --mcp or --agents, ripr.toml is"),
         "init --force help must state it never resets ripr.toml alongside --ci/--mcp"
     );
     assert!(!INIT_HELP.contains("Overwrite an existing ripr.toml, generated workflow"));
@@ -613,7 +621,7 @@ fn command_specific_help_usage_lines_are_stable() {
     assert!(CALIBRATE_HELP.contains("Producing the input:"));
     assert!(CALIBRATE_HELP.contains("cargo install cargo-mutants --locked"));
     assert!(
-        CALIBRATE_HELP
+        flat(CALIBRATE_HELP)
             .contains("mutants.json-only import counts unexecuted candidates in matched_total")
     );
     assert!(CALIBRATE_HELP.contains("Limitation: the join matches by seam_id"));
@@ -644,7 +652,7 @@ fn command_specific_help_usage_lines_are_stable() {
     assert!(AGENT_STATUS_HELP.contains("before snapshot"));
     assert!(AGENT_REVIEW_SUMMARY_HELP.starts_with("Summarize agent-loop artifacts"));
     assert!(AGENT_REVIEW_SUMMARY_HELP.contains("Usage: ripr agent review-summary"));
-    assert!(AGENT_REVIEW_SUMMARY_HELP.contains("Human Markdown is the default"));
+    assert!(flat(AGENT_REVIEW_SUMMARY_HELP).contains("Human Markdown is the default"));
     assert!(SWARM_HELP.starts_with("Queue bounded repair work"));
     assert!(SWARM_HELP.contains("Usage: ripr swarm <subcommand>"));
     assert!(SWARM_QUEUE_HELP.starts_with("Queue GapRecord-backed repair packets"));
@@ -755,14 +763,24 @@ fn command_specific_help_usage_lines_are_stable() {
     }
 }
 
+/// The `pr-ledger record` Usage form, read with the indented continuation
+/// lines it wraps onto at 80 columns (#17342).
+fn pr_ledger_record_usage() -> String {
+    PR_LEDGER_HELP
+        .lines()
+        .skip_while(|line| !line.starts_with("Usage: ripr pr-ledger record"))
+        .enumerate()
+        .take_while(|(index, line)| *index == 0 || crate::cli::suggest::is_usage_continuation(line))
+        .map(|(_, line)| line.trim())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The Usage synopsis names every Record option, so a flag the parser
 /// accepts is never documented only below the fold (#4391).
 #[test]
 fn pr_ledger_usage_names_every_record_option() {
-    let usage = PR_LEDGER_HELP
-        .lines()
-        .find(|line| line.starts_with("Usage: ripr pr-ledger record"))
-        .unwrap_or_default();
+    let usage = pr_ledger_record_usage();
     let options: Vec<&str> = PR_LEDGER_HELP
         .split("Record options:")
         .nth(1)
@@ -790,10 +808,7 @@ fn pr_ledger_usage_names_every_record_option() {
 /// cannot be read as "every flag is optional" (#7746).
 #[test]
 fn pr_ledger_help_discloses_required_artifact_input() {
-    let usage = PR_LEDGER_HELP
-        .lines()
-        .find(|line| line.starts_with("Usage: ripr pr-ledger record"))
-        .unwrap_or_default();
+    let usage = pr_ledger_record_usage();
     for flag in [
         "--gate",
         "--baseline-delta",
@@ -1249,6 +1264,11 @@ fn extract_flags(help: &str) -> Vec<String> {
         // Wrapped usage blocks list one `ripr <command>` line per
         // subcommand until the first blank line.
         if in_usage_block && trimmed.starts_with("ripr ") {
+            scan_usage_flag_tokens(line, &mut flags);
+            continue;
+        }
+        // A long form wraps onto indented continuation lines (#17342).
+        if in_usage_block && crate::cli::suggest::is_usage_continuation(line) {
             scan_usage_flag_tokens(line, &mut flags);
             continue;
         }
