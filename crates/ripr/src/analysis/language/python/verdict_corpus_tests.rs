@@ -3287,6 +3287,24 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             "{owner}"
         );
     }
+    // #18123 review: `Config()` takes the default that the later
+    // `retries, other = 0, 1` rebinds (0, on the boundary), not the 3 the
+    // field reader saw, so the rows abstain rather than report the boundary
+    // input unmatched for the no-argument call.
+    let no_argument =
+        format!("{off_boundary}\n\ndef test_default():\n    assert Config().retries == 0\n");
+    let finding = classify_finding_with_source(
+        &field_unpacked,
+        9,
+        old,
+        &test_module(imports, &no_argument),
+        false,
+        Some(&field_unpacked),
+    )?;
+    assert!(
+        !reading(finding).2,
+        "Config() under an unpacked field rebind"
+    );
     // #18123 review (ef7a994c): a builtin that calls a function it is given
     // can run an imported factory that is never in callee position, so the
     // rows abstain rather than report the boundary input unmatched. Each
