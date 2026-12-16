@@ -35,3 +35,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — return_value_proximity_constant_token (4)
+
+Reason:
+RIPR-SPEC-0094: after merging main the repair view no longer reads the surrounding code as exposed, so the repair note names the missing return-value assertion (#17469)
+
+Command:
+`cargo xtask goldens bless return_value_proximity_constant_token --reason "..."`
+
+Updated:
+- `expected/human.txt`
