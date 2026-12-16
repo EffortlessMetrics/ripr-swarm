@@ -19,6 +19,10 @@ pub(super) struct WordingMigration {
     /// The issue or PR that changed the wording, for the sweep.
     pub(super) issue: u32,
     pub(super) old: &'static str,
+    /// When set, the old text runs from `old` through the first `through`
+    /// later on the same line, so one entry covers a sentence that names a
+    /// per-fixture value such as a file path. `None` means `old` alone.
+    pub(super) through: Option<&'static str>,
     pub(super) new: &'static str,
 }
 
@@ -26,7 +30,30 @@ pub(super) struct WordingMigration {
 const MIN_OLD_LEN: usize = 24;
 
 /// Active migrations, oldest first.
-pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[];
+pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
+    // #17363: a startable preview finding read from a bare `--diff` names the
+    // missing base instead of the incomplete-packet or Rust-only spot reason.
+    WordingMigration {
+        issue: 17363,
+        old: "no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
+        through: None,
+        new: "no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this TypeScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints",
+    },
+    WordingMigration {
+        issue: 17363,
+        old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
+        through: None,
+        new: "no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this JavaScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints",
+    },
+    WordingMigration {
+        issue: 17363,
+        old: "no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `",
+        through: Some(
+            "` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command",
+        ),
+        new: "no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this Python finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints",
+    },
+];
 
 fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<String> {
     let mut text: Option<String> = None;
@@ -36,11 +63,42 @@ fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<Strin
             continue;
         }
         let current = text.as_deref().unwrap_or(expected);
-        if current.contains(migration.old) {
-            text = Some(current.replace(migration.old, migration.new));
+        let migrated = match migration.through {
+            None => current
+                .contains(migration.old)
+                .then(|| current.replace(migration.old, migration.new)),
+            Some(through) => replace_spans(current, migration.old, through, migration.new),
+        };
+        if migrated.is_some() {
+            text = migrated;
         }
     }
     text
+}
+
+/// Replace every span that starts with `old` and ends with the first `through`
+/// after it on the same line. `None` when no complete span exists.
+fn replace_spans(text: &str, old: &str, through: &str, new: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut replaced = false;
+    while let Some(start) = rest.find(old) {
+        let after_old = start + old.len();
+        let line_end = rest[after_old..]
+            .find('\n')
+            .map_or(rest.len(), |offset| after_old + offset);
+        let Some(offset) = rest[after_old..line_end].find(through) else {
+            out.push_str(&rest[..after_old]);
+            rest = &rest[after_old..];
+            continue;
+        };
+        out.push_str(&rest[..start]);
+        out.push_str(new);
+        rest = &rest[after_old + offset + through.len()..];
+        replaced = true;
+    }
+    out.push_str(rest);
+    replaced.then_some(out)
 }
 
 /// Whether `expected` (already normalized) matches `actual` only through the
@@ -77,6 +135,12 @@ fn table_problems(migrations: &[WordingMigration]) -> Vec<String> {
         if migration.old == migration.new {
             problems.push(format!("entry {index}: old and new are the same"));
         }
+        if migration
+            .through
+            .is_some_and(|through| through.is_empty() || through.contains('\n'))
+        {
+            problems.push(format!("entry {index}: through is empty or spans lines"));
+        }
         if migration.new.contains(migration.old) {
             problems.push(format!("entry {index}: new contains old"));
         }
@@ -99,6 +163,7 @@ mod tests {
     const ONE: &[WordingMigration] = &[WordingMigration {
         issue: 17731,
         old: OLD,
+        through: None,
         new: NEW,
     }];
 
@@ -132,6 +197,7 @@ mod tests {
         let unnamed = [WordingMigration {
             issue: 0,
             old: OLD,
+            through: None,
             new: NEW,
         }];
         assert!(!matches_with(&unnamed, "human.txt", &expected, &actual));
@@ -151,11 +217,13 @@ mod tests {
             WordingMigration {
                 issue: 1,
                 old: OLD,
+                through: None,
                 new: NEW,
             },
             WordingMigration {
                 issue: 2,
                 old: "Treat its findings as advisory, not Rust-grade.",
+                through: None,
                 new: "Treat its findings as advisory preview evidence.",
             },
         ];
@@ -172,26 +240,31 @@ mod tests {
             WordingMigration {
                 issue: 0,
                 old: OLD,
+                through: None,
                 new: NEW,
             },
             WordingMigration {
                 issue: 3,
                 old: "short",
+                through: None,
                 new: "longer replacement",
             },
             WordingMigration {
                 issue: 4,
                 old: NEW,
+                through: None,
                 new: NEW,
             },
             WordingMigration {
                 issue: 5,
                 old: OLD,
+                through: None,
                 new: "prefix TypeScript preview has owner, test and oracle evidence",
             },
             WordingMigration {
                 issue: 6,
                 old: OLD,
+                through: None,
                 new: NEW,
             },
         ];
@@ -208,5 +281,40 @@ mod tests {
                 "{expected} missing from {problems:?}"
             );
         }
+    }
+
+    #[test]
+    fn through_entries_migrate_a_sentence_that_names_a_path() {
+        const SPAN: &[WordingMigration] = &[WordingMigration {
+            issue: 7,
+            old: "no spot for this Python finding in `",
+            through: Some("` so add the check by hand"),
+            new: "rerun with a base to get the start",
+        }];
+        let expected =
+            "a\n  no spot for this Python finding in `src/x.py` so add the check by hand\nb\n";
+        let actual = "a\n  rerun with a base to get the start\nb\n";
+        assert!(matches_with(SPAN, "human.txt", expected, actual));
+        // The end marker must sit on the same line as the start.
+        let split =
+            "a\n  no spot for this Python finding in `src/x.py\n` so add the check by hand\nb\n";
+        assert_eq!(migrate_with(SPAN, split), None);
+        // Text around the span still has to match.
+        let other = "a\n  rerun with a base to get the start\nb changed\n";
+        assert!(!matches_with(SPAN, "human.txt", expected, other));
+    }
+
+    #[test]
+    fn table_checks_refuse_a_through_that_spans_lines() {
+        let weak = [WordingMigration {
+            issue: 8,
+            old: OLD,
+            through: Some("end\nnext"),
+            new: NEW,
+        }];
+        assert_eq!(
+            table_problems(&weak),
+            vec!["entry 0: through is empty or spans lines".to_string()]
+        );
     }
 }

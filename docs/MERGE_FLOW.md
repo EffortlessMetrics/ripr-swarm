@@ -388,8 +388,10 @@ exact reviewed head immediately before issuing it:
    accepts a human golden that still carries the entry's exact old text when
    replacing it with the new text reproduces the output, so queued fixture PRs
    with the old wording keep passing in either landing order. JSON surfaces
-   never migrate. A later sweep PR re-blesses the remaining old-wording goldens
-   and deletes the entry.
+   never migrate. When the old sentence names a per-fixture value such as a
+   file path, the entry's `through` text ends the old span on the same line
+   (#17363). A later sweep PR re-blesses the remaining old-wording goldens and
+   deletes the entry.
 
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
