@@ -117,18 +117,22 @@ For an owner declared in an `impl` or `trait` block, activation reads a call of
 the owner's name as an owner input only when every spelling of that name on
 the call's line settles on the owner: a method call, or a type path whose last
 segment is the owner's self type (anchored to the owner's module when another
-type of that name has a same-named method) (#19638). For a bare `C::check`,
-a same-named type declared in the test's own file counts as such a type only
-when the test-file type reader (#19619) reads `C` there as that type; a
-module path such as `m::C::check` must settle on the owner whenever one
-exists. A bare `check(10)` of the
+type of that name has a same-named method) (#19638). A bare `check(10)` of the
 test file's own `fn check`, `L::check(10)` on a test-file type, and a line that
 also holds such a call (`C::check(50) && !check(10)`) supply no boundary input,
 whether they sit in the test that runs the owner, another test or another test
 file. A test with no such call reads as before. A type path the reader cannot
 settle also supplies none, so it can only withhold: a renaming import of the
 type, `<C as Tr>::check`, `Tr::check`, a leading `::demo::C::check`, a generic
-`C::<u8>::check`, and `C::check(10)` for a trait-declared default owner. This
+`C::<u8>::check`, and `C::check(10)` for a trait-declared default owner. The reader does not
+resolve imports, so a same-named type with a same-named method declared in a
+test file also withholds a bare `C::check(10)` beside `use demo::C;`, while
+the spelled `demo::C::check(10)` settles. Deferring that case to the
+test-file type reader (#19619) was tried and dropped: outside that reader's
+closed form (a `Result` test, a block-local `use`, a `cfg` module, a trait
+impl, a helper call) the bare call runs the test-file type, so the deferral
+read those `exposed`. #19619's own rows therefore check that its stand-downs
+keep the test related (`exposed` or `weakly_exposed`). This
 rule adds no receiver proof beyond the owner's own declaration: a method call
 never settles on an owner without a `self` parameter, and otherwise settles by
 its syntax alone, so for

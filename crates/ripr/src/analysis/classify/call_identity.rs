@@ -4366,9 +4366,7 @@ pub(in crate::analysis) fn text_calls_owner(
 ) -> bool {
     call_sites(text, &owner.name, true)
         .into_iter()
-        .any(|(qualifier, is_method)| {
-            site_calls_owner(index, owner, test, qualifier, is_method, true)
-        })
+        .any(|(qualifier, is_method)| site_calls_owner(index, owner, test, qualifier, is_method))
 }
 
 /// #19638: whether `text` spells at least one call of the owner's name and
@@ -4378,13 +4376,6 @@ pub(in crate::analysis) fn text_calls_owner(
 /// arguments they read. Method syntax never reaches an associated function
 /// without a `self` receiver, so a method site counts only for an owner that
 /// takes one.
-///
-/// For a bare `C::check(..)`, a same-named type declared in the test's own
-/// file is a rival only when the test-file type reader (#19619) reads the
-/// name as that type: which `C` the file binds is that reader's question,
-/// and a test outside its closed form reads the call as before. A module
-/// path (`m::C::check`) still must settle on the owner when such a type
-/// exists.
 pub(in crate::analysis) fn text_calls_only_owner(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -4395,21 +4386,17 @@ pub(in crate::analysis) fn text_calls_only_owner(
     !sites.is_empty()
         && sites.into_iter().all(|(qualifier, is_method)| {
             (!is_method || owner.item.has_self_param)
-                && site_calls_owner(index, owner, test, qualifier, is_method, false)
+                && site_calls_owner(index, owner, test, qualifier, is_method)
         })
 }
 
-/// One call site of [`text_calls_owner`]. Without `bare_test_file_rivals`,
-/// a bare `Type::name` qualifier counts a same-named type declared in the
-/// test's own file as a rival only on the #19619 reader's word (see
-/// [`text_calls_only_owner`]).
+/// One call site of [`text_calls_owner`].
 fn site_calls_owner(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
     qualifier: Option<Vec<String>>,
     is_method: bool,
-    bare_test_file_rivals: bool,
 ) -> bool {
     match qualifier {
         None => false,
@@ -4429,24 +4416,13 @@ fn site_calls_owner(
         Some(segments) if owner.item.container != FunctionContainer::Free => {
             match (&owner.impl_context, segments.last()) {
                 (FunctionImplContext::Impl { self_type }, Some(last)) if self_type == last => {
+                    let rival = index.functions().iter().any(|other| {
+                            other.name == owner.name
+                                && other.id != owner.id
+                                && matches!(&other.impl_context,
+                                    FunctionImplContext::Impl { self_type: own } if own == self_type)
+                        });
                     let module = &segments[..segments.len() - 1];
-                    let counts_test_file = bare_test_file_rivals || !module.is_empty();
-                    let mut test_file_rival = false;
-                    let mut rival = index.functions().iter().any(|other| {
-                        let same_named = other.name == owner.name
-                            && other.id != owner.id
-                            && matches!(&other.impl_context,
-                                FunctionImplContext::Impl { self_type: own } if own == self_type);
-                        if same_named && !counts_test_file && other.file == test.file {
-                            test_file_rival = true;
-                            return false;
-                        }
-                        same_named
-                    });
-                    // #19619's reader is the one authority on whether the
-                    // bare name binds the test file's own type.
-                    rival |= test_file_rival
-                        && qualified_calls_bind_test_file_type(index, test, owner, self_type);
                     !rival
                         || (!module.is_empty()
                             && module_path_of(owner, true).is_some_and(|path| {
