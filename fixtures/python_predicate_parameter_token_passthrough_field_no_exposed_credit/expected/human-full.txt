@@ -36,7 +36,7 @@ Language
 
 Static exposure
   weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `__init__`
@@ -46,6 +46,11 @@ Evidence
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: if pos >= len(doc) and doc: (line 3) — ripr could not classify where the changed value ends up; propagation confidence is limited
   - related test tests/test_err.py:4 test_fields uses strong exact value oracle: assert str(e) == "bad (at column 2)"
+  - source function argument value doc = "v=1" at line 6
+  - source function argument value msg = "bad" at line 6
+  - source function argument value pos = 1 at line 6
+  - source function argument value self.doc = "v=1" at line 6
+  - source function argument value self.pos = 1 at line 6
 
 Weakness
   - A strong Python oracle reaches `__init__`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
