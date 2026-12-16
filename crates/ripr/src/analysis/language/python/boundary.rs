@@ -146,6 +146,9 @@ pub(super) enum BoundaryActivation {
     /// Strong related calls bind literal owner inputs, but none places the
     /// operands on the boundary (or an operand cannot be resolved).
     Missing,
+    /// A strong call supplies an input, but the compared operand cannot be
+    /// evaluated for that input. Its assertion may already cover the edit.
+    UnplacedOperand,
     /// No strong related call binds a literal owner input, so static evidence
     /// cannot see the activating inputs either way.
     Unresolved,
@@ -303,6 +306,49 @@ impl PythonBoundaryEvidence {
 /// existing classification untouched. `relational_operators` still skips
 /// `==`/`!=` so returned equalities stay return-value probes.
 pub(super) fn python_boundary_evidence(
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonBoundaryEvidence> {
+    let mut evidence = boundary_evidence_from_test_calls(
+        line_text,
+        old_line_text,
+        owner,
+        owner_source,
+        related_candidates,
+        focus,
+    )?;
+    // "No test call sits on the boundary" covers the test calls only. An
+    // owner that runs again inside one of them (recursion, a function of its
+    // file calling it back) can meet the boundary with an argument no test
+    // spells, so the miss is unknown, not a gap (#19548). Only the miss that
+    // names an input to add is withdrawn: a call read on the boundary still
+    // credits, and a predicate or a test input the reader could not place
+    // (no input named) still fails closed.
+    // A changed `!=` is credited only on a read difference and stays as it
+    // is.
+    let condition = predicate_condition(line_text);
+    let changed_inequality =
+        relational_operators(&condition).is_empty() && condition.contains("!=");
+    if evidence.activation == BoundaryActivation::Missing
+        && evidence.discriminator.is_some()
+        && !changed_inequality
+        && owner.term_facts.runs_beyond_test_calls()
+    {
+        evidence.activation = BoundaryActivation::Unresolved;
+        evidence.discriminator = None;
+        evidence.reason = format!(
+            "`{}` may run again inside a test call (it calls itself, or a function of its file calls it back), so the arguments the tests pass may not be every value the changed condition `{}` sees",
+            owner.qualified_name, condition
+        );
+    }
+    Some(evidence)
+}
+
+fn boundary_evidence_from_test_calls(
     line_text: &str,
     old_line_text: Option<&str>,
     owner: &PythonOwner,
@@ -629,7 +675,7 @@ pub(super) fn python_boundary_evidence(
             )
         };
         return Some(PythonBoundaryEvidence {
-            activation: BoundaryActivation::Missing,
+            activation: BoundaryActivation::UnplacedOperand,
             observed_calls: Default::default(),
             discriminator,
             observed_values,
@@ -700,7 +746,7 @@ pub(super) fn python_boundary_evidence(
         });
     // An unresolved operand no call binds (a rebound module constant such
     // as `DISCOUNT_THRESHOLD`) is not an unplaced call: the calls are
-    // placed, and the observed-values reason below names that operand as
+    // placed, and the boundary diagnostic below names that operand as
     // unresolved (#11103). Only a gap in the calls themselves, or an
     // unresolved call-bound operand (a parameter, its attribute, or a
     // comprehension local over a parameter), makes placement unknown.
@@ -913,10 +959,11 @@ pub(super) fn python_boundary_evidence(
     // so no repair card asks for a test that may already exist.
     let unresolved_operand = [(&left, &left_values), (&right, &right_values)]
         .into_iter()
-        .any(|(operand, values)| {
-            static_operand(operand, &constants).is_none() && values.is_empty()
+        .find_map(|(operand, values)| {
+            (static_operand(operand, &constants).is_none() && values.is_empty())
+                .then(|| operand.to_owned())
         });
-    let discriminator = if observed || (!unresolved_operand && !unplaced_call) {
+    let discriminator = if observed || (unresolved_operand.is_none() && !unplaced_call) {
         discriminator
     } else {
         None
@@ -930,6 +977,10 @@ pub(super) fn python_boundary_evidence(
     } else if let Some(channel) = &setup_side {
         format!(
             "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
+        )
+    } else if let Some(operand) = unresolved_operand.as_deref() {
+        format!(
+            "static evidence cannot bind `{operand}` to a test input, so the boundary equality cannot become a repair target"
         )
     } else if unplaced_call_input {
         format!(
@@ -981,6 +1032,8 @@ pub(super) fn python_boundary_evidence(
         observed_calls,
         activation: if observed {
             BoundaryActivation::Observed
+        } else if unresolved_operand.is_some() {
+            BoundaryActivation::UnplacedOperand
         } else {
             BoundaryActivation::Missing
         },
@@ -1636,7 +1689,7 @@ pub(super) fn python_return_comparison(line_text: &str) -> Option<&str> {
 /// Byte offset and length of every relational comparison operator outside
 /// string literals. Shift (`<<`, `>>`), arrow (`->`) and comparison-equality
 /// (`==`, `!=`) operators are not relational boundaries.
-fn relational_operators(text: &str) -> Vec<(usize, usize)> {
+pub(super) fn relational_operators(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut operators = Vec::new();
     let mut quote: Option<u8> = None;
@@ -2155,7 +2208,26 @@ pub(super) struct CallRow {
 /// that needs every strong input (`term_activation.rs`, `guard_activation.rs`)
 /// treats that as unresolved; the boundary rule also retains such gaps when
 /// deciding whether all calls miss a boundary.
+///
+/// An owner that runs again inside one test call (recursion, or a function
+/// of its file that calls it back) also reports a gap: the rows are then not
+/// every input the changed line sees (#19548).
 pub(super) fn strong_owner_call_rows_with_gaps(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> (Vec<CallRow>, bool) {
+    let (rows, gaps) =
+        strong_owner_call_rows_as_written(owner, constants, related_candidates, focus);
+    (rows, gaps || owner.term_facts.runs_beyond_test_calls())
+}
+
+/// The rows and gaps of the test calls alone, for a reading that credits on
+/// one witnessing row (`match_alternatives.rs`, `range_activation.rs`, the
+/// entered-guard credit of `guard_activation.rs`): a call back into the owner
+/// takes no witness away.
+pub(super) fn strong_owner_call_rows_as_written(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
     related_candidates: &[PythonRelatedCandidate<'_>],

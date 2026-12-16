@@ -246,7 +246,17 @@ the twin or in a helper body hides its expansion and refuses. A right-hand side
 holding a closure or a value read from a string literal (`"20".parse()`)
 refuses too (an over-narrowing that never credits). Every argument
 and receiver binding and every alias (`let e = d;`) must itself be
-independent, transitively, and not owner-fed. Any later statement that mentions the twin together with an owner-fed binding
+independent, transitively, and not owner-fed. A call written inline in an
+argument of a statement that touches the twin (`d.items.extend(make_bag(20).items)`,
+`d.items.push(items_of(20)[0])`, also through a local such as `make_bag(n)`) is
+judged like a let-bound value: its callee must be resolvable and owner-free,
+otherwise the twin is dependent and the credit is withheld (#19377). A
+CamelCase name with no crate body (`EmbSku(..)`, `Some(..)`) is read as a
+tuple-struct or variant constructor whose arguments are judged in turn; a local
+closure or an all-caps name (a static fn pointer) is not. Known limits: an
+import renamed to a CamelCase name (`use make_bag as Make`) passes as a
+constructor, and an owner-free std free function outside the recognized std
+names (`drop`, `std::mem::take`) withholds. Any later statement that mentions the twin together with an owner-fed binding
 (`std::mem::swap(&mut d, &mut c)`, `mem::replace`, `d.items.extend(c.items..)`,
 `d.items = c.items.clone()`) or with the owner's name makes it dependent, and
 a struct update `Bag { ..c.clone() }` or field `items: c` is a use of `c` (only

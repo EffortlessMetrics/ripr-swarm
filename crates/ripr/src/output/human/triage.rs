@@ -591,7 +591,7 @@ pub(crate) fn render_human_triage(
                         );
                     } else {
                         out.push_str(
-                            "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n",
+                            "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`\n",
                         );
                     }
                 }
@@ -677,6 +677,26 @@ pub(crate) fn render_human_triage(
                     "  Safe next action: this root has no changes, but {}; run `{}` to analyze them\n",
                     super::escape_terminal_display(&changes.summary()),
                     super::escape_terminal_display(&changes.command())
+                ));
+            } else if super::untracked_repair_in_start_here(output) {
+                // #17931: the untracked repair owns this line, but a deletion
+                // in the same run keeps its not-an-all-clear disclosure.
+                let deleted = output
+                    .base
+                    .as_deref()
+                    .and_then(|base| {
+                        crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref())
+                            .map(|deleted| {
+                                format!(
+                                    ". Also, against `{base}`, {}; this is not an all-clear for the deleted behavior or the tests it held; review them by hand",
+                                    super::escape_terminal_display(&deleted)
+                                )
+                            })
+                    })
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "  Safe next action: {}{deleted}\n",
+                    super::untracked_repair(output)
                 ));
             } else if let Some(base) = output.base.as_deref()
                 && let Some(deleted) =
@@ -2471,6 +2491,19 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
         (
             "ripr found no Python test that reaches this code".to_string(),
             "check whether an existing test already runs it, and add one that calls it only if none does",
+        )
+    } else if finding
+        .confidence_basis
+        .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+    {
+        let reason = repo_scope_no_repair_reason(finding)
+            .or_else(|| finding.missing.first().cloned())
+            .unwrap_or_else(|| {
+                crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language)
+            });
+        (
+            reason,
+            crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS,
         )
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.

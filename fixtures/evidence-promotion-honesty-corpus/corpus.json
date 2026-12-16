@@ -74,6 +74,10 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-ignoring-helper.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-helper-path.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-path-macro.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-unrelated-trait-name.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-own-trait-name.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-message-constant.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-if-condition-masked.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-macro-held-owner-result-local.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-exposure-macro-held-owner-call.json",
@@ -1033,6 +1037,49 @@
       ]
     },
     {
+      "id": "python_swallowed_assert",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_swallowed_assert",
+      "vector": "swallowed_or_unreached_assertion_is_not_a_discriminator",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 3
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "python_swallowed_assert_control",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_swallowed_assert_control",
+      "vector": "assertion_under_non_swallowing_context_stays_exposed",
+      "assertions": [
+        {
+          "type": "expected_finding_count",
+          "count": 2
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "python_coarse_residue",
       "language": "python",
       "tier": "pure",
@@ -1127,6 +1174,20 @@
           "kind": "exact_value",
           "strength": "strong"
         }
+      ]
+    },
+    {
+      "id": "python_membership_computed_operand",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_membership_computed_operand",
+      "vector": "literal_collection_member_added_on_computed_operand_without_an_evaluating_row_does_not_promote",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"},
+        {"type": "expected_finding_owner", "owner": "python:ordinals/convert.py::ordinal"}
       ]
     },
     {
@@ -7626,6 +7687,37 @@
       ]
     },
     {
+      "id": "py_unreached_get_default_unused_helper_no_exposed_credit",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_unreached_get_default_unused_helper",
+      "vector": "a_helper_no_test_calls_is_not_setup_so_the_unreached_get_default_is_still_not_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_disclose_scope"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "py_unreached_get_default_control_missing_key_keeps_credit",
       "language": "python",
       "tier": "pure",
@@ -8877,6 +8969,64 @@
           "type": "maximum_class",
           "class": "weakly_exposed"
         }
+      ]
+    },
+    {
+      "id": "rust_field_construction_struct_update_overriding_changed_field_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/field_construction_struct_update_overrides_changed_field",
+      "vector": "struct_update_base_that_overrides_the_changed_field",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "field_construction",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_struct_update_overriding_changed_field_stays_weak",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/field_construction_struct_update_overrides_changed_field",
+      "vector": "struct_update_base_that_overrides_the_changed_field",
+      "control": "must_stay_weakly_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"}
+      ]
+    },
+    {
+      "id": "rust_field_construction_closure_reading_owner_value_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/field_construction_struct_update_closure_reads_owner_control",
+      "vector": "closure_parameter_fed_the_owner_return",
+      "probe_family": "field_construction",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
+      "id": "rust_return_value_closure_reading_owner_value_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/field_construction_struct_update_closure_reads_owner_control",
+      "vector": "closure_parameter_fed_the_owner_return",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
       ]
     },
     {
@@ -11802,6 +11952,34 @@
       ]
     },
     {
+      "id": "rust_owner_pin_always_failing_statement",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/owner_return_pin_always_failing_statement",
+      "vector": "owner_return_pin_beside_always_failing_statement",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_owner_pin_called_closure",
       "language": "rust",
       "tier": "pure",
@@ -13600,6 +13778,34 @@
       ]
     },
     {
+      "id": "rust_empty_guard_same_expected_value_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_empty_guard_same_expected",
+      "vector": "emptiness_guard_rows_on_both_sides_asserted_at_one_value_never_promoted",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "infection_unknown"}
+      ]
+    },
+    {
+      "id": "rust_empty_guard_differing_expected_value_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_empty_guard_differing_expected",
+      "vector": "emptiness_guard_rows_on_both_sides_asserted_at_different_values",
+      "probe_family": "predicate",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_promote"},
+        {"type": "expected_class", "class": "exposed"}
+      ]
+    },
+    {
       "id": "rust_trait_qualified_associated_call",
       "language": "rust",
       "tier": "pure",
@@ -14250,6 +14456,117 @@
           "test": "beside",
           "file": "src/lib.rs",
           "oracle_strength": "strong",
+          "relation_reason": "assertion_target_affinity"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_proximity_constant_token_path_written_macro_withheld",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-path-macro.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-constant-token-path-macro",
+      "vector": "repo_seam_std_path_assertion_macro_message_shares_a_type_name_with_the_owner",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::mib",
+          "expression": "Size(n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl Size::mib",
+          "expression": "Size(n * MIB)",
+          "test": "mib_constant",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "assertion_target_affinity"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_proximity_constant_token_unrelated_trait_method_name_withheld",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-unrelated-trait-name.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-constant-token-unrelated-trait-name",
+      "vector": "repo_seam_inherent_method_sharing_a_bare_name_with_another_types_trait_method",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::from",
+          "expression": "Size(n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl Size::from",
+          "expression": "Size(n * MIB)",
+          "test": "mib_constant",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "assertion_target_affinity"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_proximity_constant_token_own_trait_impl_conversion_grips",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-own-trait-name.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-constant-token-own-trait-name",
+      "vector": "repo_seam_conversion_owner_observed_through_into_when_the_type_implements_the_trait",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl From<u32> for Size::from",
+          "expression": "Size(n as u64 * MIB)",
+          "grip_class": "strongly_gripped",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl From<u32> for Size::from",
+          "expression": "Size(n as u64 * MIB)",
+          "test": "via_into",
+          "file": "src/lib.rs",
+          "oracle_strength": "strong",
+          "relation_reason": "assertion_target_affinity"
+        },
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::from",
+          "expression": "Size(n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        }
+      ]
+    },
+    {
+      "id": "rust_repo_proximity_constant_token_constant_named_only_in_the_message_withheld",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-message-constant.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-constant-token-message-constant",
+      "vector": "repo_seam_assertion_message_names_the_shared_constant_while_the_operands_tie_to_nothing",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::mib",
+          "expression": "Size(n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl Size::mib",
+          "expression": "Size(n * MIB)",
+          "test": "mib_constant",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
           "relation_reason": "assertion_target_affinity"
         }
       ]

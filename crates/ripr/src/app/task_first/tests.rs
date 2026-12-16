@@ -3213,7 +3213,11 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages()
     assert!(!python.contains("check-findings-json"), "{python}");
     assert!(!python.contains("analysis_complete"), "{python}");
     assert!(
-        python.contains("run the printed verify command"),
+        python.contains("If it names a missing discriminator"),
+        "{python}"
+    );
+    assert!(
+        python.contains("If it prints a verify command, run it."),
         "{python}"
     );
 }
@@ -3226,7 +3230,6 @@ fn plain_terminal_reason_swaps_only_jargon() {
     for (language, file) in [
         ("TypeScript", "src/pricing.ts"),
         ("JavaScript", "src/pricing.js"),
-        ("Python", "pricing/core.py"),
     ] {
         let shared = no_seam_inventory_reason(language, file);
         let plain = no_seam_inventory_reason_plain(language, file);

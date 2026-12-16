@@ -380,6 +380,8 @@ mod nested_result;
 mod no_behavior;
 mod oracles;
 mod owner_exact;
+mod owner_method_result;
+mod owner_reentry;
 mod owner_result_field;
 mod owners_tests;
 mod package_aliases;
@@ -470,6 +472,7 @@ use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
 mod source_utils;
+mod suppress_binding;
 /// The adapter's test-file authority, for partial-diff ordering (#17396).
 pub(in crate::analysis::language) use source_utils::is_test_file as is_python_test_file;
 use source_utils::{is_test_file, normalized_path};
@@ -481,6 +484,7 @@ mod forwarding_decorator;
 mod helper_assertions;
 mod literal_patch;
 mod module_callees;
+mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
 mod string_transform;
@@ -2917,6 +2921,8 @@ mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
 #[cfg(test)]
+mod owner_reentry_tests;
+#[cfg(test)]
 mod positional_only_marker_tests;
 
 #[cfg(test)]
@@ -2983,10 +2989,14 @@ mod dunder_helper_reach_tests;
 #[cfg(test)]
 mod helper_owner_call_tests;
 #[cfg(test)]
+mod receiver_attribute_call_tests;
+#[cfg(test)]
 mod same_class_caller_reach_tests;
 
 #[cfg(test)]
 mod imported_literal_tests;
+#[cfg(test)]
+mod owner_method_result_tests;
 #[cfg(test)]
 mod owner_result_field_tests;
 #[cfg(test)]

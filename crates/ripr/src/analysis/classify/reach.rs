@@ -927,71 +927,136 @@ pub(in crate::analysis) fn owner_tested_through_production_caller(
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    use super::super::facts::FunctionSourceRole;
     if owner.name.is_empty() {
         return false;
     }
-    let production = || {
-        index
-            .functions()
-            .iter()
-            .filter(|function| function.source_role == FunctionSourceRole::Production)
-    };
-    let mut definitions: HashMap<&str, usize> = HashMap::new();
-    for function in production() {
-        *definitions.entry(function.name.as_str()).or_default() += 1;
-    }
-    // A registered test calls `name`, or calls a test-side helper (one hop)
-    // that calls it. A helper no registered test calls is dead evidence and
-    // never counts.
-    let test_calls = |name: &str| {
-        index
-            .tests()
-            .iter()
-            .any(|test| test.calls.iter().any(|call| call.name == name))
-    };
-    let tested = |name: &str| {
-        test_calls(name)
-            || index.functions().iter().any(|function| {
-                function.source_role != FunctionSourceRole::Production
-                    && !function.name.is_empty()
-                    && function.calls.iter().any(|call| call.name == name)
-                    && test_calls(&function.name)
-            })
-    };
+    // The walk depends on the whole function set, whichever probe paid for
+    // the tables, so every probe records that read.
+    let _functions = index.functions();
+    let links = index
+        .call_identity_memos
+        .production_caller_links(|| ProductionCallerLinks::build(index));
     let owner_package = package_prefix(&owner.file);
-    let mut seen: BTreeSet<&str> = BTreeSet::from([owner.name.as_str()]);
+    let mut seen: HashSet<&str> = HashSet::from([owner.name.as_str()]);
     let mut frontier: Vec<&str> = vec![owner.name.as_str()];
     for _ in 0..PRODUCTION_CALLER_HOPS {
         let mut next: Vec<&str> = Vec::new();
-        for function in production() {
-            let name = function.name.as_str();
-            if function.id == owner.id
-                || name.is_empty()
-                || seen.contains(name)
-                || package_prefix(&function.file) != owner_package
-                || definitions.get(name).copied().unwrap_or(0) > MAX_LINK_DEFINITIONS
-            {
-                continue;
+        for callee in &frontier {
+            for link in links.callers_of(callee) {
+                if link.id == owner.id
+                    || seen.contains(link.name.as_str())
+                    || link.package != owner_package
+                {
+                    continue;
+                }
+                seen.insert(link.name.as_str());
+                next.push(link.name.as_str());
             }
-            if function
-                .calls
-                .iter()
-                .any(|call| frontier.contains(&call.name.as_str()))
-            {
-                seen.insert(name);
-                next.push(name);
-            }
-        }
-        if next.iter().any(|name| tested(name)) {
-            return true;
         }
         if next.is_empty() {
             return false;
         }
+        // Whether a test calls a link depends on the whole test set.
+        let _tests = index.tests();
+        if next.iter().any(|name| links.tested.contains(*name)) {
+            return true;
+        }
         frontier = next;
     }
     false
+}
+
+/// One production function that can be a link of the caller walk: it has a
+/// name that at most [`MAX_LINK_DEFINITIONS`] production functions define.
+struct ProductionLink {
+    id: crate::domain::SymbolId,
+    name: String,
+    package: Option<String>,
+}
+
+/// The whole-index tables [`owner_tested_through_production_caller`] reads.
+/// None depends on the owner, so one index builds them once: before, every
+/// probe counted every production definition, scanned every test's calls
+/// for each candidate link, and derived each function's package from its
+/// path on every hop (#19543).
+pub(in crate::analysis) struct ProductionCallerLinks {
+    links: Vec<ProductionLink>,
+    /// Callee name to the positions in `links` of the functions calling it.
+    callers: HashMap<String, Vec<usize>>,
+    /// Names a registered test calls, directly or through a test-side
+    /// helper (one hop) that a registered test calls. A helper no registered
+    /// test calls is dead evidence and never counts.
+    tested: HashSet<String>,
+}
+
+impl ProductionCallerLinks {
+    fn build(index: &RustIndex) -> Self {
+        use super::super::facts::FunctionSourceRole;
+        let functions = index.functions();
+        let mut definitions: HashMap<&str, usize> = HashMap::new();
+        for function in functions
+            .iter()
+            .filter(|function| function.source_role == FunctionSourceRole::Production)
+        {
+            *definitions.entry(function.name.as_str()).or_default() += 1;
+        }
+        let test_called: HashSet<&str> = index
+            .tests()
+            .iter()
+            .flat_map(|test| test.calls.iter().map(|call| call.name.as_str()))
+            .collect();
+        let mut tested: HashSet<String> =
+            test_called.iter().map(|name| (*name).to_string()).collect();
+        let mut packages: HashMap<&Path, Option<String>> = HashMap::new();
+        let mut links: Vec<ProductionLink> = Vec::new();
+        let mut callers: HashMap<String, Vec<usize>> = HashMap::new();
+        for function in functions.iter() {
+            let name = function.name.as_str();
+            if function.source_role != FunctionSourceRole::Production {
+                if !name.is_empty() && test_called.contains(name) {
+                    tested.extend(function.calls.iter().map(|call| call.name.clone()));
+                }
+                continue;
+            }
+            if name.is_empty() || definitions.get(name).copied().unwrap_or(0) > MAX_LINK_DEFINITIONS
+            {
+                continue;
+            }
+            let position = links.len();
+            let mut calls_any = false;
+            for call in function.calls.iter() {
+                let positions = callers.entry(call.name.clone()).or_default();
+                if positions.last() != Some(&position) {
+                    positions.push(position);
+                }
+                calls_any = true;
+            }
+            if calls_any {
+                links.push(ProductionLink {
+                    id: function.id.clone(),
+                    name: function.name.clone(),
+                    package: packages
+                        .entry(function.file.as_path())
+                        .or_insert_with(|| package_prefix(&function.file))
+                        .clone(),
+                });
+            }
+        }
+        Self {
+            links,
+            callers,
+            tested,
+        }
+    }
+
+    /// The link functions that call `callee` by name, in index order.
+    fn callers_of(&self, callee: &str) -> impl Iterator<Item = &ProductionLink> {
+        self.callers
+            .get(callee)
+            .into_iter()
+            .flatten()
+            .filter_map(|position| self.links.get(*position))
+    }
 }
 
 /// Parser-backed owner ids carry their impl segment

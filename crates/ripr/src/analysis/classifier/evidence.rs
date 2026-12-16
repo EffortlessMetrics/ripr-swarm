@@ -125,6 +125,9 @@ pub(in crate::analysis) struct AssertionRefusalNote {
     /// Whether the refusal is a limit of ripr's own reading rather than a
     /// shape that can keep the assertion from running (RIPR-SPEC-0240).
     pub(in crate::analysis) is_analyzer_limit: bool,
+    /// Whether the test itself holds a statement that fails whatever the
+    /// owner returns (#19186): a test defect, not a placement problem.
+    pub(in crate::analysis) is_always_failing: bool,
 }
 
 /// #9871: reach for a changed constant whose same-file readers are called by
@@ -733,6 +736,16 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
+                owner_file_source: context
+                    .owner_fn
+                    .zip(context.owner_file_changed_lines.as_deref())
+                    .map(
+                        |(owner, changed_lines)| crate::analysis::classify::OwnerFileSource {
+                            index: context.index,
+                            path: &owner.file,
+                            changed_lines,
+                        },
+                    ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
             },
             owner_has_other_callers,
@@ -2977,6 +2990,7 @@ impl ClassifiedProbeEvidence {
                             reason: refusal.describe(),
                             calls_owner,
                             is_analyzer_limit: is_limit(&refusal, test),
+                            is_always_failing: refusal.is_always_failing_statement(),
                         };
                         if note.calls_owner && credits(*reason) {
                             crediting_owner_refusals.push(note.is_analyzer_limit);
