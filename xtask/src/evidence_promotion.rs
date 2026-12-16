@@ -1747,16 +1747,7 @@ pub(crate) fn evidence_promotion_semantic_violations_scoped(
                     ));
                     continue;
                 };
-                let matched: Vec<&Value> = seams
-                    .iter()
-                    .filter(|seam| {
-                        seam.get("owner").and_then(Value::as_str) == Some(owner.as_str())
-                            && seam
-                                .get("expression")
-                                .and_then(Value::as_str)
-                                .is_some_and(|text| text.contains(expression.as_str()))
-                    })
-                    .collect();
+                let matched = repo_seam_reports::seams_selected_by(seams, owner, expression);
                 if matched.is_empty() {
                     violations.push(format!(
                         "{case_label}: `expected_repo_seam_grip` matched no seam with owner \
@@ -1806,16 +1797,7 @@ pub(crate) fn evidence_promotion_semantic_violations_scoped(
                     ));
                     continue;
                 };
-                let matched: Vec<&Value> = seams
-                    .iter()
-                    .filter(|seam| {
-                        seam.get("owner").and_then(Value::as_str) == Some(owner.as_str())
-                            && seam
-                                .get("expression")
-                                .and_then(Value::as_str)
-                                .is_some_and(|text| text.contains(expression.as_str()))
-                    })
-                    .collect();
+                let matched = repo_seam_reports::seams_selected_by(seams, owner, expression);
                 if matched.is_empty() {
                     violations.push(format!(
                         "{case_label}: `expected_repo_seam_related_test` matched no seam with \

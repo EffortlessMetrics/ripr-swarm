@@ -320,6 +320,11 @@ mod verify_execute_root;
 #[path = "cli_smoke/workflow_directory.rs"]
 mod workflow_directory;
 
+// #18958: kept in its own group so its hunk stays clear of the sorted
+// groups above, which other PRs insert into.
+#[path = "cli_smoke/root_anchored_ledger_outputs.rs"]
+mod root_anchored_ledger_outputs;
+
 // All plain fixture-setup git invocations below route through the shared
 // hardened helper (deadline + one idempotent retry + commit reconcile,
 // #3742 Slice 1). Raw `run_command("git", …)` remains only where a test
@@ -16559,7 +16564,7 @@ fn doctor_json_reports_no_config_defaults_for_an_unloadable_config() -> Result<(
 
 #[test]
 #[cfg(feature = "lang-typescript")]
-fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), String> {
+fn doctor_json_process_keeps_enabled_missing_node_runtime_advisory() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
     std::fs::write(
         workspace.join("ripr.toml"),
@@ -16591,7 +16596,14 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
             .map_err(|error| format!("make node runtime shim executable: {error}"))?;
     }
 
-    let search_path = std::env::join_paths([shim_dir])
+    // Keep git reachable so only node is missing: the shim directory comes
+    // first, so `node` resolves to the failing shim even if git's directory
+    // also holds a real node.
+    let git_name = if cfg!(windows) { "git.exe" } else { "git" };
+    let git_dir = std::env::var_os("PATH")
+        .and_then(|path| std::env::split_paths(&path).find(|dir| dir.join(git_name).is_file()))
+        .ok_or_else(|| "git is not on the test PATH".to_string())?;
+    let search_path = std::env::join_paths([shim_dir, git_dir])
         .map_err(|error| format!("build isolated runtime PATH: {error}"))?;
     let search_path = search_path.to_string_lossy().into_owned();
     let root = workspace.display().to_string();
@@ -16603,14 +16615,17 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
     )
     .map_err(|error| format!("run doctor process: {error}"))?;
 
-    if output.status.success() {
+    // `ripr check` parses TypeScript in-process and never runs node, so a
+    // missing node is advisory: doctor still passes (#17341, RIPR-SPEC-0007).
+    if !output.status.success() {
         return Err(format!(
-            "enabled TypeScript without a working node runtime must fail doctor; stdout: {}",
-            String::from_utf8_lossy(&output.stdout)
+            "enabled TypeScript without a working node runtime must not fail doctor; stdout: {}; stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         ));
     }
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("doctor failure JSON did not parse: {error}"))?;
+        .map_err(|error| format!("doctor JSON did not parse: {error}"))?;
     let node_probe = report["runtime_probes"]
         .as_array()
         .and_then(|probes| {
@@ -16618,10 +16633,10 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
                 .iter()
                 .find(|probe| probe["language"] == "typescript" && probe["tool"] == "node")
         })
-        .ok_or_else(|| format!("doctor JSON omitted the required node probe: {report}"))?;
-    if node_probe["required"] != true || node_probe["status"] != "fail" {
+        .ok_or_else(|| format!("doctor JSON omitted the node probe: {report}"))?;
+    if node_probe["required"] != false || node_probe["status"] != "fail" {
         return Err(format!(
-            "required node probe did not fail closed: {node_probe}"
+            "the missing node probe must report fail and stay advisory: {node_probe}"
         ));
     }
 
@@ -23987,7 +24002,7 @@ fn check_python_finding_without_repair_card_names_the_terminal_manual_step() -> 
     )?;
     assert_eq!(
         line,
-        "  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+        "  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
     );
     Ok(())
 }
@@ -24710,7 +24725,10 @@ fn pilot_ranks_the_current_change_past_the_inventory_seam_limit() -> Result<(), 
     // own and count as analyzed.
     assert!(md.contains("- Seam limit reached: analyzed "), "{md}");
     assert!(!md.contains("ranked 1 of "), "{md}");
-    assert!(md.contains("analyzed 4 of 6 seams"), "{md}");
+    // The changed line `byte >= b'0' && byte < b'9'` holds three seams: one
+    // per comparison and one for the whole condition, which shares the first
+    // comparison's origin (#16996). With the kept seam that is 5 of 7.
+    assert!(md.contains("analyzed 5 of 7 seams"), "{md}");
     // `ripr check` never classifies the added seams, so the snapshot is not
     // its population and carries no comparable identity.
     let snapshot: serde_json::Value = serde_json::from_str(
@@ -30248,16 +30266,14 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
         ));
     }
     let untracked_only_human = human(&["check", "--root", &root_str]);
-    if !untracked_only_human
-        .contains("Untracked files (src/new.rs) are not in either diff yet; stage them first")
+    if untracked_only_human.matches("git add -N").count() != 1
+        || untracked_only_human.contains("uncommitted source and test changes were not analyzed")
     {
         return Err(format!(
-            "the untracked-only default must print the #5258 note; got:\n{untracked_only_human}"
+            "untracked-only input needs one staging repair and no claim of tracked edits:\n{untracked_only_human}"
         ));
     }
-    // #11159: the committed-history header names the count and the repair
-    // beside `head:`, not only in the end-of-report note.
-    let header_line = "untracked: 1 file not analyzed (src/new.rs); run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`";
+    let header_line = "untracked: 1 file not analyzed (src/new.rs)";
     let header_head = untracked_only_human
         .lines()
         .position(|line| line.starts_with("head: HEAD "));
@@ -30311,8 +30327,8 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
     let empty_worktree = human(&["check", "--root", &root_str]);
     for expected in [
         "Note: deleted files, submodule pointer changes and files ripr does not analyze are not counted, so this empty result does NOT mean no behavior changed.",
-        "Safe next action: the working tree has no changed tracked files against `main`",
-        "Untracked files (src/new.rs) are not in the working-tree diff",
+        "Safe next action: run `git add -N <paths>` for the new files, then re-run `ripr check`",
+        "untracked: 1 file not analyzed (src/new.rs)",
     ] {
         if !empty_worktree.contains(expected) {
             return Err(format!(
@@ -30329,13 +30345,8 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
             "the empty working-tree read must not describe `main...HEAD` or advise `--worktree`; got:\n{empty_worktree}"
         ));
     }
-    if empty_worktree
-        .lines()
-        .any(|line| line.starts_with("untracked:"))
-    {
-        return Err(format!(
-            "a working-tree read must not print the committed-history untracked header line; got:\n{empty_worktree}"
-        ));
+    if empty_worktree.matches("git add -N").count() != 1 {
+        return Err(format!("expected one staging repair:\n{empty_worktree}"));
     }
 
     // (b) A tracked edit beside the untracked file flips the default to the
@@ -30363,9 +30374,9 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
         ));
     }
     let mixed_human = human(&["check", "--root", &root_str]);
-    if !mixed_human.contains(
-        "Untracked files (src/new.rs) are not in the working-tree diff, which covers tracked files only",
-    ) || !mixed_human.contains("`git add -N <path>`")
+    if !mixed_human
+        .contains("untracked: 1 file not analyzed (src/new.rs); run `git add -N <paths>`")
+        || mixed_human.matches("git add -N").count() != 1
     {
         return Err(format!(
             "a working-tree default run must name the untracked file and the intent-to-add repair; got:\n{mixed_human}"
@@ -30388,6 +30399,53 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
     {
         return Err(format!(
             "the GitHub stream must carry the untracked-files warning; got:\n{mixed_github}"
+        ));
+    }
+
+    // A tracked module declaration without changed behavior used to lead
+    // with a base guess while its untracked implementation was named last.
+    std::fs::write(root.join("src/lib.rs"), format!("pub mod new;\n{base_lib}"))
+        .map_err(|err| format!("write module declaration: {err}"))?;
+    let declaration = human(&["check", "--root", &root_str]);
+    let first_note = declaration.lines().find(|line| {
+        line.starts_with("untracked:") || line.starts_with("Hint:") || line.starts_with("Note:")
+    });
+    if !first_note.is_some_and(|line| line.contains("src/new.rs") && line.contains("git add -N"))
+        || declaration.contains("already includes the production change")
+    {
+        return Err(format!(
+            "expected the known untracked file before base advice:\n{declaration}"
+        ));
+    }
+
+    // The force-add remedy and the way to include tracked edits both survive
+    // deduplication on a committed read of a mixed dirty tree.
+    std::fs::write(root.join(".git/info/exclude"), "src/ignored.rs\n")
+        .map_err(|err| format!("exclude ignored file: {err}"))?;
+    std::fs::write(root.join("src/ignored.rs"), "pub fn ignored() {}\n")
+        .map_err(|err| format!("write ignored file: {err}"))?;
+    // #19403: an ignored file gets the force-add note only when a module
+    // declares it, so the crate root declares it here.
+    std::fs::write(
+        root.join("src/lib.rs"),
+        format!("pub mod new;\npub mod ignored;\n{base_lib}"),
+    )
+    .map_err(|err| format!("declare ignored module: {err}"))?;
+    let committed = human(&["check", "--root", &root_str, "--committed"]);
+    if committed.matches("git add -N").count() != 1
+        || !committed.contains("any staged or unstaged tracked edits")
+        || !committed.contains("src/ignored.rs")
+        || !committed.contains("git add -f -N")
+    {
+        return Err(format!(
+            "mixed committed input needs both distinct recoveries:\n{committed}"
+        ));
+    }
+    run_git(&root, &["add", "-N", "src/new.rs"])?;
+    let staged = human(&["check", "--root", &root_str, "--worktree"]);
+    if staged.contains("untracked:") || !staged.contains("src/new.rs") {
+        return Err(format!(
+            "intent-to-add must bring the new source into scope:\n{staged}"
         ));
     }
 
@@ -31345,9 +31403,12 @@ fn check_clean_base_branch_with_untracked_source_leads_with_staging_repair() -> 
         .lines()
         .find(|line| line.contains("Safe next action:"))
         .ok_or_else(|| format!("missing Safe next action line; got:\n{stdout}"))?;
-    if !safe_line.contains("src/extra.rs") || !safe_line.contains("git add -N") {
+    if !stdout.contains("untracked: 1 file not analyzed (src/extra.rs)")
+        || !safe_line.contains("git add -N")
+        || stdout.matches("git add -N").count() != 1
+    {
         return Err(format!(
-            "Start-here must name the untracked file and the staging repair; got: {safe_line}"
+            "the header must name the file and Start here must give its staging repair once; got: {stdout}"
         ));
     }
     if safe_line.contains("edit a tracked source file") {

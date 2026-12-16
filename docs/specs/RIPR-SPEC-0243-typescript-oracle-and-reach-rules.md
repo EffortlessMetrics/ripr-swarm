@@ -1177,7 +1177,12 @@ Candidates come from the first non-empty tier:
      `ImportedOwnerCall` (a named or namespace import, a default import
      only when the owner is the default export, or
      `const m = await import("<owner module>")` with `m.owner(`); and
-     `ReExportChainFollowed` (RIPR-SPEC-0095, at most 4 hops).
+     `ReExportChainFollowed` (RIPR-SPEC-0095, at most 4 hops; since #6940
+     a body-local `const { owner } = require("<barrel>")` follows the chain
+     like a named import of the barrel when the destructure binds the
+     owner's own name and the initializer is exactly one literal
+     `require(...)`, and the owner-path disposition then no longer calls it
+     an unrelated destructure).
 2. **Module-entry relations** when tier 1 is empty, package-filtered. For
    an instance method this tier also holds the sibling methods of the same
    class that reach it through at most 3 `this.method(...)` calls (#8567):
@@ -1265,7 +1270,19 @@ Candidates come from the first non-empty tier:
    reading function stays `no_static_path`. Reach through a factory const's
    bare-call edges does not extend to its own `ModuleFunction` owner.
    Module-const (`ModuleFunction` value) reach stays same-module only: it
-   does not continue across an import, and an exported value is not followed.
+   does not continue across an import, and an exported value is not followed
+   as a value node (its readers can be closure entries; see below).
+   **Exported value readers (#18431).** An exported module value is still
+   never a followable node, but one that is not call-built and that a
+   same-module node references (in its body or a default parameter,
+   `small = SMALL` or `{ small = SMALL } = options`) is a closure target:
+   its readers reach it as closure entries, so a change to it reads
+   `static_unknown` with the readers' tests related, never `exposed` or
+   `weakly_exposed`. A mutation through the value or an alias
+   (`SMALL.add(x)`, `const s = SMALL`) keeps that reading unknown; a bare
+   rebinding of the name anywhere in the module (`SMALL = ...` on a
+   same-named binding) removes the edge, failing closed to
+   `no_static_path`. Type-only, string and comment mentions add no edge.
    **Built values and function references (#15928).** Two more forms are
    edges of the same graph, under the same hop bound and the same limits.
    `new X(...)` is a read of a module-level `const X`: constructing an
@@ -4045,6 +4062,13 @@ keys); do not take the next number.
   pins the read-only allowlist, the shadowed, aliased, passed-along, `let`/`var`,
   assigned and module-mutated refusals, the unused and uncalled-reader controls
   (`no_static_path`), and the called-reader `static_unknown` reading.
+- #18431 (exported value read by a same-module function): `tests/module_value_export_reader_tests.rs`
+  pins the body, default-parameter and destructured-option readers as closure
+  entries, the called-reader `static_unknown` reading, the uncalled-reader and
+  unexported-alias `no_static_path` controls, and the shadowing, member,
+  `export { X }`, type-only, string/comment and same-name rebinding refusals.
+  Fixture `typescript_module_value_unused` reads `static_unknown` through
+  its called reader.
 
 - #12950 (module string constant read through `${X}` or `+`):
   `crates/ripr/tests/typescript_module_string_read.rs` pins the exported-primitive
