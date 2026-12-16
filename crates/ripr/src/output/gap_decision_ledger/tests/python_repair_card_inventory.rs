@@ -103,6 +103,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         Orthogonal,
         1,
     ),
+    ("python_boundary_discarded_call_weakly_exposed", Direct, 1),
     ("python_boundary_float_coercion", Direct, 1),
     ("python_boundary_gap", NoStrongOracle, 1),
     ("python_boundary_setup_side_unrelated_control", Direct, 1),
