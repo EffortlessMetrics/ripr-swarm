@@ -109,6 +109,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// removed inside the owner). `None` when the diff is not at hand or
     /// changes the owner elsewhere.
     pub owner_sole_change: Option<String>,
+    /// #17347: the new-side lines the diff adds or removes in the probe's
+    /// file. `None` when the diff is not at hand.
+    pub owner_file_changed_lines: Option<Vec<usize>>,
     /// #19190: the owner's text before the diff up to the probe's line, rebuilt
     /// by putting each added line there back to the removed line it replaces;
     /// later lines keep their new text. `None` when the diff is not at hand,
@@ -176,6 +179,7 @@ impl<'a> ProbeContext<'a> {
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
             owner_sole_change: None,
+            owner_file_changed_lines: None,
             owner_old_body: None,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
