@@ -26,7 +26,28 @@ pub(super) struct WordingMigration {
 const MIN_OLD_LEN: usize = 24;
 
 /// Active migrations, oldest first.
-pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[];
+pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
+    // #17731 (PR #18169): the withheld-start line of a JavaScript finding
+    // names JavaScript in the reason it quotes. Each `old` starts at "this
+    // JavaScript finding (", so a TypeScript finding's line never matches.
+    WordingMigration {
+        issue: 17731,
+        old: "this JavaScript finding (TypeScript preview ",
+        new: "this JavaScript finding (JavaScript preview ",
+    },
+    WordingMigration {
+        issue: 17731,
+        old: "this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route)",
+        new: "this JavaScript finding (no trusted related test or observer is available for a bounded JavaScript repair route)",
+    },
+    // #17751 (PR #18169): the not-analyzed notes. The "analyzed under preview
+    // support" note is compared by class in `shared_lines` and needs no entry.
+    WordingMigration {
+        issue: 17751,
+        old: "this is NOT a clean Rust-grade result",
+        new: "this is not an all-clear",
+    },
+];
 
 fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<String> {
     let mut text: Option<String> = None;

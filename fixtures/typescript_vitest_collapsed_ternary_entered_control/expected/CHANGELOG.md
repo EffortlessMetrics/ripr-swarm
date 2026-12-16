@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_vitest_collapsed_ternary_entered_control (3)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless typescript_vitest_collapsed_ternary_entered_control --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

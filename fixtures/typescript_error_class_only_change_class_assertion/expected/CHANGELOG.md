@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_error_class_only_change_class_assertion (2)
+
+Reason:
+RIPR-SPEC-0082: preview note wording (#17751)
+
+Command:
+`cargo xtask goldens bless typescript_error_class_only_change_class_assertion --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

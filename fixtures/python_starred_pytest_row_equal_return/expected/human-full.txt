@@ -60,4 +60,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_starred_pytest_row_equal_return/input --diff <cwd>/fixtures/python_starred_pytest_row_equal_return/diff.patch --mode fast probe:src_core.py:python_preview:97113509
   ripr context --root <cwd>/fixtures/python_starred_pytest_row_equal_return/input --diff <cwd>/fixtures/python_starred_pytest_row_equal_return/diff.patch --mode fast --at probe:src_core.py:python_preview:97113509
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

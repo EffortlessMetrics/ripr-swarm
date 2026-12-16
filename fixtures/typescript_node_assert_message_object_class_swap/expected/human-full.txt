@@ -92,4 +92,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_node_assert_message_object_class_swap/input --diff <cwd>/fixtures/typescript_node_assert_message_object_class_swap/diff.patch --mode fast probe:index.js:typescript_preview:db71f12c
   ripr context --root <cwd>/fixtures/typescript_node_assert_message_object_class_swap/input --diff <cwd>/fixtures/typescript_node_assert_message_object_class_swap/diff.patch --mode fast --at probe:index.js:typescript_preview:db71f12c
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

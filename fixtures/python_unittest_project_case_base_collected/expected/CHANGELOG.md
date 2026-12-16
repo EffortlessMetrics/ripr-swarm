@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_unittest_project_case_base_collected (3)
+
+Reason:
+RIPR-SPEC-0002: #17751 preview note wording (folded from #18907); wording only, no verdict change
+
+Command:
+`cargo xtask goldens bless python_unittest_project_case_base_collected --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

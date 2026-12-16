@@ -25,3 +25,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_assert_throws_payload_other_function (3)
+
+Reason:
+RIPR-SPEC-0002: JavaScript withheld-start reason names JavaScript (#17731)
+
+Command:
+`cargo xtask goldens bless javascript_assert_throws_payload_other_function --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
