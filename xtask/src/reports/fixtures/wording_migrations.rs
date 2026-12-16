@@ -37,8 +37,8 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
     },
     WordingMigration {
         issue: 17731,
-        old: "this JavaScript finding (no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route)",
-        new: "this JavaScript finding (no trusted related Jest/Vitest test or observer is available for a bounded JavaScript repair route)",
+        old: "this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route)",
+        new: "this JavaScript finding (no trusted related test or observer is available for a bounded JavaScript repair route)",
     },
     // #17751 (PR #18169): the not-analyzed notes. The "analyzed under preview
     // support" note is compared by class in `shared_lines` and needs no entry.

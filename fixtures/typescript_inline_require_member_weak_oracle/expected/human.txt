@@ -25,7 +25,7 @@ Start here:
     assertion or a `toThrow` form with an exact payload (string, object, or class reference)
   Related test: src/__tests__/utils.test.js:5 hasLocalConfig is false with no config (assertion too weak to tell the old behavior from the new)
   Next step — JavaScript preview advisory: add or strengthen a focused assertion for the missing
-    check `return value == result === null`; no actionable repair packet is emitted until verify,
+    check `return value == (result === null)`; no actionable repair packet is emitted until verify,
     receipt, and edit-boundary fields are available
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

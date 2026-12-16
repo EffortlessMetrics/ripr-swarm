@@ -27,11 +27,12 @@ Updated:
 ## Pending — javascript_module_value_loaded_module_mocked (3)
 
 Reason:
-RIPR-SPEC-0002: JavaScript withheld-start reason names JavaScript (#17731)
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
 
 Command:
 `cargo xtask goldens bless javascript_module_value_loaded_module_mocked --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`

@@ -16,11 +16,12 @@ Updated:
 ## Pending — typescript_runner_include_composed_config (2)
 
 Reason:
-RIPR-SPEC-0082: preview note wording (#17751)
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
 
 Command:
 `cargo xtask goldens bless typescript_runner_include_composed_config --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`

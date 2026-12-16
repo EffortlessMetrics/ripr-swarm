@@ -1504,3 +1504,84 @@ fn is_verify_failure_result_matches_expected_tokens() {
     assert!(!is_verify_failure_result(""));
     assert!(!is_verify_failure_result("unknown"));
 }
+
+/// #16512: the public library builder applies the same schema-version check
+/// as `ripr pr-summary`, so an unsupported stamped ledger projects no counts.
+#[test]
+fn library_builder_projects_nothing_from_an_unsupported_ledger_version() {
+    let ledger = |version: &str| {
+        serde_json::json!({
+            "schema_version": version,
+            "kind": "gap_decision_ledger",
+            "summary": {
+                "repairable_total": 7,
+                "static_limitation_total": 2,
+                "receipt_improved_total": 1,
+                "receipt_unchanged_after_attempt_total": 1
+            },
+            "records": []
+        })
+    };
+    let supported = build_pr_evidence_summary(None, Some(&ledger("0.1")), None, None, None, None);
+    assert!(
+        matches!(supported.gaps.total_actionable, U64OrNotAvailable::Value(7)),
+        "a supported 0.1 ledger projects its repairable count"
+    );
+    let future = build_pr_evidence_summary(None, Some(&ledger("0.2")), None, None, None, None);
+    assert!(
+        matches!(
+            future.gaps.total_actionable,
+            U64OrNotAvailable::NotAvailable
+        ),
+        "an unsupported 0.2 ledger projects no actionable count"
+    );
+    assert!(
+        matches!(
+            future.gaps.total_static_limitation,
+            U64OrNotAvailable::NotAvailable
+        ),
+        "an unsupported 0.2 ledger projects no static-limitation count"
+    );
+    assert!(
+        matches!(
+            future.receipt_status.receipts_present,
+            U64OrNotAvailable::NotAvailable
+        ),
+        "an unsupported 0.2 ledger projects no receipt count"
+    );
+    // A baseline does not turn the refused count into zero: no gap is
+    // reported resolved or new against a count that was never read.
+    let baseline = serde_json::json!({"gaps": {"total_actionable": 7}});
+    let with_baseline = build_pr_evidence_summary(
+        None,
+        Some(&ledger("0.2")),
+        None,
+        None,
+        Some(&baseline),
+        None,
+    );
+    assert!(
+        matches!(with_baseline.gaps.resolved, NullableU64::Null),
+        "no resolved count against an unread current ledger"
+    );
+    assert!(
+        matches!(with_baseline.gaps.new_actionable, NullableU64::Null),
+        "no new count against an unread current ledger"
+    );
+    assert!(
+        with_baseline.gaps.gap_delta_note.is_some(),
+        "the missing comparison input is named"
+    );
+    let compared = build_pr_evidence_summary(
+        None,
+        Some(&ledger("0.1")),
+        None,
+        None,
+        Some(&baseline),
+        None,
+    );
+    assert!(
+        matches!(compared.gaps.resolved, NullableU64::Value(0)),
+        "a readable ledger still compares against the baseline"
+    );
+}

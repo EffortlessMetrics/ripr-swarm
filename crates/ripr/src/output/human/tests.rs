@@ -1859,6 +1859,50 @@ fn python_preview_finding(line: usize, carded: bool) -> Finding {
 }
 
 #[test]
+fn nested_windows_pytest_adds_a_project_route_and_retains_the_generic_command() -> Result<(), String>
+{
+    use crate::output::python_repair_card::{ProjectPytestRoute, python_repair_card_json_value};
+    let mut finding = python_preview_finding(1, true);
+    let cwd = "Team's service";
+    let file = format!("{cwd}/tests/test_pricing.py");
+    let name = finding.related_tests[0].name.clone();
+    let node = format!("{file}::{name}");
+    let raw = crate::domain::python_pytest_verify_display_for("python", &file, &name, true)
+        .ok_or("no root command")?;
+    finding.related_tests[0].file = PathBuf::from(&file);
+    finding.evidence.retain(|line| {
+        !(line.starts_with("suggested_test_file: ")
+            || line.starts_with("suggested_verify_command: "))
+    });
+    finding.evidence.extend([
+        format!("suggested_test_file: {file}"),
+        format!("suggested_test_node_id: {node}"),
+        format!("suggested_verify_command: {raw}"),
+        format!("{}{cwd}", crate::domain::WINDOWS_PYTEST_PROJECT_CWD),
+    ]);
+    let card = crate::output::python_repair_card::python_repair_card(&finding).ok_or("no card")?;
+    let json = python_repair_card_json_value(&card);
+    assert_eq!(json["verify"]["command"], raw);
+    assert!(json["verify"].get("cwd").is_none());
+    let project = &json["verify"]["project"];
+    assert_eq!(project["cwd"], cwd);
+    assert_eq!(project["program"], "python");
+    assert_eq!(
+        project["args"],
+        serde_json::json!(["-m", "pytest", format!("tests/test_pricing.py::{name}")])
+    );
+    assert!(project["shells"]["powershell"].as_str().is_some());
+    assert!(project["shells"]["bash"].as_str().is_some());
+
+    // Duplicate evidence cannot replace the canonical selector by matching a prefix.
+    finding
+        .evidence
+        .push("suggested_verify_command: python -m pytest tests/test_other.py::test_other".into());
+    assert!(ProjectPytestRoute::from_finding(&finding).is_none());
+    Ok(())
+}
+
+#[test]
 fn conflicting_python_verify_metadata_is_not_rendered_as_a_command() {
     let mut finding = python_preview_finding(1, true);
     finding
@@ -2273,6 +2317,7 @@ fn unconfirmed_reach_state_and_glossaries_do_not_claim_reach() -> Result<(), Str
             );
         }
         assert!(first.contains(super::HUMAN_EVIDENCE_LEGEND), "{first}");
+        assert!(!first.contains("rerun with `--legend`"), "{first}");
         assert!(!repeat.contains("Summary terms:"), "{repeat}");
         assert_eq!(
             repeat.matches("    Terms: rerun with `--legend`").count(),
@@ -6893,8 +6938,7 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
         "{explained}"
     );
     assert!(
-        explained
-            .contains("related tests (showing 5 of 9; more via ripr check, using its JSON format)"),
+        explained.contains("related tests (showing 5 of 9; the rest are under Why this verdict)"),
         "{explained}"
     );
     assert!(
@@ -6912,6 +6956,23 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
     assert!(
         checked.contains("related tests (showing 5 of 9; more in --format json)"),
         "{checked}"
+    );
+
+    // #18348: when ripr kept fewer rows than it matched, Why this verdict
+    // lists only the kept ones, so the pointer says so without a row count.
+    let mut capped = finding.clone();
+    capped.related_tests_matched_total = Some(14);
+    let capped_explained = super::render_finding_with_context_command(
+        &capped,
+        &crate::config::RiprConfig::default(),
+        "ripr context --at probe:x",
+        Path::new("."),
+    );
+    assert!(
+        capped_explained.contains(
+            "related tests (showing 5 of 14; the rest ripr kept are under Why this verdict)"
+        ),
+        "{capped_explained}"
     );
 
     for index in 0..28 {
@@ -7923,15 +7984,12 @@ fn bounded_evidence_legend_collapses_to_one_pointer_line() {
             .any(|line| Some(line) == evidence.as_deref()),
         "{pointer}"
     );
-    // Full keeps the digest pointer line plus the `Evidence terms:` header
-    // and the ten legend lines after the finding; pointer keeps only the
-    // pointer line. (One further line is the legend block's trailing split.)
-    assert_eq!(full.lines().count() - 12, pointer.lines().count());
-    assert_eq!(
-        full.matches("    Terms: rerun with `--legend`").count(),
-        1,
-        "{full}"
-    );
+    // Full prints the `Evidence terms:` header and the eleven legend lines
+    // after the finding (12 lines) and drops the pointer line, which would
+    // tell the reader to rerun for the legend it already shows; pointer
+    // keeps only the pointer line. Net: 12 - 1 = 11.
+    assert_eq!(full.lines().count() - 11, pointer.lines().count());
+    assert_eq!(full.matches("rerun with `--legend`").count(), 0, "{full}");
 }
 
 /// #9373 item 1: stage names and conservative state words are explained
@@ -7967,9 +8025,10 @@ fn bounded_evidence_legend_explains_stages_and_states_once() {
     assert_eq!(rendered.matches("  Evidence: reach ").count(), 1);
     assert_eq!(rendered.matches("    Stages (static evidence):").count(), 1);
     // The glossary no longer sits between the evidence line and the finding's
-    // next step: the pointer line follows the evidence, and the full legend
-    // prints once after the finding under its own header.
-    assert!(rendered.contains("· assertion no\n    Terms: rerun with `--legend`"));
+    // next step: the full legend prints once after the finding under its own
+    // header, and this run prints no `--legend` pointer above the legend it
+    // already shows.
+    assert!(!rendered.contains("rerun with `--legend`"), "{rendered}");
     assert!(rendered.contains("  Evidence terms:\n    Stages (static evidence):"));
     for meaning in [
         "reach = test path to changed owner",
@@ -8093,7 +8152,17 @@ fn bounded_evidence_legend_observation_does_not_claim_changed_arm_execution() ->
         .ok_or("first-run legend block must render")?;
     assert!(legend.contains("observation = related test/assertion evidence"));
     assert!(!legend.contains("observation = assertion observes changed effect"));
-    assert!(digest.contains("Terms: rerun with `--legend`"));
+    // That first-run block is the definition, so the digest points at
+    // `--legend` only on later runs, which print no block.
+    assert!(!digest.contains("Terms: rerun with `--legend`"), "{digest}");
+    let mut pointer_config = RiprConfig::default();
+    pointer_config.reports.human_legend = crate::config::HumanLegend::Pointer;
+    let repeat = super::sections::render_finding_digest_with_config(
+        &finding,
+        &pointer_config,
+        Path::new("."),
+    );
+    assert!(repeat.contains("Terms: rerun with `--legend`"), "{repeat}");
     Ok(())
 }
 
