@@ -1,8 +1,8 @@
 //! The severity a finding is shown at, shared by every surface that turns a
 //! configured severity into a reader-facing level: the human report, GitHub
-//! annotations and SARIF results (#17756).
+//! annotations, SARIF results (#17756) and LSP finding diagnostics.
 //!
-//! A configured `warning` reads as "you have a test gap". Two kinds of
+//! A configured `warning` reads as "you have a test gap". These kinds of
 //! finding cannot support that claim, so they are shown at `note` instead:
 //!
 //! - base-side evidence (`base_deleted`, `moved_or_renamed`), which is never a
@@ -13,7 +13,11 @@
 //! - an `infection_unknown` finding whose reach is not established. The class
 //!   means "reachability exists, but input evidence is opaque"
 //!   (`docs/STATIC_EXPOSURE_MODEL.md`), so without reach its premise does not
-//!   hold, and its next step already says tests cannot close it (#18971).
+//!   hold, and its next step already says tests cannot close it (#18971);
+//! - a TypeScript `weakly_exposed` finding whose related tests already hold a
+//!   strong oracle the analyzer cannot tie to the changed line
+//!   (`domain::is_untied_strong_oracle`): on the Stryker corpus these are
+//!   missed at about the `exposed` rate, so they are possible gaps (#19531).
 //!
 //! A configured `off`, `info` or `note` is kept, so nothing is ever shown more
 //! severely than configured. Classification, counts and the JSON `severity`
@@ -51,16 +55,31 @@ fn infection_unknown_without_reach(class: &ExposureClass, ripr: &RiprEvidence) -
 }
 
 /// The configured severity for the finding's file and class, with a
-/// configured `warning` lowered to `note` for base-side evidence and for an
-/// unsupported reach claim. Never raises a severity.
+/// configured `warning` lowered to `note` for base-side evidence, an
+/// unsupported reach claim, an `infection_unknown` finding without reach and a
+/// strong-but-untied TypeScript weak finding.
+/// Never raises a severity.
 pub(crate) fn effective_finding_severity(finding: &Finding, config: &RiprConfig) -> ConfigSeverity {
-    let configured = config
-        .severity_for_file(&finding.probe.location.file)
-        .for_exposure(&finding.class);
+    lower_unsupported_warning(
+        config
+            .severity_for_file(&finding.probe.location.file)
+            .for_exposure(&finding.class),
+        finding,
+    )
+}
+
+/// The lowering rule alone, for a surface that already resolved the
+/// configured severity for the finding's file and class (the LSP diagnostic
+/// receives a per-file `SeverityConfig`, not a `RiprConfig`).
+pub(crate) fn lower_unsupported_warning(
+    configured: ConfigSeverity,
+    finding: &Finding,
+) -> ConfigSeverity {
     if configured == ConfigSeverity::Warning
         && (finding.source_currentness.is_base_side()
             || reach_claim_is_unsupported(&finding.class, &finding.ripr)
-            || infection_unknown_without_reach(&finding.class, &finding.ripr))
+            || infection_unknown_without_reach(&finding.class, &finding.ripr)
+            || crate::domain::is_untied_strong_oracle(finding))
     {
         ConfigSeverity::Note
     } else {

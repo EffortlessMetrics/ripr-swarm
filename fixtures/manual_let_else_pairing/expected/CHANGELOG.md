@@ -183,7 +183,19 @@ Updated:
 ## Pending — manual_let_else_pairing (17)
 
 Reason:
-RIPR-SPEC-0008: infection_unknown without established reach renders at note (#18971)
+RIPR-SPEC-0114: two static_unknown findings with no related test now name the transitive witness test_basic -> assert_match_all (#19011)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (18)
+
+Reason:
+RIPR-SPEC-0008: infection_unknown without established reach shows at note (#18971)
 
 Command:
 `cargo xtask goldens bless manual_let_else_pairing --reason "..."`

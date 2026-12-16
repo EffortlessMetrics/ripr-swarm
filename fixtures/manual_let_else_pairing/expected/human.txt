@@ -57,11 +57,11 @@ Hidden:
     - ./src/display.rs (old line 125) (unknown: static analysis limited, base-side); kind: unclear; reason: No relevant oracle was detected
     - ./src/eval.rs (old line 141) (no path, base-side); kind: match_arm; reason: An integration test may reach this change through a crate public API or test-helper path ripr cannot fully trace. This is a named limitation, not a coverage claim.
     - ./src/eval.rs:139, 143-145, 147 (no path, lower-priority candidate); 7 changed behaviors in `matches_caret`; kinds: return_value, predicate; reason: same as above
-    - ./src/eval.rs (old line 139) (unknown: static analysis limited, base-side); kind: unclear; reason: No relevant oracle was detected
-    - ./src/eval.rs (old line 145) (no path, base-side); kind: match_arm; reason: An integration test may reach this change through a crate public API or test-helper path ripr cannot fully trace. This is a named limitation, not a coverage claim.
+    - ./src/eval.rs (old line 139) (unknown: static analysis limited, base-side); kind: unclear; reason: same as above
+    - ./src/eval.rs (old line 145) (no path, base-side); kind: match_arm; reason: same as above
     - ./src/eval.rs (old line 145) (no path, base-side); kind: return_value; reason: same as above
-    - ./src/eval.rs (old line 144) (unknown: static analysis limited, base-side); kind: unclear; reason: No relevant oracle was detected
-    - ./src/eval.rs (old line 152) (no path, base-side); kind: match_arm; reason: An integration test may reach this change through a crate public API or test-helper path ripr cannot fully trace. This is a named limitation, not a coverage claim.
+    - ./src/eval.rs (old line 144) (unknown: static analysis limited, base-side); kind: unclear; reason: same as above
+    - ./src/eval.rs (old line 152) (no path, base-side); kind: match_arm; reason: same as above
     - ./src/eval.rs (old line 152) (no path, base-side); kind: return_value; reason: same as above
     - ./src/impls.rs (old line 74) (unknown: infection unclear, base-side); kind: match_arm; reason: No reachable tests were found, so infection cannot be established
     - ./src/impls.rs (old line 74) (unknown: infection unclear, base-side); kind: return_value; reason: same as above

@@ -185,14 +185,18 @@ on a `weakly_exposed` or `reachable_unrevealed` finding whose reach is not
 established (reach not `yes`, or callee-only), or on an `infection_unknown`
 finding whose reach is not `yes` (#18971), emits `level: "note"`. That is a
 possible gap the static evidence cannot confirm, not a configured-warning test
-gap. GitHub annotations apply the same rule (`notice`). A finding with
-established reach keeps its configured level (#17756).
+gap. GitHub annotations (`notice`) and LSP finding diagnostics
+(Information, RIPR-SPEC-0076) apply the same rule. A finding with established
+reach keeps its configured level (#17756).
 
 `ripr` SARIF does not emit `level: "error"` in v1. Static exposure evidence is
 advisory unless an explicit CI policy command treats new configured-warning
 results as blocking.
 
-Finding severities cannot be `off` in repository config today. Seam severities
+Finding severities cannot be `off` in repository config, except
+`severity.findings.exposed` (#17602): exposed findings are positive evidence,
+and a repository that does not want a code-scanning `note` alert for each can
+set `exposed = "off"`, which omits those results. Seam severities
 can be `off`; the default seam policy omits `strongly_gripped`, `intentional`,
 and `suppressed` from SARIF unless the repository explicitly configures those
 classes to a visible severity.

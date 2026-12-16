@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::{FrameRecoveryReader, Refusal, UNDECODABLE_MESSAGE_METHOD, refusal, replacement_frame};
 use std::io;
 use std::pin::Pin;
