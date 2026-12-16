@@ -157,10 +157,10 @@ pub(super) fn read_gap_ledger_impl(
             return Some(Vec::new());
         }
     };
-    // RIPR-PROP-0019 decision 5: a ledger disclosing a `limited_partial_scope`
-    // producer run is not a valid gate input — fail closed rather than gating
-    // on a partial denominator.
     if let Ok(value) = serde_json::from_str::<Value>(&text) {
+        // RIPR-PROP-0019 decision 5: a ledger disclosing a `limited_partial_scope`
+        // producer run is not a valid gate input — fail closed rather than gating
+        // on a partial denominator.
         // #5203: a ledger built from a findings-bounded run hides omitted
         // findings — fail closed rather than gating on a bounded denominator.
         // Checked before the older limited states so a bounded document names
@@ -198,6 +198,18 @@ pub(super) fn read_gap_ledger_impl(
             super::refusal_input_error(&value, path, "gap decision ledger input")
         {
             config_errors.push(format!("required {refusal_error}"));
+            return Some(Vec::new());
+        }
+        // #16512: schema authority precedes every record and coverage field.
+        // It runs after the typed refusals above, which only ever refuse, so
+        // a bounded or partial document (for example `ripr check --json`
+        // output, which stamps its own schema) keeps its named repair instead
+        // of a misleading "regenerate the ledger" message.
+        if let Err(error) = gap_decision_ledger::validate_stamped_gap_ledger_schema(&value) {
+            config_errors.push(format!(
+                "required gap decision ledger input {} is invalid: {error}",
+                display_path(path)
+            ));
             return Some(Vec::new());
         }
     }
