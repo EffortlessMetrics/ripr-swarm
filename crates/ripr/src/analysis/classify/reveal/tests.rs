@@ -3517,6 +3517,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             arm_lent_selected: false,
             arm_result_remapped: false,
             owner_scoped_tokens: &empty,
+            operand_literal_tokens: &empty,
             owner_shadowed: false,
             proximity_token_withheld: false,
             sibling_excluded: false,
@@ -7123,6 +7124,114 @@ fn proximity_constant_token_withholding_covers_qualified_names_and_keeps_its_exe
     );
 }
 
+/// #19151: the repo reading of the constant-name withholding. Only an
+/// assertion whose shared names are all constant-like is refused; the owner's
+/// own parameters do not confirm, any other shared name keeps the credit, and
+/// an assertion sharing nothing is not this rule's to refuse.
+#[test]
+fn assertion_shares_only_constant_names_reads_the_shared_names() {
+    let parameters = vec!["count".to_string()];
+    let shares = |expression: &str, assertion: &str| {
+        assertion_shares_only_constant_names(expression, assertion, &parameters)
+    };
+    assert!(shares(
+        "self.0 >= MIB",
+        "assert_eq!(units.len() as u64 * MIB, 2_097_152);"
+    ));
+    assert!(shares(
+        "Size(count * MIB)",
+        "assert_eq!(count * Self::MIB, 2_097_152);"
+    ));
+    // A shared type name is not constant-like and keeps the credit, as in
+    // `ripr check` (#18943: a documented limit).
+    assert!(!shares(
+        "Size(count * MIB)",
+        "assert_eq!(count * Size::MIB, 2_097_152);"
+    ));
+    // A non-constant name the owner does not bind confirms.
+    assert!(!shares(
+        "self.limit >= MIB",
+        "assert_eq!(units.limit * MIB, 2_097_152);"
+    ));
+    // Nothing shared: not a constant-name tie.
+    assert!(!shares("self.0 >= MIB", "assert_eq!(units.len(), 2);"));
+    // A constant of one or two characters is the same tie (#19151 review).
+    assert!(shares(
+        "Size(count * MB)",
+        "assert_eq!(units.len() as u64 * MB, 2_097_152);"
+    ));
+    // A short lower-case name is not a constant and is not read at all.
+    assert!(!shares("Size(count * kb)", "assert_eq!(kb * 2, 2048);"));
+}
+
+/// #19539: the compared operands are read for an assertion macro written with
+/// the standard-library path or another delimiter, never the message.
+#[test]
+fn return_confirmation_operands_read_path_and_delimiter_spellings() {
+    let operands = |text: &str| return_confirmation_operands(text);
+    for text in [
+        "assert_eq!(a, b, \"Size\");",
+        "std::assert_eq!(a, b, \"Size\");",
+        "core::assert_eq!(a, b, \"Size\");",
+        "::std::assert_eq!(a, b, \"Size\");",
+        "assert_eq![a, b, \"Size\"];",
+        "assert_eq!{a, b, \"Size\"}",
+        "std::assert_eq! [a, b, \"Size\"];",
+    ] {
+        let read = operands(text).unwrap_or_default();
+        assert!(
+            read.contains('a') && read.contains('b') && !read.contains("Size"),
+            "{text} read {read:?}"
+        );
+    }
+    // A macro under another path, or a non-assertion, is not read.
+    for text in [
+        "other::assert_eq!(a, b);",
+        "my_assert_eq!(a, b);",
+        "std::println!(\"{}\", a);",
+        "std::assert_eq(a, b);",
+        "let x = std::assert_eq!(a, b);",
+    ] {
+        assert_eq!(operands(text), None, "{text}");
+    }
+    let parameters = vec!["count".to_string()];
+    // The message is not an operand: only `MIB` is shared.
+    assert!(assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
+        &parameters
+    ));
+    // An operand that names the type still keeps the credit.
+    assert!(!assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(Size(units.len() as u64 * MIB).0, 2_097_152);",
+        &parameters
+    ));
+    // A constant named only in the message or format arguments is still the
+    // constant tie (#19539); a type name there is not an operand tie.
+    for text in [
+        "assert_eq!(units.len(), 2, \"MIB units\");",
+        "std::assert_eq!(units.len(), 2, \"MIB units\");",
+        "assert_eq![units.len(), 2, \"MIB units\"];",
+        "assert_eq!{units.len(), 2, \"MIB units\"}",
+        "std::assert_eq!(units.len(), 2, \"{}\", MIB);",
+        "std::assert!(units.len() > 0, \"MIB units\");",
+        "core::assert_ne!(units.len(), 0, \"MIB\");",
+        "std::assert_eq!(units.len(), 2, \"Size MIB\");",
+    ] {
+        assert!(
+            assertion_shares_only_constant_names("Size(count * MIB)", text, &parameters),
+            "{text}"
+        );
+    }
+    // The type named only in the message, with no constant, ties nothing.
+    assert!(!assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(units.len(), 2, \"Size\");",
+        &parameters
+    ));
+}
+
 fn probe_named_lower() -> Probe {
     probe(ProbeFamily::ReturnValue, "self.0 >= limit")
 }
@@ -8311,6 +8420,80 @@ fn numeric_literal_token_confirms_only_in_an_assertion_calling_the_owner() {
     );
 }
 
+/// #18046: only the folded value of a literal-only arithmetic expression
+/// spells its result through a digit token; any other digit token of an
+/// arithmetic value is an operand.
+#[test]
+fn literal_value_tokens_name_the_expression_value_not_its_operands() {
+    let tokens = literal_value_tokens;
+    assert_eq!(tokens("8 * 100"), vec!["800".to_string()]);
+    assert_eq!(tokens("return 8 * 100;"), vec!["800".to_string()]);
+    assert_eq!(tokens("total: 8 * 100,"), vec!["800".to_string()]);
+    assert!(tokens("100 - dist(a, b) * 90 / len").is_empty());
+    assert!(tokens("return 100 - n;").is_empty());
+    assert!(tokens("total: qty * 100,").is_empty());
+    assert!(tokens("Self::MAX").is_empty());
+}
+
+#[test]
+fn only_arithmetic_values_withhold_their_operand_literals() {
+    assert!(is_arithmetic_value("100 - dist(a, b) * 90 / len"));
+    assert!(is_arithmetic_value("return qty * 100;"));
+    // A continuation line of a multi-line expression.
+    assert!(is_arithmetic_value("* 100 / len"));
+    assert!(!is_arithmetic_value("x > 101"));
+    assert!(!is_arithmetic_value("n + 1 == 100"));
+    assert!(!is_arithmetic_value("Some(100)"));
+    assert!(!is_arithmetic_value("Ok(100)"));
+    assert!(!is_arithmetic_value("(100, 200)"));
+    assert!(!is_arithmetic_value("x => 100,"));
+    assert!(!is_arithmetic_value("y: 100,"));
+    assert!(!is_arithmetic_value("-100"));
+    // Operators inside strings and comments do not compute the value.
+    assert!(!is_arithmetic_value("format!(\"{} - {}\", a, 100)"));
+    assert!(!is_arithmetic_value("100 // a - b"));
+}
+
+/// #18046 end to end: an owner-bound assertion whose expected value equals
+/// an operand literal of a changed arithmetic value does not confirm; the
+/// value a literal-only expression folds to, a bare or wrapped literal, a
+/// comparison's boundary literal and an input passed to the owner still do.
+#[test]
+fn an_operand_literal_confirms_only_as_an_owner_input_never_as_the_expected_value() {
+    let state = |expression: &str, assertion: &str| {
+        let test = test_with_assertions("owner_pin", vec![exact(assertion)]);
+        let (discriminate, _) = tax_reveal(expression, &test, &[], &|_, _| false);
+        discriminate.state
+    };
+    let tail = "100 - amount * 90 / len";
+    assert_eq!(state(tail, "assert_eq!(100, tax(0));"), StageState::Weak);
+    assert_eq!(state(tail, "assert_eq!(tax(0), 100);"), StageState::Weak);
+    // The changed value spells `100` itself.
+    assert_eq!(state("100", "assert_eq!(100, tax(0));"), StageState::Yes);
+    assert_eq!(
+        state("Some(100)", "assert_eq!(tax(0), Some(100));"),
+        StageState::Yes
+    );
+    assert_eq!(
+        state("amount > 101", "assert!(!tax(101));"),
+        StageState::Yes
+    );
+    // The fold's value confirms; its operand does not.
+    assert_eq!(
+        state("8 * 100", "assert_eq!(tax(1), 800);"),
+        StageState::Yes
+    );
+    assert_eq!(
+        state("8 * 100", "assert_eq!(tax(1), 100);"),
+        StageState::Weak
+    );
+    // #5830: an operand passed as the owner's input keeps its credit.
+    assert_eq!(
+        state("amount * 8 / 100", "assert_eq!(tax(100), 8);"),
+        StageState::Yes
+    );
+}
+
 #[test]
 fn discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion() {
     let assertion = "assert_eq!(matches!(Some(100), Some(_)), true);";
@@ -8330,18 +8513,23 @@ fn discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion() {
 
     // A named underscore binding can carry a real owner result. A
     // discarded call's type annotation cannot shadow that result either.
-    for (body, assertion) in [
+    // The first case pins through the owner-scoped digit token alone, so its
+    // changed value is the bare `100` it spells: an operand `100` of
+    // `amount * 8 / 100` no longer confirms as an expected value (#18046).
+    for (expression, body, assertion) in [
         (
+            "100",
             "let _amount = tax(1250); assert_eq!(_amount, 100);",
             "assert_eq!(_amount, 100);",
         ),
         (
+            "amount * 8 / 100",
             "let amount = tax(1250); let _: amount = tax(2500); assert_eq!(amount, 100);",
             "assert_eq!(amount, 100);",
         ),
     ] {
         let bound = test_with_body_assertions("bound_tax", body, vec![exact(assertion)]);
-        let (discriminate, _) = tax_reveal("amount * 8 / 100", &bound, &[], &|_, _| false);
+        let (discriminate, _) = tax_reveal(expression, &bound, &[], &|_, _| false);
         assert_eq!(
             discriminate.state,
             StageState::Yes,
@@ -8886,6 +9074,195 @@ fn a_macro_or_receiver_named_with_a_multibyte_mark_fails_closed() {
     ));
 }
 
+#[test]
+fn whole_field_compares_helpers_in_both_operand_orders() {
+    for (setup, other, expected) in [
+        ("", "make_bag(20).items", false),
+        ("", "unresolved(20)", false),
+        ("", "make_bag::<u32>(20).items", false),
+        ("let d = make_bag(20).items;", "d", false),
+        ("let\n d = make_bag(20).items;", "d", false),
+        ("", "vec![20]", true),
+        ("", "&[20][..]", true),
+        ("let d = vec![20];", "d", true),
+        (
+            "let d = make_bag(20).items; { let d = vec![20]; let _ = d; }",
+            "d",
+            false,
+        ),
+        ("let n = 20;", "&[n][..]", true),
+        ("let n = 20; let d = [n];", "&d[..]", true),
+        ("", "&[make_bag(20).items[0]][..]", false),
+        ("", "expected().items", true),
+        ("", r#"expected_msg("add")"#, true),
+    ] {
+        for (left, right) in [("c.items", other), (other, "c.items")] {
+            let assertion = format!("assert_eq!({left}, {right});");
+            let body =
+                format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+            let test = TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions(
+                    "t",
+                    &body,
+                    vec![OracleFact {
+                        line: 5 + setup.matches('\n').count(),
+                        ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    }],
+                )
+            };
+            let bodies = |name: &str| {
+                if name == "expected_msg" {
+                    return vec!["vec![20]".to_owned()];
+                }
+                TWIN_LIB
+                    .iter()
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, body)| (*body).to_owned())
+                    .collect()
+            };
+            assert_eq!(
+                field_collection_observer_confirms(
+                    "items",
+                    false,
+                    true,
+                    None,
+                    OwnerCall::from_symbol("src/lib.rs::impl Bag::add"),
+                    &test,
+                    &test.assertions[0],
+                    &|_, _, _| false,
+                    &bodies,
+                ),
+                expected,
+                "{setup} {assertion}"
+            );
+        }
+    }
+}
+
+/// #19097: a helper that runs the owner hides inside a struct-literal field
+/// initialiser, a turbofish wrapper call or a whole-receiver comparison; the
+/// compared side still moves with the changed write. Literal-only wrappers
+/// and helpers that never reach the owner stay independent.
+#[test]
+fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), String> {
+    for (setup, left, other, dependent) in [
+        (
+            "",
+            "c.items",
+            "Bag { items: make_bag(20).items }.items",
+            true,
+        ),
+        ("", "c.items", "Wrapper { v: make_bag(20).items }.v", true),
+        (
+            "",
+            "c.items",
+            "Wrapper::<u32> { v: make_bag(20).items }.v",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Ok::<_, ()>(make_bag(20)).unwrap().items",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Result::<_, ()>::Ok(make_bag(20)).unwrap().items",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Ok::<Vec<u32>, ()>(make_bag(20).items).unwrap()",
+            true,
+        ),
+        ("", "c", "Bag { items: make_bag(20).items }", true),
+        ("", "&c", "&Bag { items: make_bag(20).items }", true),
+        ("let d = Bag { items: make_bag(20).items };", "c", "d", true),
+        ("let mut d = Bag::new(); d.add(20);", "c", "d", true),
+        ("", "c.items", "Bag { items: vec![21] }.items", false),
+        ("", "c.items", "Wrapper { v: vec![21] }.v", false),
+        ("", "c.items", "Ok::<_, ()>(vec![21]).unwrap()", false),
+        ("", "c.items", "Bag { items: free_items(21) }.items", false),
+        ("", "c", "Bag { items: vec![21] }", false),
+        ("", "&c", "&Bag { items: vec![21] }", false),
+    ] {
+        for (first, second) in [(left, other), (other, left)] {
+            let assertion = format!("assert_eq!({first}, {second});");
+            let body =
+                format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+            let test = TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions(
+                    "t",
+                    &body,
+                    vec![OracleFact {
+                        line: 5,
+                        ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    }],
+                )
+            };
+            let bodies = |name: &str| {
+                if name == "free_items" {
+                    return vec!["fn free_items(x: u32) -> Vec<u32> { vec![x] }".to_owned()];
+                }
+                TWIN_LIB
+                    .iter()
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, body)| (*body).to_owned())
+                    .collect()
+            };
+            let reads = assertion_field_collection_reads(&assertion, "items", true, true);
+            let owner =
+                OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+            assert_eq!(
+                field_collection_compared_side_owner_dependent(
+                    "items",
+                    &reads,
+                    owner,
+                    &test,
+                    &test.assertions[0],
+                    &|_, _, _| false,
+                    &bodies,
+                ),
+                dependent,
+                "{setup} {assertion}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #19097: a turbofish generic list is one argument group, so its comma
+/// does not split an assertion operand; a `->` inside it does not close it.
+#[test]
+fn turbofish_generic_commas_do_not_split_arguments() {
+    for (text, expected) in [
+        (
+            "c.items, Ok::<_, ()>(x).unwrap()",
+            vec!["c.items", "Ok::<_, ()>(x).unwrap()"],
+        ),
+        (
+            "Result::<_, ()>::Ok(x).unwrap(), c.items",
+            vec!["Result::<_, ()>::Ok(x).unwrap()", "c.items"],
+        ),
+        ("f::<Vec<u8>, ()>(), 1", vec!["f::<Vec<u8>, ()>()", "1"]),
+        (
+            "g::<fn() -> u8, u8>(), 2",
+            vec!["g::<fn() -> u8, u8>()", "2"],
+        ),
+        ("a < b, c > d", vec!["a < b", "c > d"]),
+        (
+            "x :: < u8 , u16 > ( ), 3",
+            vec!["x :: < u8 , u16 > ( )", "3"],
+        ),
+    ] {
+        assert_eq!(split_top_level_arguments(text), Some(expected), "{text}");
+    }
+}
+
 /// #18003: judge whether `binding` is independent of the owner `add` at the
 /// last line of a test body, with `lib` standing for the crate's functions.
 fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&str]) -> bool {
@@ -8932,12 +9309,78 @@ const TWIN_LIB: &[(&str, &str)] = &[
         "expected",
         "fn expected() -> Bag { Bag { items: vec![21] } }",
     ),
+    (
+        "items_of",
+        "fn items_of(x: u32) -> Vec<u32> { make_bag(x).items }",
+    ),
     ("via_helper", "fn via_helper() -> Bag { make_bag(1) }"),
     ("deep", "fn deep() -> Bag { via_helper() }"),
     ("new", "fn new() -> Self { Bag { items: Vec::new() } }"),
     ("fill", "fn fill(b: &mut Bag) { b.add(1); }"),
     ("touch", "fn touch(b: &mut Bag) { b.items.clear(); }"),
 ];
+
+/// #18413: a compared block, `if` or `match` side is read as a whole-object
+/// operand by the extractor but builds values ripr does not follow.
+#[test]
+fn a_block_if_or_match_compared_side_cannot_confirm_an_effect() {
+    let blocked = |side: &str| compares_block_expression(&format!("assert_eq!(c.items, {side});"));
+    assert!(blocked("{ make_bag(20).items }"));
+    assert!(blocked("{ let b = make_bag(20);\nb.items }"));
+    assert!(blocked("if true { make_bag(20).items } else { vec![] }"));
+    assert!(blocked("match 1 { _ => make_bag(20).items }"));
+    assert!(blocked("&{ make_bag(20).items }"));
+    assert!(blocked("({ make_bag(20).items })"));
+    assert!(blocked("(if true { make_bag(20).items } else { vec![] })"));
+    assert!(blocked("(match 1 { _ => make_bag(20).items })"));
+    assert!(blocked("(unsafe { make_bag(20).items })"));
+    assert!(blocked("(({ make_bag(20).items }))"));
+    assert!(blocked(
+        "*&(if true { make_bag(20).items } else { vec![] })"
+    ));
+    assert!(blocked("std::convert::identity({ make_bag(20).items })"));
+    assert!(blocked("Vec::from({ make_bag(20).items })"));
+    assert!(blocked("vec!{make_bag(20).items}.concat()"));
+    // Identifier lookalikes are not keywords.
+    assert!(!blocked("iffy"));
+    assert!(!blocked("matcher.items"));
+    assert!(!blocked("format_it()"));
+    assert!(compares_block_expression(
+        "assert_eq!({ make_bag(20).items }, c.items);"
+    ));
+    // Struct literals, literals, paths and calls are not block expressions.
+    assert!(!blocked("Bag { items: vec![21] }.items"));
+    assert!(!blocked("vec![21]"));
+    assert!(!blocked("Vec::from([21])"));
+    assert!(!blocked("EXPECTED"));
+    assert!(!blocked("expected()"));
+    assert!(!compares_block_expression(
+        "assert_eq!(c, Bag { items: vec![21] });"
+    ));
+    // Macros the side splitter does not know, generic commas and `const`
+    // blocks still refuse.
+    for text in [
+        "debug_assert_eq!(c.items, { make_bag(20).items });",
+        "pretty_assertions::assert_eq!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items.iter().copied().collect::<HashMap<_, _>>(), { make_bag(20).items });",
+        "assert_ne!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items, const { make_bag(20).items });",
+        "assert_eq!(c.items, 'a: { make_bag(20).items });",
+        "assert_eq!(\n    c.items,\n    {\n        make_bag(20).items\n    }\n);",
+    ] {
+        assert!(compares_block_expression(text), "{text}");
+    }
+    // Braces inside strings, comments and format messages are not blocks.
+    for text in [
+        r#"assert_eq!(c.items, vec![20], "{x} {}", "{");"#,
+        "assert_eq!(c.items, vec![20]); // { make_bag(20).items }",
+        r#"assert_eq!(c.items, vec![20], "if { match }");"#,
+        r##"assert_eq!(c.items, vec![20], r#"{"#);"##,
+        "assert_eq!(c.first, Some('{'));",
+    ] {
+        assert!(!compares_block_expression(text), "{text}");
+    }
+}
 
 #[test]
 fn a_twin_built_without_the_owner_is_independent() {
@@ -8959,6 +9402,31 @@ fn a_twin_built_without_the_owner_is_independent() {
     assert!(ok("    let mut d = Bag::new();\n    touch(&mut d);"));
     // A reassignment to an independent value.
     assert!(ok("    let mut d = make_bag(1);\n    d = Bag::new();"));
+}
+
+#[test]
+fn twin_reassignments_and_aliases_use_the_binding_visible_at_the_read() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(!ok(
+        "let d = make_bag(20); { let mut d = expected(); d = expected(); let _ = d; }"
+    ));
+    // #18414's twin history fails closed on definitions at mixed block
+    // depths, so a closed-block shadow or a shadowed alias source leaves the
+    // live value unresolved: an over-narrowing that never credits.
+    assert!(!ok(
+        "let d = ((expected())); { let (d,) = (make_bag(20),); let _ = d; }"
+    ));
+    assert!(!ok(
+        "let mut d = expected(); { let d = { d = make_bag(20); expected() }; let _ = d; }"
+    ));
+    assert!(!ok(
+        "let d = expected(); { let mut d = Bag::new(); d.add(20); }"
+    ));
+    assert!(!ok("let mut d = expected(); { d = make_bag(20); }"));
+    assert!(!ok("let mut d = make_bag(20); { d = expected(); }"));
+    assert!(!ok("let mut d = make_bag(20); if flag { d = expected(); }"));
+    assert!(!ok("let e = make_bag(20); let d = e; let e = expected();"));
+    assert!(!ok("let e = expected(); let d = e; let e = make_bag(20);"));
 }
 
 #[test]
@@ -9217,6 +9685,59 @@ fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
     assert!(!twin_numeric_literal("0..n"));
     assert!(!twin_numeric_literal("1.max"));
     assert!(!twin_numeric_literal("20abc"));
+}
+
+/// #19377: a helper call written inline in a method argument on the twin is
+/// judged for owner independence like the let-bound and `&mut` forms.
+#[test]
+fn a_helper_call_inline_in_a_twin_method_argument_is_judged() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let twin = "    let mut d = Bag { items: vec![] };\n";
+    let fresh = "    let mut d = Bag::new();\n";
+    for head in [twin, fresh] {
+        assert!(bad(&format!(
+            "{head}    d.items.extend(make_bag(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(make_bag::<u32>(20).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend(items_of(20));")));
+        assert!(bad(&format!("{head}    d.items.push(items_of(20)[0]);")));
+        assert!(bad(&format!(
+            "{head}    d.items.append(&mut make_bag(20).items);"
+        )));
+        assert!(bad(&format!(
+            "    let n = 20;\n{head}    d.items.extend(make_bag(n).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend(unresolved(20));")));
+        // An all-caps static fn pointer is not a constructor.
+        assert!(bad(&format!("{head}    d.items.extend(MAKE(20).items);")));
+        // A local closure bound to an uppercase name is judged like any
+        // local closure.
+        assert!(bad(&format!(
+            "{head}    let Make = |n: u32| make_bag(n);\n    d.items.extend(Make(20).items);"
+        )));
+    }
+    // The compared side may be a clone of the twin's field.
+    assert!(bad(&format!(
+        "{twin}    d.items.extend(make_bag(20).items);\n    let _ = d.items.clone();"
+    )));
+    // Owner-free arguments keep their credit.
+    for head in [twin, fresh] {
+        assert!(ok(&format!("{head}    d.items.extend(vec![21]);")));
+        assert!(ok(&format!("{head}    d.items.push(21);")));
+        // A tuple pattern after `let` is not a call.
+        assert!(ok(&format!(
+            "{head}    d.items.push(21);\n    let (..) = (d.items.len(), 1);"
+        )));
+        assert!(ok(&format!("{head}    d.items.extend(expected().items);")));
+        assert!(ok(&format!("{head}    d.items.extend(Vec::<u32>::new());")));
+        assert!(ok(&format!("{head}    d.items.push(Some(21).unwrap());")));
+        assert!(ok(&format!(
+            "{head}    d.items.push(Line(Sku(\"B\".to_string()), 2));"
+        )));
+    }
 }
 
 /// #18003 queue ejection: a twin whose compared field is wholly replaced

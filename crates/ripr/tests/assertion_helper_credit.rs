@@ -745,6 +745,80 @@ fn integration_file_that_no_explicit_test_target_shadows_still_exposes() -> Resu
     Ok(())
 }
 
+/// The predicate finding for a package whose asserting test lives in
+/// `tests/gate/helpers.rs`, declared by `tests/gate/main.rs`, with
+/// `checks/gate.rs` holding `checks` and `extra` in the manifest.
+fn shadowed_submodule_case(extra: &str, checks: &str) -> Result<Finding, String> {
+    TempRepo::create_files(&[
+        ("Cargo.toml", package_manifest(extra)),
+        ("src/lib.rs", GATE.to_string()),
+        ("tests/gate/main.rs", "mod helpers;\n".to_string()),
+        (
+            "tests/gate/helpers.rs",
+            "use assertion_helper_credit::gate;\n\n#[test]\nfn boundary() {\n    assert_eq!(gate(10), true);\n    assert_eq!(gate(9), false);\n}\n"
+                .to_string(),
+        ),
+        ("checks/gate.rs", checks.to_string()),
+    ])?
+    .predicate()
+}
+
+#[test]
+fn submodule_of_a_shadowed_integration_root_does_not_expose() -> Result<(), String> {
+    // #19212: cargo builds only checks/gate.rs, so tests/gate/main.rs and
+    // the tests/gate/helpers.rs it declares are never compiled (measured
+    // with cargo 1.100.0). The unshadowed control below exposes from the
+    // same files.
+    let finding = shadowed_submodule_case(SHADOWING_ENTRY, "#[test]\nfn z() {}\n")?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "tests/gate/helpers.rs is reached only through a shadowed root: {finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn submodule_of_a_built_integration_root_still_exposes() -> Result<(), String> {
+    // Controls for #19212. Without the shadowing entry cargo builds
+    // tests/gate/main.rs and its submodule.
+    let finding = shadowed_submodule_case("", "#[test]\nfn z() {}\n")?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "an unshadowed tests/gate/main.rs keeps its submodule built: {finding:?}"
+    );
+    // A different explicit name leaves the root autodiscovered.
+    let finding = shadowed_submodule_case(
+        "\n[[test]]\nname = \"other\"\npath = \"checks/gate.rs\"\n",
+        "#[test]\nfn z() {}\n",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "an explicit target of another name shadows nothing: {finding:?}"
+    );
+    // The built explicit target loads the submodule itself: the walk reaches
+    // the file, so it reads as it does when nothing is shadowed (#19210 is
+    // the reading of a `#[path]`-loaded test file, not this rule).
+    let loader = "#[path = \"../tests/gate/helpers.rs\"]\nmod helpers;\n";
+    let shadowed = shadowed_submodule_case(SHADOWING_ENTRY, loader)?;
+    let unshadowed = shadowed_submodule_case(
+        "autotests = false\n\n[[test]]\nname = \"other\"\npath = \"checks/gate.rs\"\n",
+        loader,
+    )?;
+    assert_ne!(
+        shadowed.class,
+        ExposureClass::NoStaticPath,
+        "a built target that loads the submodule keeps it related: {shadowed:?}"
+    );
+    assert_eq!(
+        shadowed.class, unshadowed.class,
+        "the shadowed layout reads as the same loader without a shadowed root"
+    );
+    Ok(())
+}
+
 #[test]
 fn src_tests_module_check_helper_does_not_expose() -> Result<(), String> {
     let finding = TempRepo::create_files(&[

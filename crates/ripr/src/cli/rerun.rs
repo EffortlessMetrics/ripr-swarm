@@ -709,11 +709,12 @@ fn rerun_gap(
     // The selector hash covers the ledger as written; the parse reads the
     // same bytes decoded, so a PowerShell 5.1 spelling (UTF-16 or a UTF-8
     // mark) parses as the UTF-8 file (#15936).
-    let (ledger_bytes, contents) = crate::bounded_input::read_artifact_bytes_and_text(&gap_ledger)
-        .map_err(|err| {
+    let (ledger_bytes, contents) =
+        crate::bounded_input::read_regular_artifact_bytes_and_text(&gap_ledger).map_err(|err| {
             crate::core_error::CoreError::gap_ledger_unusable(format!(
-                "read gap ledger {} failed: {err}",
-                gap_ledger.display()
+                "read gap ledger {} failed: {}; check the path passed to `--gap-ledger`",
+                gap_ledger.display(),
+                crate::bounded_input::read_failure_detail(&err)
             ))
         })?;
     let source = parse_gap_record_source_json(&contents).map_err(|err| {
@@ -1674,7 +1675,7 @@ fn apply_before(report: &mut TargetedRerunReport, before: &Path) {
     if report.state == "limited" {
         return;
     }
-    let before_text = match crate::bounded_input::read_artifact_text(before) {
+    let before_text = match crate::bounded_input::read_regular_artifact_text(before) {
         Ok(text) => text,
         Err(err) => {
             set_before_limitation(

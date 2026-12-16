@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::PythonFramework;
 use super::super::owners_tests::extract_tests;
 use super::{

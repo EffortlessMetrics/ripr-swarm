@@ -377,3 +377,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_field_update_overwrite_alias (31)
+
+Reason:
+RIPR-SPEC-0122: strong-but-untied TypeScript weak finding shows as note and carries the untied_strong_oracle evidence fact; class unchanged (#19531)
+
+Command:
+`cargo xtask goldens bless ts_field_update_overwrite_alias --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
