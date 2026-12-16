@@ -129,3 +129,74 @@ fn a_testing_module_that_does_not_hand_back_the_class_stays_unrelated() -> Resul
     }
     Ok(())
 }
+
+/// A spec whose test body compiles `module`, declares `const service =
+/// <resolve>`, runs `between`, then asserts on `service`.
+fn body_spec(module: &str, resolve: &str, between: &str) -> String {
+    format!(
+        "import {{ Test, TestingModule }} from '@nestjs/testing';\nimport {{ AppService }} from './app.service';\n\ndescribe('AppService', () => {{\n  it('greets', async () => {{\n    const module: TestingModule = await {module}.compile();\n    const service = {resolve};\n{between}    expect(service.getHello()).toBe('Hello, World!');\n  }});\n}});\n"
+    )
+}
+
+#[test]
+fn a_testing_module_get_in_the_test_body_relates_the_provided_class() -> Result<(), String> {
+    for (label, module, resolve) in [
+        (
+            "nest-body-get",
+            "Test.createTestingModule({ providers: [AppService] })",
+            "module.get<AppService>(AppService)",
+        ),
+        (
+            "nest-body-resolve",
+            "Test.createTestingModule({ providers: [AppService] })",
+            "await module.resolve(AppService)",
+        ),
+    ] {
+        let finding = finding(label, &body_spec(module, resolve, ""))?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+        assert!(!finding.related_tests.is_empty(), "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_body_receiver_that_may_hold_another_object_stays_unrelated() -> Result<(), String> {
+    let provided = "Test.createTestingModule({ providers: [AppService] })";
+    for (label, module, resolve, between) in [
+        (
+            "nest-body-override",
+            "Test.createTestingModule({ providers: [AppService] }).overrideProvider(AppService).useValue({ getHello: () => 'Hello, World!' })",
+            "module.get(AppService)",
+            "",
+        ),
+        (
+            "nest-body-use-value",
+            "Test.createTestingModule({ providers: [{ provide: AppService, useValue: { getHello: () => 'Hello, World!' } }] })",
+            "module.get(AppService)",
+            "",
+        ),
+        (
+            "nest-body-unawaited-resolve",
+            provided,
+            "module.resolve(AppService)",
+            "",
+        ),
+        (
+            "nest-body-nested-shadow",
+            provided,
+            "module.get(AppService)",
+            "    {\n      const service = { getHello: () => 'Hello, World!' };\n      expect(service.getHello()).toBe('Hello, World!');\n    }\n",
+        ),
+        (
+            "nest-body-other-object",
+            provided,
+            "registry.get(AppService)",
+            "",
+        ),
+    ] {
+        let finding = finding(label, &body_spec(module, resolve, between))?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+        assert!(finding.related_tests.is_empty(), "{label}");
+    }
+    Ok(())
+}

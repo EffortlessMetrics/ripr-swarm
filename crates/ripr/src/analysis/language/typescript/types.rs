@@ -309,6 +309,13 @@ pub(crate) struct TypeScriptTest {
     /// Populated once per file by `extract_tests`.
     #[serde(default)]
     pub(crate) require_rebound_in_file: bool,
+    /// Locals the test body declares as `const name = <module>.get(X)` (or
+    /// `await <module>.resolve(X)`) from a NestJS testing module the same
+    /// body compiles, each paired with `X` (#18085 body form; read by
+    /// `nest_testing_module::body_receivers`). Each name has exactly one
+    /// write in the body, its declaration.
+    #[serde(default)]
+    pub(crate) testing_module_receivers: Vec<(String, String)>,
     /// Literal specifiers of every `import("...")`, `require("...")`,
     /// `requireActual("...")` or `importActual("...")` anywhere in the
     /// containing test file (hooks, describe bodies, top level and sibling

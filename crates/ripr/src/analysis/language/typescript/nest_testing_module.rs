@@ -26,6 +26,12 @@
 //!   `await <module>.resolve(X)` with exactly that one argument, with or
 //!   without type arguments; `resolve` returns a Promise, so an unawaited
 //!   `resolve` hands back the Promise rather than the class.
+//!
+//! Body form: a test callback that compiles the module itself and declares
+//! `const service = module.get(AppService);` binds `service` the same way,
+//! under the same rules, when the body writes `service` exactly once (its
+//! declaration). Extraction records those names on the test
+//! (`testing_module_receivers`) so the relation readers need no reparse.
 
 use super::*;
 
@@ -197,4 +203,34 @@ pub(super) fn resolved_class(
                 .any(|listed| listed == class.name.as_str())
         })
         .map(|_| class.name.to_string())
+}
+
+/// Body form (#18085): the locals a test callback's own top-level
+/// statements declare as `const name = <module>.get(X)` (or `await
+/// <module>.resolve(X)`) from a testing module the same statements compile,
+/// each paired with `X`. The caller keeps only names the body writes once.
+/// Empty unless the file imports from `@nestjs/testing`.
+pub(super) fn body_receivers(statements: &[Statement<'_>], source: &str) -> Vec<(String, String)> {
+    let modules = testing_modules(statements);
+    if modules.is_empty() || !imports_nest_testing(source) {
+        return Vec::new();
+    }
+    let mut receivers = Vec::new();
+    for statement in statements {
+        let Statement::VariableDeclaration(declaration) = statement else {
+            continue;
+        };
+        if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+            continue;
+        }
+        for declarator in &declaration.declarations {
+            if let BindingPattern::BindingIdentifier(identifier) = &declarator.id
+                && let Some(init) = &declarator.init
+                && let Some(class) = resolved_class(init, &modules)
+            {
+                receivers.push((identifier.name.to_string(), class));
+            }
+        }
+    }
+    receivers
 }
