@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test word spelled like the changed function's parameter or local (`let ages = vec![40; 3]; assert_eq!(count_adults(&ages), 3)` for `fn count_adults(ages: &[u32])`) no longer confirms that the test observes a changed return expression; the word counts only as a test local that holds the function's result, or as the changed struct field read off that result (`make(..).age`). The finding reads the same as when the test's local has another name, instead of `exposed` (#19467).

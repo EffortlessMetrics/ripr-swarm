@@ -29,7 +29,7 @@ use super::propagation_witness::{
 use super::reach::{invokes_opaque_macro, is_proximity_only};
 use super::rust_string_literals;
 use super::text::changed_error_variant;
-use crate::analysis::classifier::oracle_binds_sink_identity;
+use crate::analysis::classifier::{oracle_binds_sink_identity, owner_result_bindings};
 use crate::analysis::extract::{group_end, mask_comments_and_strings};
 use crate::domain::*;
 
@@ -3666,7 +3666,12 @@ fn analyze_related_assertions(
     // `let` local (`subtotal` in `subtotal * 8 / 100`, `sku` in
     // `sku.get_unchecked(start..)`) is a binding no test holds, and a
     // numeric literal (`100`) matches any test input of the same number.
-    // Both confirm only in an assertion that calls the owner. Effect
+    // Both confirm only in an assertion that calls the owner, and (#19467)
+    // a binding name only where the test's word is a local holding an owner
+    // result: in `let ages = vec![40; 3]; assert_eq!(count_adults(&ages), 3)`
+    // the test's `ages` is its own local, whatever the owner calls its
+    // parameter, and an owner-bound assertion is the owner-return pin's to
+    // credit. Effect
     // families already drop owner locals from their tokens above and keep
     // parameters, because a test commonly passes its receiver by the same
     // name.
@@ -3722,6 +3727,10 @@ fn analyze_related_assertions(
     } else {
         Vec::new()
     };
+    // #19467: field keys the changed text initializes (`age` in
+    // `User { age: age + 1 }`). A parameter of the same name is the usual
+    // spelling; `make(..).age` in a test reads the field, not the parameter.
+    let initialized_field_keys = struct_literal_field_keys(&probe.expression);
     // #13037: a returned tail that is one owner parameter or local (`amount`)
     // is spelled only by that name, so a test that names it names its own
     // binding (`let amount = discounted(100, true)`), whichever branch the
@@ -3767,6 +3776,7 @@ fn analyze_related_assertions(
         arm_lent_selected: false,
         owner_scoped_tokens: &owner_scoped_tokens,
         operand_literal_tokens: &operand_literal_tokens,
+        initialized_field_keys: &initialized_field_keys,
         owner_shadowed: false,
         proximity_token_withheld: false,
         sibling_excluded: false,
@@ -4149,6 +4159,18 @@ fn analyze_related_assertions(
         // test has without the literal.
         let full_assertion_count = test.assertions.len();
         let related_before = related.len();
+        // #19467: an owner binding name confirms only as the test local
+        // that holds an owner result. One scan per test, and none for a
+        // probe with no owner-scoped token.
+        let owner_result_names = if match_context.owner_scoped_tokens.is_empty() {
+            Vec::new()
+        } else {
+            owner_result_bindings(
+                &test.body,
+                match_context.owner_callee,
+                return_admission.owner_is_free_function,
+            )
+        };
         for assertion in assertions {
             let assertion_count = if literal_only > 0
                 && super::literal_assertion::reads_owner_result(
@@ -4323,7 +4345,7 @@ fn analyze_related_assertions(
                 import_defeats_owner,
                 cross_package_defeats_owner,
                 owner_pinned,
-                owner_bound,
+                owner_bound.then_some(owner_result_names.as_slice()),
             );
             // #18943: name the refusal only when the shared token is what the
             // proximity-only test lost; an assertion that never named the
@@ -4339,7 +4361,8 @@ fn analyze_related_assertions(
                     import_defeats_owner,
                     cross_package_defeats_owner,
                     owner_pinned,
-                    owner_bound,
+                    // Not owner-bound here, so no owner-result names apply.
+                    None,
                 );
                 // #17875: a shared name read off another type's method is
                 // refused below for that reason, not for the token.
@@ -4511,7 +4534,7 @@ fn analyze_related_assertions(
                     import_defeats_owner,
                     cross_package_defeats_owner,
                     owner_pinned,
-                    owner_bound,
+                    owner_bound.then_some(owner_result_names.as_slice()),
                 );
                 override_defeated |= !narrowed_token_match;
                 has_token_match = narrowed_token_match;
@@ -4560,7 +4583,7 @@ fn analyze_related_assertions(
                     import_defeats_owner,
                     cross_package_defeats_owner,
                     owner_pinned,
-                    owner_bound,
+                    owner_bound.then_some(owner_result_names.as_slice()),
                 )
                 .1;
             }
@@ -4609,7 +4632,7 @@ fn analyze_related_assertions(
                         import_defeats_owner,
                         cross_package_defeats_owner,
                         owner_pinned,
-                        owner_bound,
+                        owner_bound.then_some(owner_result_names.as_slice()),
                     )
                     .1;
             }
@@ -5330,6 +5353,8 @@ struct RevealMatchContext<'a> {
     /// outside it. A literal-only expression's folded value (`8 * 100` ->
     /// `800`) is not here.
     operand_literal_tokens: &'a [String],
+    /// Field keys the changed text initializes in a struct literal (#19467).
+    initialized_field_keys: &'a [String],
     /// Whether the current test's body defines or binds a local under the
     /// owner's bare name, so a bare call to it may not reach the owner
     /// (RIPR-SPEC-0231 sibling exclusion).
@@ -5447,6 +5472,95 @@ pub(in crate::analysis) fn owner_returns_record(body: &str) -> bool {
                 && rest[at + literal.len()..].trim_start().starts_with('{')
         })
     })
+}
+
+/// Field keys of struct literals in `expression`: each word followed by a
+/// single `:` and preceded by `{`, `,` or the start of the text
+/// (`User { name: n, age: age + 1 }`, or the fragment `age: age + 1`).
+fn struct_literal_field_keys(expression: &str) -> Vec<String> {
+    let bytes = expression.as_bytes();
+    let mut keys = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if !is_ident_byte(bytes[index]) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && is_ident_byte(bytes[index]) {
+            index += 1;
+        }
+        let after = expression[index..].trim_start();
+        let before = expression[..start].trim_end();
+        if after.starts_with(':')
+            && !after.starts_with("::")
+            && (before.is_empty() || before.ends_with('{') || before.ends_with(','))
+            && !bytes[start].is_ascii_digit()
+        {
+            keys.push(expression[start..index].to_string());
+        }
+    }
+    keys
+}
+
+/// True when `text` reads `.field` directly off an owner call
+/// (`make("a", 3).age`) or off a test local holding an owner result
+/// (`user.age`). A method call `.field(..)`, a longer chain and any other
+/// receiver do not count.
+fn reads_field_of_owner_result(
+    text: &str,
+    field: &str,
+    owner_callee: Option<&str>,
+    owner_results: &[String],
+) -> bool {
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    while let Some(found) = text[from..].find(field) {
+        let start = from + found;
+        let end = start + field.len();
+        from = end;
+        let is_field_read = start > 0
+            && bytes[start - 1] == b'.'
+            && !bytes.get(end).is_some_and(|byte| is_ident_byte(*byte))
+            && !text[end..].trim_start().starts_with('(');
+        if !is_field_read {
+            continue;
+        }
+        let receiver = &text[..start - 1];
+        let word_start = |upto: usize| {
+            text[..upto]
+                .bytes()
+                .rposition(|byte| !is_ident_byte(byte))
+                .map_or(0, |at| at + 1)
+        };
+        // The receiver's head must not itself be a field or a path segment.
+        let free_head =
+            |at: usize| !matches!(text[..at].trim_end().bytes().last(), Some(b'.' | b':'));
+        if receiver.ends_with(')') {
+            let mut depth = 0usize;
+            let open = receiver.bytes().rposition(|byte| {
+                match byte {
+                    b')' => depth += 1,
+                    b'(' => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                depth == 0
+            });
+            if let Some(open) = open {
+                let callee_start = word_start(open);
+                if owner_callee == Some(&receiver[callee_start..open]) && free_head(callee_start) {
+                    return true;
+                }
+            }
+        } else {
+            let local_start = word_start(receiver.len());
+            let local = &receiver[local_start..];
+            if owner_results.iter().any(|name| name == local) && free_head(local_start) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn constructed_field_name(expression: &str) -> Option<&str> {
@@ -6539,7 +6653,7 @@ fn assertion_matches_probe_detail_with_literals(
     import_defeats_owner: bool,
     cross_package_defeats_owner: bool,
     owner_pinned: bool,
-    owner_bound: bool,
+    owner_bound: Option<&[String]>,
 ) -> (bool, bool) {
     let RevealMatchContext {
         probe_tokens,
@@ -6559,6 +6673,7 @@ fn assertion_matches_probe_detail_with_literals(
         arm_result_remapped,
         owner_scoped_tokens,
         operand_literal_tokens,
+        initialized_field_keys,
         owner_shadowed,
         proximity_token_withheld,
         sibling_excluded,
@@ -6586,6 +6701,12 @@ fn assertion_matches_probe_detail_with_literals(
     // owner-scoped token counts only when the assertion is bound to the
     // owner's result: it calls the owner, or names a test `let` bound from
     // an owner call (`let value = score(1); assert!(matches!(value, 2))`).
+    // `owner_bound` carries those `let` names: in a bound assertion a
+    // numeric literal counts, and an owner binding name counts only as one
+    // of them (#19467), or as the key of a changed struct-literal field read
+    // off the owner's result (`make(..).age`). The test's own local, a field
+    // of another value or an expected-side word spelled like the owner's
+    // parameter is another entity.
     // Scope this lexical token confirmation to return assertion operands,
     // not diagnostics. Keep full text for association and rendering.
     let return_operands = matches!(family, ProbeFamily::ReturnValue)
@@ -6595,7 +6716,18 @@ fn assertion_matches_probe_detail_with_literals(
     let confirming_token_match = probe_tokens.iter().any(|token| {
         !(proximity_token_withheld && super::argument_fold::is_const_like(token))
             && contains_as_whole_word(confirmation_text, token)
-            && (owner_bound || !owner_scoped_tokens.contains(token))
+            && (!owner_scoped_tokens.contains(token)
+                || owner_bound.is_some_and(|owner_results| {
+                    token.starts_with(|ch: char| ch.is_ascii_digit())
+                        || owner_results.contains(token)
+                        || (initialized_field_keys.contains(token)
+                            && reads_field_of_owner_result(
+                                confirmation_text,
+                                token,
+                                owner_callee,
+                                owner_results,
+                            ))
+                }))
             && (!operand_literal_tokens.contains(token)
                 || owner_callee.is_some_and(|owner| {
                     !terms_outside_owner_calls(confirmation_text, owner).contains(token)
@@ -6868,6 +7000,7 @@ fn assertion_matches_probe_detail(
             arm_result_remapped: false,
             owner_scoped_tokens: &[],
             operand_literal_tokens: &[],
+            initialized_field_keys: &[],
             owner_shadowed: false,
             proximity_token_withheld: false,
             sibling_excluded: false,
@@ -6880,7 +7013,7 @@ fn assertion_matches_probe_detail(
         false,
         false,
         false,
-        false,
+        None,
     )
 }
 
