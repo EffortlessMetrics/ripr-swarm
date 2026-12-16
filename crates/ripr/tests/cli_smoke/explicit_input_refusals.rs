@@ -19,9 +19,13 @@ fn fixture(label: &str) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(&root).map_err(|error| format!("create fixture: {error}"))?;
     std::fs::write(root.join("bad.json"), "{ not json")
         .map_err(|error| format!("write bad.json: {error}"))?;
+    // Commands without `--root` walk up from the current directory to the
+    // enclosing workspace (#18181), and TMPDIR can sit inside this checkout:
+    // `[workspace]` keeps that walk, and every report written before a
+    // refusal, inside the fixture.
     std::fs::write(
         root.join("Cargo.toml"),
-        "[package]\nname = \"refusal-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        "[package]\nname = \"refusal-fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )
     .map_err(|error| format!("write Cargo.toml: {error}"))?;
     Ok(root)

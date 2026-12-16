@@ -913,3 +913,59 @@ fn rolling_policy_history_reads_and_appends_the_same_root_file() -> Result<(), S
     );
     Ok(())
 }
+
+/// The label-only commands (#18181) anchor `--out`/`--out-md` first and only
+/// then compare them with the inputs, so from a subdirectory the root-relative
+/// `docs/notes/a.json` is refused as the typed input `a.json`, and the input
+/// is left intact.
+#[test]
+fn label_only_commands_refuse_an_output_naming_an_input_after_anchoring() -> Result<(), String> {
+    let fixture = Fixture::new("root-label-output-names-input")?;
+    let input = fixture.subdir.join("a.json");
+    write(&input, "{}\n")?;
+    let cases: [(&[&str], &str); 6] = [
+        (
+            &["policy", "operations", "--policy-readiness", "a.json"],
+            "--policy-readiness",
+        ),
+        (
+            &[
+                "policy",
+                "promote",
+                "--to",
+                "visible-only",
+                "--operations",
+                "a.json",
+            ],
+            "--operations",
+        ),
+        (
+            &["policy", "waiver-aging", "--ledger", "a.json"],
+            "--ledger",
+        ),
+        (
+            &["reports", "gap-ledger", "--records", "a.json"],
+            "--records",
+        ),
+        (
+            &["pr-comments", "plan", "--pr-guidance", "a.json"],
+            "--pr-guidance",
+        ),
+        (
+            &["assistant-loop", "proof", "--before", "a.json"],
+            "--before",
+        ),
+    ];
+    for (command, in_flag) in cases {
+        let mut args = command.to_vec();
+        args.extend(["--out", "docs/notes/a.json"]);
+        let output = fixture.run(&fixture.subdir, &args)?;
+        assert_refused_naming(&output, in_flag).map_err(|error| format!("{args:?}: {error}"))?;
+        assert_eq!(
+            std::fs::read_to_string(&input).map_err(|e| e.to_string())?,
+            "{}\n",
+            "{args:?} must leave the input intact"
+        );
+    }
+    Ok(())
+}
