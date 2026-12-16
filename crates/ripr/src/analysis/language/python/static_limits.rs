@@ -19,8 +19,7 @@ use super::related_tests::{
     MAX_HELPER_CALLERS, PythonRelatedCandidate, PythonRelationKind, body_calls_owner,
     body_exercises_dunder_protocol, dunder_method_class, import_source_module_matches_owner,
     is_python_identifier_char, line_prefix_looks_like_comment_or_string, related_test_relation,
-    test_imports_owner_module,
-    test_may_reach_owner_class, test_references_owner_class,
+    test_imports_owner_module, test_may_reach_owner_class, test_references_owner_class,
 };
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
