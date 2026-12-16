@@ -740,6 +740,20 @@ fn target_binds(target: &Expr, name: &str) -> bool {
     }
 }
 
+/// Every name an assignment target binds, through tuple, list and starred
+/// targets.
+fn target_names_into(target: &Expr, out: &mut BTreeSet<String>) {
+    match target {
+        Expr::Name(name) => {
+            out.insert(name.id.to_string());
+        }
+        Expr::Tuple(tuple) => tuple.elts.iter().for_each(|e| target_names_into(e, out)),
+        Expr::List(list) => list.elts.iter().for_each(|e| target_names_into(e, out)),
+        Expr::Starred(starred) => target_names_into(&starred.value, out),
+        _ => {}
+    }
+}
+
 /// Whether `self` appears in `body` other than as the receiver of an
 /// attribute (`self.x`): bound to another name, passed to a call, returned.
 fn self_escapes(body: &[Stmt]) -> bool {
@@ -1104,6 +1118,39 @@ fn shadowed_names(test: &PythonTest) -> Option<BTreeSet<String>> {
         bound.insert(argument.def.arg.to_string());
     }
     bound_names(statements, &mut bound);
+    // Expression-level bindings: `(abs := build)`, a comprehension target
+    // and a lambda parameter can each rebind a builtin's name (#18123
+    // review).
+    visit_exprs_in_statements(statements, &mut |expression| {
+        let mut targets: Vec<&Expr> = Vec::new();
+        match expression {
+            Expr::NamedExpr(named) => targets.push(&named.target),
+            Expr::ListComp(node) => targets.extend(node.generators.iter().map(|g| &g.target)),
+            Expr::SetComp(node) => targets.extend(node.generators.iter().map(|g| &g.target)),
+            Expr::DictComp(node) => targets.extend(node.generators.iter().map(|g| &g.target)),
+            Expr::GeneratorExp(node) => {
+                targets.extend(node.generators.iter().map(|g| &g.target));
+            }
+            Expr::Lambda(lambda) => {
+                let arguments = lambda.args.as_ref();
+                for argument in arguments
+                    .posonlyargs
+                    .iter()
+                    .chain(&arguments.args)
+                    .chain(&arguments.kwonlyargs)
+                {
+                    bound.insert(argument.def.arg.to_string());
+                }
+                for argument in arguments.vararg.iter().chain(arguments.kwarg.iter()) {
+                    bound.insert(argument.arg.to_string());
+                }
+            }
+            _ => {}
+        }
+        for target in targets {
+            target_names_into(target, &mut bound);
+        }
+    });
     bound.extend(
         test.constant_rebinding
             .outside_test_names
