@@ -10,6 +10,7 @@ mod always_failing;
 mod fallible_check;
 mod literal_json;
 mod literal_range;
+pub(crate) use literal_range::names_bound_in_literal_range_loops;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,

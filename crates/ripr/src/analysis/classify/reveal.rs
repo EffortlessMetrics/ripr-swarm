@@ -4129,7 +4129,22 @@ fn analyze_related_assertions(
         let arm_selector = match_context
             .arm_selector
             .filter(|selector| selector.mentioned_by(test));
+        // #17829: a name bound by a literal-range `for`, or inside its body,
+        // holds a value ripr has not read. The test's own `let ages = ..`
+        // there is not the owner's `ages`, so the spelling confirms nothing.
+        let loop_names = crate::analysis::syntax::names_bound_in_literal_range_loops(&test.body);
+        let outside_loop_tokens: Vec<String> = match_context
+            .probe_tokens
+            .iter()
+            .filter(|token| !loop_names.contains(token))
+            .cloned()
+            .collect();
         let match_context = RevealMatchContext {
+            probe_tokens: if loop_names.is_empty() {
+                match_context.probe_tokens
+            } else {
+                &outside_loop_tokens
+            },
             arm_selector,
             arm_inputs_readable: arm_selector.is_some_and(|selector| {
                 selector.observed_inputs(test).is_some() && !selector.binds_owner_result(test)

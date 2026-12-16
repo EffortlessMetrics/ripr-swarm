@@ -523,7 +523,12 @@ wrong credits.
    (`(0..n).rev()`, `.step_by(..)`) stay refused. The loop's names are
    never constant rows: ripr does not enumerate the range, so an expected
    operand naming the loop variable or a `let` in the body is refused as
-   for rows that are not constant. This admits the assertion's
+   for rows that are not constant. For the same reason such a name confirms
+   nothing by its spelling: with `let ages = vec![40; n];` inside
+   `for n in 1..10`, the test's `ages` is not the `ages` of a changed
+   `ages.iter()..` in the owner, so a changed-expression word equal to a name
+   bound by the loop or inside its body is left out of the token match for
+   that test. This admits the assertion's
    execution only; every other rule still applies to it. A row value counts
    as an expected value only when every row is constant: every row leaf is a
    literal, a negated literal, `None`, `Some`, `Ok` or `Err` (bare or

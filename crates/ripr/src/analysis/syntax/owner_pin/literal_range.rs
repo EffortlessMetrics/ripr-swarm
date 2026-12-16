@@ -7,7 +7,8 @@
 //! loop's names stay opaque to the expected-value check
 //! (`opaque_row_names`), as ripr does not enumerate the values.
 
-use ra_ap_syntax::ast::{self, HasAttrs, RangeItem};
+use ra_ap_syntax::AstNode;
+use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody, HasName, RangeItem};
 
 /// Whether `table` iterates a range written as two integer literals that
 /// holds at least one value: `a..b` with `a < b`, or `a..=b` with `a <= b`.
@@ -71,6 +72,46 @@ fn integer_literal(bound: &ast::Expr) -> Option<i128> {
     };
     let value = i128::try_from(number.value().ok()?).ok()?;
     Some(if negative { -value } else { value })
+}
+
+/// Every name bound by a `for` over a non-empty literal range in the test
+/// text `body`, or by a pattern inside such a loop's body. ripr admits that
+/// the loop runs but does not enumerate its values, so these names hold
+/// values it has not read: a changed expression that spells one of them
+/// (`ages` in `ages.iter()..`) is not observed through the test's own
+/// `let ages = vec![40; n]` (#17829, RIPR-SPEC-0197). An unparsed body
+/// binds nothing here.
+pub(crate) fn names_bound_in_literal_range_loops(body: &str) -> Vec<String> {
+    if !body.contains("for ") || !body.contains("..") {
+        return Vec::new();
+    }
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(body) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for table in parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::ForExpr::cast)
+        .filter(iterates_non_empty_literal_range)
+    {
+        let bound = table
+            .pat()
+            .into_iter()
+            .map(|pattern| pattern.syntax().clone())
+            .chain(table.loop_body().map(|block| block.syntax().clone()))
+            .flat_map(|node| node.descendants())
+            .filter_map(ast::IdentPat::cast)
+            .filter_map(|pattern| pattern.name());
+        for name in bound {
+            let name = name.text().to_string();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
 }
 
 #[cfg(test)]
