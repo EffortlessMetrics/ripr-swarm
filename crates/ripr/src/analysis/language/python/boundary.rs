@@ -785,6 +785,11 @@ fn boundary_evidence_from_test_calls(
     };
     let unplaced_call_input = gaps
         || rows.iter().any(|row| {
+            // A discarded call is not strong evidence, so its unresolved
+            // inputs do not choose the reason (#18243).
+            if discarded_call::result_is_discarded(row, related_candidates) {
+                return false;
+            }
             let mut operands: Vec<&str> = vec![&left, &right];
             if let Some((old_left, old_right)) = &old_equality_operands {
                 operands.push(old_left);
@@ -796,6 +801,11 @@ fn boundary_evidence_from_test_calls(
         });
     let mut same_result = false;
     for row in &rows {
+        // A call whose result no strong assertion reads places an input the
+        // test does not observe (#18243).
+        if discarded_call::result_is_discarded(row, related_candidates) {
+            continue;
+        }
         let left_candidates = candidates(&left, row);
         let right_candidates = candidates(&right, row);
         let placed_new = left_candidates.iter().find_map(|left_value| {
@@ -3326,6 +3336,8 @@ mod setup_side;
 
 #[cfg(test)]
 mod numeric_coercion_tests;
+
+mod discarded_call;
 
 #[cfg(test)]
 mod literals_equal_tests;
