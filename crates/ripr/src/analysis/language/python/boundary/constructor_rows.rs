@@ -488,13 +488,55 @@ fn class_scope_bindings(module: &Mod, class: &str, name: &str) -> usize {
         .sum()
 }
 
-/// Whether `statement` assigns `name` as a plain name target.
+/// Whether `statement` itself binds `name` (not counting nested blocks):
+/// an assignment target, including names inside tuple/list unpacking
+/// (`retries, other = 0, 1`), a `for` target, a `with ... as` target, an
+/// import alias or an `except ... as` name (#18123 review).
 fn statement_assigns(statement: &Stmt, name: &str) -> bool {
-    let is_name = |target: &Expr| matches!(target, Expr::Name(bound) if bound.id.as_str() == name);
+    let binds = |target: &Expr| target_binds(target, name);
     match statement {
-        Stmt::Assign(assign) => assign.targets.iter().any(is_name),
-        Stmt::AnnAssign(assign) => is_name(&assign.target),
-        Stmt::AugAssign(assign) => is_name(&assign.target),
+        Stmt::Assign(assign) => assign.targets.iter().any(binds),
+        Stmt::AnnAssign(assign) => binds(&assign.target),
+        Stmt::AugAssign(assign) => binds(&assign.target),
+        Stmt::For(node) => binds(&node.target),
+        Stmt::AsyncFor(node) => binds(&node.target),
+        Stmt::With(node) => node
+            .items
+            .iter()
+            .any(|item| item.optional_vars.as_deref().is_some_and(binds)),
+        Stmt::AsyncWith(node) => node
+            .items
+            .iter()
+            .any(|item| item.optional_vars.as_deref().is_some_and(binds)),
+        Stmt::Import(import) => import.names.iter().any(|alias| {
+            alias.asname.as_ref().map_or_else(
+                || alias.name.split('.').next() == Some(name),
+                |bound| bound.as_str() == name,
+            )
+        }),
+        Stmt::ImportFrom(import) => import
+            .names
+            .iter()
+            .any(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name),
+        Stmt::Try(node) => node.handlers.iter().any(|handler| {
+            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+            handler
+                .name
+                .as_ref()
+                .is_some_and(|bound| bound.as_str() == name)
+        }),
+        _ => false,
+    }
+}
+
+/// Whether an assignment target binds `name`, looking through tuple, list
+/// and starred targets.
+fn target_binds(target: &Expr, name: &str) -> bool {
+    match target {
+        Expr::Name(bound) => bound.id.as_str() == name,
+        Expr::Tuple(tuple) => tuple.elts.iter().any(|element| target_binds(element, name)),
+        Expr::List(list) => list.elts.iter().any(|element| target_binds(element, name)),
+        Expr::Starred(starred) => target_binds(&starred.value, name),
         _ => false,
     }
 }
@@ -658,31 +700,9 @@ fn target_stores(target: &Expr, stored: &mut Vec<String>) -> Option<()> {
 /// Builtins whose arguments include a function they call.
 const CALLBACK_BUILTINS: [&str; 3] = ["map", "filter", "iter"];
 
-/// Builtins that call a `key=` function when given one.
+/// Builtins that call a `key=` function when given one. Any call to them
+/// counts, since a call's text is not parsed here.
 const KEY_BUILTINS: [&str; 3] = ["sorted", "min", "max"];
-
-/// The text of the call whose name ends at `end`, from its `(` to the
-/// matching `)`, or the rest of `body` when the parentheses do not close.
-fn call_text(body: &str, end: usize) -> &str {
-    let rest = &body[end..];
-    let Some(open) = rest.find('(') else {
-        return rest;
-    };
-    let mut depth = 0usize;
-    for (offset, ch) in rest[open..].char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return &rest[open..open + offset + 1];
-                }
-            }
-            _ => {}
-        }
-    }
-    &rest[open..]
-}
 
 /// Names a test may call without building the class another way.
 const PLAIN_CALLS: [&str; 12] = [
@@ -772,9 +792,9 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
         // A builtin that calls a function it is given (`map(build, xs)`,
         // `sorted(xs, key=build)`) can run a factory that is never in callee
         // position (#18123 review).
-        if CALLBACK_BUILTINS.contains(&ident)
-            || (KEY_BUILTINS.contains(&ident) && call_text(body, index).contains("key"))
-        {
+        // Any `sorted`/`min`/`max` call counts: reading the call text for
+        // `key=` is fooled by a quoted parenthesis (#18123 review).
+        if CALLBACK_BUILTINS.contains(&ident) || KEY_BUILTINS.contains(&ident) {
             return true;
         }
     }

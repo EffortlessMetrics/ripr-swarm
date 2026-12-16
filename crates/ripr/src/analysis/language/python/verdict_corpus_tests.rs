@@ -3251,6 +3251,8 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let marker_alias = "from dataclasses import dataclass\nfrom typing import ClassVar as CV\n\n\n@dataclass\nclass Config:\n    marker: CV[int] = 1\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let conditional_init = "def _other(self, n):\n    self.retries = n\n\n\nclass Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        __init__ = _other\n";
     let conditional_new = "class Config:\n    if True:\n        def __new__(cls, *args, **kwargs):\n            return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let field_unpacked = field_rebound.replace("    retries = 0\n", "    retries, other = 0, 1\n");
+    assert_ne!(field_unpacked, field_rebound);
     let conditional_redefinition = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        def __init__(self, retries=3):\n            self.retries = 0\n";
     for (owner, line) in [
         (with_new, 7),
@@ -3265,6 +3267,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (conditional_init, 8),
         (conditional_new, 8),
         (conditional_redefinition, 4),
+        (field_unpacked.as_str(), 9),
     ] {
         let finding = classify_finding_with_source(
             owner,
@@ -3286,11 +3289,15 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     }
     // #18123 review (ef7a994c): a builtin that calls a function it is given
     // can run an imported factory that is never in callee position, so the
-    // rows abstain rather than report the boundary input unmatched. The
-    // `map` case is the one that fails without that check; other checks also
-    // stop rows for the `key=` case.
+    // rows abstain rather than report the boundary input unmatched. Each
+    // case reads unmatched without its check; the quoted `")"` case once
+    // hid `key=` from a paren-matching reader (#18123 review).
     let factory_imports = "import pytest\n\nfrom src.shop import Config, build";
-    for built in ["cfg = next(map(build, [0]))", "cfg = min([0], key=build)"] {
+    for built in [
+        "cfg = next(map(build, [0]))",
+        "cfg = min([0], key=build)",
+        "cfg = sorted([\")\"], key=build)[0]",
+    ] {
         let test = format!(
             "{off_boundary}\n\ndef test_built():\n    assert Config(retries=5).retries == 5\n    {built}\n    assert cfg.retries == 0\n"
         );
