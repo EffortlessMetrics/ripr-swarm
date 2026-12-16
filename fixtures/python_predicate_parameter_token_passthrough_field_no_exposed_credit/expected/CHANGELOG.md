@@ -29,7 +29,7 @@ Updated:
 ## Pending — python_predicate_parameter_token_passthrough_field_no_exposed_credit (3)
 
 Reason:
-RIPR-SPEC-0108: #17850 reads the test's constructor call DecodeError("bad", doc, 1) as boundary inputs, so observed values and assertion texts are filled in and the cap reason becomes boundary_input_not_matched (pos=1 with doc='v=1' does not hit the changed boundary). Class unchanged (weakly_exposed), no exposed credit, no repair step.
+RIPR-SPEC-0238: #17850 reads DecodeError("bad", doc, 1) as a constructor boundary row; pos 1 < len(doc) under both versions, so the stop reason is boundary_input_not_matched; class stays weakly_exposed
 
 Command:
 `cargo xtask goldens bless python_predicate_parameter_token_passthrough_field_no_exposed_credit --reason "..."`
