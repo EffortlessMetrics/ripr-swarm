@@ -5433,5 +5433,5 @@ mod camel_case_words_tests;
 #[cfg(test)]
 mod editor_root_remedy_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod saved_line_tests;
