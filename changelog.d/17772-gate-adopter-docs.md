@@ -1,0 +1,2 @@
+<!-- section: Docs -->
+- `ripr help gate` and `ripr help baseline` now carry a runnable CI-adopter flow (`gate check` in `baseline-check` and `ripr-waive` runs, then baseline create, diff, `zero status`); docs/ADOPTING_IN_CI.md gains "Reproduce the CI gate locally" and documents that baseline review metadata (`owner`, `review_after`) is edited by hand, and the `zero status` missing-review-metadata warning now says so (#17772).

@@ -231,10 +231,10 @@ readiness card in both JSON and Markdown.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/repo_exposure.rs::tests::json_emits_ts_guidance_limitations_when_ts_workspace_and_empty_seams`
-- `crates/ripr/src/output/repo_exposure.rs::tests::json_emits_ts_guidance_alongside_seam_limit_when_both_apply`
-- `crates/ripr/src/output/repo_exposure.rs::tests::markdown_emits_ts_guidance_section_when_ts_workspace_and_empty_seams`
-- `crates/ripr/src/output/repo_exposure.rs::tests::markdown_does_not_emit_ts_guidance_when_rust_seams_present`
+- `crates/ripr/src/output/repo_exposure/tests.rs::json_emits_ts_guidance_limitations_when_ts_workspace_and_empty_seams`
+- `crates/ripr/src/output/repo_exposure/tests.rs::json_emits_ts_guidance_alongside_seam_limit_when_both_apply`
+- `crates/ripr/src/output/repo_exposure/tests.rs::markdown_emits_ts_guidance_section_when_ts_workspace_and_empty_seams`
+- `crates/ripr/src/output/repo_exposure/tests.rs::markdown_does_not_emit_ts_guidance_when_rust_seams_present`
 
 ## Implementation Mapping
 

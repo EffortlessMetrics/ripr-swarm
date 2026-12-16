@@ -29,6 +29,7 @@ mod admission;
 #[cfg(test)]
 mod assertion_helper_tests;
 mod assertion_selection;
+mod blueprint_prefix;
 mod bounded_read;
 mod fact_serde;
 mod fact_store;
@@ -294,6 +295,12 @@ mod python_identity_review_controls;
 /// batch is folded, bounding how many unfolded fact sets are alive at once.
 const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 
+// New modules: declare a helper as a child of the module that uses it
+// (`mod patch_scope;` in `bool_oracle.rs`, file `bool_oracle/patch_scope.rs`)
+// and a module's unit tests as its own `#[cfg(test)] mod tests;`. Insertions
+// here from independent PRs keep landing in the same alphabetical gap and the
+// merge queue ejects one of them (#19099). Add a line here only for a module
+// several siblings import through this file.
 mod approx_band;
 mod arm_activation;
 mod bool_oracle;
@@ -312,6 +319,7 @@ mod deleted_lines;
 mod derived_expectation;
 mod doctest_eval;
 mod doctest_tests;
+pub(crate) use doctest_tests::PythonDoctestInputs;
 mod dunder_truthiness;
 mod guard_activation;
 mod guard_atoms;
@@ -322,6 +330,7 @@ mod import_identity;
 mod imported_call_operator;
 mod known_equality_helpers;
 mod later_raise;
+mod line_index;
 mod loop_walk;
 mod match_alternatives;
 mod math_infinity;
@@ -345,6 +354,7 @@ use classify::{
     classify_change, classify_change_with_context, classify_change_with_old,
     classify_change_with_source,
 };
+mod bound_receiver_guard;
 mod call_variant;
 mod closure_argument;
 mod connective_swap;
@@ -359,21 +369,25 @@ mod exception_body_call_tests;
 mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
+mod generated_machine;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
 mod method_result_local;
 mod module_constants;
+mod module_parse;
 mod nested_result;
 mod no_behavior;
 mod oracles;
 mod owner_exact;
+mod owner_reentry;
 mod owner_result_field;
 mod owners_tests;
 mod package_aliases;
 mod param_fixtures;
 mod parametrize;
 mod parse_budget;
+mod plain_case_bases;
 mod positional_only_marker;
 mod probe_shape;
 mod property_read;
@@ -393,6 +407,7 @@ mod self_container_reader_tests;
 mod setup_receivers;
 mod sink_alignment;
 mod source_facts;
+mod table_readers;
 mod table_reads;
 mod table_rows;
 mod value_helpers;
@@ -456,6 +471,7 @@ use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
 mod source_utils;
+mod suppress_binding;
 /// The adapter's test-file authority, for partial-diff ordering (#17396).
 pub(in crate::analysis::language) use source_utils::is_test_file as is_python_test_file;
 use source_utils::{is_test_file, normalized_path};
@@ -467,8 +483,10 @@ mod forwarding_decorator;
 mod helper_assertions;
 mod literal_patch;
 mod module_callees;
+mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
+mod string_transform;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
@@ -669,7 +687,8 @@ struct PythonOwner {
     module_constants: Vec<module_constants::PythonModuleConstant>,
     /// Same-class methods this method may call through its receiver
     /// (`self.` / `cls.`) or a bound-method alias (`f = self.x`). Empty for
-    /// non-methods and `@staticmethod`. Used only to name a Python
+    /// non-methods and `@staticmethod`. Used to relate the tests that call a
+    /// same-class caller (`helper_owner_call`, #18332) and to name a Python
     /// transitive-reach limitation on silent `no_static_path` findings (#4765).
     same_class_callees: Vec<String>,
     /// Names this function/method body calls as bare `name(` calls, minus
@@ -689,6 +708,13 @@ struct PythonOwner {
     /// `async def` helper only through an awaited one (#15882 review). Empty
     /// for other owners.
     route_scope_awaited_callees: Vec<String>,
+    /// `receiver.name` spellings this function/method body calls as
+    /// `receiver.name(`, where `receiver` is one bare name that is not a
+    /// parameter and that the body does not rebind. Read only to follow a
+    /// helper of another module called through an imported module object
+    /// (`from pkg import matrix` then `matrix.delta(...)`, #17854). Empty
+    /// where `module_callees` is.
+    module_attribute_callees: Vec<String>,
     /// Dotted path of the enclosing classes of a method owner, outermost
     /// first (`Outer.Inner` for `Outer.Inner.__init__`). Empty for other
     /// owners. `qualified_name` keeps only the innermost class.
@@ -755,6 +781,11 @@ struct PythonOwner {
     /// workspace pass fills it, which leaves such clients unidentified.
     #[serde(default)]
     route_app_aliases: Vec<route_apps::RouteAppAlias>,
+    /// Registered generated Hypothesis state machines whose class calls this
+    /// owner (`generated_machine.rs`, #10761). Empty until the workspace pass
+    /// fills it, which keeps every consumer on today's reading.
+    #[serde(default)]
+    generated_machine_reach: Vec<generated_machine::PythonGeneratedMachineReach>,
 }
 
 /// One declared parameter of a Python function owner.
@@ -941,6 +972,23 @@ struct PythonFixtureDef {
     /// `fixture_owner_call` relation.
     #[serde(default)]
     client_fixture_chain: Vec<PythonFixtureDef>,
+    /// The def carries a decorator besides its fixture decorator. Such a
+    /// decorator can replace the value pytest registers, so the recorded body
+    /// no longer says what the test receives (#19385).
+    #[serde(default)]
+    extra_decorators: bool,
+    /// The fixture decorator passes `autouse` with anything but a literal
+    /// `False`, so pytest may run it for tests that never request it.
+    #[serde(default)]
+    autouse: bool,
+    /// Set when attached, for a route-client fixture: another fixture that can
+    /// run in the test spells this fixture's name, so the client the test
+    /// receives may be patched before the request (#19385). That covers a
+    /// fixture the test requests, and an autouse fixture in the test's module,
+    /// its conftest chain, or a workspace module they import. An imported
+    /// module this read cannot fully parse counts too.
+    #[serde(default)]
+    client_patch_possible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1513,21 +1561,47 @@ fn pep758_except_clause(line: &str) -> bool {
     if !rest.starts_with(char::is_whitespace) {
         return false;
     }
-    let Some((types, _)) = rest.split_once(':') else {
-        return false;
-    };
-    let types = types.trim();
+    // The clause ends at the first colon outside brackets, so a slice in a
+    // type expression (`errors.A[1:2]`) stays part of the types. A stray
+    // closer means the line is not a well-formed clause.
     let mut depth = 0usize;
     let mut top_level_comma = false;
-    for ch in types.chars() {
+    let mut end = None;
+    for (index, ch) in rest.char_indices() {
         match ch {
             '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ')' | ']' | '}' => {
+                let Some(outer) = depth.checked_sub(1) else {
+                    return false;
+                };
+                depth = outer;
+            }
             ',' if depth == 0 => top_level_comma = true,
+            ':' if depth == 0 => {
+                end = Some(index);
+                break;
+            }
             _ => {}
         }
     }
-    top_level_comma && !types.split_whitespace().any(|word| word == "as")
+    let Some(end) = end else {
+        return false;
+    };
+    let types = rest[..end].trim();
+    if !top_level_comma || types.split_whitespace().any(|word| word == "as") {
+        return false;
+    }
+    // #17710 review: a top-level comma alone also matches real syntax errors
+    // such as `except A,, B:`. Name PEP 758 only when the parenthesized
+    // rewrite the recovery suggests parses; otherwise keep the ordinary
+    // parse-failure recovery.
+    let rewrite = format!("try:\n    pass\nexcept ({types}):\n    pass\n");
+    rustpython_parser::parse(
+        &rewrite,
+        rustpython_parser::Mode::Module,
+        "<pep758-rewrite>",
+    )
+    .is_ok()
 }
 
 impl LanguageAdapter for PythonAdapter {
@@ -1694,6 +1768,10 @@ impl PythonAdapter {
             PathBuf,
             Vec<module_constants::PythonModuleAttributeWrite>,
         )> = Vec::new();
+        let mut generated_machines_by_file: BTreeMap<
+            PathBuf,
+            Vec<generated_machine::PythonGeneratedMachine>,
+        > = BTreeMap::new();
         let mut limitations = Vec::new();
         let mut parse_failure_paths = BTreeSet::new();
         // The diff-scoped limitation set describes the changed scope (the
@@ -1804,12 +1882,23 @@ impl PythonAdapter {
                 }
                 module_attribute_writes.push((relative.clone(), facts.module_attribute_writes));
                 if is_test_file(relative) {
+                    if !facts.generated_machines.is_empty() {
+                        generated_machines_by_file
+                            .insert(relative.clone(), facts.generated_machines);
+                    }
                     all_tests.extend(facts.tests);
                 } else {
                     all_owners.extend(facts.owners);
                 }
             }
         }
+        // Before every reader of the test list: a class that no runner
+        // collects contributes no test (#17880).
+        plain_case_bases::drop_tests_of_plain_case_base_classes(
+            &mut all_tests,
+            &workspace_read.sources,
+            &options.root,
+        );
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
         // `from . import X` where the test package's `__init__.py` binds `X`
@@ -2001,33 +2090,7 @@ impl PythonAdapter {
             "Raise RIPR_PYTHON_MAX_FILE_READ_BYTES and/or RIPR_PYTHON_MAX_WORKSPACE_READ_BYTES, then re-run the analysis.",
         )?);
 
-        // Read-failure disclosure (the TypeScript adapter's #4099 model):
-        // an unreadable CHANGED file is never classified and its tests
-        // vanish from the index, so the diff-scoped result names the path
-        // and the concrete read failure. Unreadable unchanged files are
-        // counted in `skipped_files` below but stay out of the diff-scoped
-        // limitation set.
-        for (file, error) in &workspace_read.io_failures {
-            if !changed_paths
-                .iter()
-                .any(|changed| changed == &normalized_path(file))
-            {
-                continue;
-            }
-            limitations.push(
-                AnalysisLimitation::new(
-                    AnalysisLimitationKind::LanguageScopeUnsupported,
-                    AnalysisStage::LanguageAdapter,
-                    AnalysisRecovery::new(
-                        AnalysisRecoveryKind::Retry,
-                        "Restore read access to the file (check permissions and UTF-8 encoding), then re-run the analysis.",
-                    )?,
-                )
-                .with_path(normalized_path(file))?
-                .with_affected_items(1)?
-                .with_detail(format!("read failed: {error}"))?,
-            );
-        }
+        limitations.extend(workspace_read.read_failure_limitations(&changed_paths)?);
         let skipped_files = workspace_read.io_failures.len();
 
         // Excluded subtrees and generated files are skipped before admission
@@ -2041,7 +2104,8 @@ impl PythonAdapter {
                         &python_config.excluded_file_patterns,
                         &changed.path,
                     )
-                    && (!is_detectable_excluded_python_path(&changed.path)
+                    && (!(is_detectable_excluded_python_path(&changed.path)
+                        || crate::config::is_python_non_product_path(&changed.path))
                         || crate::config::is_declared_handwritten_python_path(
                             &python_config.handwritten_files,
                             &changed.path,
@@ -2244,6 +2308,14 @@ impl PythonAdapter {
                 glob_doctests.get_or_init(|| doctest_tests::GlobDoctests::collect(&options.root));
             all_tests.extend(glob_doctests.tests_for(&changed.path, new_source));
         }
+        generated_machine::attach_generated_machine_reach(
+            &mut all_owners,
+            &generated_machines_by_file,
+            &python_changed_files
+                .iter()
+                .map(|changed| changed.path.clone())
+                .collect(),
+        );
         for test in &mut all_tests {
             // A doctest example's file is where its prompt is written (a
             // docstring prompt sits in the changed module itself), not an
@@ -2271,8 +2343,18 @@ impl PythonAdapter {
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut related_memo = related_tests::RelatedCandidateMemo::default();
         let mut changed_count: usize = 0;
+        // #18053: changed test files, and whether any other routed Python
+        // file changed (production, absent, or excluded/generated before this
+        // loop). Only an all-test change is named as evidence only.
+        let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut any_non_evidence_file = python_changed_files.len()
+            < changed_files
+                .iter()
+                .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
+                .count();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
+                any_non_evidence_file = true;
                 continue;
             }
             changed_count += 1;
@@ -2282,8 +2364,10 @@ impl PythonAdapter {
                 .get(&changed.path)
                 .and_then(|source| PythonIdentityContext::new(source));
             if is_test_file(&changed.path) {
+                evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
+            any_non_evidence_file = true;
             let new_docstring_ranges = docstring_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
@@ -2341,6 +2425,16 @@ impl PythonAdapter {
                 &mut counterparts,
             );
             let counterparts = counterparts;
+            let whole_match_arms = match_alternatives::whole_arm_edits(
+                &changed.path,
+                workspace_read
+                    .sources
+                    .get(&changed.path)
+                    .map(String::as_str),
+                &changed.added_lines,
+                changed.removed_lines.len(),
+                |line| counterparts.contains_key(&line),
+            );
             // Never mint an ID from a fragment without source-verified string
             // boundaries. Paired deletions do not become deleted findings.
             let paired_old: BTreeSet<usize> = counterparts.values().map(|line| line.line).collect();
@@ -2539,6 +2633,7 @@ impl PythonAdapter {
                         (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                         ([added_line], [removed_line]) if added_line.line == removed_line.line
                     ),
+                    whole_match_arm: whole_match_arms.get(&added.line).copied(),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
@@ -2599,6 +2694,7 @@ impl PythonAdapter {
                         &all_owners,
                     )
                     .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
+                    removed_decorator: false,
                 };
                 if let Some(mut finding) = classify_change_with_value_origins(
                     &changed.path,
@@ -2669,6 +2765,9 @@ impl PythonAdapter {
                 publish_production_finding(&mut findings, finding);
             }
         }
+        // Resolve related pytest routes while the original test identities
+        // are still available, including on findings without a repair.
+        verify_interpreter::apply_at(&options.root, &mut findings, &all_tests);
         // Freeing the run's facts takes ~0.3 s on one thread for a large
         // workspace (#10914: pandas, ~23k tests). Nothing in the result
         // borrows them, so they are freed off the result path (`teardown`).
@@ -2689,9 +2788,18 @@ impl PythonAdapter {
             derived_bindings_by_file,
         );
         teardown::free_in_background(facts);
-        // #13801: the interpreter and confidence of the pytest verify route
-        // are decided once here, from static facts at the root.
-        verify_interpreter::apply_at(&options.root, &mut findings);
+        if !any_non_evidence_file {
+            let kinds = [format!("test: {}", evidence_only_files.len())];
+            limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
+                &crate::analysis::evidence_only::EvidenceOnlyWording {
+                    language: "Python",
+                    every_file_is: "is a test file",
+                    files_are: "are test files",
+                },
+                &evidence_only_files,
+                &kinds,
+            )?);
+        }
         Ok(LanguageDiffResult {
             value_origins,
             findings,
@@ -2726,8 +2834,7 @@ impl PythonAdapter {
         working_set_limit: repo::RepoWorkingSetLimit,
     ) -> Result<LanguageRepoResult, String> {
         let input = repo::select_repo_input_with_limit(root, working_set_limit);
-        let mut evidence = repo::build_repo_evidence(&input, root);
-        verify_interpreter::apply_at(root, &mut evidence.findings);
+        let evidence = repo::build_repo_evidence(&input, root);
         let partial_reason = repo::partial_disclosure(&evidence);
         let production_files = input.production_files.len();
         let skipped_files = evidence.counts.skipped;
@@ -2747,6 +2854,10 @@ impl PythonAdapter {
     }
 }
 
+// New tests: put them in the tested module's own `#[cfg(test)] mod tests;`
+// (file `<module>/tests.rs`), not in a new entry here. Entries appended to
+// this list from independent PRs collide in the merge queue (#19099).
+
 #[cfg(test)]
 mod parse_budget_limitation_tests;
 
@@ -2755,6 +2866,9 @@ mod property_assertion_tests;
 
 #[cfg(test)]
 mod unreachable_assertion_tests;
+
+#[cfg(test)]
+mod wildcard_expected_tests;
 
 #[cfg(test)]
 mod arm_activation_tests;
@@ -2806,6 +2920,8 @@ mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
 #[cfg(test)]
+mod owner_reentry_tests;
+#[cfg(test)]
 mod positional_only_marker_tests;
 
 #[cfg(test)]
@@ -2830,6 +2946,10 @@ mod dunder_class_method_relation_tests;
 mod dunder_entry_tests;
 #[cfg(test)]
 mod dunder_truthiness_tests;
+#[cfg(test)]
+mod generated_machine_tests;
+#[cfg(test)]
+mod method_store_reference_tests;
 
 #[cfg(test)]
 mod module_field_tests;
@@ -2837,6 +2957,8 @@ mod module_field_tests;
 #[cfg(test)]
 mod helper_assertions_tests;
 
+#[cfg(test)]
+mod string_transform_tests;
 #[cfg(test)]
 mod swallowing_wrapper_tests;
 
@@ -2865,6 +2987,10 @@ mod cross_module_caller_tests;
 mod dunder_helper_reach_tests;
 #[cfg(test)]
 mod helper_owner_call_tests;
+#[cfg(test)]
+mod receiver_attribute_call_tests;
+#[cfg(test)]
+mod same_class_caller_reach_tests;
 
 #[cfg(test)]
 mod imported_literal_tests;
@@ -2889,6 +3015,8 @@ mod value_helper_tests;
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
+#[cfg(test)]
+mod foreign_receiver_boundary_tests;
 #[cfg(test)]
 mod forwarder_tests;
 #[cfg(test)]
@@ -2943,6 +3071,8 @@ mod loop_walk_tests;
 #[cfg(test)]
 mod range_activation_tests;
 #[cfg(test)]
+mod table_readers_tests;
+#[cfg(test)]
 mod type_checking_block_tests;
 #[cfg(test)]
 mod unemitted_stage_unknown_tests;
@@ -2951,3 +3081,5 @@ mod verdict_corpus_tests;
 
 #[cfg(test)]
 mod doctest_gate_tests;
+#[cfg(test)]
+mod line_index_tests;
