@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Issue #16244: a quoted method key after a modifier word, and a regex
 //! literal after the `)` of a control head, mask only their own literal.
 

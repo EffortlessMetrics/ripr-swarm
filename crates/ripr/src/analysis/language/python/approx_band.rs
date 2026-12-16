@@ -104,6 +104,9 @@ pub(super) fn python_band_reading(
     let mut banded = Vec::new();
     let mut unbanded_strong = false;
     let mut only_default_bands = true;
+    // The narrowest default band among the bare `approx(<number>)` pins, or
+    // None once one of them has an expected value this cannot read (#17881).
+    let mut narrowest_default: Option<f64> = Some(f64::INFINITY);
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -120,6 +123,9 @@ pub(super) fn python_band_reading(
             banded.push((candidate.test, assertion));
             only_default_bands = false;
         } else if approx_call_has_default_band(&assertion.gate_text) {
+            narrowest_default = narrowest_default
+                .zip(default_band_width(&assertion.gate_text))
+                .map(|(narrowest, width)| narrowest.min(width));
             banded.push((candidate.test, assertion));
         } else {
             unbanded_strong = true;
@@ -133,8 +139,11 @@ pub(super) fn python_band_reading(
     // it only nudges a numeric literal by a margin that band could absorb
     // (#17641): `+ 1e-9`, `3.14159265` -> `3.14159266`.
     let unread = if only_default_bands
-        && !old_line.is_some_and(|old_line| sub_tolerance_literal_edit(old_line, new_line))
-    {
+        && !old_line.is_some_and(|old_line| {
+            sub_tolerance_literal_edit(old_line, new_line)
+                || narrowest_default
+                    .is_some_and(|band| literal_edit_within(old_line, new_line, band))
+        }) {
         PythonBandReading::NotBanded
     } else {
         PythonBandReading::Unread
@@ -393,12 +402,23 @@ impl Band {
         };
         if !approx_name(&Expr::Call(call.clone()))
             || !resolves_to_pytest_approx(&call.func, test)
-            || call.args.is_empty()
             || call.args.len() > 4
         {
             return None;
         }
-        let expected = band_value(call.args.first()?, test)?;
+        // `expected` is positional or passed by keyword; both together is a
+        // `TypeError`, and neither is not a comparison.
+        let keyword_expected = call.keywords.iter().find(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_some_and(|name| name.as_str() == "expected")
+        });
+        let expected = match (call.args.first(), keyword_expected) {
+            (Some(argument), None) => band_value(argument, test)?,
+            (None, Some(keyword)) => band_value(&keyword.value, test)?,
+            _ => return None,
+        };
         let (mut rel, mut abs) = (None, None);
         let mut given = [false; 3];
         for (index, argument) in call.args.iter().enumerate().skip(1) {
@@ -413,6 +433,7 @@ impl Band {
         for keyword in &call.keywords {
             let name = keyword.arg.as_ref()?.as_str();
             let slot = match name {
+                "expected" => continue,
                 "rel" => 0,
                 "abs" => 1,
                 "nan_ok" => 2,
@@ -448,8 +469,9 @@ impl Band {
     }
 }
 
-/// Whether the assertion compares through a bare `approx(<expected>)`: one
-/// non-spread argument, so pytest's default band applies (#17641).
+/// Whether the assertion compares through a bare `approx(<expected>)` or
+/// `approx(expected=<expected>)`: one non-spread argument, so pytest's
+/// default band applies (#17641).
 fn approx_call_has_default_band(assertion: &str) -> bool {
     [false, true]
         .into_iter()
@@ -460,9 +482,18 @@ fn approx_call_has_default_band(assertion: &str) -> bool {
             let arguments = super::no_behavior::split_top_level_args(arglist);
             matches!(arguments.as_slice(), [only] if {
                 let only = only.trim();
-                !only.is_empty() && !only.starts_with('*') && !only.contains('=')
+                let value = keyword_value(only, "expected").unwrap_or(only);
+                !value.is_empty() && !value.starts_with('*') && !value.contains('=')
             })
         })
+}
+
+/// The value of a `name=value` keyword argument, or `None` when `argument`
+/// is not that keyword (`name == value` is a comparison, not a keyword).
+fn keyword_value<'a>(argument: &'a str, name: &str) -> Option<&'a str> {
+    let rest = argument.strip_prefix(name)?.trim_start();
+    let value = rest.strip_prefix('=')?;
+    (!value.starts_with('=')).then(|| value.trim_start())
 }
 
 /// The relative change, and the absolute change, below which a numeric
@@ -505,6 +536,55 @@ fn sub_tolerance_literal_edit(old_line: &str, new_line: &str) -> bool {
         .into_iter()
         .chain(unmatched_old)
         .any(|value| value.abs() <= SUB_TOLERANCE_LITERAL)
+}
+
+/// The width of pytest's default band around a bare `approx(<number>)`:
+/// the larger of `1e-6 * |expected|` and `1e-12`. None unless the single
+/// argument is one plain decimal literal, optionally signed.
+fn default_band_width(assertion: &str) -> Option<f64> {
+    let mut widths = [false, true]
+        .into_iter()
+        .flat_map(|attribute| {
+            super::no_behavior::call_arglists_with_offsets(assertion, "approx", attribute)
+        })
+        .map(|(_, arglist)| {
+            let text = arglist.trim();
+            let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text).trim();
+            // A finite decimal, with or without a signed exponent
+            // (`1.000001e6` is the same expected value as `1000001`, review
+            // on #18257). Hex, complex and named values stay unread.
+            match numeric_literals(unsigned).as_slice() {
+                [expected]
+                    if unsigned.bytes().all(|byte| {
+                        byte.is_ascii_digit()
+                            || matches!(byte, b'.' | b'_' | b'e' | b'E' | b'+' | b'-')
+                    }) && unsigned.replace('_', "").parse::<f64>().is_ok() =>
+                {
+                    Some((1e-6 * expected.abs()).max(1e-12))
+                }
+                _ => None,
+            }
+        });
+    let first = widths.next()??;
+    widths.try_fold(first, |narrowest, width| Some(narrowest.min(width?)))
+}
+
+/// Whether the edit replaces numeric literals, one for one, and no replaced
+/// literal moves by more than `band` (#17881): `int(text) * 1000000 + 1` to
+/// `+ 2` under `approx(1000001)` moves the result by 1, inside
+/// `1e-6 * 1000001`. The literal's effect on the result is not evaluated, so
+/// this names an edit the band may absorb, and the caller abstains.
+fn literal_edit_within(old_line: &str, new_line: &str, band: f64) -> bool {
+    let old = numeric_literals(old_line);
+    let new = numeric_literals(new_line);
+    let mut changed = old
+        .iter()
+        .zip(&new)
+        .filter(|(before, after)| before.to_bits() != after.to_bits())
+        .peekable();
+    old.len() == new.len()
+        && changed.peek().is_some()
+        && changed.all(|(before, after)| (before - after).abs() <= band)
 }
 
 /// The decimal numeric literals of a line, in order (`1`, `2.5`, `.5`,
