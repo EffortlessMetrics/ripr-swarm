@@ -3323,6 +3323,7 @@ fn an_exception_assertion_that_builds_the_class_observes_its_constructor_raise()
     // the same call argument.
     let foreign = "def test_invalid():\n    with pytest.raises(ValueError, match=\"invalid literal\"):\n        Config(retries=int(\"x\"))\n";
     let own = "def test_negative():\n    with pytest.raises(ValueError, match=\"must be positive\"):\n        Config(retries=int(\"-1\"))\n";
+    let sibling = "def test_other():\n    Config(retries=2)\n    with pytest.raises(ValueError, match=\"invalid literal\"):\n        int(\"x\")\n";
     for (owner, line) in [(dataclass, 10), (init, 5)] {
         let finding = classify_finding_with_source(
             owner,
@@ -3349,6 +3350,22 @@ fn an_exception_assertion_that_builds_the_class_observes_its_constructor_raise()
         // The pattern names the changed message's own token, so the
         // changed-sink reading credits it before the constructor credit.
         assert_eq!(finding.class, ExposureClass::Exposed, "{owner}");
+        // A sibling assertion with no argument call must not cancel the
+        // exclusion for the assertion that would be credited.
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, &format!("{foreign}\n\n{sibling}")),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{owner}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
     }
     Ok(())
 }

@@ -68,9 +68,17 @@ pub(super) fn constructor_raise_credit<'a>(
                 return None;
             }
             let selected = select_relevant_assertion(&test.assertions, Some(focus)).assertion()?;
+            // The gate above reads every related assertion together, so one
+            // sibling assertion without an argument call turns it off. The
+            // credited assertion itself must pass no call result as an
+            // argument: `Config(retries=int("x"))` can raise the expected
+            // error before the constructor runs. Literal arguments stay
+            // eligible; an unreadable body withholds (#18220 review).
             if selected.oracle_kind != OracleKind::ExactErrorVariant
                 || selected.oracle_strength != OracleStrength::Strong
                 || selected.helper_origin.is_helper()
+                || super::message_pin::argument_raise::body_passes_a_call_result(selected)
+                    != Some(false)
             {
                 return None;
             }
