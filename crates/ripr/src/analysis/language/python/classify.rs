@@ -1495,6 +1495,7 @@ fn classify_change_for_owner_inner<'a>(
         owner,
         &related_candidates,
         &focus,
+        mock_pins_changed_call,
     );
     // A condition whose only edit swaps `and` for `or` (#16203) differs only
     // for inputs where its operands disagree. Every strong related call

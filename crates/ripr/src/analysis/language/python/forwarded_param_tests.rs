@@ -128,6 +128,52 @@ fn a_bind_on_a_same_named_import_from_elsewhere_does_not_credit_the_owner() -> R
     Ok(())
 }
 
+const MOCK_SOURCE: &str =
+    "def notify(notifier, name, urgent=False):\n    notifier.send(name, urgent=urgent)\n";
+const MOCK_OLD: &str = "    notifier.send(name, urgent=urgent)";
+const MOCK_TEST: &str = "from unittest import mock\nfrom src.lib import notify\n\n\ndef test_notify():\n    notifier = mock.Mock()\n    notify(notifier, \"bob\")\n    notifier.send.assert_called_once_with(\"bob\", urgent=PINNED)\n";
+
+fn mock_class(source: &str, test: &str, new: &str) -> Result<ExposureClass, String> {
+    let source = source.replace(MOCK_OLD, new);
+    let owners = extract_owners(Path::new("src/lib.py"), &source);
+    let tests = extract_tests(Path::new("tests/test_lib.py"), test);
+    classify_change_with_old(
+        Path::new("src/lib.py"),
+        2,
+        new,
+        Some(MOCK_OLD),
+        &owners,
+        &tests,
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "the change should classify".to_string())
+}
+
+#[test]
+fn a_mock_pinning_the_changed_call_sees_a_dropped_argument() -> Result<(), String> {
+    // Old `send("bob", urgent=False)`, new `send("bob")`: the pinned mock call
+    // no longer matches.
+    let test = MOCK_TEST.replace("PINNED", "False");
+    assert_eq!(
+        mock_class(MOCK_SOURCE, &test, "    notifier.send(name)")?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_mock_pinning_the_changed_call_does_not_see_a_none_replacement() -> Result<(), String> {
+    // With `urgent=None` as the default, a test that omits it sends
+    // `urgent=None` on both lines, so the pinned mock call still matches.
+    let source = MOCK_SOURCE.replace("urgent=False", "urgent=None");
+    let test = MOCK_TEST.replace("PINNED", "None");
+    assert_eq!(
+        mock_class(&source, &test, "    notifier.send(name, urgent=None)")?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
 #[test]
 fn only_the_forwarding_shape_matches() {
     let owners = extract_owners(Path::new("src/lib.py"), SOURCE);

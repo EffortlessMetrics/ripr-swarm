@@ -128,8 +128,18 @@ pub(super) fn forwarded_param_gap(
     owner: &PythonOwner,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    mock_pins_changed_call: bool,
 ) -> Option<Vec<String>> {
-    let params = forwarded_param_edit(old_line_text?, new_line_text, owner)?;
+    let old_line_text = old_line_text?;
+    let params = forwarded_param_edit(old_line_text, new_line_text, owner)?;
+    // A mock assertion pinning every argument of the changed call sees a
+    // dropped argument (`send("bob", urgent=False)` vs `send("bob")`). It does
+    // not see a `None` replacement: that edit needs the owner's default to be
+    // `None`, so a test that omits the parameter makes the same call before and
+    // after.
+    if mock_pins_changed_call && drops_an_argument(old_line_text, new_line_text) {
+        return None;
+    }
     let binds = related_candidates.iter().any(|candidate| {
         candidate.relation.uses_oracle()
             && select_relevant_assertion(&candidate.test.assertions, Some(focus))
@@ -152,6 +162,16 @@ pub(super) fn forwarded_param_gap(
                 })
     });
     (!binds).then(|| params.into_iter().map(|param| param.name).collect())
+}
+
+/// Whether the new call passes fewer arguments than the old one.
+fn drops_an_argument(old_line: &str, new_line: &str) -> bool {
+    let count = |line: &str| {
+        split_call(line.trim())
+            .and_then(|(_, args, _)| segments(args))
+            .map(|segments| segments.len())
+    };
+    matches!((count(old_line), count(new_line)), (Some(old), Some(new)) if new < old)
 }
 
 /// False for the owner's bare name when the test imports that name only from

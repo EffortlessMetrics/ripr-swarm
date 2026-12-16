@@ -2742,8 +2742,11 @@ A `None` replacement is withheld only when the owner's default for `p` is
 literally `None`; with any other default a test that omits `p` already sees the
 change and the ordinary reading stands. A call the reader cannot account for
 (`**options`) does not count as binding; a keyword-only parameter passed
-positionally does not bind. Known residue: a bind in a call the test does not
-assert on still counts when the test has a strong oracle elsewhere. Stated
+positionally does not bind. A mock assertion that pins every argument of the
+changed call (`notifier.send.assert_called_once_with("bob", urgent=False)`)
+sees a dropped argument, so a drop keeps its ordinary reading then; it does not
+see a `None` replacement, which keeps the gap. Known residue: a bind in a call
+the test does not assert on still counts when the test has a strong oracle elsewhere. Stated
 limit: only one-line call edits are read, so a multi-line call edit keeps its
 ordinary reading. Methods and every other call edit keep their ordinary
 reading.
@@ -2755,6 +2758,8 @@ Tests: `forwarded_param_tests.rs::a_dropped_forward_no_test_binds_reads_weakly_e
 `forwarded_param_tests.rs::a_positional_bind_keeps_exposed_and_an_omitting_call_does_not`,
 `forwarded_param_tests.rs::a_keyword_only_parameter_passed_positionally_is_not_a_bind`,
 `forwarded_param_tests.rs::a_kwargs_splat_call_does_not_count_as_a_bind`,
+`forwarded_param_tests.rs::a_mock_pinning_the_changed_call_sees_a_dropped_argument`,
+`forwarded_param_tests.rs::a_mock_pinning_the_changed_call_does_not_see_a_none_replacement`,
 `forwarded_param_tests.rs::only_the_forwarding_shape_matches`.
 
 A one-line `return`, `if` or `elif` condition whose only edit swaps its one
