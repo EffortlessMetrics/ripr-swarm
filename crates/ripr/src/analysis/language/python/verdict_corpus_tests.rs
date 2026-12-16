@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Positive and negative pins for the Python verdict rules the verdict
 //! corpus found missing (#6599, #6600, #6601; RIPR-SPEC-0238).
 //!

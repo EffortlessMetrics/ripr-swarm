@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 #[test]
 fn statement_list_guard_ignores_quoted_with_and_refuses_real_routes() {
     let ok = "const rows = [[999, \"silver\"], [1000, \"gold\"]];\n\

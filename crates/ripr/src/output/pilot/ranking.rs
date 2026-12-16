@@ -1,5 +1,6 @@
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::seams::SeamGripClass;
+use crate::config::RiprConfig;
 use crate::output::agent_seam_packets::suggested_assertion_for_classified_seam;
 use crate::output::evidence_record::is_static_limited;
 use crate::output::path::display_path;
@@ -16,6 +17,7 @@ pub(crate) fn top_actionable_seams<'a>(
     classified: &'a [ClassifiedSeam],
     max_seams: usize,
     current_change: Option<&PilotCurrentChange>,
+    config: Option<&RiprConfig>,
 ) -> Vec<&'a ClassifiedSeam> {
     let in_change =
         |entry: &ClassifiedSeam| current_change.is_some_and(|change| change.touches(entry));
@@ -24,7 +26,8 @@ pub(crate) fn top_actionable_seams<'a>(
     // regex-family `src/tests.rs` layout) where the ranked top seam could never
     // start `ripr agent repair`, while a routable seam sat lower in the list.
     // The route is pilot's one `has_repair_route`, which mirrors the two
-    // conjuncts of `repair_start_command_for`, so this only reorders and
+    // conjuncts of `repair_start_command_for` and reads the agent-result
+    // policy the repair start enforces (#18941), so this only reorders and
     // cannot widen what is offered.
     let mut actionable = classified
         .iter()
@@ -33,7 +36,7 @@ pub(crate) fn top_actionable_seams<'a>(
             (
                 (
                     bool_rank(in_change(entry)),
-                    bool_rank(has_repair_route(entry)),
+                    bool_rank(has_repair_route(entry, config)),
                 ),
                 entry,
             )
@@ -160,10 +163,10 @@ pub(super) fn withheld_static_limitations(classified: &[ClassifiedSeam]) -> usiz
 
 /// Actionable seams that have a repair route. Zero with a nonzero
 /// [`actionable_total`] means the headline gap can only be closed by hand.
-pub(super) fn routable_total(classified: &[ClassifiedSeam]) -> usize {
+pub(super) fn routable_total(classified: &[ClassifiedSeam], config: Option<&RiprConfig>) -> usize {
     classified
         .iter()
-        .filter(|entry| is_pilot_rankable(entry) && has_repair_route(entry))
+        .filter(|entry| is_pilot_rankable(entry) && has_repair_route(entry, config))
         .count()
 }
 

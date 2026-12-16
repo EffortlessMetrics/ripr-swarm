@@ -312,17 +312,6 @@ entries below are the complete record.
   fields and an `advisory` check status
   ([#3907](https://github.com/EffortlessMetrics/ripr-swarm/issues/3907)).
 
-- Test, eval-sweep, diff-load, gate, `cli_smoke` and `seam_cache` cleanup no
-  longer discards `remove_dir_all`, `remove_file`, permission-restore or
-  `set_current_dir` results with `let _ =`; a cleanup failure is still
-  ignored. `clippy-debt-0001` stays deferred, and its `blocked_by` text counts
-  the remaining `let _ =` sites
-  ([#4013](https://github.com/EffortlessMetrics/ripr-swarm/issues/4013),
-  [#4027](https://github.com/EffortlessMetrics/ripr-swarm/issues/4027),
-  [#4029](https://github.com/EffortlessMetrics/ripr-swarm/issues/4029),
-  [#4038](https://github.com/EffortlessMetrics/ripr-swarm/issues/4038),
-  [#4040](https://github.com/EffortlessMetrics/ripr-swarm/issues/4040),
-  [#4046](https://github.com/EffortlessMetrics/ripr-swarm/issues/4046)).
 
 
 - `path_dependencies.rs` no longer carries `allow(dead_code)`.
@@ -338,11 +327,6 @@ entries below are the complete record.
   `clippy-exception-0001` is retired
   ([#3995](https://github.com/EffortlessMetrics/ripr-swarm/issues/3995)).
 
-- `crates/ripr/README.md` Development now leads with `cargo xtask precommit`
-  and names `ci-full` as the complete local pass. The sequential cargo
-  block is labeled targeted-rerun inventory, matching `AGENTS.md` (#3775)
-  and `docs/IMPLEMENTATION_PLAN.md` (#3817)
-  ([#3830](https://github.com/EffortlessMetrics/ripr-swarm/issues/3830)).
 
 
 
@@ -369,16 +353,6 @@ entries below are the complete record.
   the required module tokens in `AGENTS.md`, `CLAUDE.md`, and
   `docs/ARCHITECTURE.md` so the `#1943` drift class cannot recur silently
   ([#3774](https://github.com/EffortlessMetrics/ripr-swarm/issues/3774)).
-- `docs/handoffs/README.md` labels retained campaign closeouts as historical.
-  `docs/agent-context/repo-map.md` no longer names the retired active-goal
-  manifest as a live selector
-  ([#3777](https://github.com/EffortlessMetrics/ripr-swarm/issues/3777)).
-- Schema 0.3 no-panic allowlist `id` values are now unique and gated.
-  `cargo xtask check-no-panic-family` rejects a colliding `id` even when
-  the selectors differ. Four reused `panic-0051`..`panic-0054` rows for
-  the RIPR-SPEC-0112 `cli_smoke` sites were renumbered to `panic-0071`..
-  `panic-0074`
-  ([#3799](https://github.com/EffortlessMetrics/ripr-swarm/issues/3799)).
 
 - The 0.11.0 support claim now describes the Rust gap-repair loop as `usable
   alpha`, not unqualified `usable`. Fixture, package, editor, bounded test-only
@@ -462,8 +436,6 @@ entries below are the complete record.
   `language_adapter_unavailable` and `language_scope_unsupported` limitations
   name JavaScript files and the TypeScript/JavaScript adapter when JS files
   are present. TypeScript-only and other-language texts are unchanged (#4908).
-- Reuse identical successful test-listing argv within one file-policy invocation,
-  while retaining each ledger line's validation and host applicability disclosure (#5090).
 - Local gate reports retain bounded child-command argv, native outcomes, elapsed observations and available Cargo progress counts without changing gate selection or granting compilation or cache-reuse authority (#5090).
 - `ripr doctor` completed-with-findings runs now exit 3 instead of 2, on both the human and `--json` surfaces; the report and the `doctor found issues` error text are unchanged, clean runs still exit 0, and usage or operational failures before a report exists still exit 2 (#5102). Migration note: previously a completed `ripr doctor` diagnosis with failed checks exited 2 (old) and now exits 3 (new). Orchestrators branching on doctor's exit status are affected: branch on 0/3 for completed diagnoses (read the report on 3) and reserve 2 for could-not-complete invocations that produced no report.
 - Performance (`ripr agent repair --phase before`): the packet, start, and snapshot
@@ -537,7 +509,6 @@ entries below are the complete record.
   removed copy ever reach the 1.22 decode, derivation (not the stored
   copy) wins (#5415).
 - The committed mutation spot-check receipt is now a real harness run (`ripr-mutation-spot-check-v2`) over the five pinned repositories, and it records `analyzer_version`, so the public proof page names the ripr build behind its mutation agreement instead of disclosing "build unrecorded". `public-proof` reads the v2 `canonical_precise` records, so the agreement and join-coverage bars move with the stricter join (#5982).
-- Split the generated workflow's line budget out of `first_run.over_budget_steps` into its own `first_run.over_budget_workflows` metric, so a large `init_ci` file no longer reads as a slow or noisy first-run step. `over_budget_steps` now counts only time and output-length budgets. The committed first-run baseline is updated to match (#5983). The public-proof page still derives its own `first_run.over_budget_steps` from receipt friction text, which includes the workflow-size flag, and is unchanged here.
 - Source-promotion preflight lists each parent's unfolded `changelog.d/`
   fragments and refuses a reviewed join tree that still holds one. The
   back-sync verifier refuses a released source head that still holds one, so
@@ -550,12 +521,6 @@ entries below are the complete record.
   moves to schema 1.21, and out-of-range, split-character, or legacy
   bare-string payloads fail the decode so the entry cold-recomputes
   (#5415).
-- The DX scoreboard and Rust corpus nightlies gate against baselines recorded
-  on hosted runners, keyed on the runner's CPU model so a night on different
-  hardware leaves wall time and memory uncompared instead of failing. Both
-  lanes keep the corpus outside the cached `target/`, and the scoreboard
-  refuses a corpus directory that git resolves to an enclosing repository,
-  which could otherwise detach the caller's working tree (#6726).
 - `pilot-summary.json` (schema 0.4) now carries `actionable_seams_total_is_lower_bound` and `seam_limit` on complete summaries, so a JSON consumer can tell a seam-limit-cut lower bound from an exact count (#6739).
 - Rust diff checks reuse the run-level proximity reach graph across findings,
   avoiding repeated graph setup for changed match arms (#6778).
@@ -610,8 +575,6 @@ entries below are the complete record.
   local roles; resolved indexed external test context remains excluded. Genuine
   record fields keep their runtime classification. No test-exposure credit or
   output schema changes (#7251).
-- The real fixture cache-binding tests now own distinct fixture, fact-cache and output paths across test processes. Native Cargo-lock contention controls retain populated facts and rendered output, and failed or aborted runs clean only paths their owner acquired (#7300).
-- The committed dx-scoreboard baseline now holds main's Rust verdict-corpus rates (false verdicts 29/477, abstention 177/477), accepting the retained abstention rise on the original 203 cases that #7552's case-aware gate reports; each refreshed entry names the revision and committed rows it came from (#7325).
 - `ripr first-pr --check` now exits 2 when the current start-here packet records a blocked state (wrong root, missing or malformed artifacts), and `ripr help first-pr` documents the exit contract; write mode still exits 0 after composing the packet (#7373).
 - The `ripr plus` indeterminate receipt warning and `ripr help plus` now say that no ripr command produces the missing complete test-efficiency measurement, candidate-binding and scope-disposition evidence yet (tracked in #7222), instead of ending at "inspect the source evidence" (#7375).
 - `ripr check --format human-full` shares identical evidence and guidance with
@@ -691,13 +654,6 @@ entries below are the complete record.
   selectors remain `seam_not_found`. Consumers must accept `0.2` and route
   ambiguity to path/seam-ID disambiguation. Exit 3, empty stdout, human
   guidance, and no-write refusals are unchanged (#7762).
-- Python verdict corpus: RIPR-SPEC-0238 example 10
-  (`np.testing.assert_array_equal`) now has a case in a new numpy subject,
-  so the corpus covers all 40 in-scope spec examples (floor 40). The case
-  reads `limited` (`static_unknown`), as the spec expects for an unknown
-  assertion helper (#7819).
-- Verdict corpus gains five runtime-labeled authored cases pairing the #7976 field-read guards (observed, rewritten and shadowed binding, ordinary assertion, `should_panic`) so a regression of either guard moves a scored row (#7976).
-- The committed dx-scoreboard baseline now records case-population evidence for the thirteen remaining trust corpus comparisons (TypeScript, Python, Perl and oracle rates) at the current corpus observation, each with `population_provenance` approved in #8035, so the full trust gate compares them instead of failing on missing population evidence (#8035).
 - Project-root and TypeScript package discovery now recognize array or object
   `package.json` `workspaces` markers, including Yarn object forms, while
   ignoring scalar placeholders without validating package-manager schemas (#8126).
@@ -926,12 +882,6 @@ entries below are the complete record.
   integrity-checks only the files that missed. On ripr-swarm (about 4,500
   cached entries) one edit took the cached-parse phase of `ripr pilot` from
   5.7 s to 2.5 s; output is unchanged. The saving grows with the cache (#6669).
-- A nightly and on-demand `first-run-install` workflow now times a cold
-  `cargo install ripr --locked`, walks the first-run path, and ingests the
-  receipt into the `first_run` scoreboard. It stays ungated until a same-runner
-  baseline is committed as `metrics/dx-scoreboard/first-run-baseline.json`; a
-  test now shows a slower install failing the gated comparison. Pull requests
-  do not run it (#5983).
 - `ripr init --ci github` writes a 150-line workflow, down from 385 (#5409).
   The inline-comment capture and publish logic moved from jq into two new
   commands, `ripr pr-comments existing` and `ripr pr-comments requests`, so the
@@ -1109,34 +1059,17 @@ entries below are the complete record.
   language-marker detection refuses it (e.g. Python markers in a binary
   without `lang-python`); it succeeds with the detection note carried in
   the output (#9604 batch B).
-- The Rust verdict corpus gains `authored-idiom-kit` with 21 runtime-labeled
-  cases for standard-library test forms (`#[should_panic(expected)]`,
-  `Result`-returning tests, `catch_unwind`, hand-written mocks and recorders,
-  seeded property loops, table-driven loops, assertion helpers and macros,
-  `Display` string pins, doctests, `tests/` integration tests, out-of-line test
-  modules and fixture builders) and a new `std_test_form` coverage axis with a
-  floor of 21. Four cases read as false actionable and are listed in the
-  `[[known_false]]` ledger with owning issues (#7089, #9608, #9609, #9610).
 - The editor-refresh scoreboard instrument no longer waits out its deadline on a Windows verbatim checkout path, a superseded save refresh, an opening refresh queued behind another analysis, or a `stopped` attempt (#9357).
 - The speed scoreboard times an edited-save refresh through `ripr lsp --stdio`
   per corpus repository, once with the client answering progress creation and
   once never answering it, so a refresh that waits on the client shows up as a
   regression instead of as slow analysis (#5317, #9149).
-- `first-run-archive` (on demand) now requires an explicit `version` input
-  instead of defaulting to 0.10.0, and rewrites whichever version the
-  QUICKSTART snippet pins, failing if it pins none (#2769).
-- `server-archive-qualification` takes `candidate_ref` in the same
-  `refs/tags/ripr-release-<version>-<candidate_sha>` grammar as the Windows
-  packaged lane, and `release-server-binaries` forwards its optional
-  `candidate_ref` instead of hard-coding an empty tag (#2769).
 - `ripr pilot` shares one inline-target Git observation between its terminal and
   Markdown guidance, preserving the rendered precondition text (#10037).
-- Added an end-to-end `evidence_for_seam` test that two test files with identical call-site facts both reach the seam evidence (#10292).
 - A top-level `crate::name!` call to a `#[macro_export]` test generator now registers its tests without a `use`, when exactly one macro of that name exists in the file's crate. A bare `name!` call with no import, a nested `crate::name!` and other paths still index nothing (#10298).
 - A grouped `use crate::{a, b};` now resolves each plain `#[macro_export]` test generator member like a single `use crate::name;` import, and the remaining members stay valid. Renamed, nested and glob members still index nothing (#10298).
 - A `macro_rules!` test generator marked `#[macro_export]` and named by `use crate::name;` now registers its tests when exactly one macro of that name exists in the file's crate. Before, a table invoked through such an import read as `no_static_path`. A second definition of the name, an export the scanner cannot list, renamed or glob imports and cross-crate paths still index nothing (#10298).
 - A local `macro_rules!` test table whose rows are written `name => (..)` now expands one test per row, so the `=>` row layout reads like the same table written with `,`, `;` or `:`; a spaced `= >` or a longer punct ending in `=>` still indexes nothing (#10298).
-- The required Rust run no longer repeats `cargo check --workspace --all-targets` as its own step: Strict workspace Clippy builds the identical unit set, so the compile ran twice for the same result. The `product.rust.workspace_check` gate is retired and `product.rust.clippy` now states that it carries the type-check (#10341).
 - Python diff mode now analyzes up to 4000 workspace `.py` files by default (was 800), so a Django-sized workspace completes instead of returning `partial_with_limitations`. Per-file fact extraction and the cross-file write index now parse in parallel, and module constant checks reuse the existing parse; Django's full walk dropped from about 10 s to 5.5 s on 4 cores with identical findings (#10441).
 - A new spec registers its index row in `docs/spec-index.d/RIPR-SPEC-NNNN.md` instead of appending to the `docs/specs/README.md` table; `check-spec-numbering` and `check-doc-index` read the README and the fragments, so two PRs that each add a spec no longer conflict on the README tail (#10455).
 - `ripr check` prints the ten-line Evidence legend on the first run in a build tree and keeps one `Terms:` pointer line afterwards, so repeat runs put the finding's reasons directly under the Evidence line. `--legend` prints the definitions again without counting as the first run; other formats and library callers are unchanged (#10481).
@@ -1360,12 +1293,6 @@ entries below are the complete record.
 - A boundary local preceded only by `let flag = !flag;` rebindings or function-local integer `const` items now resolves to the boundary the comparison actually reads, so a test that misses it is reported as a gap instead of `infection_unknown`. Any other prelude shape keeps the earlier refusal (#12771).
 - JSON refusals: under an explicit JSON request, two flags that cannot be used together (`ripr context --json --base main --diff a.diff`, `ripr rerun --json --changed-test tests/a.rs --gap tests::x`, `ripr agent packet --json --seam-id s --gap-id g`) now write the `cli_refusal` document with code `conflicting_flags`, one of the conflicting flags as `token`, and the command's help route as `next`, instead of leaving stdout empty. `rerun --changed-test` with `--gap-ledger` now types as this conflict rather than staying untyped, `capabilities --markdown` beside `--json` or `--language` types the same way, and `agent repair --phase after` with neither `--attempt` nor `--seam-id` types as `missing_required` naming `--attempt`. `check` conflicts keep their own check refusal. Wording, exit code `2` and stderr are unchanged, and without a JSON request stdout stays empty (#14925).
 - JSON refusals: under `--json`, a typed `ripr repair`, `ripr continue` or `ripr status` refusal that stops before any check (for example `ripr continue --json` with no attempt, `ripr repair --json` with no eligible seam, or an unanchored directory) now writes the `cli_refusal` document on stdout with the reason `code` and a new `disposition` field (`retryable`, `terminal`, `needs_selection` or `not_started`), instead of leaving stdout empty. Exit code `3`, the stderr prose and the `ripr: refusal code=` line are unchanged; without `--json` stdout stays empty (#14931).
-- Contributor landing guidance now leads with the live native merge queue:
-  `docs/MERGE_FLOW.md`, the finish-pr skill copies, `AGENTS.md`, `CLAUDE.md`
-  and the agent-context docs no longer offer the direct expected-head squash or
-  `.agents/skills/finish-pr/scripts/guarded_merge.py` as a fallback, the
-  queue-only CI claim matches the triggers that are still installed, and the
-  rollout note no longer reads as a live imperative (#14947).
 - JSON refusals: `ripr repair --json` with several eligible seams and `ripr continue --json` with several current attempts now list their choices in the `cli_refusal` document as `error.choices` (`total` plus items with a `label`, the runnable `command`, and a `powershell_command` when PowerShell needs a different line), so a script can pick one without parsing stderr (#14980).
 - `ripr explain <file:line>` and `ripr context --at <file:line>` now say
   which reason applies when the file has no finding in a complete run: the
@@ -1645,7 +1572,6 @@ entries below are the complete record.
 - The default `ripr check` render's `Hidden:` list now tells the three unknown classes apart (`unknown: infection unclear`, `unknown: propagation unclear`, `unknown: static analysis limited`) instead of one bare `unknown`, and a `Hidden classes:` block glosses each class named by a listed row once in plain words. The shared plain label, JSON and `--format human-full` are unchanged (#9373 items 2 and 3, #8165).
 - A `map(..).collect::<Result<Vec<_>, _>>()` owner tail pinned by an exact `assert_eq!` on a non-empty literal input now reads `exposed` through RIPR-SPEC-0265, and plain string literals count as run elements. `Result` is held to the same rebinding check as `Vec`; an empty input keeps the earlier reading, and a test whose only pins are `Err(..)` is withheld because a `Result` collect stops at the first `Err` (#9490).
 - An exact pin of a `std::thread::spawn(move || e).join().unwrap()` owner tail is credited: the closure runs once on every call, so the change is read inside `e` (RIPR-SPEC-0265 rule 4). A branch or short circuit in `e`, an unqualified `thread::spawn` and `unwrap_or` keep the earlier reading (#9490).
-- Documented the two mocha hook-built receiver corpus rows as limited by design (RIPR-SPEC-0246 Decision 9); no analyzer behavior changes (#9496).
 - Python: an explicit `approx(expected, rel=, abs=)` band is evaluated for a one-statement arithmetic owner under a literal-argument call, so an edit that leaves the band is credited and one that stays inside it is a weak gap instead of abstaining; every other shape still abstains (#9546).
 - Python: `caplog.messages` and `any(...)` over `caplog.records` assertions on a changed logging call are evaluated like `caplog.text` (a whole formatted message or a substring of one), so an edit that removes the asserted message is credited instead of reading a weak gap; indexed, filtered and whole-list forms abstain (#9546).
 - Python: `not in caplog.text`, `not in caplog.messages`, `not in [r.message for r in caplog.records]` and `not any(... for r in caplog.records)` assertions on a changed logging call are evaluated like their presence forms, so an edit that puts the asserted-absent text into the message is credited and one that leaves it out reads as a weak gap instead of abstaining (#9546).
@@ -1713,7 +1639,6 @@ entries below are the complete record.
   and a new row records the pilot/status route resolving to the gap-bound start
   without cycling. Python keeps its terminal reason. Static evidence only
   (#9103, RIPR-SPEC-0210).
-- Numbered the acceptance examples of RIPR-SPEC-0168, 0171 and 0172 and mapped them in the Rust verdict corpus: four new runtime-labeled cases (loop body in `unsafe {}`, custom `[lib] path` dependent, import with the call only in a comment and string, nested-package owner), four existing cases cited, five examples waived with reasons; the custom `[lib] path` row reads as a gap and is tracked as known false (#10101).
 - Python reach admission no longer copies the whole needle set for every pytest fixture host it scans. On Home Assistant (about 20,000 Python files, 3-file diff) a warm draft check drops from 17.95 s to 3.50 s wall and from 65.9 s to 8.6 s CPU at the same 487 MiB peak, with byte-identical findings (#11348).
 - The source-promotion preflight receipt now retains `path_record_count` and a NUL-terminated `path_record_sha256` for the source-changed, swarm-changed and swarm-only path inventories, so an omitted, added or newline-split path changes the retained denominator (#4006).
 - Reach widening looks up callers from a per-index inverted call-name map
@@ -1741,7 +1666,6 @@ entries below are the complete record.
   and values are unchanged (#11020).
 - A bare `ripr repair` that starts nothing now ends with a next step that matches what `ripr check` says about the change. When every changed spot is already checked by existing tests it says there is nothing to do. When the changed lines touch no code a repair can start on, it says that first and points to writing the test by hand. It no longer offers a `ripr agent stub` command that would itself refuse (for example for an async or generic function), and names why instead; the MCP server now says the same. An opaque spot (one ripr could not trace) now says what could not be established instead of "this kind of finding"; intentional and suppressed spots keep the general wording, and "already grip it" reads "already check it" (#11111).
 - `ripr check` on a large workspace no longer repeats the trusted-macro site scan for every analysis pass: the scan result is held on the index, keyed by the index state it was computed under (file text, workspace macro scope, module edges), and passes over that same state reuse it. Findings and classifications are unchanged; a changed file or macro context recomputes (#11509, #11205).
-- CI security posture: `security.yml` now runs the `cargo-deny` advisory/licence/ban/source check weekly on `main` (and on demand) so new RUSTSEC entries surface without a merge; Dependabot cargo and npm updates wait 7 days after release; the `droid*` workflows default to read-only token permissions; first-party actions in the secret- and write-holding workflows (badge endpoints, coverage, test analytics, ub-review) are pinned to full commit SHAs (#11529).
 - CLI refusal and argument errors (agent, check, gate, baseline, cache, config, doctor, init, pilot, receipt, policy, swarm and related commands) now name the next step to take, and their baseline entries in `policy/refusal-next-step.d/` are removed (#11713).
 - `ripr agent brief|packet|verify|verify-execute|receipt` without `--json` now says to add `--json`, and `ripr agent verify` without `--before` or `--after` says which snapshot to pass. A test (`refusal_next_step`) now fails when a new error message describes a failure without naming a next step; the existing messages that still lack one are listed per source file under `policy/refusal-next-step.d/` and shrink as they are fixed (#11539).
 - `ripr repair`, `ripr continue` and the matching `ripr agent repair` refusals now print one stable stderr line, `ripr: refusal code=<code> disposition=<retryable|terminal|needs_selection|not_started>`, so a script tells an attempt awaiting its focused edit from a terminal one, an edit-cage violation (exit 2, terminal), no current attempt, several attempts, a start held by an uncommitted test file and a seam with no test route without parsing prose; a repeated `ripr continue` after a confirmed-complete attempt now reports its already-complete status and exits 0 instead of refusing (#11597).
@@ -1753,14 +1677,12 @@ entries below are the complete record.
 - TypeScript preview text says "check" where it said "discriminator": the "cannot name a safe target check or observer shape" reason, the "whether a test checks this behavior is not established" cap, and the two "reach … but not confirmed" analyzer limits. The wire code `discriminator_not_established` is unchanged. 23 TypeScript fixtures were re-blessed one by one (#11619).
 - A diff that touches no Python file no longer indexes the Python workspace. In a Rust repository that ships Python tooling (servo, 200,000 files under `tests/wpt`) this was most of the warm check: servo's pinned Rust change goes from 3.6 s to 2.2 s warm and 6.3 s to 2.4 s with an empty cache, with byte-identical `--json` output. Python findings were already produced only for changed Python files, so none change; a Rust-only diff no longer reports Python file-read counts for files it cannot affect (#11649).
 - TypeScript preview findings that cannot be promoted to a repair packet (no trusted related test, heuristic-only test link, no safe target shape, incomplete packet contract) now report `gap_state: unknown` instead of the non-vocabulary word `advisory`. `unknown` is one of the five `EvidenceState` values and is never actionable or a clean result; `actionability_category` still names the specific reason (`missing_context`, `ambiguous_related_test`, `missing_target_shape`, `incomplete_repair_packet`). Consumers that matched the literal `advisory` gap state in TypeScript JSON, SARIF, GitHub or LSP evidence text need to read `unknown` (#11691).
-- CI supply chain: every external `uses:` in `.github/workflows` and `.github/actions`, first-party `actions/*` included, is pinned to a full commit SHA with a version comment, and `check-workflows` now rejects an unpinned `actions/*` reference. The retired-major check also reads the pin's version comment, so a SHA pinned to a retired major (for example `actions/checkout@<sha> # v4.2.0`) is still rejected (#11692).
 - The `agent` scoreboard board now measures how many bytes the first `ripr check` writes on each pinned agent-as-user target, once per output format (`agent.check_bytes_human`, `agent.check_bytes_agent_format`, `agent.check_bytes_json`), and the committed agent receipt is gated on them against the prior receipt. `--format agent` may grow by at most the larger of 10 percent and 300 bytes; the xtask receipt check (not the bare `dx-scoreboard --gate` command) fails when the committed receipt stops reporting a measured metric or target. `docs/AGENT_AS_USER_RUNS.md` has the dated 2026-10-31 pass (#11816).
 - The Perl preview GapRecord projection now reports `gap_state: unknown` instead of the non-vocabulary word `advisory`, matching the TypeScript change. `unknown` is one of the five `EvidenceState` values and is never actionable or a clean result; the evidence-promotion gate already treats `gap_state: unknown` as blocked evidence. Consumers that matched the literal `advisory` in Perl GapRecord JSON need to read `unknown` (#11880).
 - The macro-visibility resolvers (the facts pass and the classifier) share derived macro scopes instead of each parsing every Rust file again. On servo (436d98dc, empty cache) the cold pilot parsed 1,730 files three times each, 62% of the bytes it parsed; sharing cuts the cold pilot about 6% (CPU 55.6 to 51.7 s and 57.2 to 53.1 s, wall 43.5 to 40.6 s and 44.9 to 42.1 s, two paired runs on a loaded 4-core box), with the same `repo-exposure.json` and `agent-seam-packets.json` apart from paths, hashes and timestamps (#11948).
 - The release report's packaged-CLI pilot check accepts the pilot packet file's `run_status` of `packet_bound_applied` (the default packet bound) as a finished run, so the 0.11 release gate does not fail when the fixture has more eligible packets than the bound; `seam_limit_applied`, `limited_declined_files` and any other status still fail (#12065).
 - `ripr pilot` bounds the `seams[]` of `repo-exposure.json` to `RIPR_PILOT_REPO_EXPOSURE_BYTES` bytes (default 8,000,000; `0` writes every seam), because `RIPR_PILOT_SEAM_BUDGET` bounds the seam count only and the file reached 13.1 MB at the default 2000 seams. A cut keeps the current-change seams first, sets `run_status` to `limited_repo_exposure_bytes` (a seam limit keeps `seam_limit_applied`), reports `seams_rendered` and `seams_total` in a `pilot_repo_exposure_byte_bound_applied` limitation and in `pilot-summary.json`, and drops the artifact identity, so `ripr outcome` and `ripr agent verify` refuse the file by name instead of comparing it. `agent-seam-packets.json`, `repo-exposure.md` and the ranking still cover every seam (#12108).
 - The default `ripr check` screen says "the missing check" instead of "missing discriminator" in the TypeScript preview Next step and the TypeScript "Safe next action" packet line, "Check (observed, advisory)" instead of "Discriminator (observed, advisory)" for the observed-evidence line, and "exact-value check" instead of "exact-value discriminator" in the Python and TypeScript observed wording; the pilot Python repair card warning says "the missing check" too (#12124). JSON and `--format human-full` carry the same producer strings, so their goldens changed with them; machine field names are unchanged.
-- The evidence-promotion honesty corpus pins the related-test oracle strength of the #12132 proximity case: the test that pins another function is `none` on the three `consume` arms and `strong` only on `reduce` (#12145).
 - A `ripr repair`, `ripr continue` or `ripr agent repair` refusal now opens its stderr with the plain-words reason and next step, and prints the machine line `ripr: refusal code=<code> disposition=<disposition>` on its own later line instead of first; the line, the exit codes and the JSON `code` field are unchanged (#12193).
 - The `unsafe block (unchecked assumption)` label now resolves the `unreachable_unchecked` / `assert_unchecked` call through the file's `use` bindings (bare, renamed, aliased `hint` module, `std::hint::*` glob, `intrinsics` path). A bare name nothing imports, a project function of that name, or another module's import keeps the plain `unsafe block` label (#12196).
 - The editor hover shows "check" where a producer stage summary says "discriminator" (JSON, SARIF and the CLI Evidence line keep the producer text), and the LSP evidence-context rejection reasons say "spot" instead of "seam". New tests keep editor status, hover and code-lens prose free of "seam" and "discriminator" (#12213).
@@ -1771,7 +1693,6 @@ entries below are the complete record.
 - The VS Code extension says "spot" and "missing check" where it said "seam" and "missing discriminator": the first-action and repair packets, receipt status lines, the deferred and no-spot status summaries, the "no spots" status bar text, and attempt labels. A guard test fails if either word returns to an extension string (#12213).
 - Human repair-card surfaces (agent card stop lines, canonical next-action rendering, and default/explain Python repair-card sections) say "spot" and "missing check" on the known producer phrases. JSON, SARIF, and `human-full` keep the producer wording unchanged (#12214).
 - The editor hover, repair code-action packet and test skeleton comment say "the missing check" in the Python stop condition "Stop if the expected value for the missing check is ambiguous." The producer string in JSON, SARIF and agent output is unchanged (#12214).
-- Test coverage for the plain-words Python stop condition: hover, repair code-action packet and test skeleton render it end to end, and a drift test pins the producer sentence to its editor rewrite (#12214). No user-visible output changes.
 - The editor hover's plain-words pass now leaves bracketed literal lists and the test names after "No test is seen calling ..." untouched, and a test fails if a protected producer wording drifts (#12284). No JSON, SARIF or CLI output changes.
 - The claims assertion macros (`assert_ok_eq!`, `assert_some_eq!`, `assert_ok!`, `assert_some!`, `assert_err!`, `assert_none!`) are described in one table that the import scan, the drop-in crate lookup, the payload route and the equality nomination all read, so a new claims macro is a single row. No finding changes (#12394).
 - `ripr cache export` now names which input changed when it refuses with "workspace inputs changed during export" (for example the seam limit or the analyzed file list), instead of only saying something changed (#12421).
@@ -1814,18 +1735,11 @@ entries below are the complete record.
 - Repo-wide runs that read the seam-facts cache now say on stderr when the cache has no usable entry and the full walk will run, and the audit-path notice only promises faster warm reruns when a stored cache entry exists; otherwise it says the first run on the workspace pays the full walk (#12505, #12553).
 - A test that pins a literal neither the owner before the diff nor the owner after it returns for the call's literal arguments no longer earns the owner-return credit: `assert_eq!(checked_div(17, 5), Ok(9))` and `assert_ok_eq!(checked_div(17, 5), 9)` when the tail moved from `Ok(a / b + 1)` to `Ok(a / b)`, or a pin on `Ok(0)` when both versions take the `Err` guard exit. The test fails on both versions, so it cannot notice the change. A literal pinned to the old or the new value still credits. A closed evaluator reads integer arithmetic over literal arguments in the parameter type; anything it cannot evaluate (a name, an expression argument, a method, a cast, an overflow, a diff with no old line) keeps the current reading (#12716).
 - A bounded `.map(owner)` chain now credits the owner pin when the change is invisible at the first literal input but visible at a later one; a change invisible at every input still reads `static_unknown` (#12841).
-- Added xtask output-edge property tests (#12919): over generated Rust workspaces and diffs, every renderer emits only the static class vocabulary and none of the gate's runtime-outcome words, finding ids are unique and stable under diff reordering and unrelated line shifts, and JSON/SARIF output validates against `check.schema.json` and a SARIF 2.1.0 envelope subset. Test-only; no product output changes.
 - An empty `ripr check` range on the comparison base now says the diff is empty instead of blaming the language, prints the paste-ready `ripr check --base HEAD~1`, and a range with changed files but no checkable behavior hints that the base probably already includes the production change (#13036).
 - The default `ripr check` missing-check line no longer says "No strong assertion was detected" next to a next step that says a related test already has an exact assertion; it says no assertion was tied to the changed value (#13037). JSON and `human-full` keep the classifier wording.
 - `ripr evidence-health` now shows the same stderr stage lines and heartbeats as `ripr check` while it walks the workspace, so a long run on a very large source file no longer looks like a hang; `--quiet` (or `RIPR_QUIET`) silences them (#13055).
 - Semantic `ripr.toml` validation failures now print `path:line:column` on the CLI, and `ripr doctor --json` exposes structured `checks[].validation` coordinates for the same diagnostic (#2624).
-- The wheel and Windows shard qualification workflows accept an optional
-  `candidate_sha` dispatch input, so every exact-candidate qualification lane
-  can be dispatched from `main` against the release candidate commit (#2769).
-- LSP backend: the open-document store, save digests and last published diagnostics now live in an owned `QuarantineLedger` (lsp/state.rs) with the digest and quarantine-marker transitions as methods; behavior is unchanged (#2941).
 - LSP backend: the config-pull epoch, lifecycle state, coalescing flags and scope root now live in one owned `ConfigPullCoordinator` (lsp/state.rs); behavior is unchanged (#2942).
-- Moved the evidence-promotion semantic-assertion and corpus tests out of `xtask/src/tests.rs` into `xtask/src/tests/evidence_promotion_semantics.rs`, a behavior-preserving split with the same 27 tests (#2948).
-- Added the shared `LanguageAvailabilityReport` DTO and effective-enablement resolver in `domain`, separating detection, compiled availability, configured intent and effective enablement with remediation steps for each state that needs user action (available states carry none). Check, doctor and editor consumers follow in later slices; no effective default changes (#2959, #2615).
 - The `languages.enabled` unavailable-adapter config error and the preview-language advisory's build-gap recovery now come from the shared `LanguageAvailabilityReport` resolver instead of re-deriving availability from `is_available`; message text is unchanged. Check/JSON/diff-report text is unaffected; per-surface exposure of the full report follows in later slices (#2960, #2615).
 - LSP `ripr/analysisStatus` and workspace status now project `availability_state` and ordered `remediation` from the shared `LanguageAvailabilityReport` on each `unavailable_languages` row, while keeping the editor recovery sentence for setup actions (#2962, #2615).
 - VS Code setup diagnosis and language-not-enabled status prefer the server remediation steps when building the next safe action (#2962).
@@ -1867,7 +1781,6 @@ entries below are the complete record.
   payload now fails the step on every platform instead of falling back to
   `cargo install`, and Windows ARM64 reports an explicit unsupported error.
   Regenerate the workflow to pick this up (#6245).
-- Pinned what ripr reads today for each `claims`, `approx` and `float-cmp` assertion macro family (presence, direct payload equality, payload extraction, tolerance equality and inequality, debug-only), and added a fixture proving the inequality tolerance next step end to end. Findings and credit are unchanged (#6645).
 - A finding limited by an `approx` or `float-cmp` tolerance assertion macro (`assert_relative_eq!`, `assert_abs_diff_eq!`, `assert_ulps_eq!`, `assert_approx_eq!`) now says the macro reads like a floating-point tolerance comparison whose tolerance and effect ripr cannot establish, and points at checking the tolerance against the smallest difference the change can make, instead of the generic "custom assertion macro" step. Classification and credit are unchanged (#6645).
 - `ripr check --format repo-exposure-json` collects named files during seam rendering instead of parsing each seam's JSON back, so large repo-exposure reports render faster with identical output (#8643).
 - `ripr check --format repo-exposure-json` (and other repo-inventory
@@ -1897,7 +1810,6 @@ entries below are the complete record.
 - MCP: a `superseded` repair-attempt or receipt read for a session transaction still in memory now carries `data.canonical_id`, `data.item_in_current_snapshot` and a `data.next` route (re-prepare the same item, or list the current items), so prepare, edit, refresh does not end in a dead failure (#11622).
 - MCP: a `ripr_prepare_repair` refusal for an `infection_unknown` predicate item that carries a typed producer static limit now returns `next.kind: terminal_static_limit` with the limit and a `ripr_get_top_limitation` route, instead of an edit-and-recheck route that cannot change it (#11622).
 - The DX scoreboard now carries runner-independent ratchet ceilings on the `ripr-swarm` and `ripr-swarm-2026-10` rows (warm check time and memory; cold pilot time and memory on `ripr-swarm-2026-10`). With `--gate`, a sample above its ceiling, or a selected ceilinged row that produced no value for that metric, fails the run instead of reading as below target (#12947).
-- Added an advisory, `workflow_dispatch`-only `Pilot Measure` workflow that builds a release `ripr` on a hosted runner, reports the byte sizes, exit code and `run_status` of `ripr pilot` on this repository, and prints the agent-format `open=`/`stop=` state on the pinned humantime fortnight commit, so #11951 and #12058 can be confirmed on a current-main release binary; it asserts nothing (#11951, #12058).
 - `Pilot Measure` now builds `ripr` into a runner-temp target directory outside the pilot root, takes a `timeout_ms` dispatch input (default 1800000, clamped to 2700000 so the job cap leaves room for the timeout packet) for `ripr pilot --timeout-ms`, echoes its summary to the job log, and reports whether `repo-exposure.json` was written and its size (#11951).
 - `ripr pilot` now writes at most 3 packets to `agent-seam-packets.json` by default, actionable packets first, instead of 2-4 MB of mostly static-limitation packets; the file reports the cut in `limitations[]`, and `RIPR_PILOT_PACKET_BUDGET=0` writes every packet (#11951).
 - In the `ripr pilot` copy of `agent-seam-packets.json`, `packets_total` now means the number of packets written, not the number of packet-eligible seams; `limitations[].packets_eligible` carries the eligible count when the bound cuts (#11951).
@@ -2427,7 +2339,6 @@ entries below are the complete record.
   checkout for findings without review guidance, or narrow `--base`/`--head`
   to a smaller diff. A larger `--timeout-ms` is listed last because the phase
   restarts from the beginning (#12940).
-- File policy reports invalid source paths before compiling or listing tests declared in `covered_by` (#13705).
 - Rust findings with no static test path can point to indexed tests in a directly
   dependent package while preserving the existing facade witness (#13974).
 - `ripr.toml` validation errors now say how to fix the entry: `[[overrides]]` rows name the key to add or remove, path settings say to use a repository-relative path, `handwritten_files` says to name exact files with the right extension, and a test-harness adapter/kind mismatch names the supported pairs (#14163).
@@ -2526,6 +2437,23 @@ entries below are the complete record.
 - The Rust repo-seam arm readings reuse one scan per test file for the
   foreign-import and macro-defined-name check, instead of re-parsing the
   test file for every seam that asks (#8664).
+- `ripr check` on a large Rust workspace reads module declarations and cfg gates for base-owner identity on a worker pool, with one shared token walk per file, instead of serially on one thread (ripr-swarm, 1,842 files: about 11 s to about 3.3 s for this phase), with unchanged findings (#13577).
+- Default human text names the classifier's fixed "nothing strong notices this" entry as `No strong assertion was detected` and prints the catch-all change type as `unclear` in Hidden lists; JSON `missing`, `--format human-full` and the stable tokens are unchanged. 153 default `human.txt` goldens were re-blessed one by one and the user-text ceilings lowered (#10691, #11619).
+- The repair-packet advisory on TypeScript and JavaScript findings now says "`ripr repair` covers Rust files only" instead of "the seam-based `ripr repair` covers Rust files only", on every surface that prints it (human, JSON, SARIF, GitHub, LSP). The claim is unchanged (#11619).
+- Found `ripr-contract`, an internal support crate published in lockstep with
+  `ripr` (ADR 0027): the domain DTOs and value-origin shells moved out of the
+  monolithic `ripr` rustc unit behind the unchanged `ripr::domain` facade, as
+  the first measured step toward the 8 GB largest-rustc target (#12726, #8382).
+- `ripr-contract` now ships `LICENSE-APACHE`, `LICENSE-MIT`, and a package `README.md` (wired via `readme` in its `Cargo.toml`), so the internal implementation package is complete for its first crates.io publish in lockstep with `ripr` (#16184).
+- The `ripr` crate is now packaged and published from a publish stage whose
+  source has its inline `#[cfg(test)]` modules removed, so the `.crate` fits
+  under crates.io's 10 MiB upload limit with room to grow. `cargo xtask
+  publish-dry-run` builds, packages and measures the stage and leaves it at
+  `target/publish-stage` for the real publish; the checkout keeps every test
+  (#14198).
+- `ripr cache status` prints a cleanup hint that exports the same
+  `RIPR_CACHE_DIR` the status process used
+  ([#3808](https://github.com/EffortlessMetrics/ripr-swarm/issues/3808)).
 - `ripr check` on a large Rust workspace reads module declarations and `cfg` gates on a worker pool, with one shared token walk per file, instead of serially on one thread (ripr-swarm, 1,842 files: about 11 s to about 3.3 s for this phase), with unchanged findings (#13577).
 
 ### Added
@@ -3063,11 +2991,6 @@ entries below are the complete record.
   controls for a later clearing publish and a foreign-URI publish, so a
   finding the editor no longer displays cannot pass (#7189 review). Fixture
   git runs through the shared deadline-bounded helper. No behavior change.
-- Compiling trait-shadow fixture pairs now pin test-local trait implementations,
-  out-of-line parent traits, and trait default methods in the independent
-  evidence-promotion honesty corpus. Matched runtime controls distinguish a
-  literal assertion of the production method from the same assertion of a
-  same-named test-local method (#7175, #7117).
 - `ripr check --format json` now embeds the same bounded
   `canonical_next_action` object the human triage renderer uses, including
   the selected item, effective diff source, and followable inspect route
@@ -3075,7 +2998,6 @@ entries below are the complete record.
   The generic JSON renderer and unbounded `pr-evidence` path still omit it
   because they have no navigation/provenance context.
 
-- Add `cargo policy check-executable-files` for Git-index executable policy without compiling xtask or the product/parser stack. Both front doors share the existing decisions and report; the preflight receipt still covers only workflow and agent-skill checks (#7324).
 - `repo-exposure-json` and `repo-seams-json` artifacts now carry a
   top-level `generated_at` stamp (`unix_ms:<millis>`, the same clock
   shape the gap-decision ledger uses) in their producer identity
@@ -3092,17 +3014,6 @@ entries below are the complete record.
   preserving the live cache and reporting missing optional facts (#7517).
 - `ripr check` names the `ripr.toml` that governed the run: the human header prints `config: <path>` after `root:` and check JSON carries top-level `config_path`, each exactly when a worktree config file was loaded. Built-in defaults stay an explicit absence, and candidate-tree runs keep their tree-config provenance in `identity.config_identity` (#7536).
 - `ripr explain`'s verdict-change recipe now carries the changed function's observed call shape when the source names it — `call \`greet(name: &str) -> String\`, directly or through a helper` instead of the bare owner name — and the `ripr context` packet's probe section gains an `owner_signature` field with the same observed data. Both surfaces read the same producer as `ripr agent stub`; a missing or unparsed source, or a shape that is not honestly nameable (typed `self` receiver, unbound type generics), declines silently to the previous behavior. No assertion value is synthesized; the `suggested_assertion_unavailable` limitation stands (#7796).
-- The TypeScript verdict corpus gains five runtime-labeled cases for
-  RIPR-SPEC-0258's committed-snapshot examples 2 to 6: a describe-joined
-  entry, a missing snapshot file, a hinted call, a `jest -u` test script and
-  a spaced `toMatchSnapshot ()` call. Spec-example coverage rises from 104
-  to 109 of 109, and the ledger floor with it (#7829).
-- The Rust verdict corpus gains four runtime-labeled cases for RIPR-SPEC-0231
-  examples 27 to 30 (`.any()` exact membership, a non-pinning `.any()` and a
-  path-qualified `std::assert_eq!`), and two existing cases now cite
-  RIPR-SPEC-0117 #7 and RIPR-SPEC-0120 #3. Spec-example coverage rises from
-  106 to 112 of 144, and the ledger floor with it. Two of the cases record
-  false verdicts tracked in #7857 and #7858 (#7859).
 - `ripr pilot --format json` prints the existing `pilot-summary.json` document
   on stdout and suppresses the human terminal, so CI can consume the packet
   summary without reading the out-dir. `--json` is not an alias (#7428).
@@ -3133,10 +3044,6 @@ entries below are the complete record.
   counts the structured fields when present and falls back to the prose match
   for receipts written before this field existed, so the committed first-run
   receipts keep rendering until the next walk refresh (#8722).
-- The Perl verdict corpus gains 24 cases that edit a producer packet to carry
-  the facts each RIPR-SPEC-0235 acceptance example names, and a spec-example
-  ledger that counts them: all 31 examples are now covered, with ripr's class
-  matching the spec's on every case but example 16 (#6654).
 - The generated GitHub workflow (`ripr init --ci github`) now posts one summary comment on same-repository pull requests and updates it on every push, so reviewers see the changed-behavior findings in the conversation instead of only on the Actions run page. The new `ripr pr-comments summary` renders it and only ever updates the comment `github-actions[bot]` posted. Set the repository variable `RIPR_SUMMARY_COMMENT` to `false` to turn it off; fork and Dependabot pull requests are skipped (#8402).
 - `docs/PUBLIC_PROOF.md`, generated by `cargo xtask public-proof` from committed
   receipts in `metrics/public-proof/`: scoreboard bars with trends, mutation
@@ -3147,25 +3054,6 @@ entries below are the complete record.
   or corpus-manifest receipt differs from its in-repo source; that comparison is
   advisory, so a corpus update does not fail required CI. The other receipts
   have no in-repo source and are committed harness output (#5405).
-- The Python verdict corpus gains eleven runtime-labeled cases for the
-  acceptance examples that had none: the guarded-arm activation gate
-  (RIPR-SPEC-0260 examples 1 to 5) and the same-class transitive-reach
-  limitation (RIPR-SPEC-0201 examples 1 to 6). Both specs now carry numbered
-  examples, so spec-example coverage rises from 40 to 51 of 51 and the ledger
-  floor with it. No case scores a false verdict (#6654).
-- The TypeScript verdict corpus gains nine runtime-labeled cases for the
-  acceptance examples that had none: strict identity matchers and the
-  dropped-field forms (RIPR-SPEC-0246 examples 11 to 14), a `jest.spyOn` on an
-  exported module object (RIPR-SPEC-0247 example 12), an assertion-shaped
-  call on a helper receiver (RIPR-SPEC-0252 example 6) and the refused custom
-  matcher forms (RIPR-SPEC-0262 examples 2 to 4). All nine score ideal, so
-  spec-example coverage rises from 112 to 121 of 121 and the ledger floor
-  with it (#6654).
-- `release-ledger` re-reads the recorded audit file at validation and rejects a ledger whose audit bytes no longer match the recorded sha256 (#9557).
-- Release ledger rule v1 gives `xtask` paths their own `automation` class and theme. They keep the same accepted control disposition, so no row changes disposition, but the ledger no longer reports repository automation as packaging (#2768).
-- Release ledger rule v1 counts a product `.rs` path as evidence when every hunk of the commit sits inside a `#[cfg(test)]` item (detected per hunk from `git diff -U0`), so a commit that only edits inline tests is `included_test_or_evidence` instead of product. A commit that also edits product code in the same file stays product. On the 0.11 dry-run range this moves 44 rows (35 to evidence, 9 to control) (#2768).
-- Release-ledger commands read at most 64 MiB per JSON, Markdown or audit input and fail with a named error beyond that (#9556).
-- The release ledger Markdown report shows each record's `theme` and a theme count table, matching the JSON ledger (#9536).
 - Python related-test rows on a weakly exposed finding now carry a typed `miss`
   and `why` in JSON, human, LSP and explain output: `weak_assertion` for a
   weak or smoke assertion and `observation_unconfirmed` when a strong
@@ -3206,9 +3094,6 @@ entries below are the complete record.
   bytes and `schema_version` `ripr-targeted-rerun-v1` are unchanged (#3920).
 - `ripr check --format check-findings-json` emits a producer-identified, unbounded diff-scoped findings artifact, and `agent verify` / `agent receipt` accept it through the same identity and commitment validator as `repo-exposure-json`, so a TypeScript gap's movement is verified by canonical gap id and an edited, unenveloped, incomplete or reversed snapshot is rejected (#9103).
 - `ripr agent verify --gap-id <canonical gap id>` binds a verify over two `check-findings-json` snapshots to one gap: it succeeds only when the gap is open before and `exposed` after, reports it under `bound_gap`, and refuses an absent, already exposed or still open gap with exit `3`; absence from the after snapshot is never closure (#9103).
-- The TypeScript verdict corpus gains the operator-grid cases for arithmetic, constant, delete and return mutations (21 cases). Five rows are visible false verdicts: `ts-grid-arithmetic-property` and `ts-grid-returns-property` are false exposed (circular or idempotent property checks credited), and `ts-grid-delete-exact`, `ts-grid-delete-helper` and `ts-grid-delete-table` are false actionable (field-write deletes read as weak). Fixture-only; no analyzer change (#9271).
-- The TypeScript verdict corpus gains the operator-grid cases for boundary, equality and logical mutations (exact, table, helper, property and none test styles; 15 cases). Four rows are visible false actionables (`ts-grid-boundary-exact`, `ts-grid-boundary-table`, `ts-grid-equality-exact`, `ts-grid-logical-exact`): bare boolean asserts on a predicate owner read as weak. Fixture-only; no analyzer change (#9271).
-- The TypeScript verdict corpus gains the false-credit trap kit (`authored-ts-trap-kit`, 25 cases): `if (false)`, `test.skip`, `{ todo: true }`, a foreign platform guard, an uncalled helper, assertions on inputs, a swallowed `AssertionError`, a tautology, a truthy-only `assert.ok`, an empty table, a swallowing wrapper, a mock checked without arguments, a sibling arm and a floating promise, each paired with a control. Five rows are visible false verdicts, each with an owning issue: `ts-trap-empty-table` and `ts-trap-mocked-send` are false exposed (#9683, #9684); `ts-trap-rethrown-assert`, `ts-trap-wrapped-through` and `ts-trap-floating-promise` are false actionable (#9685, #9686). Fixture-only; no analyzer change (#9271).
 - `ripr check` accepts repeatable `--path <glob>` and `--exclude <glob>` to analyze a subset of an oversized diff. The scope applies before the diff-size limits; a `language_scope_unsupported` limitation counts every changed file it leaves out and names the first three and the outcome stays `partial_with_limitations`, never clean. A scope that matches no changed file fails with `scope_filter_matched_nothing`. The `diff_scope_oversized` refusal now names the flags (#9277).
 - Python related-test rows now carry the `no_call_path` miss when a test that
   only references a function owner (`assert callable(owner)`, `owner is None`,
@@ -3239,7 +3124,6 @@ entries below are the complete record.
   missing entry, a different command or invalid JSON prints a `~` line naming
   the problem; `--json` carries the same verdict as an `mcp_config` check, and
   the exit status is unchanged (#10347).
-- Added a nightly advisory `Size Scaling` workflow that builds the release binary and runs `cargo xtask size-scaling` at a 512 KiB base, keeping the report as an artifact so the cost trend is visible without adding a step to the required workflow (#10362).
 - A Python finding with a complete repair packet now gets the same gap-bound
   repair start TypeScript has: `ripr check` prints
   `ripr agent repair --gap-id <gap> --base <base> --phase before`, the before
@@ -3247,7 +3131,6 @@ entries below are the complete record.
   writes the receipt as it does for TypeScript. `ripr repair` and `agent repair --seam-id` on a
   Python gap still explain that seams are Rust-only and now point at the
   gap-bound start, and `ripr agent status` after a pilot names it (#10373).
-- The nightly size-scaling workflow gains a `warm-ab` job: `cargo xtask warm-ab` times a warm `ripr check` of two pinned diffs of this repository with a baseline and a candidate build on one runner and fails when the candidate costs more than 1.5x the baseline. #10489 doubled that check and no gate failed (#10639).
 - `Finding` gains a shared, skip-when-empty `confidence_basis` list (`domain::ConfidenceCap`) that check and context JSON render as `confidence_basis` and `confidence_why_capped`, so a preview adapter can state why its per-class constant `confidence` is capped and that it is not on Rust's scale. No adapter populates it in this change, so output is unchanged; the editor diagnostic `confidence` is also rounded to two decimals (#10700, #10717).
 - `ripr pilot -v` lists the inventory's own phases (workspace collection, cache load, parse and index, oracle policy, seam inventory, evidence, classification, cache store) beneath the `inventory` row in the stage table and in `pilot-timings.json`, so a slow inventory says where the time went (#10727).
 - `ripr pilot -v` prints a stage table on stderr after a complete run: elapsed milliseconds and an item count for loading the change, the seam inventory, change classification, the seam budget, the language scan and the artifact writes, plus the total. Stdout and the pilot artifacts are unchanged, so they stay byte-identical across runs (#10727).
@@ -3373,8 +3256,6 @@ entries below are the complete record.
 - Agent seam packets for a Rust relational boundary (`<`, `<=`, `>`, `>=`) now carry an optional, advisory `proof_obligation` object: the changed predicate, symbolic witness inputs (just below, equal, just above), a Kani/property skeleton and its limits. It changes no class, `task` or edit cage; `schema_version` stays `0.5` (#11551).
 - The check summary gains an additive `conflicting_expressions` count, emitted only when it is above zero: the number of changed expressions that carry findings of more than one exposure class, so a second classification of the same expression is visible instead of silently inflating the per-class counts (#11554).
 - `ripr check --format agent` prints a compact, deterministic, line-oriented report for coding agents: verdict counts, up to five test-side gaps with `file:line`, changed expression, missing discriminator, strongest related test and finding id, the scope-bound `ripr explain` command, and an explicit `done=` or `stop=` line when nothing more is fixable from the test side. It projects the same triage as the default human format and measured 528 bytes against 2,549 for `human` on a two-finding demo. `RIPR_QUIET` (any value but empty, `0` or `false`) now silences the stderr `ripr progress:` stream for `check`, `explain`, `context` and `pilot` the way `--quiet` does (#11580).
-- The DX scoreboard now checks two editor-server failure modes per corpus repo, `trust.editor_resilience_failures` (target 0): a burst of four saves must settle on one succeeded refresh, and a server terminated mid-refresh must not stop the next server from refreshing the same checkout (#11586).
-- The DX scoreboard now records the peak memory of `ripr lsp --stdio` after an edited save (`speed.editor_refresh_peak_rss_mb`, Linux) and gates it with a 1024 MB target, so editor-server residency has a trend and a regression bar like `ripr check` does (#11586).
 - DX scoreboard: add two heavy TypeScript rows with warm-check gates. `vscode-typescript` is a three-file edit in VS Code's own tree (5,328 files), gated at 90 s and 1 GiB: every run took about 250 s and 1.47 GiB before the fact store wrote each shared list once (#11676), and it now measures 48.6 s / 457 MiB. `typescript-compiler` pins the workspace-walk cap refusal (#11794): `static_unknown` with the named limit instead of zero findings, gated at 5 s and 256 MiB against a measured 2.6 s / 62 MiB.
 - `ripr first-pr --run-chain` is an opt-in that runs the missing-artifact chain
   (repo-exposure report, gap ledger, review cards) itself and composes the
@@ -3390,14 +3271,7 @@ entries below are the complete record.
   packet. A value that is not a whole number is now refused instead of silently
   meaning unbounded, and a grandchild holding the step's pipe no longer extends
   the chain past its bound (#11720).
-- Hosted formatting-only golden re-bless route (`goldens-rebless.yml`, #11736): a dispatch judges a PR's golden drift in a read-only job and pushes one bot commit of expected-file changes, validated and parented on the PR head, from a separate write job. Re-arming `merge-ready` is a comment.
 - Refusal documents for machine consumers now carry a structured `remedy` beside the prose message: `kind` (`command`, `mcp_tool`, `flags`, or an explicit `none`), the stated `command`, `alternatives`, `tool`, `flags`, `fill_in` placeholders, and `retry_stated` (true only when the message says to rerun, false only when it says repeating changes nothing). It is derived from the message prose by one domain owner and never guesses: a message with no stated remedy yields `none`. Carried on `ripr check --format json` refusal envelopes (`run_limitations[0].remedy`), `ripr agent card|stub --json` refusals, `repair_after_refusal`, and MCP typed failures (`failure.remedy`) (#11790, #11584).
-- Kani bounded-model-checking harnesses (`cfg(kani)` only, no effect on normal builds) check, within stated input bounds, that length-prefix framing of missing discriminators is injective for lists of two items of at most one character each (frame-lookalike bodies, multi-digit lengths and other list lengths are not covered), and that identity-field surface matching accepts only identical or separator-anchored suffix paths. Sorting, deduplication and normalization idempotence are not verified (not tractable in the stated bounds) (#11843).
-- Kani bounded-model-checking harnesses (`cfg(kani)` only, no effect on normal builds) check, within stated bounds, LSP diagnostic budgeting and refresh generations: item limits hold over a walk of 4 items across 2 documents with item limits of 1 to 3; the serialized-byte limit holds and does not wrap for limits below `usize::MAX` (the saturating sum can clamp to the limit at exactly `usize::MAX`); inline-detail omission is exact; and a result stamped with an older generation is not current after 1 to 3 bumps, for generations below `u64::MAX - 3` (the counter saturates at `u64::MAX`, where a captured generation still looks current). The budget rule and generation predicate were factored into small pure helpers (`BudgetCursor`, `bump_generation`, `generation_is_current`) with unchanged behavior (#11877).
-- Kani bounded-model-checking harnesses (`cfg(kani)` only, no effect on normal builds) prove, within a 5-byte input bound, that the unified-diff hunk-range parser never accepts a positive span at line 0 and accepts hunk numbers only from ASCII digits. The bound is too small to exercise the `usize` overflow guard, so overflow is not claimed (#11911).
-- Add Kani bounded-model-checking harnesses (`#[cfg(kani)]`, no effect on normal builds) for the
-  domain state logic: causal-delta attribution, feedback vocabulary and reference classification,
-  executed-control result states, and probe source-currentness / stop-reason derivation (#11912).
 - `ripr explain --format agent` prints the selected finding as the compact
   `check --format agent` line style with an explicit `done=` / `open=` /
   `stop=` terminal line and a `next=` `ripr context` command. `--format json`
@@ -3406,7 +3280,6 @@ entries below are the complete record.
 - `ripr::provider_contract` exposes the versioned cross-language edge registry
   DTOs, validation, semantic digest, and `subjects_related_by_registered_edge`
   helper for producer-owned cross-language relation edges (#6481, #12333).
-- Python and TypeScript unit tests pin named fixtures only: two Python rebind inputs and three TypeScript floating-promise inputs read `static_unknown` (not `exposed`), beside `exposed` controls, and none of the fixtures reads `propagation_unknown` (Python also not `reachable_unrevealed` or `infection_unknown`). They do not enumerate every classifier entry point (#12922 slice 1).
 - `ripr check --format json-compact` renders the same versioned JSON report
   as `--format json`, minified for machine and agent consumers; parsed
   values are identical and the `json` output is byte-unchanged (#13103).
@@ -3434,7 +3307,6 @@ entries below are the complete record.
   bounded edit-cage summary (including every `must_not_change` rule), and
   idempotently resumes only inventory rows whose disposition is `resumable`
   (#4645).
-- External `fixtures/packaged_repair_parity` manifest and typed cross-channel parity receipt gate for #4648 / #2929.
 - Diagnostic catalog entries now carry producer-owned recovery, actionability,
   and profile defaults (`FixInstructionState`, closed recovery kinds, visibility,
   severity source, freshness preconditions, and non-claims). Unknown codes and
@@ -3451,11 +3323,7 @@ entries below are the complete record.
   semantic digests, evaluates currentness/effective relations, and compares
   base/head movement for impact analysis (#6484).
 - SCIP index admission core (#8115): pinned `scip.proto`, checked-in prost bindings (no build-time protoc for default installs), manifest-bound index and source digests, workspace-bound project roots, and production unit tests for path-escape, source-swapped, and tampered-index controls. CLI wiring and diagnostic disclosure follow in a later slice.
-- Pin method-hop field-read hit/trap activation infection witnesses in the
-  `method_hop_field_read_activation` integration target (#9603 item 3).
 - `ripr init --agents claude|codex|cursor|all` writes a short, verified ripr loop (find a gap, write a test, verify, explicit done and stop rules) into `CLAUDE.md`, `AGENTS.md` or `.cursor/rules/ripr.mdc` as a marked section: it appends to your file, never rewrites your content, is idempotent, supports `--dry-run`, and refuses symlinks and unterminated markers; with `cursor`, `--mcp` also writes `.cursor/mcp.json`. New `docs/AGENT_QUICKSTART.md` is linked from `ripr --help` and the README, whose "Agent instructions" link no longer points users at the developer-only `AGENTS.md` (#11575, #11658).
-- Kani bounded-model-checking harnesses (`cfg(kani)`, no effect on normal builds) prove the `bounded_input` limit arithmetic (exact accept/reject at `limit`, no overflow at `u64::MAX`, exact MiB figure) and the `needs_terminal_escape` character policy behind `terminal_text` (every control, bidi and tag character is flagged; the escape spelling alphabet is never re-escaped) (#11811).
-- Kani bounded-model-checking harnesses (`cfg(kani)` only, no effect on normal builds) prove the exposure classification decision is total over the seven-class vocabulary, that unknown/opaque/missing stages never promote to `exposed`, that stronger oracle evidence never lowers the class, and that oracle strength ranking and the self-computed cap are ordered and monotone (#11624).
 - `ripr agent status --json` now has a published schema,
   `schemas/ripr/agent-status.schema.json`, tested against the real command's
   output at four stages of a repair loop (fresh, awaiting the test edit,
@@ -3957,6 +3825,7 @@ entries below are the complete record.
 - Publish `repair_start` and `repair_saved_packet` definitions in `agent-packet.schema.json` for the `ripr repair --json` / `ripr agent repair --phase before --json` start stdout and the saved `agent-packet.json`, bound to real command bytes by `repair_start_json_schema` (#17038)
 - `ripr doctor` reports whether a matching `.mcp.json` stdio command can find
   `ripr` on the current shell's PATH, with a separate advisory when it is missing (#3008).
+- `ripr-check` ships a composite action. (#2778, #2805, #3102, #3151, #2780, #2995, #2626).
 
 ### Fixed
 
@@ -4283,10 +4152,6 @@ entries below are the complete record.
   real Tokio fixture keeps discovery but loses strong static oracle credit, an
   explicit conservative usefulness tradeoff tracked by #5040.
 
-- File-policy coverage arrays preserve valid TOML comments and decoded string
-  values for common, Unix, and Windows selectors. Parser-owned spans retain
-  entry attribution; numeric admission, governed-field refusals, and nonzero
-  applicable-test enumeration remain enforced (#5053).
 
 - `RIPR_REPO_EXPOSURE_SEAM_LIMIT` and `RIPR_PILOT_SEAM_BUDGET` refuse a
   value that is not a seam count. Before, `abc`, `1k` or `-1` read as the `0`
@@ -5269,7 +5134,6 @@ entries below are the complete record.
   The opened test's name is whitespace-collapsed, length-capped, and replaced
   by `related test` when it contains forbidden title vocabulary (#13389).
 - Output: unify inline cap skip token (#1339).
-- Test-only: the seam-inventory tests that compare workspace cache keys or mappings now hold the seam-limit mutator lock, so a concurrent pilot or repair test can no longer flip the key mid-test and fail the Rust-only feature lane (#13393).
 - Output: disclose gap-ledger review scope (#1340).
 - MCP: a weakly exposed gap that names its missing discriminator is repair-ready when its weak, high-confidence directly-related test is the fix site, so `ripr_list_gaps`, `ripr_prepare_repair`, `ripr_get_repair_card` and `ripr repair` agree instead of MCP refusing as `fix_site_not_established` (#10718). A refused prepare no longer advises a `ripr_refresh` of unchanged input.
 - A test that reaches an inherent method through a same-file helper that builds its own receiver (`let re = Regex::new(..); re.is_match_with(..)`) is now related as a direct owner call when the test file imports the owner's own type; it no longer reads as linked by name only (#13411, 3/3).
@@ -5288,9 +5152,7 @@ entries below are the complete record.
 - Rust: a `no_static_path` limitation that already names a candidate test to inspect no longer also says "No tests were found" (#1351).
 - A test file that imports the owner type's name from a crate outside the workspace (for example `use other_crate::Regex;`) no longer earns a direct owner call from a constructor spelled with that name; imports of the owner's own crate or other workspace members are unchanged (#13525).
 - MCP: a proposal-only gap item is now listed and prepared as ready exactly when the CLI start gate (`ripr agent repair --phase before`) admits the producer-owned new-test proposal, and `ripr_prepare_repair` names the proposal file the CLI edit cage allows; a seam the producer admits no proposal for stays not ready on both surfaces (#13538).
-- The edit-cage staged-publication-pair rule is now pinned against sibling directories that share the attempt store's name as a prefix (`target/ripr/repair-attempts-old/`); an interrupted-publication pair there stays refused (#13553).
 - The edit cage now accepts an interrupted staged-publication pair inside an explicit `--store` attempt directory outside `target/ripr`, scoped to that store's `<store>/<attempt>` subtree. A plain file named like the default store (`target/ripr/repair-attempts`), sibling attempts and sibling stores stay refused (#13553).
-- Pinned with tests that the claims `assert_ok_eq!` / `assert_some_eq!` forms do not credit a hand-written `clone` owner or an `Err(..)` struct-variant owner, while the `assert_eq!` twins do (#13558).
 - Read a Python single-name value assignment (`text = f"{text} ..."`) as a
   value-shaped change instead of a predicate, so a value edit inside an
   unchanged `if` body is no longer described as "a condition or comparison
@@ -5328,7 +5190,6 @@ entries below are the complete record.
   boundary gap; a throw test at another input still does not (#13601).
 - `ripr agent stub` now writes return-value tests that assert on the owner call inline (`assert_eq!(find_sku(skus, name), expected);`) instead of binding it to `let actual` first, so once the placeholders are filled the next `ripr check` credits the stub's own assertion instead of reporting `miss=observation_unconfirmed`; error-variant, non-`PartialEq` and `&mut`-input owners keep the `let actual` form (#13602).
 - `ripr check --format agent` and `ripr explain --format agent` now name the related test that calls the changed function ahead of a test linked only by file location, using the relation confidence `ripr context` already ranks by; oracle strength breaks ties (#13603).
-- Adapter-substrate qualification now accepts an external-helper `required_fallback` only when it names a registered syntax-only fallback (currently `syntax_only_in_process`), so `syntax_only_anything` is rejected with `ImpossibleClaimCeiling`; RIPR-SPEC-0422 separates the absent-or-blank (`MissingField`) and unregistered (`ImpossibleClaimCeiling`) outcomes, and a corpus reject case pins the prefix (#13605).
 - An unchanged Rust file or directory that cannot be read no longer aborts
   `ripr check`. The walk skips it and the run reports a
   `language_scope_unsupported` limitation naming the path, so the analysis
@@ -5658,10 +5519,6 @@ entries below are the complete record.
   parsed, with `--help` and named hidden aliases as the only exceptions
   ([#4317](https://github.com/EffortlessMetrics/ripr-swarm/issues/4317)).
 
-- The VS Code download test no longer commits a localhost TLS private key.
-  The suite generates a one-day `127.0.0.1` certificate when it starts.
-  The removed pair was self-signed for that name only
-  ([#4143](https://github.com/EffortlessMetrics/ripr-swarm/issues/4143)).
 
 - Python pytest and unittest verify commands single-quote a test path that
   is not a plain relative path, matching the TypeScript command quoter.
@@ -5710,13 +5567,6 @@ entries below are the complete record.
   keeps its probe
   ([#4282](https://github.com/EffortlessMetrics/ripr-swarm/issues/4282)).
 
-- The CLI smoke test that copies `ripr` and runs `doctor` retries only
-  `ETXTBSY` (`ExecutableFileBusy`), up to three times. A parallel test can
-  `fork` while that copy is still open for writing, and the copy cannot be
-  executed until the child reaches `exec`. Any other error, and any process
-  that actually started, is still returned unchanged. The same bound covers
-  the other smoke test that executes a copied binary
-  ([#4296](https://github.com/EffortlessMetrics/ripr-swarm/issues/4296)).
 
 - TypeScript/JavaScript preview: a class method tested through an instance
   built outside the test body is no longer reported `no_static_path`. The
@@ -6264,13 +6114,6 @@ entries below are the complete record.
   it does not by itself cap the static exposure class. This bounded consistency
   repair does not complete the broader Perl fact-packet integration
   ([#4059](https://github.com/EffortlessMetrics/ripr-swarm/pull/4059)).
-- `check-file-policy` builds test binaries before it lists `covered_by`
-  subjects. A cold compile is no longer charged against the five-minute
-  list cap, and a timeout is reported as an instrument failure rather than
-  an unresolved pointer. A `--doc` pointer cannot use `--no-run`, and Cargo
-  recompiles doctests on every listing, so that pointer is enumerated once
-  under the compile budget instead of again under the five-minute cap
-  ([#4141](https://github.com/EffortlessMetrics/ripr-swarm/issues/4141)).
 - `ripr init --ci github` encodes PR guidance annotations inside jq. The
   previous TSV round-trip rewrote backslash, tab, CR, and LF before GitHub
   workflow-command escaping, so a path or message could display transport
@@ -6336,10 +6179,6 @@ entries below are the complete record.
   bare no-suggestion branch
   ([#3786](https://github.com/EffortlessMetrics/ripr-swarm/issues/3786)).
 
-- Live `parse_old_path_for_confinement` and `git::run_git` no longer carry
-  leftover `#[allow(dead_code)]` attributes whose reasons cited closed
-  follow-ups. Matching `.ripr/allow-attributes.txt` rows were dropped
-  ([#3801](https://github.com/EffortlessMetrics/ripr-swarm/issues/3801)).
 
 - Review guidance: evaluate full seam evidence in bounded windows and retain
   only the canonical top-ten full payloads between windows (#4691). Preserve
@@ -6426,26 +6265,7 @@ entries below are the complete record.
   list the flag-parity guard iterates, which previously omitted them from both
   sides and so could not see the gap (#3055).
 
-- The release external-cwd journey test no longer flakes with `Text file busy`
-  under the full `reports::release` filter. It published its spawnable stub with
-  `fs::copy` from the running test binary, which holds a writable descriptor open
-  across a multi-megabyte transfer. `ETXTBSY` is raised while any process holds
-  the file open for writing, and `FD_CLOEXEC` closes an inherited descriptor at
-  `exec`, not during the fork/exec window — so a peer test forking inside that
-  transfer left the stub transiently un-executable. This is the same mechanism
-  recorded for the doctor atomic-publication test (#2441), but it is removed
-  rather than retried here: the stub is now published by hard link, so no
-  writable descriptor ever exists on the executed inode and the precondition for
-  `ETXTBSY` cannot arise. A staged copy-then-rename fallback covers hosts without
-  hard links. Test-only change; no `ripr` behavior is affected
-  ([#3051](https://github.com/EffortlessMetrics/ripr-swarm/issues/3051)).
 
-- The `fabricated_result` case in `fixtures/assurance_vocabulary/assurance/corpus.json`
-  omitted `runtime_mutation`, so it failed the assurance schema for a missing
-  required field rather than for the producer-bound digest mismatch it exists to
-  demonstrate. The field is now present and the case discriminates on its
-  intended axis
-  ([#2923](https://github.com/EffortlessMetrics/ripr-swarm/issues/2923)).
 
 - Human output no longer restates the `Missing discriminator` label inside its
   own value. The classifier builds these entries as
@@ -6456,11 +6276,6 @@ entries below are the complete record.
   as is every non-human format. 18 `human.txt` goldens re-blessed as
   `formatting_only` (#3050).
 
-- `Cargo.lock` now resolves the current workspace manifest. The `serial_test`
-  dev-dependency was added without refreshing the lock, so `cargo` commands
-  that pass `--locked` — including release qualification and lock-resolving
-  package commands — failed to resolve. No declared manifest dependency
-  requirement changed; the refresh only records the missing resolution (#2853).
 
 - An unexpected panic now produces a recognizable `ripr: internal error`
   message and exits with code 2, not the default Rust panic output with
@@ -6478,9 +6293,6 @@ entries below are the complete record.
   with `--git-timeout <seconds>` or `RIPR_GIT_TIMEOUT` env var; set to 0 to
   disable the deadline ([#2613](https://github.com/EffortlessMetrics/ripr-swarm/issues/2613)).
 
-- AGENTS.md example commands used a stale probe ID (`error_path:8ee9f771`)
-  that no longer matches the sample fixture. Updated to the current
-  `error_path:c1a03250` so the examples work when copy-pasted (#2734).
 - `docs/CONFIGURATION.md` said the LSP reads "six keys" but the table below
   and the code confirm seven governed keys. Corrected to "seven." (#2734)
 - `crates/ripr/README.md` distribution row called GitHub Releases
@@ -6494,10 +6306,6 @@ entries below are the complete record.
   declare `minimum: 1000` to prevent silent acceptance of 0 or negative
   values (#2734).
 
-- Three test modules used fixed (non-unique) temporary directory names that
-  could collide under parallel test execution, causing intermittent flakes.
-  The paths now include the process ID so parallel test threads never share
-  a directory ([#2685](https://github.com/EffortlessMetrics/ripr-swarm/issues/2685)).
 
 - The Python LSP server now reloads its configuration when project
   markers change, and auto-detection invalidates when Python source
@@ -6505,8 +6313,6 @@ entries below are the complete record.
   ([#3503](https://github.com/EffortlessMetrics/ripr-swarm/pull/3503),
   [#3576](https://github.com/EffortlessMetrics/ripr-swarm/pull/3576)).
 
-- Policy covered_by enumeration is now reliable and diagnosable
-  ([#3577](https://github.com/EffortlessMetrics/ripr-swarm/pull/3577)).
 
 - The PR review front panel now preserves movement vocabulary
   ([#3491](https://github.com/EffortlessMetrics/ripr-swarm/pull/3491)).
@@ -6591,17 +6397,6 @@ entries below are the complete record.
   disclosure now explains the empty result may reflect an empty analysis
   scope, not sufficient tests (#2425).
 
-- The doctor atomic-publication test no longer fails intermittently with
-  `ExecutableFileBusy`. Publishing a tool atomically removes this process's
-  writer, but it cannot remove host-level exec contention: `ETXTBSY` is raised
-  while any process holds the file open for writing, and under full-suite
-  parallelism another thread can `fork` while such a descriptor is open.
-  `FD_CLOEXEC` closes the descriptor at `exec`, not during the fork/exec
-  window. The bounded launch retry that already guarded the sibling
-  hanging-tool test now lives in one shared helper used by both, so every test
-  that publishes and immediately executes a tool agrees on what a retryable
-  launch failure is. Only a retryable launch failure is retried; a real timeout
-  or non-executing tool still fails (#2441).
 
 - Advisory command strings emitted by `ripr` (first-PR packets, agent loop
   commands, receipt commands, pilot commands) now encode every argument as a
@@ -7418,10 +7213,6 @@ entries below are the complete record.
   a regular file over the node and exit 0, which as root could destroy a node
   such as `/dev/null`; they now exit 2, say why, and leave the node untouched
   (#14221).
-- Added the end-to-end endless-input rows that #14137 left to manual runs:
-  `receipt check --ledger`, `pr-comments summary --raw -`, and the two
-  `first-pr` flags (`--check-output`, `--gap-ledger`), so a revert to an
-  unbounded reader on any of them is caught (#14221).
 - `reports ci-packet`, `feedback export` and `feedback record` now refuse a
   `--root` that does not exist or is not a directory with exit 2, through the
   same check as `ripr check`. `reports ci-packet` and `feedback export` used to
@@ -7530,8 +7321,6 @@ entries below are the complete record.
   `!=` comparison asks for equal and different values, and for a plain
   condition asks for its true and false sides, instead of telling you to test
   just below, on and just above a limit that does not exist (#14349).
-- `merge-ready` admission no longer refuses a source-review comment that says
-  "no code change needed"; genuine "change needed" blockers still refuse (#14355).
 - `ripr check`: a finding whose line holds several stub seams no longer classifies the whole workspace to pick one. On ripr-swarm a two-file diff check drops from about 18 minutes to about 3 (#14369).
 - `ripr agent stub --seam-id`: a seam past the 10,000-seam inventory cap of a large workspace is found instead of reported as "not found", and the lookup classifies that seam's file instead of the whole workspace. On ripr-swarm a changed seam's stub takes about 2.5 minutes where it failed after 10 (#14369).
 - `ripr assistant-loop health` now prints a stderr warning for each `--proof` it could not use, naming the path and the cause (the file is not found, is not JSON, or lacks seam and movement context) and the producer command. Before, a mistyped path printed only `Proofs: 1` and the report blamed missing seam evidence (#14371).
@@ -7807,24 +7596,6 @@ entries below are the complete record.
   "a test gap to inspect or repair" instead of "ripr cannot tell", and the
   JSON next action stops on `top_gap`. Findings ripr genuinely cannot trace
   still read as limits (#14919).
-- Candidate admission read the enforcement packet, the generated-path
-  declaration and the base commit from a second live base-tip read, while the
-  trusted bundle was checked out at the commit the workflow resolved. When the
-  base advanced after the merge ref was built, one commit's rules judged another
-  commit's packet and declaration. The admit step now hands that commit in on
-  every arm, and the action reads all three from it, so the rule set, the packet
-  and the declaration are one identity by construction (#14932).
-- Provisioning controls: the owned-process fixtures now record the group TERM
-  from a supervisor blocked in `wait(2)` instead of the supervised Node event
-  loop, so a loaded runner can no longer SIGKILL the fixture before it writes
-  its acknowledgement and fail the cancellation controls with "parent did not
-  observe the owned group TERM" (#14927).
-- Gate decision tests: the e2e project root is allocated from a process id and a
-  per-process sequence instead of the wall clock, so two concurrent nextest
-  processes can no longer share one temp directory and judge another test's
-  scope; the collision surfaced as `cap_omitted_seams = 0` in
-  `e2e_cap_omitted_seams_keep_in_scope_gap_not_evaluated` and removed an
-  innocent PR from the merge queue (#14937).
 - A returned constant respelled as the same value no longer reads
   `exposed`. Examples: `65` as `0x41`, `-128` as `-0x80`, `"A"` as `"\x41"`
   or `r#"A"#`, `'A'` as `'\u{41}'`, `1.0` as `1e0`, `[1, 2]` as `[0x1, 0b10]`.
@@ -7892,17 +7663,6 @@ entries below are the complete record.
   owner as `exposed` (`weakly_exposed` for most example shapes); it now withholds that credit in every mode, while a
   root declared explicitly and a `test = true` example keep it
   ([#14972](https://github.com/EffortlessMetrics/ripr-swarm/issues/14972)).
-- CI docs gate: a docs-only PR now runs the `xtask` test binaries that pin
-  repository markdown prose (`gh_pr_status_no_settings`,
-  `ripr_public_guide_contract`, `spec_template_contract`,
-  `pr_readiness_workflow_contract`, `executable_frontdoor`), so breaking an
-  asserted phrase in `AGENTS.md`, `CLAUDE.md`, `.factory/skills/**`,
-  `docs/AGENT_WORKFLOWS.md`, `docs/PR_AUTOMATION.md`, a public guide or the
-  spec template fails a
-  required check instead of reaching main with every Rust lane skipped
-  (#14986). `docs/ci/PRODUCT_GATE_PLAN.md` joins the release-surface list in
-  both docs-only classifiers because its asserting test lives in the 5,310-test
-  `xtask` unit target that the docs gate cannot afford.
 - The repo-scope formats of `ripr check` (`repo-exposure-*`, `repo-seams-*`,
   `repo-badge*`) now withhold a seam whose owner sits inside a
   `#[mutants::skip]` `impl`, `trait` or inline module, or in a file that
@@ -8490,12 +8250,6 @@ entries below are the complete record.
   reads `exposed`. It now reads `weakly_exposed` and names the guard no input
   satisfies, the same as a `return` in that arm. A test input that enters the
   arm keeps `exposed` (#15970).
-- CI admission: the source-review disposition verifier no longer reads a
-  sentence-position negated blocker phrase ("No source blocker found.",
-  "no source blockers remain") as a blocker, so a truthful current-head
-  attestation is not vetoed by its own resolved finding; a later blocker
-  sentence, a same-line continuation, and a refuted negation still refuse
-  (#15980).
 - `ripr mcp --stdio` no longer goes silent for the length of a `ripr_refresh`: while one runs, `ripr_workspace_status` (reporting `attempt_state: "in_flight"`), `ping` and the catalog listings are answered, and a `ripr_refresh` sent again is refused `analysis_in_flight` instead of queueing a second full analysis. A snapshot or repair read written during a refresh still waits for it and reads the snapshot it commits on success; requests written behind such a held read wait with it. The `ripr_refresh` description now says a refresh can take minutes and that after a client timeout the agent should poll status instead of sending it again (#15983).
 - `ripr agent start` without `--seam-id` and `ripr agent brief` without an
   input now say where the id comes from (`ripr check` or `ripr pilot`), and
@@ -9037,47 +8791,6 @@ entries below are the complete record.
   size and modification time are unchanged, because the currentness cache now
   records path resolution, symlink state and device and inode identity.
   (#5478)
-- **Workspace safety and hardening:** `cargo xtask precommit` no longer fails
-  `check-file-policy` when the covered_by enumeration only timed out on a cargo
-  lock: it retries within a 90-minute wall-clock ceiling and reports
-  `covered_by_lock_wait_timeout` as infrastructure, never hiding the remaining
-  checks; ten permission-denial unit tests skip visibly under root instead of
-  failing; and the three native SIGINT controls observe blocked I/O on every CLI
-  thread. (#8793, #8939, #8867, #8922)
-- **Other:** Repository qualification tooling is more accurate: `gh-pr-status`
-  waits on exact-head approval, docs-only routing compares the PR's own base
-  and head, advisory reviews no longer repeat on Ready, all-features test
-  builds compile before merge, coverage diagnostics keep binary-ID
-  associations, fixture dependencies prepare explicitly, and the CI dogfood
-  scenario checks the generated summary workflow. (#2432, #4978, #4987, #5071,
-  #6854, #6879, #6958)
-- **Other:** Measurement reports are more honest: the dx-scoreboard records
-  the ingested install route and version, and the M4 agent-surface benchmark
-  reports emitted versus reported finding counts. (#5983, #7016)
-- **Other:** The DX scoreboard admits warm-check and verdict samples more
-  strictly: complete typed analysis, explicit draft mode, typed limitations
-  and well-formed findings are required, instrument errors fail the sample,
-  and verdict rates compare unchanged common cases. (#7259, #7273, #7275,
-  #7276, #7277, #7552)
-- **Other:** Contributor tooling: `cargo xtask` keeps allowlist comments,
-  rejects placeholder fixture spec ids, records build identity in golden drift
-  reports, prints work Markdown without Debug formatting and exposes the
-  ranking key, and `check-fast` validates support-tier declarations early; the
-  README example quotes the checked golden. (#7308, #7337, #7399, #7401,
-  #7431, #7432, #7528)
-- **Other:** CI, policy and harness checks are more precise: the staleness
-  watchdog reports `mergeable_state`, Rust-only CI selection uses the PR base
-  and head, Future Clippy and coverage jobs use the pinned toolchain, policy
-  and qualification harnesses keep compiler, worktree and installation
-  identity and diagnostics, the Droid job requires read-only contents, and
-  bench identity tests use their own history. (#4987, #7079, #7158, #7296,
-  #7307, #7318, #7492, #7498, #7501, #7545)
-- **Other:** Repository automation is more reliable: the changelog fragment
-  check rejects duplicate Unreleased headings, and PR status and triage
-  recommend integration inspection for behind-only PRs. (#7673, #7775)
-- **Other:** `cargo xtask goldens bless` refuses to bless fixtures whose
-  working-tree line endings differ from the normalized index when the expected
-  output embeds `input_identity`, and `goldens check` warns on them. (#8614)
 - **CLI and output:** Help, refusals and next-step text say what is true and what to do. `ripr explain` and `ripr context` answer a seam-shaped selector that matches no finding with `ripr repair <id>` and `ripr agent repair --seam-id <id>`, echoing only the validated id. `ripr check --format` with an unrecognized value names the common formats and points at `ripr check --help --all`. `ripr help check` documents `RIPR_CHECK_FINDINGS_BYTES`, `ripr help doctor` documents `RIPR_CACHE_DIR`, and usage lines match the accepted options for `pr-comments plan`, `rerun` and `gate evaluate`. `ripr agent repair --help` describes the single inline `#[cfg(test)]` exception accurately. `ripr init --help` describes the generated workflow as it is, and the generated `ripr.toml` banner no longer says a missing config behaves identically. The unresolved-base refusal no longer fuses its fetch advice and the `--base <ref>` alternative. `ripr check --candidate-tree` explains how to repair a malformed candidate configuration. (#8522, #9244, #9277, #9359, #9369, #9374, #9604)
 - **CLI and output:** Agent surfaces speak plainly and in their wire form. Agent repair cards spell instruction, goal, target-kind, done-when and detail-family values as the JSON contract does (`fix_site_ready`, not `FixSiteReady`). Repair-start refusals from a truncated seam inventory name the wider-budget recovery, ineligibility reasons render as sentences, a not-ready route names the evidence it still lacks, and the external-observer brief ends in a by-hand instruction instead of a raw `key=value` dump. (#9604)
 - **CLI and output:** `ripr pilot` terminal output discloses the actionable seam total next to the top recommendation and prints `pass --max-seams N to see more` when seams were cut, and the Markdown brief gains the same pointer. A pilot run that hits its timeout prints the exit-code CI contract on stderr: the partial packet is written, the run exits 0 deliberately, and CI must gate on `pilot-summary.json` `status`. `ripr agent status` names the Rust files a parse limit declined when the last complete pilot ranked no seam, and routes to the parse-limit repair instead of a rerun that declines the same files. (#9368, #9371)
@@ -9090,7 +8803,6 @@ entries below are the complete record.
 - **Rust analysis and verdicts:** Rust findings abstain where the analyzer cannot see the oracle. A weak gap on a trait-impl method the language calls implicitly (operator impls, `Drop`, `Iterator::next`, `Deref`, `Index`, `PartialOrd`, `dyn Trait` on an untyped receiver) reads `static_unknown` under `rust_implicit_call_unresolved` when a test names the impl's type, and stays a gap when the test's use is provably unrelated to the impl (RIPR-SPEC-0240). A match arm fed by a bounded `for` loop inside `Iterator::next`, checked by a test that collects and compares whole, reads `static_unknown` under `rust_caller_loop_selector_unresolved` (RIPR-SPEC-0240). A closure tail pinned on a receiver a test helper builds, and a change on a `&mut dyn Trait` parameter checked against a hand-written recording double, read `static_unknown` under `rust_framework_oracle_unresolved` (RIPR-SPEC-0240). (#5503, #9441, #9540, #9609, #9610)
 - **Rust analysis and verdicts:** Rust credit follows what the test pins. A `Display::fmt` that only calls `write!` and is pinned by an exact `to_string()` assertion reads `exposed`. A boundary compared against a flag-selected local pairs with the exact assertion in a forwarding helper. A mockall guard whose block alone calls one `automock` method reads `exposed` when a test calls the owner on both sides of the edge under a literal `times(N)` or `once()` (RIPR-SPEC-0305). An assertion inside `tokio::spawn` pins the owner when the task is awaited and unwrapped in a `#[tokio::test]` (RIPR-SPEC-0197). A table loop that opens with a literal-list skip guard lends the rows it lets through to a match-arm selection, and a respelled integer literal (`Some(21)` to `Some(0x15)`) no longer yields a `return_value` finding (RIPR-SPEC-0229). A test whose attribute cannot change whether or how its body runs (`#[rustfmt::skip]`, `#[allow(..)]`, `#[inline]`, `#[track_caller]`) keeps the owner pin. (#6578, #9439, #9509, #9608)
 - **Rust analysis and verdicts:** Rust credit is withheld where the pin does not tell the versions apart. An empty literal passed for a slice or array parameter the changed tail iterates no longer credits that tail (RIPR-SPEC-0265). An exact pin on a masked cast such as `(n & 0xff) as u8` is not credited when the literal inputs never set a kept mask bit, and the demotion does not fire when the owner rewrites the operand before the mask. Side-effect and call-deletion probes no longer confirm an unrelated same-file observer from its oracle kind alone, and implicit effect credit binds to the ordered shared-sink assertion and instance. Macro-binding disclosures keep per-name argument context and same-file order, preventing false actionable gaps from analyzer uncertainty. (#7794, #7817, #7820, #8265, #9444, #9751)
-- **Rust analysis and verdicts:** Corpus rows follow the analyzer. `grid-flow-err-guard` is relabelled `partially_discriminated`, because a surviving `format!("v{}", version + 1)` mutant passes the test. `regex-syntax-max-scalar-two-byte`, `idiom-fixture-builder-total` and `idiom-hand-mock-exact-line` move from `gap` to `limited`; credit stays open. (#5503, #6578, #9609)
 - **TypeScript and JavaScript:** TypeScript findings stop reading `exposed` when the assertions cannot tell the changed value apart. A braceless `if`/`else if` arm and a lone `case <literal>:` clause read `weakly_exposed` when every related test call provably leaves them unreached. A catch arm no related test can make run, and a returned `??` fallback operand no input reaches, read `weakly_exposed` with a named missing line (RIPR-SPEC-0246 rules 5 and 6). A `Math.round`/`floor`/`ceil`/`trunc` swap whose tested inputs round alike reads `weakly_exposed`, including through a literal table of whole-cent rows (RIPR-SPEC-0248 rule 2). Identity inputs for an added factor or inverse operator swap, and an idempotence assertion against a local bound once to another owner call, no longer credit (RIPR-SPEC-0248). (#8569, #9437, #9515, #9571, #9653)
 - **TypeScript and JavaScript:** TypeScript preview credits more of what tests really pin. A literal table loop reads one case per row, so rows on both sides of a changed boundary credit it (RIPR-SPEC-0243 rule 11), and a field update read through a table loop or a same-file one-assertion helper takes the assertion it holds. Returned dataflow shapes (a concise arrow body, a `reduce` seed, a compound assignment to returned state, an edited arm of an unchanged conditional, a generator bound) read as return-value changes (RIPR-SPEC-0243 rule 15). `assert.ok(isAdult(18))` and `toBeTruthy()` on a `: boolean` owner with literal arguments count as exact pins. Playwright specs of pure functions read like plain ones: `expect.soft` is an oracle, an awaited `test.step` body is walked, and an anchored `toThrow(/^message$/)` pins a message, including a one-template-literal message with interpolations. (#9434, #9435, #9515, #9532, #9533, #9534, #9652)
 - **TypeScript and JavaScript:** TypeScript abstains where it cannot resolve the shape. A test whose only assertion sits in a `.then` with a rejection handler or an async `forEach`, including multi-line chains and member or generic owner calls, reads `static_unknown` instead of asking for an assertion it already has (RIPR-SPEC-0246 rule 4). A test that reaches a private helper only through an exported caller with an exact assertion reads `static_unknown`. An edit to a runtime enum member yields a `static_unknown` finding naming the limit, and the preview card shows adapter limits such as `typescript_owner_extraction_partial`. An edited conditional arm is not credited when the test imports the compared enum root from a module other than the owner's. A dotted member-path boundary no longer produces a ready repair packet. (#9107, #9290, #9307, #9354, #9436, #9577, #9624)
@@ -9104,9 +8816,6 @@ entries below are the complete record.
 - **Install, release and packaging:** The extension publish path binds the release candidate. The workflow requires the dispatched commit to equal the receipted SHA and tag, verifies the server manifest and every archive against the receipted digest, builds one VSIX per release for both marketplaces, runs lockfile- or exact-version-pinned `vsce` and `ovsx`, and waits for the generation-keyed RC manifest. An isolated audited lockfile covers the `ovsx` publisher. The distribution contract check fails a prerelease npm launcher without a non-`latest` tag. The managed-server install cache is bound to the release-admitted manifest digest, a stale `.install.lock` is reclaimed, and orphaned install directories are swept. The release transaction runbook runs `release-negative-corpus` after `release-readiness`. (#2769, #2792, #3798, #3807, #9302, #9304)
 - **Performance and resource limits:** Dependent-scope narrowing builds one shared reach index once widened builds pass the cache capacity, instead of rebuilding per owner, with finding classes unchanged. (#9278)
 - **Workspace safety and hardening:** Windows process ownership is complete for `ripr agent verify-execute`: the child runs under the shared owned-process authority, a timeout, cancellation, output overflow or exit ends the whole Job Object tree before output is read, and `descendant_containment` reports `job_object` there. The Windows advisory subset runs the process-ownership, xtask timed-capture and LSP initialize-failure controls natively. A recovered agent command display whose `--root` traverses upward no longer gains a typed CommandSpec. (#3802, #3803, #3807, #3999)
-- **Other:** Candidate admission counts only reviewable lines: files declared `linguist-generated` in the base commit are excluded under a separate generated-line cap, omitted per-file counts are the PR total minus the listed files, generated files are discounted only when the head is unchanged after the listing is read, and Dependabot update PRs earn a claim identity from the dependency policy. The hard-cut main watch is its own workflow with a per-commit concurrency group. `cargo xtask check-fixture-contracts` rebuilds the installed fixture snapshot repositories from their `construction_recipe` and refuses an id the recipe does not reproduce, and the fixtures move to vitest 5.0.5, the first line that clears the tinypool and `@vitest/mocker` advisories. (#5391, #9235, #9259, #9261, #9401, #9402)
-- **Other:** Windows builds and tests recover. `cargo test -p ripr --lib` and `cargo clippy -p ripr --all-targets -- -D warnings` compile on Windows again, the admission wrapper and its selftests run on Windows, the shard-summary test uses Git for Windows' bash and the failure summary strips nextest's color codes, and the sharded advisory workflow terminates a hung test after 6 minutes as a named TIMEOUT row. Failure diagnostics name the drifting golden surface in the fixture-cache contention tests. (#9272, #9339, #9723)
-- **Other:** The release ledger no longer labels a product-class commit `included_with_release_nonclaim` because its subject names a deferred claim's owner issue, so 4 rows on the 0.11 dry run move to `included_accepted_product`, and a new or removed inline `#[cfg(test)]` module counts as evidence even when its hunk includes a blank separator line, so 1 row moves from product to evidence. A regression test pins that a rewritten `producer.tool` is refused before the producer-version gate. `cargo xtask check-allow-attributes` counts guarded lints wrapped in `#[cfg_attr(.., allow(..))]` and `check-no-panic-family` treats ids that differ only by case or whitespace as duplicates. (#9501, #9558, #9589, #9665)
 - **CLI and output:** `ripr agent status` no longer says `ripr check` "offers no `ripr agent repair` start" when the routed check prints a gap-bound TypeScript start: the `pilot_routed_to_check_no_repair_target` warning derives from the same gap-start admission `ripr check` uses and names that start, or reports the uncertainty and points at the routed check. `ripr explain` no longer tells the reader to call the owner "directly or through a helper" when the finding stopped at an unresolved reach edge (RIPR-SPEC-0319). Long `Missing discriminator` explanations on digest finding cards wrap instead of clipping at 180 characters. (#10001, #11040, #10220, #10258)
 - **CLI and output:** The default `ripr check --format json` findings-array byte budget keeps the highest-priority findings when it engages (candidate-current first, then `reachable_unrevealed`, `weakly_exposed`, `no_static_path`, the unknown classes, `exposed` last) instead of cutting in file order, and `limited_findings_bound` names what was dropped per class and file and `RIPR_CHECK_FINDINGS_BYTES=0` as the way to see all of it. A broken or missing `Cargo.toml` no longer reads as a complete analysis: a `limited` or `unavailable` path-dependency graph adds a typed limitation to `analysis_outcome.limitations`. Limited Rust public-API findings explain the unresolved helper boundary, and hidden findings include kind and reason. (#10093, #10182, #10192)
 - **CLI and output:** `ripr doctor` stops telling you to fix `.mcp.json` when `ripr init --mcp` can add a missing `mcpServers` key, and warns on its default screen (and in `binary.warnings` of `--json`) when no `ripr` is on PATH but an MCP config launches it by bare name. `ripr lsp --stdio` from an interactive terminal prints one stderr hint that it is waiting for an editor, and the MCP server instructions name `ripr check --worktree --format json`. (#10347)
@@ -9225,7 +8934,6 @@ entries below are the complete record.
 - Output: 'analyzed' field now reflects actual analysis, not just adapter enabled state (#2403, #2482).
 - Analysis: replace short-token length gate with word-boundary matching (#2397, #2496).
 - Analysis: gate detect_python_test_framework behind lang-python so --features lang-rust compiles (#2503).
-- re-apply clippy fixes reverted by #2522 merge (#2525).
 - suppress unnecessary_to_owned in agent test module (#2538, #2548).
 - LSP: visibly invalidate stale seam evidence (#2572).
 - LSP: normalize null seam evidence identity (#2578).
@@ -9258,7 +8966,6 @@ entries below are the complete record.
 - Config: discover ripr.toml from nested roots (#2804).
 - Analysis: configure Rust generated-file patterns (#2808).
 - Analysis: reject decimal literals as field observers (#2812).
-- VS Code extension: restore controller lifecycle production seam (#2862).
 - Review-comments: preserve typed analysis outcomes (#2883).
 - Agent mode: preserve missing discriminator authority (#2896).
 - `ripr doctor`: fail closed on required runtime probes (#2912).
@@ -9275,7 +8982,6 @@ entries below are the complete record.
 - Output: add classification hint to digest form (#2614, #2996).
 - Agent mode: add --out flag to agent status for non-default workflow dirs (#2647, #2998).
 - Agent mode: enforce exact-one content commitment at the canonical schema path (#3011).
-- Workspace scan: restore the required gates on main after the instant-merge breakage (#3028).
 - Schema: pin review-comments claim_boundary to the producer authority and surface run causes (#3070) (#3072, #3111).
 - LSP: analyze saved tracked worktree edits (#3187).
 - Output: keep mixed health repairs visible (#3190).
@@ -9301,11 +9007,8 @@ entries below are the complete record.
 - **CLI and output:** Repo-mode Python findings no longer offer a repair card and repo-mode TypeScript/JavaScript findings no longer offer a repair packet; those languages register repair routing for diff mode only, so repo mode fails closed. SARIF finding artifact locations and fingerprint paths preserve literal backslashes in native Unix UTF-8 filenames. Persisted analysis caches distinguish analyzer binaries built from identical sources with different compiled language features: older identities recompute and matching builds keep separate warm entries. (#5531, #9896, #9923, #9987, #9898)
 - **CLI and output:** Comment-card Why, Repair and fallback reason preserve Markdown link destinations and titles (including angle-bracket destinations) while neutralizing HTML and mentions in visible link labels, and shortcut, collapsed and full references keep resolving when their labels contain code. (#9937)
 - **LSP and editors:** Editor sessions no longer fail during `initialize` because `rootUri` or `workspaceFolders[].uri` holds raw non-ASCII characters such as `file:///tmp/café-repo`; the server percent-encodes them before parsing. Re-saving identical bytes after an editor refresh-failure log no longer races save deduplication. The language server no longer re-extracts every unchanged TypeScript test file on each save: extraction is served from a content-keyed cache (re-saving a small file beside a 2 MB test file fell from about 8 s to about 4.5 s in a debug build). (#10016, #10034, #10033, #10038, #10017)
-- **LSP and editors:** The VS Code test host fails a run, as not run, when a journey the lane names as its proof never ran or was skipped (real-server diagnostics and invalidation, the packaged-server handshake, the packaged trust-boundary tests), and the Windows packaged qualification supplies the packaged-server path and install-time digest. (#10195)
 - **LSP and editors:** The editor no longer ends on an empty diagnostics list for a changed file whose language adapter is not enabled (for example TypeScript with the default config): that file carries one Information diagnostic, `ripr-diagnostic-language-not-analyzed`, saying ripr did not analyze it, that no findings does not mean clean and how to enable the adapter, with the typed `language_adapter_unavailable` reason in its `data`. LSP diagnostic `data.confidence` is rounded to the two-decimal precision `ripr check` prints. (#10715, #10717)
-- **LSP and editors:** `cargo xtask vscode-verify-vsix` fails when a `ripr-<version>.vsix` carries a different extension `package.json` or `extension.vsixmanifest` version, and the policy checks fail when `editors/vscode` (manifest and lockfile) or the npm launcher version differs from the workspace version. (#10731)
 - **LSP and editors:** A panic inside an LSP request or notification handler no longer ends the sidecar session; the request answers a JSON-RPC `InternalError` naming the method and a retry step. The editor code lens pauses with hover and diagnostics for an unsaved buffer and returns on save, evidence for an open file is analyzed again when a reloaded buffer equals the file on disk (formatter, `git checkout`, coding agent), one lens shows per line and title when several probes read identically, hover on code with no evidence says whether there are no changed lines against the base or analysis is in progress, and package-led JavaScript detection classifies watcher paths with the host path rule so a differently-cased `Test/` or `Src/` directory on Windows or macOS reloads configuration as the detector sees it. Missing-server Retry uses the extension lifecycle, so a delayed popup answer cannot restart the server after terminal shutdown. The sidecar publishes one diagnostic, not overlapping duplicates, when two probe families on one expression carry no canonical gap and an identical repair signal; every probe stays listed in `data.raw_findings`. (#11116, #11152, #11153, #11183, #11253, #11419, #2826, #11453)
-- **LSP and editors:** The Windows process owner has native controls for cancelling a verify-execute command whose descendant holds the output pipes, for owned-process argument round-tripping, for termination at every stage of a child's life, and for a failed termination surfacing as an incomplete-cleanup error, and a cross-platform test pins that spawning a missing program returns a typed `NotFound`. Windows tests that need a real directory deny ACL run in a PowerShell step of the sharded workflow because Git for Windows bash bypasses the deny; Windows test expectations match the product's slash-unified, drive-letter-folded root spelling. (#9272, #9306, #9323)
 - **LSP and editors:** The language server distinguishes a rejected `riprAgent` client advertisement from one never sent (a typed rejection is logged once per session and projected in the bounded status payload), logs the document-pull partial-delivery disclosure once per committed analysis selection, and underlines the expression's editor row for live Rust findings in bare-CR files. The no-evidence hover is state- and language-aware: before the first analysis it names the `ripr.refresh` command, and the analyzed-workspace wording lists the configured languages. A fractional `ripr.gitTimeoutMs` or `ripr.refreshDeadlineMs` falls back to the server default instead of discarding every other ripr setting, and the VS Code extension keeps tracking files when the workspace folder path contains `[`, `]`, `{`, `}`, `*` or `?`. (#9604, #9468, #9828, #9810)
 - **LSP and editors:** The editor says what it withheld and why. Python and TypeScript preview findings that the default `actionable` profile withholds no longer leave an empty list: each such file carries one Hint diagnostic, `ripr-diagnostic-preview-withheld`, anchored on the first withheld finding, with no repair data or actions and outside the diagnostic budget; `ripr/analysisStatus` `withheld_findings` counts them (new `preview_count`) and the refresh log carries `withheld_preview=N`. VS Code says when the server rejects the workspace configuration (naming the offending setting and noting the last accepted configuration stays in use), and no longer offers on Windows a command whose single-quoted argument holds `<` or `>`. LSP recovery hints name the server-executed `ripr.refresh (workspace/executeCommand)` route unless the client advertised `ripr.refreshDiagnostics` in `riprEditor.commands`, which the VS Code extension now does. (#11296, #9917, #9738, #9895)
 - **Rust analysis and verdicts:** Rust owners reached only by name no longer keep weak reach. An owner whose own body is the only place naming it (`fn get(&self) -> u32 { self.inner.get() }`) reads `no_static_path`. A method of an impl of a trait declared in a sibling workspace crate no longer borrows a same-leaf-name file's doctest oracle; the trait is resolved from member crate sources, with documented gaps (glob imports, macro-generated traits, leading-`::` paths, `package =` renames, root-package traits, non-`/*` member globs). A weak-reach finding whose related tests are linked only by `owner_named_test`, `import_path_affinity` or `fixture_owner_affinity` gets the inspect-existing-tests next step. A proc-macro crate's unmodelled-syntax `static_unknown` reads `reach unknown` with derive guidance. A `reachable_unrevealed` finding reaching the owner only through a wrapper in another package reads as a named transitive-reach limit. (#10160, #9169, #10061, #10053, #10088, #10127)
@@ -9543,7 +9246,6 @@ entries below are the complete record.
 - A TypeScript or JavaScript test file that binds `tape`, `ava` or `node:test` under a name other than `test` now registers its tests. This covers `const check = require('tape')`, `import check = require('tape')` and `import check from 'ava'`. Before, those tests were not seen and the code they check read `no_static_path`. A written binding, mocha's or node-tap's default, and a local module's default still register nothing (#16431).
 - A TypeScript test registered through a renamed runner (`import { test as t } from 'vitest'`) no longer reads `exposed` when none of its calls can enter the changed `if` arm. It now reads `reachable_unrevealed`, like the same test written with `test(...)`. A nested call through the alias inside the test still keeps the earlier verdict. An owner call with a comment before its `(` is no longer dropped from the guard check, so a test that enters the arm through it keeps `exposed` (#16435).
 - A test file that binds `tape` or `node:test` under a suite name, such as `const suite = require('tape')` or `import suite from 'node:test'`, now registers its calls as tests. Before, they were read as suite bodies and the code they check read `no_static_path`. A genuine `suite` or `describe` import still groups its tests (#16436).
-- Qualified archive packaging/installation (`candidate_harness/archive.rs`) now applies the two-job Cargo cap only on detected low-memory (`< 24 GiB`) multi-core Linux hosts (honoring explicit `CARGO_BUILD_JOBS`), and configures `rust-lld.exe` on `x86_64-pc-windows-msvc` for both extracted archive installs and `compile_harness` (`help_contract.rs`), resolving the Windows 900-second install deadline timeout and MSVC `LNK1181` harness link failure (#15216, #16437).
 - `ripr check`, `ripr pilot`, `ripr agent status` and the editor no longer
   print a `git commit -- <files>` step while a merge, cherry-pick or revert
   is in progress. Git refuses that commit during a merge or cherry-pick, and
@@ -9555,7 +9257,6 @@ entries below are the complete record.
   merge, the cherry-pick, or the rebase when the pick is the rebase's own,
   with its `--continue` and `--abort` commands instead (#16440, #16570).
 - Point installed CLI users to hosted documentation for analysis modes, badge adoption, output schemas, and exit codes. (#16442)
-- `xtask::cargo_job_cap::host_memory_bytes()` now detects native Windows host/Job-Object memory via a bounded, `OnceLock`-cached PowerShell probe chain without `unsafe` or new dependencies, extending the `< 24 GiB` Cargo job cap in local `precommit` and qualified archive packaging/installation (`candidate_harness/archive.rs`) to constrained Windows runners while keeping high-RAM Windows hosts uncapped (#15216, #16451).
 - A TypeScript or JavaScript test that calls the changed function through a renamed import (`import { discount as d }`, `const { discount: d } = require(...)`) and pins the exact changed boundary (`expect(d(100)).toBe(100)`) now reads `exposed`, the same as the test written with `discount(100)`. It used to read `weakly_exposed`, and the advice asked for the assertion the test already had. An off-boundary call through the alias, an alias the test or its enclosing `describe` shadows, and an expected side that calls the alias keep the earlier verdict (#16452).
 - `ripr check` now prints a changed file whose name holds a line break or tab
   on one limitation line, spelling the break as `\n`, `\r` or `\t`, in the
@@ -9651,20 +9352,12 @@ entries below are the complete record.
 - **Performance and resource limits:** `ripr check` does less repeated work with byte-identical output. A file's `std::process` imports are read once instead of once per test function (this repository's two-xtask-file diff, 1,225 tests: 64 s to 31 s warm); a parent module is no longer re-masked and re-parsed per related test per probe when checking receiver shadowing (warm `crates/ripr` diff 120 s to 102 s); and the imported-macro scan skips files that never mention a macro-generator name. (#10630, #10809)
 - **Performance and resource limits:** `ripr pilot` evidence stages stop repeating whole-workspace scans: the macro scan is no longer rerun per free-helper hop (tokio evidence stage about 318 s to 22 s, pilot 275 s timeout to 31 s), and each test file is no longer re-masked per seam and test pair when checking `use .. as ..` renames (ripgrep evidence stage 10.8 s to 5.5 s). A deadline or cancellation that lands mid-batch stores the per-file Rust facts already parsed so a retry does not start cold. (#11055, #11068, #11205)
 - **Performance and resource limits:** Analyzing a very large single-line Rust file no longer takes minutes: the unchanged-field test and call-position check scan the line once per distinct short shape length and search each distinct long shape (over 64 bytes) once, so a 1.3 MB one-line edit drops from 23 s to 2 s with identical findings. (#9895)
-- **Workspace safety and hardening:** `cargo xtask verdict-corpus check` fails when a diff adds a `known-false/<case>.toml` for a row that was not a false verdict at the merge base, so a re-bless can no longer list its own regression; accepting a new false verdict takes `accepted_growth = <issue>` and the case id in `reason`, and an unreadable base fails in hosted runs. (#10986, #8577)
-- **Other:** The 30-minute PR staleness watchdog comments once per head on a merge-ready PR that has no qualification run because it was pushed after the label, tells merge-ready PRs that conflict with their base (one comment and a failing `merge-ready conflict` status), re-reads a PR whose mergeability is still computing, and retires a stale failure when the label is removed or the PR becomes a draft. A required Rust run whose PR conflicts with a moved base fails before the test step with an error naming the conflict. Main compiles again after two TypeScript registration call sites passed a `mocks` argument removed in #10488. (#10136, #9842, #10341, #10017)
-- **Other:** Shard verify accepts each shard's latest artifact for the run at or below the verifying attempt, so a partial "re-run failed jobs" qualifies instead of failing on empty shard reads, and records `verified_attempts`. The `rust-tests-junit` job checks out full history so base-resolution tests no longer fail on shallow clones. The nightly Windows advisory lane runs the four directory-deny-ACL tests in a PowerShell step with its own log and a `windows-advisory-acl-evidence` guard, so they are no longer reported `NOT_ESTABLISHED`. The Perl verdict corpus pins package-qualified call resolution across a module, with no verdict change (the `lib/Forms.pm` rows still read `static_unknown` behind `eval {` limitations). The check-JSON refusal envelope spec counts its seven identities correctly. (#10605, #10794, #9646, #10621, #10525, #10712)
-- **Other:** Checked-in fixture JSON goldens no longer rewrite a backslash in asserted source text to a forward slash (only a Windows host folds separators, only in path-bearing fields). The registered-property proptests skip with a named reason on hosts whose Cargo cache lacks the fixture lockfile's crates. The xtask process tests no longer break Windows `clippy -D warnings` with an unused `Instant` import. (#11119, #11176, #11225)
-- **Other:** The untracked-Rust worktree currentness test pins a nested source under a spaced path so a root-only pathspec regression fails it, and the evidence-promotion honesty corpus pins a self-computed `const` expectation (must stay `weakly_exposed`) with a literal-const control. (#6817, #7260)
-- **Other:** The `merge-ready conflict` status clears when a re-applied `merge-ready` label finds the conflict gone, and a small `pull_request_target` workflow (which checks out no PR code) comments once and posts a failing `merge-ready conflict` status when a `merge-ready` request lands on a PR that conflicts with its base, since GitHub creates no `pull_request` run for it. On Windows, `ripr` and `xtask` place themselves in one kill-on-close Job Object at startup so a force-terminated owner no longer leaks long-running descendants such as `cargo test`. (#9842, #9250, #9564, #9323)
-- **Other:** The DX scoreboard's `trust.self_contradictions` rule R1 asks the analyzer's own `RelationReason::establishes_reach` rule instead of counting a `reach: no` seam that lists only proximity-related tests as self-contradictory (ripgrep reads 0 again instead of 4), and the measured warm `ripr check` renders the full findings set (`RIPR_CHECK_FINDINGS_BYTES=0`) so a large diff such as the 131-finding `ripr-swarm-2026-10` row is no longer reported `incomplete`. (#10809)
 - **CLI and output:** `ripr repair` names the `ripr agent stub` route for a comparison whose only blocker is that the file has no test module yet and for a boundary seam no test calls at all (the skeleton's call to the owner is the missing test input), instead of stopping at "route not ready" (#11466, #11460). `ripr agent card` no longer prints "Ready to repair." beside "no ready command" for a weak-test gap with an uncommitted test module: it says why (commit or stash the file) and names the same next command, and the MCP gap list gives the same cause (#11397, #11381). A manual gap-bound `ripr agent repair --phase before` start refuses, before writing the before-snapshot, when the fresh analysis is incomplete, naming the limitation and keeping the quoted root and base in its recovery command (#11403). `ripr outcome` and `ripr calibrate` usage lines list every accepted `--format` value, `ripr agent start`, `packet` and `repair` help say a refusal exits `3`, `ripr check --help` labels the badge group "for PR/CI status", and `ripr agent packet --json` refusals go through the terminal-safe stdout writer (control and bidi characters spelled, trailing newline kept) (#11431, #6180, #9127). `ripr feedback export` skips unreadable or malformed local receipts, naming each skipped file on stderr (#9376). Gap ledgers retain the original check's source subject and revision selectors as unvalidated provenance (#7452).
 - **CLI and output:** `ripr check` no longer reports a finding at `file:0` when a diff deletes lines from the top of a file (the anchor is line 1), retains both rename identities when a valid Git diff path contains an embedded ` b/` separator, no longer aborts with a stack overflow on thousands of chained `let _ =`, `a = b = ..` or `for x in for y in ..` links (the nesting budget counts right-associative `=` and `in` and refuses with `rust_nesting_budget`), no longer walks a package's whole production module tree when the only changed file is under `tests/`, `benches/` or `examples/`, and no longer builds a full-workspace evidence inventory solely to ask for predicate advice on a non-predicate stub route (#11486, #11404, #11410, #9215, #8547). A Rust workspace macro-scan unwind is contained and affected findings are reported as incomplete (#11116). MCP `ripr_refresh` over a committed diff no longer serves repair cards or repair readiness from checkout Rust files the committed findings never saw: uncommitted or untracked Rust source or test files withhold (`incomplete_inventory`, `worktree_source_not_committed`), while dirty non-Rust and gitignored files do not (#7357). Repo-mode probe inventory keeps a production fn that shares a physical line with a `#[test]` fn (#9119).
 - **LSP and editors:** `ripr lsp --stdio` no longer waits out an in-flight analysis when the editor closes: an `exit` notification (including one right behind `shutdown`) and the end of stdin cancel the active and pending refresh, and probe seeding checks cancellation every 256 changed lines; opening a very large unsaved Rust buffer indexes type-bound declaration lines once per file (about 30% less analysis time on a 6,000-line buffer). The non-Git-work-tree `window/showMessage` warning leads with its remedy so a long root is the part shortened, and the VS Code extension restarts the language server automatically after a mid-session crash (up to four times in three minutes), then stops with one plain-words message and a Restart Server action and no longer reports a stopped client as running. (#11439, #11408, #9370)
 - **Rust analysis and verdicts:** A changed comparison bound by a `let` whose name nothing else in the owner reads (`let _flag = n == 5; 7`) has no returned-value sink and reads a propagation limit (the clamp half of #10875 is unchanged); named Rust operator calls are judged using admitted related tests before the display limit; the seam-side related-test relation no longer credits a trait default method call as a direct owner call when the test's own module declares a same-named trait; and observed offline Cargo metadata failures for supported property invocations are explained in Rust findings with manual same-root recovery guidance and no new test credit. (#10875, #10625, #11469, #10864)
 - **TypeScript and JavaScript:** Partial-extraction notices resolve skipped suites through runner bindings and immutable aliases, preserving notices for shadowed helpers and evaluated registration arguments (#10169). Clause-level predicate boundary selection on compound `&&` / `||` conditions is pinned with regression tests, and RIPR-SPEC-0027 now says a named clause is not claimed to be independently steerable (#11196).
 - **Python:** A literal zero-argument `patch` is no longer credited when the test module rebinds `patch` (or `mock` for `mock.patch`) or the patch target's module prefix is not the owner's module (RIPR-SPEC-0238 rule 8, #10267); hidden `.pytest.toml` import-path settings are recognized for call-chain credit (#10969); a test-module constant is not credited as a boundary input when another workspace file writes that module's name (`conftest.py`, `setattr`, `monkeypatch.setattr`) (#11424); and a message-only change to a local message the owner raises through (`msg = "..."` then `raise Exc(msg)`) reads `weakly_exposed` when every strong error assertion pins a literal `match=` or `assertRaisesRegex` pattern matching the old and new message alike (#9185).
-- **Other:** The verdict-corpus harness no longer scores a live case from output that does not establish the measurement: it requires the producer's scoreable `analysis_outcome`, the digest of the case's own diff, and the expected language (from the case's anchor file) routed exactly once, so empty findings, another language's output, a stale digest and `no_scope`/`unsupported_input`/`analysis_failed` outcomes fail the case as unestablished. All 1613 live cases in the four corpora still pass. (#11272, #9430)
 - Rust boundary inputs now resolve bare imports, local callable shadows, workspace sibling calls and
   computed arguments through shared owner identity; withheld inputs remain
   `infection_unknown` instead of inventing a missing boundary gap (#10046).
@@ -9712,7 +9405,6 @@ entries below are the complete record.
   under excluded directories, so a recommended base cannot exceed a
   preview language the advised run would refuse (#10821).
 - The rendered-help test workspace gets a per-process sequence number so concurrent tests cannot pick the same directory, and its "callback did not run" failure now reports the setup error (#10865).
-- The xtask check-pr report test retries a Windows directory-not-empty answer (os error 145) when removing its scratch directory, like the sharing and lock violations it already retried (#10866).
 - A changed `if` condition that only picks a `u32`-style binding which the owner's tail then pins with `.min(0)` (unsigned) or `.clamp(L, L)` (`let r: u32 = if n == 5 { 1 } else { 0 }; r.min(0)`) no longer reads as exposed through the returned value: it reads a propagation limit instead. The rule is fail-closed: the receiver must be read only by that tail, both operands must be integer literals, the return type a plain primitive integer, and the workspace must hold no `no_implicit_prelude`/`no_core`, `include!`, `fn min`/`fn clamp` definition, macro that declares an item by computed name, or item or `use`/`extern crate` renaming the primitive; a non-literal operand (`r.min(n / 6)`), a signed `min(0)` or any other shape keeps the existing behavior. The changed condition is not established as pure (it may index, overflow, panic or have side effects), so the result only demotes the finding to propagation unknown and never claims a gap. A substituted `std`/`core` package or ambient `RUSTFLAGS` that changes the effective prelude is not authenticated and remains a named residual (#10875).
 - A predicate on a one-line `if` statement that closes its own block
   (`if x >= 5 { r = 1; } else { r = 1; }`) no longer takes the next line as its
@@ -9729,11 +9421,6 @@ entries below are the complete record.
 - The wall-clock growth guards shared by the scale tests now take the minimum of 15 alternating short samples (20 ms floor, 2 ms allowance) instead of 3 long ones, keep the 3x bound, and run the twin-check and added-run guards at 1,000 against 2,000 instead of 10,000 against 20,000, after hosted runners repeatedly measured the larger size at about 3.1-3.4x on unrelated PRs; the hosted cause is not established. `testing/scale.rs` gains a real-clock quadratic stand-in that must still fail the guard (#11238).
 - Credit exact return assertions through unshadowed, nonempty parenthesized string-literal `concat!`
   tails, including supported formatting callers (#11248).
-- The verdict-corpus harness now also requires the producer's per-language
-  `language_completeness` row for the expected language to be evidenced
-  (`complete`, `complete_zero` or `partial`) before scoring a live case, so an
-  aggregate that reads complete because a sibling language ran no longer
-  admits a case whose own adapter was skipped, unavailable or failed. #11272.
 - A cargo-fuzz harness is recognised only at `<pkg>/fuzz/fuzz_targets/**`; an ordinary library module under `src/fuzz/fuzz_targets/` is analyzed as production code again instead of silently reporting no changed behavior. Alternate harness layouts are registered through test-harness configuration (#11293).
 - The pilot Markdown summary hides the Python preview section when Python is listed as not scanned, matching the terminal output, and says "Pilot found no Rust code to scan" instead of implying Rust seams were ranked clean when the repository has no Rust source (#11297).
 - Python finding identities now preserve literal whitespace and comment boundaries (affected ids carry a versioned `v1-`/`v1u-` marker) and file findings are withheld with a typed `producer_failure` limitation when source context cannot be established; suppressions keyed to the earlier ambiguous ids no longer match (#11368).
@@ -9778,7 +9465,6 @@ entries below are the complete record.
   contents can be checked by hand (#11402).
 - The after-phase recovery line no longer says "rerun this after-phase command" (which read oddly after `ripr continue`); it now says "rerun the after phase" (#11431).
 - Fixed a Windows-only refusal where a finished gap-bound repair attempt reported its gap snapshot as not bound to the receipt: a verbatim `\\?\D:\` root and a plain `D:` root now compare as the same place, and the refusal names which binding check failed (#11444).
-- Test harness: `cli_smoke` now installs copies of the built `ripr` by hard link instead of byte copy, so no writable descriptor can leak into a forked sibling and make the exec fail with `Text file busy` (#11449).
 - The LSP hover, withdrawal diagnostic and log for a file paused as `no_analyzed_saved_content` no longer assert "has not been analyzed in this session" or promise that a refresh will simply complete. The hover now states only the cause the server observed (file not on disk, an attempt already queued or running, the latest attempt failed with nothing committed, a committed snapshot that did not record the file, or no committed analysis) with the recovery that cause honors; anything else falls to the honest "no analysis has committed" wording (#11452).
 - `ripr agent repair --phase before` refuses an obviously-dirty production premise before loading the seam inventory, instead of paying for analysis first; the refusal text is unchanged (#11458).
 - `[perl].cache_dir` and `ripr agent stub --write` no longer follow a committed directory link out of the workspace: the Perl facts cache and the stub's new `tests/` file are refused, with a next step, when their existing path (or a `..` component) resolves outside the analyzed root, before anything is created (#11477 items 2 and 4).
@@ -9807,7 +9493,6 @@ entries below are the complete record.
 - Analysis: repair included-fragment owner attribution (#3498).
 - TypeScript checks: recognize more test layout conventions (#3505).
 - Provider: bind Git-tree digests to snapshot identity (#3309, #3509).
-- Analysis: apply rustfmt to safe Rust evidence projection (#3517).
 - GitHub output: batch RIPR review comments (#3518).
 - Perl checks: preserve static-limit taxonomy (#3520).
 - Swarm: establish producer-owned live currentness (#3526).
@@ -9977,26 +9662,20 @@ entries below are the complete record.
 - A `no_static_path` finding whose owner is called from an `impl Trait for X` method with an implicit-dispatch name (`fmt`, `eq`, ...) that the crate implements more than once (dtolnay/semver `display::pad`) now names a trait-dispatch ambiguity limit with the calling impls as bounded candidates, instead of a bare "no related test was found" (#11719). ripr does not guess which impl a test reaches, and cannot tell whether any does; the class, reach, related tests and actionability are unchanged and no runtime claim is made.
 - The trait-dispatch ambiguity pointer now reads "called from N of the M `fmt` impls in this crate (...)" and "cannot tell which of the calling impls, if any, a test reaches", so the calling-impl count is no longer confused with the crate's total impl count; the message now says the crate (not the callers) has several impls of the method (#11719).
 - `ripr first-pr --run-chain` in a Python or TypeScript repository now discloses the check run and `check.json` it actually writes, not a repo-exposure scan and `repo-exposure.json` (#11720).
-- The before-phase dirty-premise preflight asks the cfg-predicate authority whether a file carries a plain test gate instead of matching the attribute text itself, which unblocks `check-rust-source-role-authority` on main. (#11734)
 - A TypeScript line containing a block comment (`/* ... */`) is no longer read as a comment-only no-op when only the code after the comment changed, so a real edit is no longer hidden from probe generation (#11723).
 - The before-phase dirty-premise preflight no longer follows a symlinked or otherwise non-regular dirty path, so a changed file made unavailable to analysis gets the specific "analysis incomplete" refusal instead of a generic commit-first one (#11734).
 - Windows builds of `ripr` no longer emit unused-import warnings from the atomic-file and LSP backend test modules (#11735).
 - Python: a return-value change inside an `if`/`for` body guarded by `is None`, truthiness, `not`, `in <literal>`, `isinstance` or an empty-literal loop, which every strong test call provably misses, now reads `weakly_exposed` instead of `exposed` (#11739).
-- The VS Code downloader redirect test expects the redirect-allowlist refusal introduced in #11520, restoring the extension suite on main (#11758).
 - The language server no longer re-resolves every open document against the filesystem on every refresh, so opening thousands of documents is no longer
   quadratic: non-Rust files lexically inside the workspace root are skipped without any path canonicalization, and each open `.rs` document's
   workspace-relative key is resolved once and reused until that document is reopened, closed or saved, or a watched-file event names its path or an
   ancestor directory; unrelated saves and watched-file events keep every other document's key (#11763). The cache gives up per-refresh freshness on purpose: a symlink retargeted outside the editor (`git checkout`, a build step) with no client watcher covering its path or directory is seen only at the next reopen, close, save or watched-file event for it. That is acceptable because this index is not the containment authority; workspace diagnostics still resolve their own projector on every refresh.
 - `ripr lsp` resolves the workspace root once, not once per open document, when it projects open-document paths, checks diagnostic containment and indexes diagnostic URIs on each refresh. On Linux (other Unix except macOS) it also resolves each directory once per refresh instead of every open file. Diagnostic containment is resolved fresh on every refresh; only the open-document index key is cached (see the next entry), so a changed symlink is still seen by diagnostics. macOS and Windows keep the per-file resolution and gain only the single root resolution, so many-document refreshes stay slower there. The cost per refresh is still linear in open documents, so very large numbers of open documents remain superlinear overall (#11763).
 - When TypeScript workspace discovery stops at `RIPR_TS_MAX_WORKSPACE_FILES` (20,000 entries by default; reached on `microsoft/TypeScript`, whose `tests/` alone has 83,000), `ripr check` no longer says "no related test was found" about tests the walk never read. A finding that would be `no_static_path` is `static_unknown` under the new `typescript_workspace_discovery_truncated` limit, whose next step names the cap, and a changed source file is always analyzed even when the walk was cut before it. The cap limitation now says what the cut means for the findings. Workspaces that finish under the cap are unchanged (#11767).
-- The VS Code extension test host-diagnostics helper compiles again; the partial
-  multi-root retention edit from #11627 that broke `tsc` is reverted until it
-  lands with its helpers (#11772).
 - LSP code lenses on a file the Rust adapter could not parse now say related tests are unknown and cite the parse failure instead of a confident "no related tests found" zero-count advisory (#11799).
 - Python tests that can never run no longer credit `exposed`: a test def
   rebound later in the same scope, and assertions after a definite
   `return`/`raise`/skip/fail/exit or in a loop over an empty literal (#11800).
-- The VS Code test sources compile again: `hostDiagnostics.ts` and its test regain the matrix-receipt design from #9772 after #11627 (#11805) carried in a second, non-compiling multi-root retention variant that referenced helpers that do not exist.
 - Rust field assertions no longer receive credit when a plain `#[macro_use]`
   import is bound by the selected manifest to a local library with a literal
   unconditional export of the assertion macro. The refusal names the import
@@ -10010,7 +9689,6 @@ entries below are the complete record.
   remains open after triage selects a static-limited finding; the report lists
   the gap and the next `ripr explain` command instead. A run with no remaining
   test-side gap still prints `stop=` (#11825).
-- The VS Code test host copies its primary log directory only when it is a real directory under the artifact root: a `..`, absolute or symlinked component is refused, matching the matrix receipt containment (#11826). Windows junctions are covered by the same `lstat` rule but not exercised natively.
 - `ripr check` no longer aborts with a stack overflow on a TypeScript file with hundreds of thousands of right-nested `() => () => ..` arrows, function types or `a ? 1 : a ? 1 : ..` ternaries; the TypeScript nesting budget now counts these chains and refuses the parse with `expression_nesting_budget` (#11838).
 - A Python assertion that compares only a coarse projection of the changed value (`is None`, a sign such as `> 0`, a remainder such as `% 3`, `.__class__.__name__`, `len(str(..))`, or `len` over an element-only `yield` or comprehension edit) now reads `weakly_exposed` instead of `exposed`, because the edit usually leaves that projection unchanged; assertions that pin the value keep their verdict (RIPR-SPEC-0238 rule 30, #11630, #11839).
 - The Python guard gate again treats `None != 0` as definitely unequal after the shared literal equality became three-valued in #11842; the boundary rule's equality stays unknown for that pair, restoring `compare_literal_values_fails_open_on_undecoded_literals` on main.
@@ -10037,13 +9715,8 @@ entries below are the complete record.
   reference output before `src/` is indexed. A bare `baselines` directory
   still counts as ordinary source. The existing generated/excluded-path
   limitation names skipped changed files under those trees (#11984).
-- The goldens gate now compares the full wording of every fixed-text `no repair start offered` refusal arm instead of masking everything after its opening, so rewording one shows as golden drift. Only the inventory and classification-failure arms, which embed a language, file or command, still mask their trailing value (#12003).
 - A diff that deletes an entire source file whose removed lines are only Kani verification text now counts those lines toward the `verification_only_change` disclosure when the changed path has no new-side index entry but the diff still carries a contiguous `1..=N` removal hunk (#12013).
 - The language server no longer judges a same-length rewrite equal to the previous file contents. On Windows it rereads the on-disk bytes for every buffer-equals-disk check, because std exposes no inode change time. On Unix the cached digest is keyed on the inode change time too, and a file whose modification or change time is within the last two seconds is not cached; this holds when the filesystem's timestamp granularity is no larger than that window (1 s ext3 was checked natively; 2 s FAT follows from the same bound) and the filesystem clock agrees with the local clock, so a network mount with a skewed clock can still reuse a digest (#12046, #12115).
-- A test now fails when a trusted verification-prelude glob has no audited-version row, or an audit row has no glob, so a new trusted glob cannot keep credit on the manifest proof alone (RIPR-SPEC-0369, #12049).
-- A test now fails when the RIPR-SPEC-0369 trusted-glob column and the code's full glob paths drift apart, completing the #12049 cross-check; the audit-row comparison also tolerates a second audited version of one crate (#12049).
-- DX scoreboard: a corpus row can declare `expected_partial = "<static limit>"`. The sample is admitted only when the analysis is the typed `partial_with_limitations` outcome, its typed cause is present (`diff_scope_oversized` for `typescript_workspace_discovery_truncated`) and a finding names the limit; a complete result or a partial outcome missing either fails the row. The admitted sample reads as an expected partial outcome and is never scanned for contradictions. `typescript-compiler` (over the 20,000-entry workspace-walk cap) declares it, so its speed ceilings are measured instead of `incomplete` (#12052).
-- DX scoreboard: `expected_partial` can name a typed limitation kind as well as a static limit. The pinned `typescript-compiler` diff no longer reaches the workspace-walk cap (#11984), so it never produced `diff_scope_oversized`; it is partial because of three typed `language_scope_unsupported` limitations (skipped generated baseline, unindexed test shapes, an unparseable test fixture). The row now declares `language_scope_unsupported`: admitted only for the partial outcome whose limitations are all of that kind, so any other limitation beside it still fails the row. Ceilings unchanged (#12052).
 - `ripr repair` no longer says "existing tests already check it" for a
   predicate whose one-line `if` arms all hold the same statement; the repo seam
   reads propagation as unknown, matching `ripr check` (#12053).
@@ -10068,7 +9741,6 @@ entries below are the complete record.
   an unused sibling def, or rebinds its name no longer credits the helper's
   changed body (#12141).
 - A changed `match` arm is no longer read as `exposed` when the `match` value is consumed before the owner returns it (a method call on the `match`, or a `let` binding used again), which can remap the arm's result; a `let` binding returned bare still credits (RIPR-SPEC-0229, #12143).
-- `check-evidence-promotion-honesty` now regenerates each repo-seam honesty report from its Cargo subject with the current binary and fails when a committed report's judged fields (seam set including each seam's owner and expression, grip class, stage states, and each related test's file, line and oracle strength) differ, so a stale capture or an analyzer regression turns the case red instead of passing on a stored file; the wrong-receiver snapshot case, whose report had been a copy of its sibling's, is recaptured (#12144).
 - `ripr outcome`, `ripr agent verify` and `ripr calibrate cargo-mutants` now refuse a
   seam-limit-cut `repo-exposure.json` (`RIPR_PILOT_SEAM_BUDGET` or
   `RIPR_REPO_EXPOSURE_SEAM_LIMIT`) by name through the shared repo-exposure cut
@@ -10085,7 +9757,6 @@ entries below are the complete record.
 - A proof obligation is no longer produced when an operand contains `*/` or `/*`, which would have ended or left unterminated the property skeleton's block comment (#12180).
 - Python: a strong assertion on an enclosing function no longer gives a changed `return` in a nested function direct return-value credit when the enclosing body calls the nested function only as a statement of its own, so its result reaches nothing the test asserts; the finding is `weakly_exposed` (#12182).
 - A Python `isinstance` guard is read as unknown, and keeps its credit, when the file rewrites a builtin through the `builtins` module (`builtins.isinstance = f`, `setattr(builtins, ..)`) (#12183).
-- `check-evidence-promotion-honesty` now also requires a `report_subject` (and regenerates the report) for cases that pin a repo seam only through `expected_repo_seam_related_test`, so those cases can no longer read a stale capture with the gate green (#12188).
 - A file-backed `insta` snapshot with no committed `.snap` file no longer closes a Rust return seam. The
   assertion fails on its first run, so it cannot notice a wrong value; the seam reads `weakly_gripped`
   like the field seam already did. Only the plain single-assertion shape is judged, and only when no
@@ -10111,7 +9782,6 @@ entries below are the complete record.
   `error_variant` seam, so the seam was strongly gripped only when an unrelated
   test lent it credit (#12266).
 - Inline `assert_eq!(f(..).unwrap_err(), E::V)` (and matching `expect_err` / `matches!` spellings) now classify as `ExactErrorVariant` so ErrorVariant seams can credit direct variant pins without a binding (#12266).
-- `check-evidence-promotion-honesty` now fails when a committed repo-exposure honesty report records a `cache_schema_version` other than the analyzer's current `CACHE_SCHEMA_VERSION`, unless the report is pinned in the corpus's `report_cache_schema_pins` with the version it is held at and a reason; the stale proximity capture is recaptured and the 17 unreferenced historical inherent-receiver and async-fn captures are pinned at their generations (#12293).
 - TypeScript returned `typeof` conditionals whose two arms print the same value for the asserted input (`String(42)` against `JSON.stringify(42)`) no longer read `exposed`: the evaluator now folds `String(...)` and `JSON.stringify(...)` of literal-bound numbers, booleans and strings, so the unexercised-change check withdraws the credit (#12296).
 - Chain-edge `infection_unknown` explanations now name the hop argument that
   fails on the real entry-row values, instead of a synthetic `"0"` probe that
@@ -10408,9 +10078,7 @@ entries below are the complete record.
   import, so a missing `.snap` no longer demotes a seam asserted through that local macro (#12720).
 - An exact error-variant assertion is no longer published as a strong oracle on the same owner's returned-value seam (`Ok(n)`) when it does not name the `Err(..)` that seam constructs; the related-test record now matches the weak grade the seam already carried (#12722).
 - A seam whose only related assertion is an exact error-variant pin on a different arm now reads the same in the discriminate stage and the related-test record: the discriminate stage no longer reports a strong oracle (`kind-match false`) while the related-test record credits none, so such a seam reads `reachable_unrevealed` instead of `weakly_gripped`. This applies to returned-value seams only; an `Err(..)` seam of its own error-variant kind is unchanged (#12733). The related test says its exact error-variant assertion pins a different arm than the seam's returned value instead of "no oracle in test body", and it is no longer offered as the nearest test to imitate in the evidence record (#12734). Other surfaces that pick a related test by their own rule can still name that test; they are tracked in #12825.
-- The 17 `rust-inherent-*` honesty reports that no case read, and that were pinned at cache `1.74`, `1.77` and `1.78`, are now judged: each has a corpus case with a `report_subject` Cargo subject, is recaptured at the current cache generation with `ripr check --mode draft --format repo-exposure-json`, and is regenerated by `check-evidence-promotion-honesty` on every run, so the cache-schema gate covers it on every bump. `report_cache_schema_pins` is now empty. Grip classes, stage states and related tests were unchanged across the three generations (#12739).
 - The Rust cold pilot no longer walks a test body's whole syntax tree once per assertion to look for an owner-shadowing item when the body has no `fn` of that name and no `use` item, which cut the regex pilot about a third on top of #12710 (#12741).
-- The DX scoreboard's `vscode-typescript` row declares the typed `language_scope_unsupported` partial outcome its pinned diff actually produces, so its warm-check speed ceilings are measured on the hosted nightly instead of leaving the row incomplete (#12743).
 - TypeScript root `tsconfig.json` / `jsconfig.json` path aliases no longer resolve for an importer
   whose nearest config declares its own `compilerOptions.paths` (with or without `baseUrl`):
   the root map is withheld there instead of crediting the wrong owner, and the existing
@@ -10463,7 +10131,6 @@ entries below are the complete record.
 - `ripr init`: pin latest release when the generator is unreleased (#5208, #5244).
 - CLI: fail loudly on missing or bad input for impacted-evidence, suppression-health, plus (#5246).
 - Output: shell-quote ids and paths in first-action and test-oracle proof commands (#5269).
-- Impacted-evidence: refuse missing evidence in xtask and clear stale outputs on failure (#5294).
 - Editor hover, related information and the repair card no longer name an
   unrelated test as the fix site. A test linked to the change only by
   proximity (same file, same module, a token substring) used to win over a
@@ -10527,7 +10194,6 @@ entries below are the complete record.
   or adds an operand no longer reads `exposed` from an input at the surviving
   comparison's boundary (#7945).
 - Atomic: preserve occupied staging files on creation failure (#8068).
-- Deps: move xtask to zip 9; every zip 8.x is yanked and cargo-deny fails (#8180).
 - LSP: name the real multi-root recovery instead of a phantom select step (#7461, #8270).
 - Python checks: treat a literal None match as a class-only exception oracle (#7849, #8328).
 - Python checks: read a name bound once to None as a disabled match (#7849 follow-up) (#8339).
@@ -10818,7 +10484,6 @@ entries below are the complete record.
   failure ("exited with status ... other languages continue"). The decision
   waits a bounded moment for the CLI's own interrupt flag instead of
   depending on which process observed the group signal first (#12935).
-- The flake ledger now has rows for 16 open intermittent-test issues, and `xtask/tests/flake_ledger.rs` joins it to a hand-curated, checked-in issue snapshot (not auto-complete: issues missing from the snapshot are not detected), failing when an open flaky snapshot issue has no ledger row or a row disagrees with its issue's recorded state; wall-clock-bound rows carry `timing_dependent = true` (#12936).
 - TypeScript preview no longer credits an array-length assertion as observing a changed pushed string in a bounded direct fresh-array case (#12949).
 - Python module constant edits can receive exact-value credit through a reader
   returning a bounded f-string of string values, with no conversions or format
@@ -10877,11 +10542,6 @@ entries below are the complete record.
   reconciliation replacements are rejected with `membership_capacity_exceeded`
   before mutating stored folder state (#4483).
 - Python doctest examples are now read as tests of their owner when the only signal is a `tox.ini` `[testenv]` `commands` line that runs a bare `pytest --doctest-modules` (the boltons shape). The read stays closed when any pytest configuration exists, when a `pyproject.toml` pytest table is present, or when the command names a target, ignores a path or chains another command (#4561).
-- Add the diff-scoped `Ripr Windows Gate Result` workflow (#5088): an always-reporting
-  check that pass-as-skips when a pull request cannot touch `cfg(windows)` surfaces and
-  otherwise runs the three-class Windows subset (gap artifacts, cache-warning smoke,
-  ripr clippy) on `windows-latest`. Promotion to branch protection remains a separate
-  owner step.
 - `agent verify` on `check-findings-json` artifacts now peeks producer identity before typed deserialization, so a missing or older `producer.version` fails with the PATH-substitution diagnostic instead of an opaque serde `missing field` error (#5115).
 - `ripr agent verify` reads a repo-exposure artifact's producer stamp
   (`schema_version` and `artifact.producer.version`) before deserializing the
@@ -10900,7 +10560,6 @@ entries below are the complete record.
   `assert_eq!`, while a borrowed oracle from a one-line check helper with its
   own scoped `assert_eq!` rebinding stays refused (#5695).
 - A `#[macro_use] mod NAME;` written inside a registry `cfg_if::cfg_if!` no longer makes ripr refuse every `assert_eq!`/`assert!` in the workspace: when the `cfg-if` dependency is a verified plain registry requirement, the module file resolves beside the declaring crate-root or `mod.rs` file, and the macro's arguments carry nothing else that could rebind a macro (an `extern crate`, a call nested in an inline module, a glob or `cfg_if` `use`, an `include!`, an inline module body, a `#[path]`, `no_implicit_prelude`, or a mention of the assertion), the item is judged like the same module written directly (#5993).
-- Pinned with a regression test that a changed function called by a module-qualified path (`crate::m1::f1(x)`, `super::m1::f1(x)`) is followed by the transitive caller walk like an imported bare call, while std-rooted and type-qualified same-named calls are not credited (#6296).
 - The inline test-module repair cage now compares a staged or committed copy of the target file with the exact validated bytes (`git hash-object --no-filters`), so a repository-local clean filter can no longer make a different blob match. A `hash-object` failure is refused as its own `git_object_unreadable` reason instead of a differing copy. Under `core.autocrlf=true`, a staged or committed CRLF target is refused (fail closed) because git normalizes it to LF (#6310). The before-phase "target is at HEAD" check keeps Git's filters on purpose (it must agree with `git status` under autocrlf); accepted residual: a normalizing clean filter can make a raw uncommitted worktree edit read as at HEAD in that phase, because the edit then joins the captured before text and later staged or committed copies are compared raw.
 - Human check output and limitation edges now describe guard-shaped assertion refusals with conditional-return wording instead of blaming standard-macro identity (#6541).
 - Effect-state carrier admission now bounds free `callee(self, ..)` helpers, refuses whole-object credit after compared-binding reassignment, and scopes binding-rewrite gates to the compared receiver (#6579).
@@ -10983,7 +10642,6 @@ entries below are the complete record.
   the owner's single-array return may exit before the test reaches its
   assertion, matching the indexed sibling exit refusal (#8084).
 - The reveal side refuses a non-`mut` `static` (and an annotated `let`) by its declared type: `static C: AtomicUsize = ZERO;` and `static C: Cell<u32> = make();` are no longer followed to their initializer, and a scalar `static X: u32 = { .. AtomicUsize .. }` is no longer refused for words in its initializer. Detection needs a known interior-mutable type name in the declared type or the initializer; a user type that only holds an atomic with no such name stays unrecognized. A scalar declared type is trusted only when the file does not rebind the primitive name (`type`/`struct`/`use`/`extern crate` of it, or any glob import); remaining limits: `include!`, `#[path]`, macro-generated types and aliases such as `type Slot = AtomicUsize` (checked by initializer text only) (#8112).
-- Owner-pin tests now pin the `#8928` control that `Counter::new(weight(4))` stays admitted when the initializer text names no interior-mutable type; other precision gaps from that issue remain open (#8928).
 - Proximity-only reach no longer names tests linked only by a name token
   (`weak_token_substring`) in its look-text, so unrelated `next`/`fold`
   neighbours cannot lead "where to look" while a same-diff test stays
@@ -10999,7 +10657,6 @@ entries below are the complete record.
   source instead of on every `parse_clean_source_file` call (#8629).
 - Doc examples on items gated by `#[cfg(..)]`, `#[cfg_attr(..)]`, or an inner `#![cfg(..)]` no longer register as tests unless the only cfg between the comment and the item is `#[cfg(doctest)]`, which rustdoc enables when running doctests (#8639).
 - An inherent method called on a bare enum variant brought in by exactly one non-aliased `use Enum::*` or `use Enum::Variant` now resolves to the enum's own impl. The two serde-derive rename rows therefore reach the `rust_inherent_receiver_unestablished` withhold and read `static_unknown` instead of a false gap, and their known-false entries are removed (#8782).
-- The routed Rust Result's eligibility recheck now annotates the job log with the stage that refused (admission binding, pull request state, review decision and threads, or same-head succession) instead of failing with only an exit code. Which conditions refuse is unchanged (#8858).
 - The routed Rust router retries the runner inventory query up to three times with short backoff before recording `runner_api_failed`, and reports the attempt count and any digit-only HTTP status in the step summary without raw stderr (#8858).
 - The routed Rust router now emits a distinct warning when the runner inventory query is rejected with HTTP 401 or 403 (token expired or missing scope) while still falling back to the hosted leg, and the Result's eligibility recheck explains a re-run of an earlier attempt's request instead of failing silently. Routing and refusal conditions are unchanged (#8858).
 - TypeScript preview extraction no longer credits `.resolves` / `.rejects`
@@ -11028,10 +10685,8 @@ entries below are the complete record.
   as if it were paste-ready now label it a shape and say to replace each
   comment with a real test value. The editor hover no longer calls that string
   an `assertion template` (#9244).
-- Windows test expectations follow the host quoting and root spelling `ripr` prints (double-quoted arguments, forward-slash roots and custody paths), the nested `cargo build -p ripr` that Windows refuses while a test runs `ripr.exe` is retried for about a minute, and a retained-gap binding refusal now names which of its three halves failed (#9272).
 - Retained-gap binding compares canonical forms of both the recorded and the live root, so a Windows verbatim-prefix path from `canonicalize` no longer refuses an unmoved root (#9272).
 - First-PR root comparison treats a Windows verbatim-prefix (`\\?\`) ledger root as the same directory as its plain form, so a canonically recorded ledger is no longer reported as `wrong_root` (#9272).
-- Windows test launches retry a briefly missing `ripr`/`xtask` binary while a sibling test rebuilds it, which ended two sharded runs with `os error 2` on `calls_that_are_not_the_owner_do_not_observe_it` and `malformed_completion_is_not_completion_evidence` (#9272)
 - The MCP stale-card test reads the refusal's native `tests\pricing.rs` spelling as the same file as `tests/pricing.rs` (#9272)
 - A scoped `ripr check --path`/`--exclude` run now prints those flags on its
   explain, context, and `check --json` drill-in commands, and `ripr explain`
@@ -11393,8 +11048,6 @@ entries below are the complete record.
 - A test that maps a locally bound closure or nested function named like the changed owner (`let inc = |x| x;` then `.map(inc)`) no longer gets a synthetic owner call fact, so reach is no longer raised on a function the test never runs (#12844).
 - Repair edit cage: a hard-link pair of a file and a `<stem>.tmp-<pid>-<nonce>` name is accepted as an interrupted publication only under `target/ripr/repair-attempts/`; the same shape on a source or other writable path stays refused (#12847).
 - Repair edit cage: a staged publication pair whose staging name is removed by a concurrently completing writer after the link count was read now resolves to the one remaining safe link instead of a transient refusal (#12848).
-- Pin that split value-guard misses keep their typed reason in the human "Related test" headline and that an opaque macro never claims the assertion is settled as not running (#12881).
-- Pin the remaining negative controls of the placed assert_matches limitation: an ignored test, a whitespace-spelled local macro and both qualified spellings keep their gap (#12885).
 - Rust checks: a workspace assertion macro defined in another file (`#[macro_use] mod`, or `#[macro_export]` named by a top-level `use crate::name;`) that forwards its operands to a strong std assertion now names the macro-wrapped limit instead of an unnamed gap, and credits nothing (#12886).
 - Rust checks: a manifest-verified `pretty_assertions` import around an owner call now names the unverifiable-macro limit instead of an unnamed gap when placement is unavailable (#12886).
 - Shared owner-reference counting admits plain enum, struct and union declarations that do not shadow primitive type names, retaining visible function-pointer, alias and recursive uses in the count. Implementations, type aliases, derives, unsupported imports and opaque macros remain unresolved. Slice-counter integration and derived error types remain outside this change. (#12889)
@@ -11440,8 +11093,6 @@ entries below are the complete record.
   owner provably does not return for those arguments (`Ok(9)` against `Ok(a / b)` at `(17, 5)`).
   It reads the current owner through the same owner pin `ripr check` uses and withholds only what
   that literal check alone refuses; every other reading keeps its credit (#13005, #12394).
-- Adapter-substrate qualification receipts now reject duplicate keys in the lists the semantic digest sorts (limitations, safety refs, non-claims, supersession history), compare dependencies in canonical order when deciding substrate compatibility, and the acceptance-matrix test pins layer identities rather than only their count (#13026, #13027, #13029).
-- Adapter-substrate qualification receipts now reject an external-helper `required_fallback` that does not name a syntax-only variant (a value beginning `syntax_only`), as RIPR-SPEC-0422 already required; RIPR-SPEC-0422 states the rule and a corpus reject case pins it (#13028).
 - A structured gate acknowledgement renewed by a later row now applies even when
   an earlier row for the same gap is expired or over `max_matches`; the first
   limitation is reported only when no row applies (#13032).
@@ -11530,7 +11181,6 @@ entries below are the complete record.
   initializers share a line or span several lines (#13278).
 - Analysis: cap oversized Rust diff probe expansion (#1328).
 - `ripr_list_gaps` now says `outcome.analysis_status = "not_analyzed"` and `outcome.clean = false` for a committed zero-item `no_scope`, `no_changed_lines` or `no_behavioral_candidates` snapshot, so an agent that follows an empty `ripr_refresh` with a list never reads zero items as a clean result. The gap-list schema moves to `ripr-mcp-gap-list-v5` because the `outcome` block is closed; strict readers rediscover `tools/list` (#13280).
-- The advisory `cargo xtask rust-conversion-candidates` inventory now derives approved non-Rust runtime retention from the same enforced `non_rust_programming_retention_reason` owner as `check-file-policy` instead of a divergent short list, so approved CI, npm launcher, merge-guard, admission, recovery and activation boundaries report as retained rather than unapproved/high; fixture-input versus external-runtime distinctions and the deterministic JSON/Markdown summaries are unchanged for already-correct rows (#13290).
 - An ordinary Rust test named `rust_panic_outcome_unresolved` no longer
   manufactures a panic limitation or suppresses pilot and agent brief
   recommendations. Genuine panic markers retain their reason and selection
@@ -12953,9 +12603,6 @@ entries below are the complete record.
   script in the manifests it read. An unscanned target, such as an example with
   `path = "demo.txt"`, leaves the finding `static_unknown` with no suggested
   repair command (#16659, #16716).
-- Make `cargo xtask bump-version` update the CLI's exact dependencies on
-  `ripr-contract` and refresh `Cargo.lock` so the bumped workspace resolves
-  with locked Cargo (#16896).
 - The doctor 0.4 schema accepts the failed report for an explicit empty root and requires the failed root-directory check (#16923).
 - Rust working-set review now withholds an unrelated closed comparison in a reaching test when canonical Check cannot establish that the guarded assertion executes (#15807).
 - Grip: an `#[ignore]`d test (including `#[ignore = ".."]` and a `cfg_attr(.., ignore)` whose predicate ripr cannot settle) no longer counts as selecting a `match` arm. A default `cargo test` never runs it, so a return value in an arm only that test enters reads activation unknown instead of `strongly_gripped` (#16942).
@@ -13247,6 +12894,9 @@ entries below are the complete record.
   non-ASCII characters, and a `const` or `static` declared `&dyn Shape`,
   lose credit whatever value they hold. A value traced back through more
   than eight `let` bindings also fails closed (#17310).
+- Python: the `src/`-layout verify-confidence check now fails closed and reads code with the Python lexer. It reads every `conftest.py` from the project down to the test's directory, so a string, comment, continuation or one-line compound statement can neither hide nor invent an import. It treats a local or relative helper import, a non-literal `importlib.import_module` or `__import__`, and `pytest_plugins` as possibly needing `src` on the import path. A conftest `sys.path` edit counts as evidence only when it names a `src` directory. Those routes no longer read `high` while pytest would fail collection (#17314).
+- Restore the packaged VS Code language client's glob matching API for optional URI diagnostic, notebook selector and file-operation registrations (#15826).
+- A macro-generated Rust test pinned to its macro invocation line now takes the name scopes (imports, module path) visible at that invocation, for an indented invocation too. Generated-versus-authored provenance travels on the test fact, so a same-name `fn` on the invocation line is never lent to a generated test, and invocation scopes are borrowed only when the invocation line holds exactly one item-position macro call and the expansion declares no `use` or item, binds no name outside a `let` (closure or function parameter, `for`, `if let`, `match` arm) and its body calls no macro other than a bare std expression macro such as `assert_eq!` (an attribute macro on the generated `fn` is not inspected; see #12857); any other generated test takes no invocation scopes rather than risk crediting the wrong owner. The six `macro_export` verdict-corpus rows still read `limited`; they wait for call identity to consume the invocation-site scope (Advances #12320, #12550).
 - Python: the `src/`-layout verify-confidence check now fails closed and reads code with the Python lexer. It reads every `conftest.py` from the project down to the test's directory, so a string, comment, continuation or one-line compound statement can neither hide nor invent an import. It treats a local or relative helper import, a non-literal `importlib.import_module` or `__import__`, and `pytest_plugins` as possibly needing `src` on the import path. A conftest `sys.path` edit counts as evidence only when it adds the project's own `src` directory. Those routes no longer read `high` while pytest would fail collection (#17314).
 
 ### Docs
@@ -13308,16 +12958,7 @@ entries below are the complete record.
   [#5018](https://github.com/EffortlessMetrics/ripr-swarm/issues/5018),
   [#5023](https://github.com/EffortlessMetrics/ripr-swarm/issues/5023)).
 
-- Unreleased changelog bullets now carry an issue, PR, or RIPR-SPEC
-  reference. 103 historical entries were backfilled from their originating
-  squash-merge commits; `cargo xtask check-changelog-fragments` rejects a
-  future Unreleased bullet that names none (#7671).
 
-- Unreleased user-facing sections no longer carry internal test-corpus or
-  CI/xtask bookkeeping. That class is summarized under `### Internal / CI`,
-  and `changelog.d/` fragments for it use the `Internal / CI` section.
-  `ripr init --ci` workflow notes and analyzer behavior proven by a corpus
-  case stay in the user-facing section that describes them (#7674).
 - The MCP guide shows how to register `ripr mcp --stdio` with Claude Code and Codex, notes that `ripr_refresh` analyzes committed edits only, and no longer says the server never prepares a repair when `ripr_prepare_repair` creates an in-memory transaction (https://github.com/EffortlessMetrics/ripr/issues/3092).
 - The 0.11.0 draft release notes now cover `ripr capabilities`, TypeScript and JavaScript repository-mode analysis, the MCP conformance and readiness changes, and the exit `3` refusal for an unknown `--seam-id` (#3921).
 - Propose a bounded owner/value observation contract for the frozen fallible
@@ -13325,12 +12966,6 @@ entries below are the complete record.
   macro identity, error forwarding and inverted-oracle refusal
   controls specified before implementation; accepted helper admission and
   analyzer behavior remain unchanged (#4478).
-- Move Ready qualification after independent review, composed repairs and
-  available applicable local proof; share one PR-native handoff with dependency ownership
-  and an explicit resume condition across provider skills (#4985).
-- Clarify both provider proof skills: bounded subprocess-cleanup claims require
-  owned-descendant discrimination and terminal/cleanup evidence from the existing
-  platform-specific process owner, with unavailable execution kept explicit (#4987).
 - docs/EXIT_CODES.md's CI-integration section describes the workflow
   `ripr init --ci github` actually generates: one `ripr reports ci-packet
   --root .` step whose required diff-capture and gate failures exit nonzero
@@ -13350,11 +12985,6 @@ entries below are the complete record.
   runner class instead of calling those rows first measurements, and reads
   corpus and ranking numbers from those lanes' own baselines instead of
   listing them as not measured (#6795).
-- `docs/RIPR_SWARM_HUMAN_WORKFLOW.md` Binary Queue And Ingest now names the
-  reachable assignable-packet prerequisites (repo-exposure ledger on a clean
-  checkout; Rust-only today), keeps `check_output` / non-Rust ledgers in
-  `blocked_review`, and inlines the `agent-result.json` ingest input shape
-  (#6831).
 - Baseline review `owner` and `review_after` are documented as operator-set
   ledger content: `baseline create` writes them `null`, shrink-only
   `baseline update` preserves entries, and `ripr zero status` evaluates a
@@ -13366,26 +12996,15 @@ entries below are the complete record.
   within `0.2` (#6891).
 - LSP regression coverage now binds seam component identities to completed
   status identities and checks saved-edit diagnostic retirement (#7147).
-- Document the lightweight workflow and agent-skill policy checks before product
-  compilation in contributor setup, with their focused validation boundary (#7158).
-- The `prepare-proof` skills require contract-derived semantic expectations independent
-  of the production decision under test, permit shared setup helpers, and retain
-  proportional wrong-result controls with honest unexecuted-evidence limits (#7359).
 - `ripr.toml` key retirement now follows a stated policy in `docs/CHANGELOG_POLICY.md`: a deprecation warning for at least one minor release first, then the config load error names the release that retired the key and its replacement instead of a bare `unknown field`. No key is retired yet (#7453).
 - The installation guide now has one 0.10-to-0.11 upgrade route, linked from
   the packaged README. It covers safe generated-CI refresh, configuration,
   stale findings and receipts, cache misses and editor overrides without
   treating development builds as published releases (#7454).
-- Droid rollout docs now match the working `ripr` workflows: auto-review,
-  manual `@droid`, and scheduled security scan use `contents: read`, not
-  `contents: write` (#7455, #2498).
 - Point the PowerShell native-exit-status example in
   `docs/agent-context/validation.md` at `cargo xtask check-agent-skills`, which
   actually runs the agent-skills gate, instead of `cargo test -p xtask
   agent_skills`, a filter that matched no tests (#7456).
-- Spell `repo-badge-json` and `repo-exposure-json` in the AGENTS.md large-repo
-  paragraph as `ripr check --format` values rather than bare names that look
-  like xtask commands (#7457).
 - The VS Code extension changelog, shown on the Marketplace and Open VSX
   listings, now lists the extension's user-visible changes since 0.10.0 and
   names its 0.9.0 and 0.10.0 releases (#15442).
@@ -13441,27 +13060,12 @@ entries below are the complete record.
 - `ripr agent repair --help` `--seam-id` now lists the before-phase accepted
   IDs (seam, `probe:` / `repo-probe:`, canonical gap, `file:line`) instead of
   saying `ripr check` finding IDs are not seam IDs (#8686).
-- Add `docs/releases/0.11.0-roadmap.md`, the ranked execution path to the 0.11
-  hard cut linked to its tracking issue and PR-sized children (#9283).
-- Candidate preparation requires a changelog disposition in the PR body before
-  publication or Draft -> Ready hosted qualification: a fragment compared with
-  the canonical example, a policy exemption, or an explained release-inventory
-  deferral (#6341).
-- Keep verified phase handoffs and next ownership in native issue/PR evidence,
-  clarify isolated reviewer controls and ordinary merge enforcement, and retain
-  paired continuation/stop scenarios in the existing skills (#2840, #3926).
 - Added `docs/roadmap/experience.md`, the gap list for the default-tool
   experience bar with evidence, issues and a 0.11 or after-0.11 call per gap
   (#9278).
-- Changelog entries now go in one fragment file per PR under `changelog.d/`
-  instead of `CHANGELOG.md`, folded at the release cut, so concurrent PRs stop
-  conflicting on the `Unreleased` section. `docs/MERGE_FLOW.md` records the
-  swarm merge order, conflict, and post-merge compile-check rules (#5342).
 - The local `ripr-rs` wheelhouse quickstart pairs an isolated tool environment's
   Python interpreter with its explicit `ripr` executable, so an unactivated
   environment does not select an unrelated PATH command (#7582).
-- Add a read-only finish-pr conversation inventory with paginated unresolved
-  findings, direct links and explicit next actions before merge preparation (#8069).
 - Spec RIPR-SPEC-0231 (proposed) defines how a Rust related test earns its
   `oracle_kind` and `oracle_strength`: the existing precedence chain becomes
   normative, and six admission rules stop `assert_ne!`, guarded `Err(e)`
@@ -13480,19 +13084,13 @@ entries below are the complete record.
   match-arm selection (#5432). Each records its product decisions
   and why.
 - SPEC-0301 records the `release-ledger finalize` rehearsal against the 0.11 range and how the audit path is recorded and re-read (#2768).
-- Specify the guarded native merge-queue cutover and the installed label route in the merge-flow guide (#4984).
 - The 0.11 release notes open their upgrade section with a link to the 0.10 to 0.11 upgrade guide, and the cut checklist and release copy checklist now require the published GitHub Release body to be read back non-empty and to point to that guide, because the v0.9.0 and v0.10.0 bodies were published empty and the notes now cover `ripr check --path` / `--exclude`, declined Rust files reading as limited, and the unresolved-boundary message (#7454, #7474, #9277, #9308, #9276).
 - Documented every public item in `ripr_contract::domain::intervention_study`, the RIPR-SPEC-0216 study preregistration contract: each field says which value validation accepts, and `LeakageControls` notes that `validate` does not check it (#15889, follow-up to #15861).
-- Merge flow: `docs/MERGE_FLOW.md` and the `finish-pr` skills state how a session limited to REST withdraws a queued `ripr-swarm` PR: delete the auto-merge request, convert the PR to Draft, and read back the queue removal (follow-up to #15969).
-- Merge flow: a session limited to REST may enqueue a `ripr-swarm` PR with the auto-merge call once every required result is green on the exact reviewed head and the final review marker is posted; it is an immediate enqueue, never an armed wait. `docs/MERGE_FLOW.md` also states the review-marker form the admission job reads, and the agent instructions name `cargo xtask publish-dry-run` as the crate rehearsal (#15969).
 - Documented every public item in `ripr_contract::domain::executed_control`, the RIPR-SPEC-0183 executed-control contract: each field says what validation requires, and each error variant says when it is raised (#15998, follow-up to #15889).
 - Documented every public item in `ripr_contract::domain::command_spec`: what each `CommandSpec` field holds and what validation requires, the route enums, and when each `CommandSpecValidationError` variant is raised (#16067, follow-up to #15998).
-- Merge flow: `docs/MERGE_FLOW.md` explains a `Ripr Rust Small Result` failure at the `review_decision_and_threads` recheck (usually bot review threads left unresolved), why the runner-inventory `401` in the routing summary is not its cause, and that the repair is to resolve the threads and reapply `merge-ready`, since a re-run cannot pass (follow-up to #16076).
 - Documented every public item in `ripr_contract::domain::feedback`, the RIPR-SPEC-0179 usefulness-feedback contract: each judgment and reason, the actor, review and reference states, the result identity and receipt fields, and what payload validation requires (#16099, follow-up to #16067).
 - Documented every public item in `ripr_contract::domain::evidence`: the oracle kind and strength, stage state, confidence, stage evidence, and relation reason and confidence types (#16165, follow-up to #16099).
 - Documented every public item in `ripr_contract::domain::causal_delta`: the delta attribution, attribution basis, gap state and comparison confidence vocabularies, the canonical evidence state and delta records, and comparison coverage (#16176, follow-up to #16165).
-- Review conversation inventories require the reviewed candidate SHA and retain
-  expected and observed heads, so a different head cannot appear clear (#8828).
 - ADR 0009 is amended to allow a bounded, syntax-only workspace import-edge
   index for the Python adapter, with a safety argument, rejected alternatives
   and a seven-slice plan with a payoff gate for narrowing `mocked_module` (#9098).
@@ -13506,23 +13104,16 @@ entries below are the complete record.
 - `docs/interop/mcp.md` now names all eleven MCP document
   `schema_version` identifiers with their producers, so MCP clients can
   route and validate every document the server emits (#9604 batch A).
-- Updated `docs/roadmap/experience.md` with the editor refresh re-measurement
-  (about 0.6 s on serde after #9156) and the container speed profile for the
-  warm check and cold pilot (#5363, #7220).
 - The release website shows the missing equality test and its focused Cargo
   command, separating the reader's crate from development fixture replay;
   native regression checks reject the old behavior and zero-test success (#10236).
 - RIPR-SPEC-0357 now states that the value-default credit (stage 2) is not implemented and why; the `ledger-sku-family-end` corpus row stays `limited` (#10259).
-- Added a size-scaling row to the experience scoreboard with the first probe figures for Rust, Python and TypeScript and the open gate and residual issues (#10362, #10363, #10364).
 - MCP initialization instructions and the `ripr_refresh`/`ripr_list_gaps` descriptions lead with routing signal, saving 79 UTF-8 bytes across published metadata while retaining the pre-call CLI/scope contract and distinguishing tracked edits from untracked files (#10514).
 - `ripr check --help` now names the 600-second default analysis budget, `--timeout SECS` (0 disables), the repo seam-inventory exception, and how to recover from `analysis_timeout` (#10515).
 - `docs/OUTPUT_SCHEMA.md`'s canonical Finding example now shows live `probe.file` spelling (`./src/lib.rs`), and a path-spelling crosswalk documents how the same path renders per surface and per field, including the deliberate `probe.file` vs `related_tests[].file` difference inside one document (#10516).
 - The `provider_contract` module documentation now states the consumption contract: deserialization performs no validation, every invariant lives in `validate()`, and forward compatibility is fail-closed per `docs/SEMVER.md` (#10519).
 - The MCP interop guide now states that the JSON-RPC error code is coarse by contract, tells consumers to branch on `error.data.code` and follow `error.data.recovery`, and tabulates every kind with its `resources/read` code; a test pins the table's kind set to the failure vocabulary and each kind's JSON-RPC code to the `resource_failure` mapping (#10539, #10518).
 - Documented that the compatibility `language_runs` projection publishes one row per selected language label by design: disclosure consumers such as the preview-language advisory's `analyzed` check match rows by label, so a repo-scope run that selects both `typescript` and `javascript` publishes a row for each id when the shared adapter result is partial. Pinned by a test over a partial mixed `.ts`/`.js` fixture in both id orders (#10546).
-- Clarify directed review in the owning session and preserve historical review
-  evidence; align qualification instructions with the selected merge-queue
-  direction while retaining installed checks until verified cutover (#4984, #10575).
 - Added a design note for per-probe incremental analysis: the inputs a probe classification reads, how reads are recorded, and how a stored result is validated and fails closed on an unrecorded read (#9784).
 - Documented and tested the default `actionable` LSP profile predicate (a named missing discriminator plus a related-test fix site) with a Rust/Python parity test over the three gap classes, and pinned that a Python finding with an unmatched suggested-test declaration has no fix site; no behavior changed (#10714).
 - Clarify that `rust_test_stub.next_repair` was introduced in schema `0.3`
@@ -13545,7 +13136,6 @@ entries below are the complete record.
   PR-scoped (#11203).
 - Added `docs/ADOPTING_IN_CI.md`, a short ordered CI adoption path (`ripr init --ci github`, `visible-only`, `ripr baseline create`, `baseline-check`) that links to the long CI and baseline docs and names the `baseline-check`-without-a-baseline `config_error` (exit 2) (#11206).
 - The crate, VS Code extension and Python package descriptions state the user benefit in plain words, and the operator guide no longer names an internal campaign (#3921).
-- The cut checklist's final-ledger step names the `release-ledger finalize` command, its full-commit `--cut` requirement and the override-only repair route (#2768).
 - `docs/ROADMAP.md` now records 0.10.0 as published on 2026-06-15, points 0.11.0 readers to the draft `docs/releases/0.11.0-release-notes.md` while noting that `CHANGELOG.md` tracks `Unreleased` changes, and clarifies that `docs/release-candidates/0.11.0-live-head-selection.json` is an unpinned selection template (#16185).
 - Documented every public item in `ripr_contract::domain::resource_dependency`: the resource kind, access kind, presence and completeness vocabularies, the resource dependency edge fields, and the digest and edge id helpers (#16191, follow-up to #16176).
 - Documented every public item in `ripr_contract::domain::project_facts`: the schema version, canonical source roles, currentness, source unit and test environment rows, and the project facts record (#16198, follow-up to #16191).
@@ -13574,10 +13164,6 @@ entries below are the complete record.
   README (a `0.8.x` current line and `origin/main` as the default base) and
   give the default-base order both releases use (#7475).
 - The 0.11.0 release notes cover `check-findings-json` with `agent verify --gap-id` and the `ripr config validate` path and detection-note changes (#3921).
-- Align the 0.11 cut checklist with the existing public-to-swarm-to-public
-  integration order, distinguish product and control commits, and retain the
-  September schedule and direct-J procedure as historical references while
-  staged admission and exact RC authority remain with their existing owners (#3921).
 - `docs/QUICKSTART.md` links the 0.10 to 0.11 upgrade guide next to the CI
   workflow refresh note (#7454).
 - Contributor setup uses an explicitly bounded Rust fixture for its first-use smoke command, with expected findings and a measured post-build reference budget; the broader repository-root sample remains separate (#8547).
@@ -13602,14 +13188,10 @@ entries below are the complete record.
   skips every file (#1693).
 - Add static release website source with a checked boundary example, versioned
   installation links, and existing documentation entry points (#9957).
-- The release transaction runbook now says that `publish-npm.yml` and `publish-pypi.yml` admit prereleases only and are outside the stable channel order, so a stable 0.11.0 claims no npm or PyPI route (#3921).
-- Release docs now show the current `publish-extension.yml` dispatch inputs (`source_sha`, `manifest_sha256`, `vsix_sha256`), drop the claim of a tag trigger and dual-registry publish, and correct the generated-CI install row in the channel table (#5114).
-- Add a read-only Windows packaged dispatch checklist for the 0.11.0 candidate run: exact inputs, expected steps, the untrusted trust-boundary journey to watch, and how to read the receipt (#9274).
 - Documentation: `docs/OUTPUT_SCHEMA.md` check examples now carry the always-emitted
   `analysis_outcome.outcome.identity` keys and finding `source_currentness`, and the
   Context Packet prose states that `witness` is `null` (not omitted) when an exposed
   finding has no unresolved discriminator (#5082).
-- Release docs now name the publish environments `vs-marketplace-publish` and `open-vsx-publish`, describe `VSCE_PAT` and `OVSX_PAT` as environment secrets, and record the tag-only deployment rule and the single-channel dispatch contract (#9303).
 - New `RIPR-SPEC-0411` documents every `StopReason` wire value with its trigger, class impact and owning spec, marks `max_depth_reached`, `external_crate_boundary` and `feature_unknown` as reserved and never emitted on current main, and adds registry tests that fail if a production site starts pushing a reserved token (#5514, #12546).
 - RIPR's roadmap now connects installed-use checkpoints, governed repair
   acceptance, current plan owners, and repository-fact coverage; retained plan
@@ -13634,7 +13216,6 @@ entries below are the complete record.
 - `FlowSinkKind`, `FlowSinkFact`, `ValueContext`, `ValueFact`,
   `MissingDiscriminatorFact` and `DraftedBoundaryAssertion` now document their
   values and fields in the API docs (#15774, follow-up to #15501).
-- Merge flow: the enqueue readback gains a fourth condition for a PR that adds or changes fixture goldens. Its qualification run must be later than the newest `main` commit under `crates/ripr/src/output`, because a wording change that lands after the run leaves the PR's goldens out of date while it still reads green, and the queue ejection rebuilds every entry behind it (#16429, #16460).
 - `Probe` and `Finding` now document their core fields in the API docs: what
   each probe field holds and what each finding field reports, with the note
   that a finding is static evidence, not a mutation outcome (#15501, follow-up
@@ -13688,7 +13269,6 @@ entries below are the complete record.
 - Added RIPR-SPEC-0406, a normative spec-only contract for Terraform module,
   native-test, plan/apply, provider, value, state, and external-edge preview
   boundaries; no adapters ship in this change (#5969).
-- Align the per-probe incremental analysis design note with the merged probe-read-trace CLI fixture that asserts a `foreign_entry_import` memo read (#9784).
 - Document native Muse plugin installation, updates and capability reapproval,
   startup-root and per-call input selection, durable repair ordering,
   troubleshooting, and the limits of retained plugin evaluation receipts (#13109).
@@ -13869,7 +13449,6 @@ entries below are the complete record.
 - The 0.11 release notes distinguish related-test discovery from repair
   eligibility for sibling Rust test files and describe the manual fallback
   (#11329).
-- Clarify which PyPI wheels the source publisher admits and how maintainers approve a staged Linux x86-64 npm package after qualification (#5378).
 - The upgrade, Quickstart and CI guides now stop at the preview when the generated GitHub workflow pins ripr 0.10.0 and calls its unsupported `reports ci-packet` command (#7454).
 - Make the agent dispatch and operator guides an installed-CLI, compact-context
   workflow with contract-derived tests, cause-specific recovery, distinct
@@ -13893,6 +13472,8 @@ entries below are the complete record.
 - The 0.11.0 release notes and QUICKSTART no longer say `ripr agent repair --phase before` exits `2` for an unknown seam or that a published 0.10 install takes `--worktree` (#17033).
 - The npm launcher README and quickstart explain how to inspect a TypeScript
   finding from another directory using the project's installed launcher (#4629).
+- Document `RIPR_MAX_DIFF_CHANGED_LINES` in `ripr check --help --all` and
+  `docs/CONFIGURATION.md` (#11832).
 
 ### Internal / CI
 
@@ -14019,10 +13600,7 @@ entries below are the complete record.
   test command and applies them under the existing replay env scrub (#6790).
 - `cargo xtask cache report` / `gc` honor `RIPR_CACHE_DIR` instead of always
   scanning `target/ripr/cache`. Relocated roots must be absolute, must not
-  traverse `..`, and must look like a ripr cache before any walk or delete.
-  `ripr cache status` prints a cleanup hint that exports the same
-  `RIPR_CACHE_DIR` the status process used
-  ([#3808](https://github.com/EffortlessMetrics/ripr-swarm/issues/3808)).
+  traverse `..`, and must look like a ripr cache before any walk or delete. ([#3808](https://github.com/EffortlessMetrics/ripr-swarm/issues/3808)).
 - `policy/clippy-exceptions.toml` and `docs/CLIPPY_POLICY.md` no longer say
   the exceptions ledger is empty by default. The commented example no
   longer reuses a real id or a past `expires` date
@@ -14263,7 +13841,6 @@ entries below are the complete record.
   expected output, and restoration. Its bounded commands use the existing
   process owner with explicit descendant containment; the default copied
   Cargo binary remains a separately labeled regression (#10690).
-- Default human text names the classifier's fixed "nothing strong notices this" entry as `No strong assertion was detected` and prints the catch-all change type as `unclear` in Hidden lists; JSON `missing`, `--format human-full` and the stable tokens are unchanged. 153 default `human.txt` goldens were re-blessed one by one and the user-text ceilings lowered (#10691, #11619).
 - Retain eight genuine Kani exports and exact source as offline conformance
   inputs, with literal native-outcome, source-binding and vacuous-success honesty
   controls; replay does not execute the verifier or qualify specification adequacy (#10746).
@@ -14286,7 +13863,6 @@ entries below are the complete record.
 - Refresh `docs/PUBLIC_PROOF.md` and `metrics/public-proof/verdict-corpus.json` with `cargo xtask public-proof --refresh-receipts`: the page still showed `no_static_path` for the `lib-proptest-*` cases that the verdict-corpus rows already read `static_unknown` (#11544), and the `macro-export-*`, `macro-module-*` and `hex-from-hex-odd-variant` rows moved with the row files.
 - The hosted required run's shard verify job no longer installs a toolchain and recompiles xtask after the last shard finishes; shard 1 hands over the xtask binary its warm build already produced and the verifier runs it, which removes about 2.4 minutes from the required run's critical path (#11566).
 - Update the advisory ub-review action and its cache identity to include verified merge-result delivery heads (#11611).
-- The repair-packet advisory on TypeScript and JavaScript findings now says "`ripr repair` covers Rust files only" instead of "the seam-based `ripr repair` covers Rust files only", on every surface that prints it (human, JSON, SARIF, GitHub, LSP). The claim is unchanged (#11619).
 - Guard audited heavy Rust squash requests with workflow provenance and exact-head required Result checks (#11781).
 - `cargo xtask check-changelog-fragments` now fails a fragment or Unreleased entry that opens with a backticked `cargo xtask` command, `.github/` workflow, `policy/` file, `AGENTS.md`, `CLAUDE.md` or maintainer doc outside `Internal / CI`, and any entry whose text repeats another fragment or Unreleased entry word for word, so the cut-day fold needs no manual reclassification (#11815).
 - A test pins that the LSP hover and the code-action note read a ledger limitation identically and never offer a repair command (#11821).
@@ -14402,14 +13978,11 @@ entries below are the complete record.
   #2132, #2186, #2201, #2337, #2522, #2556, #2561, #3097, #3109, #2536).
 - Release machinery: release workflow actions are pinned, a gated version bump
   and exact source-promotion preflight are added, packaged qualification
-  receipts are preserved, proptest is locked and ripr-check ships a composite
-  action. (#2778, #2805, #3102, #3151, #2780, #2995, #2626).
+  receipts are preserved and proptest is locked. (#2778, #2805, #3102, #3151, #2780, #2995, #2626).
 - Fix the VS Code empty static-limit note test added in #12068: it needs an active workspace file like its neighbours, so main's `vscode` lane passes (#11821).
 - Retain both the primary and nested multi-root VS Code test host logs plus the matrix acceptance receipt when the matrix host fails (#11831).
-- Document `RIPR_MAX_DIFF_CHANGED_LINES` in `ripr check --help --all` and
-  `docs/CONFIGURATION.md`, and pin a `cli_smoke` control that a one-file non-Rust
-  `--diff` over a lowered budget yields the typed non-consumable limited JSON
-  result (#11832).
+- Pin a `cli_smoke` control that a one-file non-Rust `--diff` over a lowered budget
+  yields the typed non-consumable limited JSON result (#11832).
 - `lsp_lifecycle` now has an `oversized` control that a one-file non-Rust
   worktree diff over a lowered `RIPR_MAX_DIFF_CHANGED_LINES` yields the typed
   limited LSP result, and the same diff under a higher budget is not limited
@@ -14429,7 +14002,6 @@ entries below are the complete record.
 - Each test analytics partition now has 45 minutes to accommodate its build, test phase, and a late nextest timeout (#14946).
 - Fresh-base golden checks keep their own executables so subsequent checks can reuse the admitted PR build (#15792).
 - Docs-only qualification now checks the release guide’s contract-first crate publication instructions (#15796).
-- Restore the packaged VS Code language client's glob matching API for optional URI diagnostic, notebook selector and file-operation registrations (#15826).
 - Release-ledger capture batches historical Git blob reads when classifying inline test edits (#15831).
 - The published-schema compatibility check recognizes a root `anyOf` that retains a previously required scalar property guard and admits additional document shapes (#15843).
 - Refresh `docs/PUBLIC_PROOF.md` and `metrics/public-proof/verdict-corpus.json` with `cargo xtask public-proof --refresh-receipts`: the receipt held 862 verdict-corpus cases and the fixtures hold 871. Wrong verdicts stay at 0 (#15896, #12080).
@@ -14563,7 +14135,6 @@ entries below are the complete record.
   8-minute summarize/upload reserve, and writes a SLOW/TIMEOUT/FAIL heartbeat
   so a shard that would otherwise be cancelled at the runner cap still leaves a
   named in-flight test and an `always()` artifact (#12338).
-- A macro-generated Rust test pinned to its macro invocation line now takes the name scopes (imports, module path) visible at that invocation, for an indented invocation too. Generated-versus-authored provenance travels on the test fact, so a same-name `fn` on the invocation line is never lent to a generated test, and invocation scopes are borrowed only when the invocation line holds exactly one item-position macro call and the expansion declares no `use` or item, binds no name outside a `let` (closure or function parameter, `for`, `if let`, `match` arm) and its body calls no macro other than a bare std expression macro such as `assert_eq!` (an attribute macro on the generated `fn` is not inspected; see #12857); any other generated test takes no invocation scopes rather than risk crediting the wrong owner. The six `macro_export` verdict-corpus rows still read `limited`; they wait for call identity to consume the invocation-site scope (Advances #12320, #12550).
 - Bump `pulldown-cmark` 0.13.5 to 0.13.6 in `Cargo.lock` so `cargo-deny` advisories pass again on main (#12542).
 - `cargo xtask check-cli-exit-contract` pins numeric `process::exit` literals in the CLI control paths to counted entries in `policy/cli_exit_literal_allowlist.toml`, and `check-process-policy` now runs it, so an undocumented exit code fails the enforced gate (#12505, #12553).
 - Add authored Kani boundary-transition inputs and ordinary exhaustive fixture controls; native verification and installed analyzer qualification remain separate. (#12598)
@@ -14572,7 +14143,6 @@ entries below are the complete record.
 - The Windows advisory workspace test runs set `CARGO_LOG=cargo::core::compiler::fingerprint=info`, so the retained log records Cargo's per-unit fingerprint reasons when the policy `covered_by` enumeration rebuilds a unit on the shared target directory (#12668). This is diagnostic only; the reasons are evidence toward the cause, not the fix.
 - Hosted test shards build the workspace test binaries without `xtask` first and then add it, so the `ripr` lib test and `xtask` bin test compiles (about 9-11 GB each) never overlap on the 16 GB runner. Those overlaps ended shards with "runner received a shutdown signal" (exit 143) or "lost communication". The nextest command, the shard verifier and the Result are unchanged, and the build step logs a memory trace (#12704, #12703).
 - The hosted test shard build step now prints its peak memory sample; the first version of the trace passed `sort` a separator the runner rejected, so the line came out empty (#12704, #12703).
-- `ripr-contract` now ships `LICENSE-APACHE`, `LICENSE-MIT`, and a package `README.md` (wired via `readme` in its `Cargo.toml`), so the internal implementation package is complete for its first crates.io publish in lockstep with `ripr` (#16184).
 - Windows all-targets compilation compiles again: the release observer scopes its unix directory mode to a rebound builder so the `unused_mut` warning no longer fails `-D warnings` on Windows; unix `0o700` behavior is unchanged (#16189).
 - `cargo xtask check-fast`, `ci-fast`, `precommit` and `shape` report the required workspace root when started in a subdirectory, before formatting, sorting allowlists or writing gate reports (#16234).
 - The refusal-next-step floor (`crates/ripr/tests/refusal_next_step.rs`) now judges messages inside block-bodied closures (`.map_err(|e| { format!(..) })`, including after a leading comment), which it previously skipped, so rewording a long message can no longer drop it from the floor. It also stops flagging a `\` line continuation, a next step passed to fill a trailing `{}`, and a step after `, then`. The newly visible gaps are recorded once in `policy/refusal-next-step.d/` as a scanner-coverage catch-up (#16394).
@@ -14594,10 +14164,6 @@ entries below are the complete record.
 - The `assert_ok_eq` / `assert_some_eq` import-scope rule (#12564) now has caller-level rows: a file-root import and one inside the test credit, the same import inside another function, a sibling module, a nested block used outside it, or under `#[cfg(any())]` or `#[cfg(not(test))]` does not, while `#[cfg(test)]` still credits (#12705). No product behavior changes.
 - RIPR-SPEC-0197's pinned-literal rule for `matches!` (#12716) now has its own integration rows: a literal `matches!` pattern equal to the owner's old or new value stays credited, one equal to neither (single-line, multi-line, guard exit, `Ok(..)` and `Some(..)`) is withheld, and an expression argument keeps today's reading. No product behavior changes.
 - Hosted test shards add 8 GB of swap before the test build and the memory trace now reports swap use. The `ripr` lib test compile alone holds about 11 GB before codegen starts and peaks near 14 GB, and the compile split left only 1.1 to 2.2 GB free on a 16 GB runner (#12719). No check is relaxed; a swap setup failure is logged and the build still runs.
-- Found `ripr-contract`, an internal support crate published in lockstep with
-  `ripr` (ADR 0027): the domain DTOs and value-origin shells moved out of the
-  monolithic `ripr` rustc unit behind the unchanged `ripr::domain` facade, as
-  the first measured step toward the 8 GB largest-rustc target (#12726, #8382).
 - `cargo xtask ripr-pr` withholds a base or head snapshot that repeats a `canonical_gap_id` as unavailable, with a reason naming the side, instead of letting the last duplicate row win the lookup and report the earlier row as resolved under complete coverage; the downstream rejection of duplicate output ids is now pinned by a regression test (#12727).
 - Added controls showing a Python `for` or `with ... as` target that holds the builtins attribute only as a subscript key, and a same-line loop body that reads it, still leave the `isinstance` guard readable (#12728).
 - `cargo xtask` native libtest compile no longer reports a valid Windows test executable as escaping its private target directory (the check compared a canonical `\\?\` path with a non-canonical one), and two xtask tests (`admit_options_reject_version_mismatch`, `fixture_compile_identifies_json_executable_and_replays_without_cargo`) now pass on Windows: the fake candidate is a `.cmd` file there, and the decoy's mtime is set through a writable handle (#12735).
@@ -15171,12 +14737,6 @@ entries below are the complete record.
   of this workspace and its `ensure!` calls stop blocking assertion credit on
   ripr's own changes (#14116).
 - The `refusal_next_step` source floor now reads all production code in a file and judges each error message on the text of its own call. Files declared as `#[cfg(test)] mod name;` and nested block comments stay out of the scan. It used to stop at the first `#[cfg(test)]` and read on to the next `;`, which hid most of `cli/commands.rs` and let a message without a next step pass on a neighbour's wording. The 378 messages this exposes are listed in `policy/refusal-next-step.d/` as a shrink-only baseline (#14163).
-- The `ripr` crate is now packaged and published from a publish stage whose
-  source has its inline `#[cfg(test)]` modules removed, so the `.crate` fits
-  under crates.io's 10 MiB upload limit with room to grow. `cargo xtask
-  publish-dry-run` builds, packages and measures the stage and leaves it at
-  `target/publish-stage` for the real publish; the checkout keeps every test
-  (#14198).
 - Keep harness-registry test fixtures exclusively owned and report unexpected subject counts (#14269).
 - Verify each terminal guard and assertion fixture retains its own named trial and sibling evidence (#14269).
 - `cargo xtask agent-eval` runs Python (pytest) and TypeScript (`node --test`) scenarios and multi-file layouts, with eight new scenarios shaped after urllib3, packaging, requests, vercel/ms, slugify and semver; the baseline records four new weak spots (#15356, #15357, #15358, #15359) (#14298).
@@ -15524,6 +15084,459 @@ entries below are the complete record.
 - TypeScript and JavaScript preview evidence: expanded the false-actionable
   audit corpus to 29 checked rows covering packet-validator refusals, named
   limitations, observer uncertainty, and static limits while preserving the
+  advisory-only boundary (#17223).
+- Test, eval-sweep, diff-load, gate, `cli_smoke` and `seam_cache` cleanup no
+  longer discards `remove_dir_all`, `remove_file`, permission-restore or
+  `set_current_dir` results with `let _ =`; a cleanup failure is still
+  ignored. `clippy-debt-0001` stays deferred, and its `blocked_by` text counts
+  the remaining `let _ =` sites
+  ([#4013](https://github.com/EffortlessMetrics/ripr-swarm/issues/4013),
+  [#4027](https://github.com/EffortlessMetrics/ripr-swarm/issues/4027),
+  [#4029](https://github.com/EffortlessMetrics/ripr-swarm/issues/4029),
+  [#4038](https://github.com/EffortlessMetrics/ripr-swarm/issues/4038),
+  [#4040](https://github.com/EffortlessMetrics/ripr-swarm/issues/4040),
+  [#4046](https://github.com/EffortlessMetrics/ripr-swarm/issues/4046)).
+- `crates/ripr/README.md` Development now leads with `cargo xtask precommit`
+  and names `ci-full` as the complete local pass. The sequential cargo
+  block is labeled targeted-rerun inventory, matching `AGENTS.md` (#3775)
+  and `docs/IMPLEMENTATION_PLAN.md` (#3817)
+  ([#3830](https://github.com/EffortlessMetrics/ripr-swarm/issues/3830)).
+- `docs/handoffs/README.md` labels retained campaign closeouts as historical.
+  `docs/agent-context/repo-map.md` no longer names the retired active-goal
+  manifest as a live selector
+  ([#3777](https://github.com/EffortlessMetrics/ripr-swarm/issues/3777)).
+- Schema 0.3 no-panic allowlist `id` values are now unique and gated.
+  `cargo xtask check-no-panic-family` rejects a colliding `id` even when
+  the selectors differ. Four reused `panic-0051`..`panic-0054` rows for
+  the RIPR-SPEC-0112 `cli_smoke` sites were renumbered to `panic-0071`..
+  `panic-0074`
+  ([#3799](https://github.com/EffortlessMetrics/ripr-swarm/issues/3799)).
+- Reuse identical successful test-listing argv within one file-policy invocation,
+  while retaining each ledger line's validation and host applicability disclosure (#5090).
+- Split the generated workflow's line budget out of `first_run.over_budget_steps` into its own `first_run.over_budget_workflows` metric, so a large `init_ci` file no longer reads as a slow or noisy first-run step. `over_budget_steps` now counts only time and output-length budgets. The committed first-run baseline is updated to match (#5983). The public-proof page still derives its own `first_run.over_budget_steps` from receipt friction text, which includes the workflow-size flag, and is unchanged here.
+- The DX scoreboard and Rust corpus nightlies gate against baselines recorded
+  on hosted runners, keyed on the runner's CPU model so a night on different
+  hardware leaves wall time and memory uncompared instead of failing. Both
+  lanes keep the corpus outside the cached `target/`, and the scoreboard
+  refuses a corpus directory that git resolves to an enclosing repository,
+  which could otherwise detach the caller's working tree (#6726).
+- The real fixture cache-binding tests now own distinct fixture, fact-cache and output paths across test processes. Native Cargo-lock contention controls retain populated facts and rendered output, and failed or aborted runs clean only paths their owner acquired (#7300).
+- The committed dx-scoreboard baseline now holds main's Rust verdict-corpus rates (false verdicts 29/477, abstention 177/477), accepting the retained abstention rise on the original 203 cases that #7552's case-aware gate reports; each refreshed entry names the revision and committed rows it came from (#7325).
+- Python verdict corpus: RIPR-SPEC-0238 example 10
+  (`np.testing.assert_array_equal`) now has a case in a new numpy subject,
+  so the corpus covers all 40 in-scope spec examples (floor 40). The case
+  reads `limited` (`static_unknown`), as the spec expects for an unknown
+  assertion helper (#7819).
+- Verdict corpus gains five runtime-labeled authored cases pairing the #7976 field-read guards (observed, rewritten and shadowed binding, ordinary assertion, `should_panic`) so a regression of either guard moves a scored row (#7976).
+- The committed dx-scoreboard baseline now records case-population evidence for the thirteen remaining trust corpus comparisons (TypeScript, Python, Perl and oracle rates) at the current corpus observation, each with `population_provenance` approved in #8035, so the full trust gate compares them instead of failing on missing population evidence (#8035).
+- A nightly and on-demand `first-run-install` workflow now times a cold
+  `cargo install ripr --locked`, walks the first-run path, and ingests the
+  receipt into the `first_run` scoreboard. It stays ungated until a same-runner
+  baseline is committed as `metrics/dx-scoreboard/first-run-baseline.json`; a
+  test now shows a slower install failing the gated comparison. Pull requests
+  do not run it (#5983).
+- The Rust verdict corpus gains `authored-idiom-kit` with 21 runtime-labeled
+  cases for standard-library test forms (`#[should_panic(expected)]`,
+  `Result`-returning tests, `catch_unwind`, hand-written mocks and recorders,
+  seeded property loops, table-driven loops, assertion helpers and macros,
+  `Display` string pins, doctests, `tests/` integration tests, out-of-line test
+  modules and fixture builders) and a new `std_test_form` coverage axis with a
+  floor of 21. Four cases read as false actionable and are listed in the
+  `[[known_false]]` ledger with owning issues (#7089, #9608, #9609, #9610).
+- `first-run-archive` (on demand) now requires an explicit `version` input
+  instead of defaulting to 0.10.0, and rewrites whichever version the
+  QUICKSTART snippet pins, failing if it pins none (#2769).
+- `server-archive-qualification` takes `candidate_ref` in the same
+  `refs/tags/ripr-release-<version>-<candidate_sha>` grammar as the Windows
+  packaged lane, and `release-server-binaries` forwards its optional
+  `candidate_ref` instead of hard-coding an empty tag (#2769).
+- Added an end-to-end `evidence_for_seam` test that two test files with identical call-site facts both reach the seam evidence (#10292).
+- The required Rust run no longer repeats `cargo check --workspace --all-targets` as its own step: Strict workspace Clippy builds the identical unit set, so the compile ran twice for the same result. The `product.rust.workspace_check` gate is retired and `product.rust.clippy` now states that it carries the type-check (#10341).
+- Contributor landing guidance now leads with the live native merge queue:
+  `docs/MERGE_FLOW.md`, the finish-pr skill copies, `AGENTS.md`, `CLAUDE.md`
+  and the agent-context docs no longer offer the direct expected-head squash or
+  `.agents/skills/finish-pr/scripts/guarded_merge.py` as a fallback, the
+  queue-only CI claim matches the triggers that are still installed, and the
+  rollout note no longer reads as a live imperative (#14947).
+- Documented the two mocha hook-built receiver corpus rows as limited by design (RIPR-SPEC-0246 Decision 9); no analyzer behavior changes (#9496).
+- Numbered the acceptance examples of RIPR-SPEC-0168, 0171 and 0172 and mapped them in the Rust verdict corpus: four new runtime-labeled cases (loop body in `unsafe {}`, custom `[lib] path` dependent, import with the call only in a comment and string, nested-package owner), four existing cases cited, five examples waived with reasons; the custom `[lib] path` row reads as a gap and is tracked as known false (#10101).
+- CI security posture: `security.yml` now runs the `cargo-deny` advisory/licence/ban/source check weekly on `main` (and on demand) so new RUSTSEC entries surface without a merge; Dependabot cargo and npm updates wait 7 days after release; the `droid*` workflows default to read-only token permissions; first-party actions in the secret- and write-holding workflows (badge endpoints, coverage, test analytics, ub-review) are pinned to full commit SHAs (#11529).
+- CI supply chain: every external `uses:` in `.github/workflows` and `.github/actions`, first-party `actions/*` included, is pinned to a full commit SHA with a version comment, and `check-workflows` now rejects an unpinned `actions/*` reference. The retired-major check also reads the pin's version comment, so a SHA pinned to a retired major (for example `actions/checkout@<sha> # v4.2.0`) is still rejected (#11692).
+- The evidence-promotion honesty corpus pins the related-test oracle strength of the #12132 proximity case: the test that pins another function is `none` on the three `consume` arms and `strong` only on `reduce` (#12145).
+- Test coverage for the plain-words Python stop condition: hover, repair code-action packet and test skeleton render it end to end, and a drift test pins the producer sentence to its editor rewrite (#12214). No user-visible output changes.
+- Added xtask output-edge property tests (#12919): over generated Rust workspaces and diffs, every renderer emits only the static class vocabulary and none of the gate's runtime-outcome words, finding ids are unique and stable under diff reordering and unrelated line shifts, and JSON/SARIF output validates against `check.schema.json` and a SARIF 2.1.0 envelope subset. Test-only; no product output changes.
+- The wheel and Windows shard qualification workflows accept an optional
+  `candidate_sha` dispatch input, so every exact-candidate qualification lane
+  can be dispatched from `main` against the release candidate commit (#2769).
+- LSP backend: the open-document store, save digests and last published diagnostics now live in an owned `QuarantineLedger` (lsp/state.rs) with the digest and quarantine-marker transitions as methods; behavior is unchanged (#2941).
+- Moved the evidence-promotion semantic-assertion and corpus tests out of `xtask/src/tests.rs` into `xtask/src/tests/evidence_promotion_semantics.rs`, a behavior-preserving split with the same 27 tests (#2948).
+- Added the shared `LanguageAvailabilityReport` DTO and effective-enablement resolver in `domain`, separating detection, compiled availability, configured intent and effective enablement with remediation steps for each state that needs user action (available states carry none). Check, doctor and editor consumers follow in later slices; no effective default changes (#2959, #2615).
+- Pinned what ripr reads today for each `claims`, `approx` and `float-cmp` assertion macro family (presence, direct payload equality, payload extraction, tolerance equality and inequality, debug-only), and added a fixture proving the inequality tolerance next step end to end. Findings and credit are unchanged (#6645).
+- Added an advisory, `workflow_dispatch`-only `Pilot Measure` workflow that builds a release `ripr` on a hosted runner, reports the byte sizes, exit code and `run_status` of `ripr pilot` on this repository, and prints the agent-format `open=`/`stop=` state on the pinned humantime fortnight commit, so #11951 and #12058 can be confirmed on a current-main release binary; it asserts nothing (#11951, #12058).
+- File policy reports invalid source paths before compiling or listing tests declared in `covered_by` (#13705).
+- Compiling trait-shadow fixture pairs now pin test-local trait implementations,
+  out-of-line parent traits, and trait default methods in the independent
+  evidence-promotion honesty corpus. Matched runtime controls distinguish a
+  literal assertion of the production method from the same assertion of a
+  same-named test-local method (#7175, #7117).
+- Add `cargo policy check-executable-files` for Git-index executable policy without compiling xtask or the product/parser stack. Both front doors share the existing decisions and report; the preflight receipt still covers only workflow and agent-skill checks (#7324).
+- The TypeScript verdict corpus gains five runtime-labeled cases for
+  RIPR-SPEC-0258's committed-snapshot examples 2 to 6: a describe-joined
+  entry, a missing snapshot file, a hinted call, a `jest -u` test script and
+  a spaced `toMatchSnapshot ()` call. Spec-example coverage rises from 104
+  to 109 of 109, and the ledger floor with it (#7829).
+- The Rust verdict corpus gains four runtime-labeled cases for RIPR-SPEC-0231
+  examples 27 to 30 (`.any()` exact membership, a non-pinning `.any()` and a
+  path-qualified `std::assert_eq!`), and two existing cases now cite
+  RIPR-SPEC-0117 #7 and RIPR-SPEC-0120 #3. Spec-example coverage rises from
+  106 to 112 of 144, and the ledger floor with it. Two of the cases record
+  false verdicts tracked in #7857 and #7858 (#7859).
+- The Perl verdict corpus gains 24 cases that edit a producer packet to carry
+  the facts each RIPR-SPEC-0235 acceptance example names, and a spec-example
+  ledger that counts them: all 31 examples are now covered, with ripr's class
+  matching the spec's on every case but example 16 (#6654).
+- The Python verdict corpus gains eleven runtime-labeled cases for the
+  acceptance examples that had none: the guarded-arm activation gate
+  (RIPR-SPEC-0260 examples 1 to 5) and the same-class transitive-reach
+  limitation (RIPR-SPEC-0201 examples 1 to 6). Both specs now carry numbered
+  examples, so spec-example coverage rises from 40 to 51 of 51 and the ledger
+  floor with it. No case scores a false verdict (#6654).
+- The TypeScript verdict corpus gains nine runtime-labeled cases for the
+  acceptance examples that had none: strict identity matchers and the
+  dropped-field forms (RIPR-SPEC-0246 examples 11 to 14), a `jest.spyOn` on an
+  exported module object (RIPR-SPEC-0247 example 12), an assertion-shaped
+  call on a helper receiver (RIPR-SPEC-0252 example 6) and the refused custom
+  matcher forms (RIPR-SPEC-0262 examples 2 to 4). All nine score ideal, so
+  spec-example coverage rises from 112 to 121 of 121 and the ledger floor
+  with it (#6654).
+- `release-ledger` re-reads the recorded audit file at validation and rejects a ledger whose audit bytes no longer match the recorded sha256 (#9557).
+- Release ledger rule v1 gives `xtask` paths their own `automation` class and theme. They keep the same accepted control disposition, so no row changes disposition, but the ledger no longer reports repository automation as packaging (#2768).
+- Release ledger rule v1 counts a product `.rs` path as evidence when every hunk of the commit sits inside a `#[cfg(test)]` item (detected per hunk from `git diff -U0`), so a commit that only edits inline tests is `included_test_or_evidence` instead of product. A commit that also edits product code in the same file stays product. On the 0.11 dry-run range this moves 44 rows (35 to evidence, 9 to control) (#2768).
+- Release-ledger commands read at most 64 MiB per JSON, Markdown or audit input and fail with a named error beyond that (#9556).
+- The release ledger Markdown report shows each record's `theme` and a theme count table, matching the JSON ledger (#9536).
+- The TypeScript verdict corpus gains the operator-grid cases for arithmetic, constant, delete and return mutations (21 cases). Five rows are visible false verdicts: `ts-grid-arithmetic-property` and `ts-grid-returns-property` are false exposed (circular or idempotent property checks credited), and `ts-grid-delete-exact`, `ts-grid-delete-helper` and `ts-grid-delete-table` are false actionable (field-write deletes read as weak). Fixture-only; no analyzer change (#9271).
+- The TypeScript verdict corpus gains the operator-grid cases for boundary, equality and logical mutations (exact, table, helper, property and none test styles; 15 cases). Four rows are visible false actionables (`ts-grid-boundary-exact`, `ts-grid-boundary-table`, `ts-grid-equality-exact`, `ts-grid-logical-exact`): bare boolean asserts on a predicate owner read as weak. Fixture-only; no analyzer change (#9271).
+- The TypeScript verdict corpus gains the false-credit trap kit (`authored-ts-trap-kit`, 25 cases): `if (false)`, `test.skip`, `{ todo: true }`, a foreign platform guard, an uncalled helper, assertions on inputs, a swallowed `AssertionError`, a tautology, a truthy-only `assert.ok`, an empty table, a swallowing wrapper, a mock checked without arguments, a sibling arm and a floating promise, each paired with a control. Five rows are visible false verdicts, each with an owning issue: `ts-trap-empty-table` and `ts-trap-mocked-send` are false exposed (#9683, #9684); `ts-trap-rethrown-assert`, `ts-trap-wrapped-through` and `ts-trap-floating-promise` are false actionable (#9685, #9686). Fixture-only; no analyzer change (#9271).
+- Added a nightly advisory `Size Scaling` workflow that builds the release binary and runs `cargo xtask size-scaling` at a 512 KiB base, keeping the report as an artifact so the cost trend is visible without adding a step to the required workflow (#10362).
+- The nightly size-scaling workflow gains a `warm-ab` job: `cargo xtask warm-ab` times a warm `ripr check` of two pinned diffs of this repository with a baseline and a candidate build on one runner and fails when the candidate costs more than 1.5x the baseline. #10489 doubled that check and no gate failed (#10639).
+- The DX scoreboard now checks two editor-server failure modes per corpus repo, `trust.editor_resilience_failures` (target 0): a burst of four saves must settle on one succeeded refresh, and a server terminated mid-refresh must not stop the next server from refreshing the same checkout (#11586).
+- The DX scoreboard now records the peak memory of `ripr lsp --stdio` after an edited save (`speed.editor_refresh_peak_rss_mb`, Linux) and gates it with a 1024 MB target, so editor-server residency has a trend and a regression bar like `ripr check` does (#11586).
+- Hosted formatting-only golden re-bless route (`goldens-rebless.yml`, #11736): a dispatch judges a PR's golden drift in a read-only job and pushes one bot commit of expected-file changes, validated and parented on the PR head, from a separate write job. Re-arming `merge-ready` is a comment.
+- Kani bounded-model-checking harnesses (`cfg(kani)` only, no effect on normal builds) check, within stated input bounds, that length-prefix framing of missing discriminators is injective for lists of two items of at most one character each (frame-lookalike bodies, multi-digit lengths and other list lengths are not covered), and that identity-field surface matching accepts only identical or separator-anchored suffix paths. Sorting, deduplication and normalization idempotence are not verified (not tractable in the stated bounds) (#11843).
+- Kani bounded-model-checking harnesses (`cfg(kani)` only, no effect on normal builds) check, within stated bounds, LSP diagnostic budgeting and refresh generations: item limits hold over a walk of 4 items across 2 documents with item limits of 1 to 3; the serialized-byte limit holds and does not wrap for limits below `usize::MAX` (the saturating sum can clamp to the limit at exactly `usize::MAX`); inline-detail omission is exact; and a result stamped with an older generation is not current after 1 to 3 bumps, for generations below `u64::MAX - 3` (the counter saturates at `u64::MAX`, where a captured generation still looks current). The budget rule and generation predicate were factored into small pure helpers (`BudgetCursor`, `bump_generation`, `generation_is_current`) with unchanged behavior (#11877).
+- Kani bounded-model-checking harnesses (`cfg(kani)` only, no effect on normal builds) prove, within a 5-byte input bound, that the unified-diff hunk-range parser never accepts a positive span at line 0 and accepts hunk numbers only from ASCII digits. The bound is too small to exercise the `usize` overflow guard, so overflow is not claimed (#11911).
+- Add Kani bounded-model-checking harnesses (`#[cfg(kani)]`, no effect on normal builds) for the
+  domain state logic: causal-delta attribution, feedback vocabulary and reference classification,
+  executed-control result states, and probe source-currentness / stop-reason derivation (#11912).
+- Python and TypeScript unit tests pin named fixtures only: two Python rebind inputs and three TypeScript floating-promise inputs read `static_unknown` (not `exposed`), beside `exposed` controls, and none of the fixtures reads `propagation_unknown` (Python also not `reachable_unrevealed` or `infection_unknown`). They do not enumerate every classifier entry point (#12922 slice 1).
+- External `fixtures/packaged_repair_parity` manifest and typed cross-channel parity receipt gate for #4648 / #2929.
+- Pin method-hop field-read hit/trap activation infection witnesses in the
+  `method_hop_field_read_activation` integration target (#9603 item 3).
+- Kani bounded-model-checking harnesses (`cfg(kani)`, no effect on normal builds) prove the `bounded_input` limit arithmetic (exact accept/reject at `limit`, no overflow at `u64::MAX`, exact MiB figure) and the `needs_terminal_escape` character policy behind `terminal_text` (every control, bidi and tag character is flagged; the escape spelling alphabet is never re-escaped) (#11811).
+- Kani bounded-model-checking harnesses (`cfg(kani)` only, no effect on normal builds) prove the exposure classification decision is total over the seven-class vocabulary, that unknown/opaque/missing stages never promote to `exposed`, that stronger oracle evidence never lowers the class, and that oracle strength ranking and the self-computed cap are ordered and monotone (#11624).
+- File-policy coverage arrays preserve valid TOML comments and decoded string
+  values for common, Unix, and Windows selectors. Parser-owned spans retain
+  entry attribution; numeric admission, governed-field refusals, and nonzero
+  applicable-test enumeration remain enforced (#5053).
+- Test-only: the seam-inventory tests that compare workspace cache keys or mappings now hold the seam-limit mutator lock, so a concurrent pilot or repair test can no longer flip the key mid-test and fail the Rust-only feature lane (#13393).
+- The edit-cage staged-publication-pair rule is now pinned against sibling directories that share the attempt store's name as a prefix (`target/ripr/repair-attempts-old/`); an interrupted-publication pair there stays refused (#13553).
+- Pinned with tests that the claims `assert_ok_eq!` / `assert_some_eq!` forms do not credit a hand-written `clone` owner or an `Err(..)` struct-variant owner, while the `assert_eq!` twins do (#13558).
+- Adapter-substrate qualification now accepts an external-helper `required_fallback` only when it names a registered syntax-only fallback (currently `syntax_only_in_process`), so `syntax_only_anything` is rejected with `ImpossibleClaimCeiling`; RIPR-SPEC-0422 separates the absent-or-blank (`MissingField`) and unregistered (`ImpossibleClaimCeiling`) outcomes, and a corpus reject case pins the prefix (#13605).
+- The VS Code download test no longer commits a localhost TLS private key.
+  The suite generates a one-day `127.0.0.1` certificate when it starts.
+  The removed pair was self-signed for that name only
+  ([#4143](https://github.com/EffortlessMetrics/ripr-swarm/issues/4143)).
+- The CLI smoke test that copies `ripr` and runs `doctor` retries only
+  `ETXTBSY` (`ExecutableFileBusy`), up to three times. A parallel test can
+  `fork` while that copy is still open for writing, and the copy cannot be
+  executed until the child reaches `exec`. Any other error, and any process
+  that actually started, is still returned unchanged. The same bound covers
+  the other smoke test that executes a copied binary
+  ([#4296](https://github.com/EffortlessMetrics/ripr-swarm/issues/4296)).
+- `check-file-policy` builds test binaries before it lists `covered_by`
+  subjects. A cold compile is no longer charged against the five-minute
+  list cap, and a timeout is reported as an instrument failure rather than
+  an unresolved pointer. A `--doc` pointer cannot use `--no-run`, and Cargo
+  recompiles doctests on every listing, so that pointer is enumerated once
+  under the compile budget instead of again under the five-minute cap
+  ([#4141](https://github.com/EffortlessMetrics/ripr-swarm/issues/4141)).
+- Live `parse_old_path_for_confinement` and `git::run_git` no longer carry
+  leftover `#[allow(dead_code)]` attributes whose reasons cited closed
+  follow-ups. Matching `.ripr/allow-attributes.txt` rows were dropped
+  ([#3801](https://github.com/EffortlessMetrics/ripr-swarm/issues/3801)).
+- The release external-cwd journey test no longer flakes with `Text file busy`
+  under the full `reports::release` filter. It published its spawnable stub with
+  `fs::copy` from the running test binary, which holds a writable descriptor open
+  across a multi-megabyte transfer. `ETXTBSY` is raised while any process holds
+  the file open for writing, and `FD_CLOEXEC` closes an inherited descriptor at
+  `exec`, not during the fork/exec window — so a peer test forking inside that
+  transfer left the stub transiently un-executable. This is the same mechanism
+  recorded for the doctor atomic-publication test (#2441), but it is removed
+  rather than retried here: the stub is now published by hard link, so no
+  writable descriptor ever exists on the executed inode and the precondition for
+  `ETXTBSY` cannot arise. A staged copy-then-rename fallback covers hosts without
+  hard links. Test-only change; no `ripr` behavior is affected
+  ([#3051](https://github.com/EffortlessMetrics/ripr-swarm/issues/3051)).
+- The `fabricated_result` case in `fixtures/assurance_vocabulary/assurance/corpus.json`
+  omitted `runtime_mutation`, so it failed the assurance schema for a missing
+  required field rather than for the producer-bound digest mismatch it exists to
+  demonstrate. The field is now present and the case discriminates on its
+  intended axis
+  ([#2923](https://github.com/EffortlessMetrics/ripr-swarm/issues/2923)).
+- `Cargo.lock` now resolves the current workspace manifest. The `serial_test`
+  dev-dependency was added without refreshing the lock, so `cargo` commands
+  that pass `--locked` — including release qualification and lock-resolving
+  package commands — failed to resolve. No declared manifest dependency
+  requirement changed; the refresh only records the missing resolution (#2853).
+- AGENTS.md example commands used a stale probe ID (`error_path:8ee9f771`)
+  that no longer matches the sample fixture. Updated to the current
+  `error_path:c1a03250` so the examples work when copy-pasted (#2734).
+- Three test modules used fixed (non-unique) temporary directory names that
+  could collide under parallel test execution, causing intermittent flakes.
+  The paths now include the process ID so parallel test threads never share
+  a directory ([#2685](https://github.com/EffortlessMetrics/ripr-swarm/issues/2685)).
+- Policy covered_by enumeration is now reliable and diagnosable
+  ([#3577](https://github.com/EffortlessMetrics/ripr-swarm/pull/3577)).
+- The doctor atomic-publication test no longer fails intermittently with
+  `ExecutableFileBusy`. Publishing a tool atomically removes this process's
+  writer, but it cannot remove host-level exec contention: `ETXTBSY` is raised
+  while any process holds the file open for writing, and under full-suite
+  parallelism another thread can `fork` while such a descriptor is open.
+  `FD_CLOEXEC` closes the descriptor at `exec`, not during the fork/exec
+  window. The bounded launch retry that already guarded the sibling
+  hanging-tool test now lives in one shared helper used by both, so every test
+  that publishes and immediately executes a tool agrees on what a retryable
+  launch failure is. Only a retryable launch failure is retried; a real timeout
+  or non-executing tool still fails (#2441).
+- Added the end-to-end endless-input rows that #14137 left to manual runs:
+  `receipt check --ledger`, `pr-comments summary --raw -`, and the two
+  `first-pr` flags (`--check-output`, `--gap-ledger`), so a revert to an
+  unbounded reader on any of them is caught (#14221).
+- `merge-ready` admission no longer refuses a source-review comment that says
+  "no code change needed"; genuine "change needed" blockers still refuse (#14355).
+- Candidate admission read the enforcement packet, the generated-path
+  declaration and the base commit from a second live base-tip read, while the
+  trusted bundle was checked out at the commit the workflow resolved. When the
+  base advanced after the merge ref was built, one commit's rules judged another
+  commit's packet and declaration. The admit step now hands that commit in on
+  every arm, and the action reads all three from it, so the rule set, the packet
+  and the declaration are one identity by construction (#14932).
+- Provisioning controls: the owned-process fixtures now record the group TERM
+  from a supervisor blocked in `wait(2)` instead of the supervised Node event
+  loop, so a loaded runner can no longer SIGKILL the fixture before it writes
+  its acknowledgement and fail the cancellation controls with "parent did not
+  observe the owned group TERM" (#14927).
+- Gate decision tests: the e2e project root is allocated from a process id and a
+  per-process sequence instead of the wall clock, so two concurrent nextest
+  processes can no longer share one temp directory and judge another test's
+  scope; the collision surfaced as `cap_omitted_seams = 0` in
+  `e2e_cap_omitted_seams_keep_in_scope_gap_not_evaluated` and removed an
+  innocent PR from the merge queue (#14937).
+- CI docs gate: a docs-only PR now runs the `xtask` test binaries that pin
+  repository markdown prose (`gh_pr_status_no_settings`,
+  `ripr_public_guide_contract`, `spec_template_contract`,
+  `pr_readiness_workflow_contract`, `executable_frontdoor`), so breaking an
+  asserted phrase in `AGENTS.md`, `CLAUDE.md`, `.factory/skills/**`,
+  `docs/AGENT_WORKFLOWS.md`, `docs/PR_AUTOMATION.md`, a public guide or the
+  spec template fails a
+  required check instead of reaching main with every Rust lane skipped
+  (#14986). `docs/ci/PRODUCT_GATE_PLAN.md` joins the release-surface list in
+  both docs-only classifiers because its asserting test lives in the 5,310-test
+  `xtask` unit target that the docs gate cannot afford.
+- CI admission: the source-review disposition verifier no longer reads a
+  sentence-position negated blocker phrase ("No source blocker found.",
+  "no source blockers remain") as a blocker, so a truthful current-head
+  attestation is not vetoed by its own resolved finding; a later blocker
+  sentence, a same-line continuation, and a refuted negation still refuse
+  (#15980).
+- **Workspace safety and hardening:** `cargo xtask precommit` no longer fails
+  `check-file-policy` when the covered_by enumeration only timed out on a cargo
+  lock: it retries within a 90-minute wall-clock ceiling and reports
+  `covered_by_lock_wait_timeout` as infrastructure, never hiding the remaining
+  checks; ten permission-denial unit tests skip visibly under root instead of
+  failing; and the three native SIGINT controls observe blocked I/O on every CLI
+  thread. (#8793, #8939, #8867, #8922)
+- **Other:** Repository qualification tooling is more accurate: `gh-pr-status`
+  waits on exact-head approval, docs-only routing compares the PR's own base
+  and head, advisory reviews no longer repeat on Ready, all-features test
+  builds compile before merge, coverage diagnostics keep binary-ID
+  associations, fixture dependencies prepare explicitly, and the CI dogfood
+  scenario checks the generated summary workflow. (#2432, #4978, #4987, #5071,
+  #6854, #6879, #6958)
+- **Other:** Measurement reports are more honest: the dx-scoreboard records
+  the ingested install route and version, and the M4 agent-surface benchmark
+  reports emitted versus reported finding counts. (#5983, #7016)
+- **Other:** The DX scoreboard admits warm-check and verdict samples more
+  strictly: complete typed analysis, explicit draft mode, typed limitations
+  and well-formed findings are required, instrument errors fail the sample,
+  and verdict rates compare unchanged common cases. (#7259, #7273, #7275,
+  #7276, #7277, #7552)
+- **Other:** Contributor tooling: `cargo xtask` keeps allowlist comments,
+  rejects placeholder fixture spec ids, records build identity in golden drift
+  reports, prints work Markdown without Debug formatting and exposes the
+  ranking key, and `check-fast` validates support-tier declarations early; the
+  README example quotes the checked golden. (#7308, #7337, #7399, #7401,
+  #7431, #7432, #7528)
+- **Other:** CI, policy and harness checks are more precise: the staleness
+  watchdog reports `mergeable_state`, Rust-only CI selection uses the PR base
+  and head, Future Clippy and coverage jobs use the pinned toolchain, policy
+  and qualification harnesses keep compiler, worktree and installation
+  identity and diagnostics, the Droid job requires read-only contents, and
+  bench identity tests use their own history. (#4987, #7079, #7158, #7296,
+  #7307, #7318, #7492, #7498, #7501, #7545)
+- **Other:** Repository automation is more reliable: the changelog fragment
+  check rejects duplicate Unreleased headings, and PR status and triage
+  recommend integration inspection for behind-only PRs. (#7673, #7775)
+- **Other:** `cargo xtask goldens bless` refuses to bless fixtures whose
+  working-tree line endings differ from the normalized index when the expected
+  output embeds `input_identity`, and `goldens check` warns on them. (#8614)
+- **Rust analysis and verdicts:** Corpus rows follow the analyzer. `grid-flow-err-guard` is relabelled `partially_discriminated`, because a surviving `format!("v{}", version + 1)` mutant passes the test. `regex-syntax-max-scalar-two-byte`, `idiom-fixture-builder-total` and `idiom-hand-mock-exact-line` move from `gap` to `limited`; credit stays open. (#5503, #6578, #9609)
+- **Other:** Candidate admission counts only reviewable lines: files declared `linguist-generated` in the base commit are excluded under a separate generated-line cap, omitted per-file counts are the PR total minus the listed files, generated files are discounted only when the head is unchanged after the listing is read, and Dependabot update PRs earn a claim identity from the dependency policy. The hard-cut main watch is its own workflow with a per-commit concurrency group. `cargo xtask check-fixture-contracts` rebuilds the installed fixture snapshot repositories from their `construction_recipe` and refuses an id the recipe does not reproduce, and the fixtures move to vitest 5.0.5, the first line that clears the tinypool and `@vitest/mocker` advisories. (#5391, #9235, #9259, #9261, #9401, #9402)
+- **Other:** Windows builds and tests recover. `cargo test -p ripr --lib` and `cargo clippy -p ripr --all-targets -- -D warnings` compile on Windows again, the admission wrapper and its selftests run on Windows, the shard-summary test uses Git for Windows' bash and the failure summary strips nextest's color codes, and the sharded advisory workflow terminates a hung test after 6 minutes as a named TIMEOUT row. Failure diagnostics name the drifting golden surface in the fixture-cache contention tests. (#9272, #9339, #9723)
+- **Other:** The release ledger no longer labels a product-class commit `included_with_release_nonclaim` because its subject names a deferred claim's owner issue, so 4 rows on the 0.11 dry run move to `included_accepted_product`, and a new or removed inline `#[cfg(test)]` module counts as evidence even when its hunk includes a blank separator line, so 1 row moves from product to evidence. A regression test pins that a rewritten `producer.tool` is refused before the producer-version gate. `cargo xtask check-allow-attributes` counts guarded lints wrapped in `#[cfg_attr(.., allow(..))]` and `check-no-panic-family` treats ids that differ only by case or whitespace as duplicates. (#9501, #9558, #9589, #9665)
+- re-apply clippy fixes reverted by #2522 merge (#2525).
+- VS Code extension: restore controller lifecycle production seam (#2862).
+- Workspace scan: restore the required gates on main after the instant-merge breakage (#3028).
+- **LSP and editors:** The VS Code test host fails a run, as not run, when a journey the lane names as its proof never ran or was skipped (real-server diagnostics and invalidation, the packaged-server handshake, the packaged trust-boundary tests), and the Windows packaged qualification supplies the packaged-server path and install-time digest. (#10195)
+- **LSP and editors:** `cargo xtask vscode-verify-vsix` fails when a `ripr-<version>.vsix` carries a different extension `package.json` or `extension.vsixmanifest` version, and the policy checks fail when `editors/vscode` (manifest and lockfile) or the npm launcher version differs from the workspace version. (#10731)
+- **LSP and editors:** The Windows process owner has native controls for cancelling a verify-execute command whose descendant holds the output pipes, for owned-process argument round-tripping, for termination at every stage of a child's life, and for a failed termination surfacing as an incomplete-cleanup error, and a cross-platform test pins that spawning a missing program returns a typed `NotFound`. Windows tests that need a real directory deny ACL run in a PowerShell step of the sharded workflow because Git for Windows bash bypasses the deny; Windows test expectations match the product's slash-unified, drive-letter-folded root spelling. (#9272, #9306, #9323)
+- Qualified archive packaging/installation (`candidate_harness/archive.rs`) now applies the two-job Cargo cap only on detected low-memory (`< 24 GiB`) multi-core Linux hosts (honoring explicit `CARGO_BUILD_JOBS`), and configures `rust-lld.exe` on `x86_64-pc-windows-msvc` for both extracted archive installs and `compile_harness` (`help_contract.rs`), resolving the Windows 900-second install deadline timeout and MSVC `LNK1181` harness link failure (#15216, #16437).
+- `xtask::cargo_job_cap::host_memory_bytes()` now detects native Windows host/Job-Object memory via a bounded, `OnceLock`-cached PowerShell probe chain without `unsafe` or new dependencies, extending the `< 24 GiB` Cargo job cap in local `precommit` and qualified archive packaging/installation (`candidate_harness/archive.rs`) to constrained Windows runners while keeping high-RAM Windows hosts uncapped (#15216, #16451).
+- **Workspace safety and hardening:** `cargo xtask verdict-corpus check` fails when a diff adds a `known-false/<case>.toml` for a row that was not a false verdict at the merge base, so a re-bless can no longer list its own regression; accepting a new false verdict takes `accepted_growth = <issue>` and the case id in `reason`, and an unreadable base fails in hosted runs. (#10986, #8577)
+- **Other:** The 30-minute PR staleness watchdog comments once per head on a merge-ready PR that has no qualification run because it was pushed after the label, tells merge-ready PRs that conflict with their base (one comment and a failing `merge-ready conflict` status), re-reads a PR whose mergeability is still computing, and retires a stale failure when the label is removed or the PR becomes a draft. A required Rust run whose PR conflicts with a moved base fails before the test step with an error naming the conflict. Main compiles again after two TypeScript registration call sites passed a `mocks` argument removed in #10488. (#10136, #9842, #10341, #10017)
+- **Other:** Shard verify accepts each shard's latest artifact for the run at or below the verifying attempt, so a partial "re-run failed jobs" qualifies instead of failing on empty shard reads, and records `verified_attempts`. The `rust-tests-junit` job checks out full history so base-resolution tests no longer fail on shallow clones. The nightly Windows advisory lane runs the four directory-deny-ACL tests in a PowerShell step with its own log and a `windows-advisory-acl-evidence` guard, so they are no longer reported `NOT_ESTABLISHED`. The Perl verdict corpus pins package-qualified call resolution across a module, with no verdict change (the `lib/Forms.pm` rows still read `static_unknown` behind `eval {` limitations). The check-JSON refusal envelope spec counts its seven identities correctly. (#10605, #10794, #9646, #10621, #10525, #10712)
+- **Other:** Checked-in fixture JSON goldens no longer rewrite a backslash in asserted source text to a forward slash (only a Windows host folds separators, only in path-bearing fields). The registered-property proptests skip with a named reason on hosts whose Cargo cache lacks the fixture lockfile's crates. The xtask process tests no longer break Windows `clippy -D warnings` with an unused `Instant` import. (#11119, #11176, #11225)
+- **Other:** The untracked-Rust worktree currentness test pins a nested source under a spaced path so a root-only pathspec regression fails it, and the evidence-promotion honesty corpus pins a self-computed `const` expectation (must stay `weakly_exposed`) with a literal-const control. (#6817, #7260)
+- **Other:** The `merge-ready conflict` status clears when a re-applied `merge-ready` label finds the conflict gone, and a small `pull_request_target` workflow (which checks out no PR code) comments once and posts a failing `merge-ready conflict` status when a `merge-ready` request lands on a PR that conflicts with its base, since GitHub creates no `pull_request` run for it. On Windows, `ripr` and `xtask` place themselves in one kill-on-close Job Object at startup so a force-terminated owner no longer leaks long-running descendants such as `cargo test`. (#9842, #9250, #9564, #9323)
+- **Other:** The DX scoreboard's `trust.self_contradictions` rule R1 asks the analyzer's own `RelationReason::establishes_reach` rule instead of counting a `reach: no` seam that lists only proximity-related tests as self-contradictory (ripgrep reads 0 again instead of 4), and the measured warm `ripr check` renders the full findings set (`RIPR_CHECK_FINDINGS_BYTES=0`) so a large diff such as the 131-finding `ripr-swarm-2026-10` row is no longer reported `incomplete`. (#10809)
+- **Other:** The verdict-corpus harness no longer scores a live case from output that does not establish the measurement: it requires the producer's scoreable `analysis_outcome`, the digest of the case's own diff, and the expected language (from the case's anchor file) routed exactly once, so empty findings, another language's output, a stale digest and `no_scope`/`unsupported_input`/`analysis_failed` outcomes fail the case as unestablished. All 1613 live cases in the four corpora still pass. (#11272, #9430)
+- The xtask check-pr report test retries a Windows directory-not-empty answer (os error 145) when removing its scratch directory, like the sharing and lock violations it already retried (#10866).
+- The verdict-corpus harness now also requires the producer's per-language
+  `language_completeness` row for the expected language to be evidenced
+  (`complete`, `complete_zero` or `partial`) before scoring a live case, so an
+  aggregate that reads complete because a sibling language ran no longer
+  admits a case whose own adapter was skipped, unavailable or failed. #11272.
+- Test harness: `cli_smoke` now installs copies of the built `ripr` by hard link instead of byte copy, so no writable descriptor can leak into a forked sibling and make the exec fail with `Text file busy` (#11449).
+- Analysis: apply rustfmt to safe Rust evidence projection (#3517).
+- The before-phase dirty-premise preflight asks the cfg-predicate authority whether a file carries a plain test gate instead of matching the attribute text itself, which unblocks `check-rust-source-role-authority` on main. (#11734)
+- The VS Code downloader redirect test expects the redirect-allowlist refusal introduced in #11520, restoring the extension suite on main (#11758).
+- The VS Code extension test host-diagnostics helper compiles again; the partial
+  multi-root retention edit from #11627 that broke `tsc` is reverted until it
+  lands with its helpers (#11772).
+- The VS Code test sources compile again: `hostDiagnostics.ts` and its test regain the matrix-receipt design from #9772 after #11627 (#11805) carried in a second, non-compiling multi-root retention variant that referenced helpers that do not exist.
+- The VS Code test host copies its primary log directory only when it is a real directory under the artifact root: a `..`, absolute or symlinked component is refused, matching the matrix receipt containment (#11826). Windows junctions are covered by the same `lstat` rule but not exercised natively.
+- The goldens gate now compares the full wording of every fixed-text `no repair start offered` refusal arm instead of masking everything after its opening, so rewording one shows as golden drift. Only the inventory and classification-failure arms, which embed a language, file or command, still mask their trailing value (#12003).
+- A test now fails when a trusted verification-prelude glob has no audited-version row, or an audit row has no glob, so a new trusted glob cannot keep credit on the manifest proof alone (RIPR-SPEC-0369, #12049).
+- A test now fails when the RIPR-SPEC-0369 trusted-glob column and the code's full glob paths drift apart, completing the #12049 cross-check; the audit-row comparison also tolerates a second audited version of one crate (#12049).
+- DX scoreboard: a corpus row can declare `expected_partial = "<static limit>"`. The sample is admitted only when the analysis is the typed `partial_with_limitations` outcome, its typed cause is present (`diff_scope_oversized` for `typescript_workspace_discovery_truncated`) and a finding names the limit; a complete result or a partial outcome missing either fails the row. The admitted sample reads as an expected partial outcome and is never scanned for contradictions. `typescript-compiler` (over the 20,000-entry workspace-walk cap) declares it, so its speed ceilings are measured instead of `incomplete` (#12052).
+- DX scoreboard: `expected_partial` can name a typed limitation kind as well as a static limit. The pinned `typescript-compiler` diff no longer reaches the workspace-walk cap (#11984), so it never produced `diff_scope_oversized`; it is partial because of three typed `language_scope_unsupported` limitations (skipped generated baseline, unindexed test shapes, an unparseable test fixture). The row now declares `language_scope_unsupported`: admitted only for the partial outcome whose limitations are all of that kind, so any other limitation beside it still fails the row. Ceilings unchanged (#12052).
+- `check-evidence-promotion-honesty` now regenerates each repo-seam honesty report from its Cargo subject with the current binary and fails when a committed report's judged fields (seam set including each seam's owner and expression, grip class, stage states, and each related test's file, line and oracle strength) differ, so a stale capture or an analyzer regression turns the case red instead of passing on a stored file; the wrong-receiver snapshot case, whose report had been a copy of its sibling's, is recaptured (#12144).
+- `check-evidence-promotion-honesty` now also requires a `report_subject` (and regenerates the report) for cases that pin a repo seam only through `expected_repo_seam_related_test`, so those cases can no longer read a stale capture with the gate green (#12188).
+- `check-evidence-promotion-honesty` now fails when a committed repo-exposure honesty report records a `cache_schema_version` other than the analyzer's current `CACHE_SCHEMA_VERSION`, unless the report is pinned in the corpus's `report_cache_schema_pins` with the version it is held at and a reason; the stale proximity capture is recaptured and the 17 unreferenced historical inherent-receiver and async-fn captures are pinned at their generations (#12293).
+- The 17 `rust-inherent-*` honesty reports that no case read, and that were pinned at cache `1.74`, `1.77` and `1.78`, are now judged: each has a corpus case with a `report_subject` Cargo subject, is recaptured at the current cache generation with `ripr check --mode draft --format repo-exposure-json`, and is regenerated by `check-evidence-promotion-honesty` on every run, so the cache-schema gate covers it on every bump. `report_cache_schema_pins` is now empty. Grip classes, stage states and related tests were unchanged across the three generations (#12739).
+- The DX scoreboard's `vscode-typescript` row declares the typed `language_scope_unsupported` partial outcome its pinned diff actually produces, so its warm-check speed ceilings are measured on the hosted nightly instead of leaving the row incomplete (#12743).
+- Impacted-evidence: refuse missing evidence in xtask and clear stale outputs on failure (#5294).
+- Deps: move xtask to zip 9; every zip 8.x is yanked and cargo-deny fails (#8180).
+- The flake ledger now has rows for 16 open intermittent-test issues, and `xtask/tests/flake_ledger.rs` joins it to a hand-curated, checked-in issue snapshot (not auto-complete: issues missing from the snapshot are not detected), failing when an open flaky snapshot issue has no ledger row or a row disagrees with its issue's recorded state; wall-clock-bound rows carry `timing_dependent = true` (#12936).
+- Add the diff-scoped `Ripr Windows Gate Result` workflow (#5088): an always-reporting
+  check that pass-as-skips when a pull request cannot touch `cfg(windows)` surfaces and
+  otherwise runs the three-class Windows subset (gap artifacts, cache-warning smoke,
+  ripr clippy) on `windows-latest`. Promotion to branch protection remains a separate
+  owner step.
+- Pinned with a regression test that a changed function called by a module-qualified path (`crate::m1::f1(x)`, `super::m1::f1(x)`) is followed by the transitive caller walk like an imported bare call, while std-rooted and type-qualified same-named calls are not credited (#6296).
+- Owner-pin tests now pin the `#8928` control that `Counter::new(weight(4))` stays admitted when the initializer text names no interior-mutable type; other precision gaps from that issue remain open (#8928).
+- The routed Rust Result's eligibility recheck now annotates the job log with the stage that refused (admission binding, pull request state, review decision and threads, or same-head succession) instead of failing with only an exit code. Which conditions refuse is unchanged (#8858).
+- Windows test expectations follow the host quoting and root spelling `ripr` prints (double-quoted arguments, forward-slash roots and custody paths), the nested `cargo build -p ripr` that Windows refuses while a test runs `ripr.exe` is retried for about a minute, and a retained-gap binding refusal now names which of its three halves failed (#9272).
+- Windows test launches retry a briefly missing `ripr`/`xtask` binary while a sibling test rebuilds it, which ended two sharded runs with `os error 2` on `calls_that_are_not_the_owner_do_not_observe_it` and `malformed_completion_is_not_completion_evidence` (#9272)
+- Pin that split value-guard misses keep their typed reason in the human "Related test" headline and that an opaque macro never claims the assertion is settled as not running (#12881).
+- Pin the remaining negative controls of the placed assert_matches limitation: an ignored test, a whitespace-spelled local macro and both qualified spellings keep their gap (#12885).
+- Adapter-substrate qualification receipts now reject duplicate keys in the lists the semantic digest sorts (limitations, safety refs, non-claims, supersession history), compare dependencies in canonical order when deciding substrate compatibility, and the acceptance-matrix test pins layer identities rather than only their count (#13026, #13027, #13029).
+- Adapter-substrate qualification receipts now reject an external-helper `required_fallback` that does not name a syntax-only variant (a value beginning `syntax_only`), as RIPR-SPEC-0422 already required; RIPR-SPEC-0422 states the rule and a corpus reject case pins it (#13028).
+- The advisory `cargo xtask rust-conversion-candidates` inventory now derives approved non-Rust runtime retention from the same enforced `non_rust_programming_retention_reason` owner as `check-file-policy` instead of a divergent short list, so approved CI, npm launcher, merge-guard, admission, recovery and activation boundaries report as retained rather than unapproved/high; fixture-input versus external-runtime distinctions and the deterministic JSON/Markdown summaries are unchanged for already-correct rows (#13290).
+- Make `cargo xtask bump-version` update the CLI's exact dependencies on
+  `ripr-contract` and refresh `Cargo.lock` so the bumped workspace resolves
+  with locked Cargo (#16896).
+- Unreleased changelog bullets now carry an issue, PR, or RIPR-SPEC
+  reference. 103 historical entries were backfilled from their originating
+  squash-merge commits; `cargo xtask check-changelog-fragments` rejects a
+  future Unreleased bullet that names none (#7671).
+- Unreleased user-facing sections no longer carry internal test-corpus or
+  CI/xtask bookkeeping. That class is summarized under `### Internal / CI`,
+  and `changelog.d/` fragments for it use the `Internal / CI` section.
+  `ripr init --ci` workflow notes and analyzer behavior proven by a corpus
+  case stay in the user-facing section that describes them (#7674).
+- Move Ready qualification after independent review, composed repairs and
+  available applicable local proof; share one PR-native handoff with dependency ownership
+  and an explicit resume condition across provider skills (#4985).
+- Clarify both provider proof skills: bounded subprocess-cleanup claims require
+  owned-descendant discrimination and terminal/cleanup evidence from the existing
+  platform-specific process owner, with unavailable execution kept explicit (#4987).
+- `docs/RIPR_SWARM_HUMAN_WORKFLOW.md` Binary Queue And Ingest now names the
+  reachable assignable-packet prerequisites (repo-exposure ledger on a clean
+  checkout; Rust-only today), keeps `check_output` / non-Rust ledgers in
+  `blocked_review`, and inlines the `agent-result.json` ingest input shape
+  (#6831).
+- Document the lightweight workflow and agent-skill policy checks before product
+  compilation in contributor setup, with their focused validation boundary (#7158).
+- The `prepare-proof` skills require contract-derived semantic expectations independent
+  of the production decision under test, permit shared setup helpers, and retain
+  proportional wrong-result controls with honest unexecuted-evidence limits (#7359).
+- Droid rollout docs now match the working `ripr` workflows: auto-review,
+  manual `@droid`, and scheduled security scan use `contents: read`, not
+  `contents: write` (#7455, #2498).
+- Spell `repo-badge-json` and `repo-exposure-json` in the AGENTS.md large-repo
+  paragraph as `ripr check --format` values rather than bare names that look
+  like xtask commands (#7457).
+- Add `docs/releases/0.11.0-roadmap.md`, the ranked execution path to the 0.11
+  hard cut linked to its tracking issue and PR-sized children (#9283).
+- Candidate preparation requires a changelog disposition in the PR body before
+  publication or Draft -> Ready hosted qualification: a fragment compared with
+  the canonical example, a policy exemption, or an explained release-inventory
+  deferral (#6341).
+- Keep verified phase handoffs and next ownership in native issue/PR evidence,
+  clarify isolated reviewer controls and ordinary merge enforcement, and retain
+  paired continuation/stop scenarios in the existing skills (#2840, #3926).
+- Changelog entries now go in one fragment file per PR under `changelog.d/`
+  instead of `CHANGELOG.md`, folded at the release cut, so concurrent PRs stop
+  conflicting on the `Unreleased` section. `docs/MERGE_FLOW.md` records the
+  swarm merge order, conflict, and post-merge compile-check rules (#5342).
+- Add a read-only finish-pr conversation inventory with paginated unresolved
+  findings, direct links and explicit next actions before merge preparation (#8069).
+- Specify the guarded native merge-queue cutover and the installed label route in the merge-flow guide (#4984).
+- Merge flow: `docs/MERGE_FLOW.md` and the `finish-pr` skills state how a session limited to REST withdraws a queued `ripr-swarm` PR: delete the auto-merge request, convert the PR to Draft, and read back the queue removal (follow-up to #15969).
+- Merge flow: a session limited to REST may enqueue a `ripr-swarm` PR with the auto-merge call once every required result is green on the exact reviewed head and the final review marker is posted; it is an immediate enqueue, never an armed wait. `docs/MERGE_FLOW.md` also states the review-marker form the admission job reads, and the agent instructions name `cargo xtask publish-dry-run` as the crate rehearsal (#15969).
+- Merge flow: `docs/MERGE_FLOW.md` explains a `Ripr Rust Small Result` failure at the `review_decision_and_threads` recheck (usually bot review threads left unresolved), why the runner-inventory `401` in the routing summary is not its cause, and that the repair is to resolve the threads and reapply `merge-ready`, since a re-run cannot pass (follow-up to #16076).
+- Review conversation inventories require the reviewed candidate SHA and retain
+  expected and observed heads, so a different head cannot appear clear (#8828).
+- Updated `docs/roadmap/experience.md` with the editor refresh re-measurement
+  (about 0.6 s on serde after #9156) and the container speed profile for the
+  warm check and cold pilot (#5363, #7220).
+- Added a size-scaling row to the experience scoreboard with the first probe figures for Rust, Python and TypeScript and the open gate and residual issues (#10362, #10363, #10364).
+- Clarify directed review in the owning session and preserve historical review
+  evidence; align qualification instructions with the selected merge-queue
+  direction while retaining installed checks until verified cutover (#4984, #10575).
+- The cut checklist's final-ledger step names the `release-ledger finalize` command, its full-commit `--cut` requirement and the override-only repair route (#2768).
+- Align the 0.11 cut checklist with the existing public-to-swarm-to-public
+  integration order, distinguish product and control commits, and retain the
+  September schedule and direct-J procedure as historical references while
+  staged admission and exact RC authority remain with their existing owners (#3921).
+- The release transaction runbook now says that `publish-npm.yml` and `publish-pypi.yml` admit prereleases only and are outside the stable channel order, so a stable 0.11.0 claims no npm or PyPI route (#3921).
+- Release docs now show the current `publish-extension.yml` dispatch inputs (`source_sha`, `manifest_sha256`, `vsix_sha256`), drop the claim of a tag trigger and dual-registry publish, and correct the generated-CI install row in the channel table (#5114).
+- Add a read-only Windows packaged dispatch checklist for the 0.11.0 candidate run: exact inputs, expected steps, the untrusted trust-boundary journey to watch, and how to read the receipt (#9274).
+- Release docs now name the publish environments `vs-marketplace-publish` and `open-vsx-publish`, describe `VSCE_PAT` and `OVSX_PAT` as environment secrets, and record the tag-only deployment rule and the single-channel dispatch contract (#9303).
+- Merge flow: the enqueue readback gains a fourth condition for a PR that adds or changes fixture goldens. Its qualification run must be later than the newest `main` commit under `crates/ripr/src/output`, because a wording change that lands after the run leaves the PR's goldens out of date while it still reads green, and the queue ejection rebuilds every entry behind it (#16429, #16460).
+- Align the per-probe incremental analysis design note with the merged probe-read-trace CLI fixture that asserts a `foreign_entry_import` memo read (#9784).
+- Clarify which PyPI wheels the source publisher admits and how maintainers approve a staged Linux x86-64 npm package after qualification (#5378).
+- The TypeScript discount example and infection-shapes fixture now use Vitest 5.1.1 or later in the 5.x series for their local test suites (#11475).
+- The dependency advisory check now states `unmaintained = "all"`, so
+  unmaintained advisories on transitive crates are reported under
+  cargo-deny 0.22 and later, whose default scope is direct workspace
+  dependencies only (#15945).
+- The dependency advisory check accepts RUSTSEC-2026-0543 (`chrono` is
+  unmaintained; no vulnerability, no patched version) until 2026-12-31.
+  `chrono` reaches `ripr` only through the MCP SDK `rmcp`, whose published
+  releases still require it (#15068).
+- Update the VS Code Marketplace packager and its locked dependencies to address npm audit findings in the tool used to publish the extension (#11475).
   advisory-only boundary (#17298).
 
 ### Removed
@@ -15552,16 +15565,11 @@ entries below are the complete record.
 - `ripr-contract` now carries `#![forbid(unsafe_code)]` in its crate root, so
   the unsafe ban survives standalone/published builds that do not inherit the
   workspace lint table (#12726).
-- The TypeScript discount example and infection-shapes fixture now use Vitest 5.1.1 or later in the 5.x series for their local test suites (#11475).
 - `ripr reports ci-packet` prints what each child command sends to the job
   log (its stderr, and its stdout unless the step writes a report file) inside
   a `::stop-commands::` window on its own stdout, so a pull request file named
   `x<newline>::error::...` can no longer issue a GitHub workflow command from
   a quoted path (#15918).
-- The dependency advisory check now states `unmaintained = "all"`, so
-  unmaintained advisories on transitive crates are reported under
-  cargo-deny 0.22 and later, whose default scope is direct workspace
-  dependencies only (#15945).
 - Security: `ripr lsp` no longer reads a client-named path without a bound
   when it compares a changed buffer with the file on disk. A `didChange`
   for `/dev/zero`, a directory or an oversized file now goes through the
@@ -15609,10 +15617,6 @@ entries below are the complete record.
   and how to repair it, before the target is opened. A link whose target stays
   inside the repository still loads, and a missing policy file still means no
   accepted debt (#14310).
-- The dependency advisory check accepts RUSTSEC-2026-0543 (`chrono` is
-  unmaintained; no vulnerability, no patched version) until 2026-12-31.
-  `chrono` reaches `ripr` only through the MCP SDK `rmcp`, whose published
-  releases still require it (#15068).
 - ripr's git calls no longer examine a populated submodule's working tree.
   Every `status` and `diff` call passes `--ignore-submodules=dirty`, so no
   `git status` child runs inside a submodule and programs named by the
@@ -15624,7 +15628,6 @@ entries below are the complete record.
   analyzed tree's own `.cargo/config.toml` names when it checks audited
   dependency identities through `cargo metadata`; it withholds that identity
   instead (#15247).
-- Update the VS Code Marketplace packager and its locked dependencies to address npm audit findings in the tool used to publish the extension (#11475).
 
 ## 0.10.0 - Honest-by-construction evidence and downstream gate adoption
 

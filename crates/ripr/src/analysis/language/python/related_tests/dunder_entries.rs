@@ -66,6 +66,18 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// extraction like [`Self::module_objects`]; empty when unknown.
     #[serde(default)]
     pub(in crate::analysis::language::python) module_rebound_names: Vec<String>,
+    /// For a top-level function owner: a statement written directly in its
+    /// module body, after the `def`, calls it by bare name, so importing the
+    /// module runs it (#18964). `false` when unknown, which withholds the
+    /// import-time caller relation.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) import_time_called: bool,
+    /// For a function or method of a top-level class: the methods of its own
+    /// module's classes (`Flags.is_`) it calls through an attribute of a
+    /// typed receiver (`out.flags.is_(...)`, #19633). Reach only; empty when
+    /// unknown.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) receiver_method_callees: Vec<String>,
     /// For a function owner: the names its own body binds (parameters, locals,
     /// walrus targets). None when unknown, which keeps every consumer closed.
     pub(in crate::analysis::language::python) bound_names: Option<Vec<String>>,
