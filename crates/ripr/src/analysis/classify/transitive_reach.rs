@@ -1808,12 +1808,64 @@ impl OwnerReach<'_, '_> {
         })
     }
 
-    /// Whether the name walk cannot see every call of the owner (#19151):
-    /// the language can dispatch into it without naming it (`.into()` for a
+    /// Whether the name walk cannot see every call of `owner` (#19151): the
+    /// language can dispatch into it without naming it (`.into()` for a
     /// `From::from` owner, `Default::default`), or a macro body may name it.
     /// A test with no named call may still run such an owner.
-    pub(in crate::analysis) fn name_walk_is_blind(&self) -> bool {
-        self.implicit_dispatch || self.path_untraced
+    ///
+    /// The implicit-dispatch half is keyed on the selected owner (#19539), not
+    /// on its bare name: an inherent method or free function that merely
+    /// shares a name with some other type's trait method is reached by name
+    /// only, so `Size::from` beside `impl From<u64> for Other` is not blind. An
+    /// inherent method or free function is never dispatchable by its own name:
+    /// trait dispatch never selects it (`.into()` runs `impl From<u64> for
+    /// Size`, not `Size::from`). A differently named trait method on the name
+    /// path to the owner keeps the per-name reading. A same-named one
+    /// (`impl Add for Meters { fn add(..) { Size::add(..) } }`) does not: the
+    /// bare-name graph cannot tell it from an unrelated `u64::add` call, so
+    /// that shape reads below a grip (a known limit, the fail-closed side).
+    pub(in crate::analysis) fn name_walk_is_blind(&self, owner: &FunctionSummary) -> bool {
+        self.path_untraced || self.owner_dispatches_implicitly(owner)
+    }
+
+    fn owner_dispatches_implicitly(&self, owner: &FunctionSummary) -> bool {
+        if !self.implicit_dispatch {
+            // The per-name flag is a superset of the keyed reading.
+            return false;
+        }
+        let owner_dispatches = IMPLICIT_DISPATCH_METHODS.contains(&self.owner_name.as_str())
+            && match &owner.item.container {
+                // Trait dispatch never selects an inherent method, so
+                // `.into()` runs `impl From<u64> for Size`, not `Size::from`.
+                FunctionContainer::Free
+                | FunctionContainer::Local
+                | FunctionContainer::Inherent { .. } => false,
+                FunctionContainer::TraitImpl { .. }
+                | FunctionContainer::Trait { .. }
+                | FunctionContainer::Unknown => true,
+            };
+        owner_dispatches
+            || self
+                .reaching
+                .iter()
+                .copied()
+                // The walk never lists the owner's own name as reaching it. A
+                // same-named trait caller (`fn add` calling `Size::add`) is not
+                // added: the bare-name graph cannot tell it from an unrelated
+                // `u64::add` call, and crediting that would be a false grip.
+                .filter(|name| IMPLICIT_DISPATCH_METHODS.contains(name))
+                .any(|name| {
+                    self.graph.by_name.get(name).is_none_or(|functions| {
+                        functions.iter().any(|function| {
+                            matches!(
+                                function.item.container,
+                                FunctionContainer::TraitImpl { .. }
+                                    | FunctionContainer::Trait { .. }
+                                    | FunctionContainer::Unknown
+                            )
+                        })
+                    })
+                })
     }
 
     /// Supplemental negative evidence for a changed field assignment. Keep

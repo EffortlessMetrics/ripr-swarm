@@ -1638,6 +1638,28 @@ fn twin_path_step(before: &str) -> bool {
     (before.ends_with('.') && !before.ends_with("..")) || before.ends_with("::")
 }
 
+/// A keyword that may be followed by a parenthesized expression.
+fn twin_keyword_before_paren(word: &str) -> bool {
+    matches!(
+        word,
+        "if" | "else"
+            | "match"
+            | "for"
+            | "in"
+            | "while"
+            | "loop"
+            | "return"
+            | "as"
+            | "move"
+            | "let"
+            | "ref"
+            | "mut"
+            | "unsafe"
+            | "dyn"
+            | "fn"
+    )
+}
+
 fn twin_ident(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
@@ -1860,6 +1882,28 @@ impl TwinIndependence<'_> {
                     let method = before.ends_with('.') && after.starts_with('(');
                     if method {
                         return self.callee_owner_free(word, None, 0);
+                    }
+                    // A call written inline in an argument
+                    // (`d.items.extend(make_bag(20).items)`) is judged like
+                    // a let-bound one (#19377): its callee must be resolvable
+                    // and owner-free, and not a local closure.
+                    if word != binding
+                        && twin_call_follows(word, after)
+                        && !twin_keyword_before_paren(word)
+                        // A tuple-struct or variant constructor (`EmbSku(..)`)
+                        // has no body to run the owner; its arguments are
+                        // scanned as part of this statement.
+                        // A local closure bound to an uppercase name is
+                        // still judged.
+                        // An all-caps name (`MAKE`) is a const or static,
+                        // possibly a fn pointer, not a constructor.
+                        && !(word.starts_with(char::is_uppercase)
+                            && word.contains(char::is_lowercase)
+                            && self.bodies(word).is_empty()
+                            && !self.is_local(word))
+                    {
+                        return !self.is_local(word)
+                            && self.callee_owner_free(word, twin_path_qualifier(stmt, from), 0);
                     }
                     // Any other binding the statement feeds into the twin
                     // (`d.items.extend(e.items)`) must be independent too.
@@ -4604,6 +4648,10 @@ fn analyze_related_assertions(
                             impl_type: override_owner.as_ref().and_then(|owner| owner.impl_type()),
                         }
                     }),
+                    super::discarded_owner_value::ReturnedChange {
+                        record_field: record_field.is_some(),
+                        fields: &override_fields,
+                    },
                 )
             {
                 has_token_match = false;
@@ -7498,23 +7546,43 @@ pub(in crate::analysis) fn contains_as_whole_word(text: &str, token: &str) -> bo
 
 /// The operands of a top-level assertion macro, the text a return-value
 /// token must appear in to confirm observation (not a diagnostic argument).
-/// `None` for any other statement shape.
+/// The macro may be written bare or through the standard-library path
+/// (`std::assert_eq!`, `core::assert_eq!`, `::std::assert_eq!`) and with any
+/// delimiter (`assert_eq![..]`, `assert_eq!{..}`, #19539). `None` for any
+/// other statement shape, including a macro under another path, whose
+/// operands this reading cannot tell from its diagnostic.
 fn return_confirmation_operands(assertion_text: &str) -> Option<String> {
-    let top_level_assertion = [
-        "assert!(",
-        "assert_eq!(",
-        "assert_ne!(",
-        "debug_assert!(",
-        "debug_assert_eq!(",
-        "debug_assert_ne!(",
-        "assert_matches!(",
-        "debug_assert_matches!(",
-        "ensure!(",
-    ]
-    .iter()
-    .any(|prefix| assertion_text.trim_start().starts_with(prefix));
-    top_level_assertion
-        .then(|| crate::analysis::extract::assertion_oracle_text(assertion_text))
+    const MACROS: &[&str] = &[
+        "assert",
+        "assert_eq",
+        "assert_ne",
+        "debug_assert",
+        "debug_assert_eq",
+        "debug_assert_ne",
+        "assert_matches",
+        "debug_assert_matches",
+        "ensure",
+    ];
+    let mut rest = assertion_text.trim_start();
+    rest = rest.strip_prefix("::").unwrap_or(rest);
+    for root in ["std", "core"] {
+        if let Some(tail) = rest
+            .strip_prefix(root)
+            .and_then(|tail| tail.trim_start().strip_prefix("::"))
+        {
+            rest = tail.trim_start();
+            break;
+        }
+    }
+    let name_end = rest
+        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .unwrap_or(rest.len());
+    let (name, after) = rest.split_at(name_end);
+    let delimited = after
+        .strip_prefix('!')
+        .is_some_and(|tail| tail.trim_start().starts_with(['(', '[', '{']));
+    (MACROS.contains(&name) && delimited)
+        .then(|| crate::analysis::extract::assertion_oracle_text(rest))
         .flatten()
 }
 
@@ -7523,10 +7591,13 @@ fn return_confirmation_operands(assertion_text: &str) -> Option<String> {
 /// that shares the owner's file, module or a token and is never seen calling
 /// anything that reaches it), by the rule `ripr check` applies to the same
 /// shape (#18943): a constant-like token (`MIB`) shared by the changed
-/// expression and the assertion operands does not show the assertion observes
-/// the owner's result. Another shared token, other than the owner's own
-/// parameters and digit literals (confirming only in an assertion bound to
-/// the owner, which a proximity-only test is not), keeps the credit.
+/// expression and the assertion does not show the assertion observes the
+/// owner's result. A constant counts wherever the statement names it
+/// (operands, message or format arguments); a non-constant name counts only
+/// in the compared operands, never the message (#19539). Another shared
+/// operand token, other than the owner's own parameters and digit literals
+/// (confirming only in an assertion bound to the owner, which a
+/// proximity-only test is not), keeps the credit.
 /// Known limit: unlike `ripr check`, a shared owner-local name or type name
 /// also keeps the credit here, which leaves the earlier repo reading.
 pub(in crate::analysis) fn assertion_shares_only_constant_names(
@@ -7536,6 +7607,9 @@ pub(in crate::analysis) fn assertion_shares_only_constant_names(
 ) -> bool {
     let operands = return_confirmation_operands(assertion_text);
     let operands = operands.as_deref().unwrap_or(assertion_text);
+    // A constant named anywhere in the statement (operands, message or format
+    // arguments) is the constant tie; a non-constant name confirms only from
+    // the compared operands, never from the message (#19539).
     let mut constant_shared = false;
     // The generic extractor drops names of one or two characters, which are
     // noise for token matching. A short constant (`MB`, `KB`, `PI`) is the
@@ -7548,12 +7622,10 @@ pub(in crate::analysis) fn assertion_shares_only_constant_names(
         .into_iter()
         .chain(short_constants)
     {
-        if !contains_as_whole_word(operands, &token) {
-            continue;
-        }
         if super::argument_fold::is_const_like(&token) {
-            constant_shared = true;
-        } else if !owner_parameters.contains(&token)
+            constant_shared |= contains_as_whole_word(assertion_text, &token);
+        } else if contains_as_whole_word(operands, &token)
+            && !owner_parameters.contains(&token)
             && !token.starts_with(|ch: char| ch.is_ascii_digit())
         {
             return false;
