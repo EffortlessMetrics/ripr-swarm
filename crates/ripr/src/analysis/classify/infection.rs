@@ -1382,6 +1382,29 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         )
                     }
                 }
+            } else if owner.zip(probe.before.as_deref()).is_some_and(|(owner, before)| {
+                matches!(probe.family, ProbeFamily::ReturnValue)
+                    && !integer_names_rebound
+                    && !owner_has_other_callers
+                    && !assertion_rebinding.after_module_resolution
+                    && crate::analysis::test_grip_evidence::every_call_zeroes_a_factor_of_the_product(
+                        owner,
+                        before,
+                        &probe.expression,
+                        related_tests,
+                    )
+            }) {
+                // #19699: a two-factor product is zero at a zero factor on
+                // both versions, whatever the other factor is. The same-value
+                // fold above keeps the credit for an equivalent rewrite
+                // (`unit * qty` to `qty * unit`) because no input separates
+                // the versions; here the missing input is one that shows how
+                // the factors combine at all.
+                StageEvidence::new(
+                    StageState::Weak,
+                    Confidence::Medium,
+                    "Every related test calls the owner with a literal zero for one factor of the changed product, so the product is zero whatever the other factor is; no test input shows how the factors combine",
+                )
             } else if let Some((owner, change)) = owner
                 .zip(unary_tail)
                 .filter(|_| matches!(probe.family, ProbeFamily::ReturnValue))
