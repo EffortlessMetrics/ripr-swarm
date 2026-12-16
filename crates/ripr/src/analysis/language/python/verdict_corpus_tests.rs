@@ -3231,7 +3231,20 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // arguments are not the owner's inputs and the rows abstain.
     let with_new = "class Config:\n    def __new__(cls, *args, **kwargs):\n        return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let own_init = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __init__(self, n):\n        self.retries = n\n        self.__post_init__()\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
-    for (owner, line) in [(with_new, 7), (own_init, 13)] {
+    // A class-body assignment binds a method as a `def` does: a dataclass
+    // `__init__: Any = helper` is its own initializer (the annotated form;
+    // the field reader already stops at an unannotated line), and a later
+    // `__init__ = other` replaces the owner (#18220 review). Other checks
+    // also stop rows for `assigned_init`; `rebound_init` is the control that
+    // fails without the assignment check.
+    let assigned_init = "from dataclasses import dataclass\n\n\ndef _custom_init(self, n):\n    self.retries = n\n    self.__post_init__()\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n    __init__: object = _custom_init\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let rebound_init = "def _other(self, n):\n    self.retries = n\n\n\nclass Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    __init__ = _other\n";
+    for (owner, line) in [
+        (with_new, 7),
+        (own_init, 13),
+        (assigned_init, 15),
+        (rebound_init, 8),
+    ] {
         let finding = classify_finding_with_source(
             owner,
             line,
