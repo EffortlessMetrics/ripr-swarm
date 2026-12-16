@@ -463,6 +463,14 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    context.owner_file_changed_lines = changed_file.map(|changed| {
+        changed
+            .added_lines
+            .iter()
+            .chain(&changed.removed_lines)
+            .map(|line| line.new_side_line)
+            .collect()
+    });
     // Only a diff that changes the owner beyond the probe's line reads it.
     context.owner_old_body = changed_file
         .zip(owner_fn)
