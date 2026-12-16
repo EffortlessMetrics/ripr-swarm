@@ -818,8 +818,9 @@ pub(super) fn lru_cache_arguments_are_size_literals(call: &ast::ExprCall) -> boo
 /// name must resolve to `functools` (the shared transparency check) and be
 /// bound once in the owner's module; `lru_cache` may be called with only a
 /// literal `maxsize` and `typed` (a callable argument makes it wrap that
-/// callable instead; see `lru_cache_arguments_are_size_literals`). `cached_property` turns the function into a
-/// descriptor and is not read.
+/// callable instead; see `lru_cache_arguments_are_size_literals`). The decision
+/// keys on the canonical member the name imports, not its spelling.
+/// `cached_property` turns the function into a descriptor and is not read.
 fn memoizing_decorator(decorator: &Expr, owner: &PythonOwner, facts: &ModuleBindingFacts) -> bool {
     let (target, arguments_read) = match decorator {
         Expr::Call(call) => (
@@ -833,15 +834,30 @@ fn memoizing_decorator(decorator: &Expr, owner: &PythonOwner, facts: &ModuleBind
     };
     let last = name.rsplit('.').next().unwrap_or_default();
     let first = name.split('.').next().unwrap_or_default();
-    let called = matches!(decorator, Expr::Call(_));
     arguments_read
-        && (last == "lru_cache" || (last == "cache" && !called))
+        && memoization_member_followable(
+            super::static_limits::functools_memoization_member(&name, &owner.imports),
+            matches!(decorator, Expr::Call(_)),
+        )
         && owner.decorators.contains(&name)
         && is_imported_functools_memoization_decorator(&name, &owner.imports)
         && facts.bound_once(first)
         // `functools.lru_cache = ...` replaces the decorator under a bound
         // `functools`, so a write to the decorator's own name refuses it.
         && !facts.may_assign_attribute(last)
+}
+
+/// Whether the canonical `functools` member keeps the decorated function's own
+/// behavior in this form: `cache` only bare (it takes no arguments), and
+/// `lru_cache` bare or called. `cached_property` and anything unresolved fail
+/// closed. Shared with the owner transparency rule so both resolve the
+/// imported member, not the spelling (`cache as lru_cache` is `cache`).
+pub(super) fn memoization_member_followable(member: Option<&str>, called: bool) -> bool {
+    match member {
+        Some("lru_cache") => true,
+        Some("cache") => !called,
+        _ => false,
+    }
 }
 
 /// The owner's class when a fresh instance of it calls the method's own

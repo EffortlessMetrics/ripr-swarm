@@ -1174,6 +1174,27 @@ pub(super) fn is_imported_functools_memoization_decorator(
     from_functools && !competing_alias
 }
 
+/// The canonical `functools` member a decorator spelling resolves to: the
+/// attribute of a `functools` module receiver, or the imported member a bare
+/// alias binds (`from functools import cache as lru_cache` is `cache`). A bare
+/// alias bound to more than one member resolves to none. Callers keying on the
+/// member must still require
+/// `is_imported_functools_memoization_decorator` for the provenance.
+pub(super) fn functools_memoization_member<'a>(
+    decorator: &'a str,
+    imports: &'a [PythonImport],
+) -> Option<&'a str> {
+    if let Some((_, method)) = decorator.rsplit_once('.') {
+        return Some(method);
+    }
+    let mut members = imports
+        .iter()
+        .filter(|import| import.alias == decorator && import.source_module == "functools")
+        .map(|import| import.imported.as_str());
+    let first = members.next()?;
+    members.all(|member| member == first).then_some(first)
+}
+
 /// A deleted decorator line of a function owner (#18097). Removing a
 /// decorator changes how every call reaches the owner (a permission check, a
 /// retry, a cache), which syntax-first evidence does not resolve, so the

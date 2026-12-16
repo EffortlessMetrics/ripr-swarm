@@ -1484,12 +1484,32 @@ fn given_functools_without_import_provenance_then_the_helper_is_not_followed() -
         let source = format!("{head}{body}@functools.cache{tail}");
         assert!(
             helper_relations(&source, tests, "helper")?.is_empty(),
-            "{head}"
+            "{source}"
         );
     }
     // A bare name never imported from functools is not the stdlib decorator.
     let bare = format!("{body}@cache{tail}");
     assert!(helper_relations(&bare, tests, "helper")?.is_empty());
+    // `cached_property` turns the function into a descriptor, and an alias
+    // does not change the member it imports.
+    for head in [
+        "from functools import cached_property\n\n\n",
+        "from functools import cached_property as lru_cache\n\n\n",
+        "import functools\n\n\n",
+    ] {
+        let decorator = if head.contains("as lru_cache") {
+            "@lru_cache"
+        } else if head.contains("import functools") {
+            "@functools.cached_property"
+        } else {
+            "@cached_property"
+        };
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{source}"
+        );
+    }
     // Control: the same spelling with `import functools` is followed.
     let control = format!("import functools\n\n\n{body}@functools.cache{tail}");
     assert_eq!(helper_relations(&control, tests, "helper")?.len(), 1);
@@ -1535,6 +1555,19 @@ fn given_a_memoization_call_form_that_passes_a_callable_then_the_helper_is_not_f
     Ok(())
 }
 
+/// The `make` owner's decorator opacity as the extractor reads it.
+fn make_owner_opacity(source: &str) -> Result<(Option<String>, bool), String> {
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "make")
+        .ok_or_else(|| format!("fixture must parse the `make` owner: {source}"))?;
+    Ok((
+        owner.opaque_decorator.clone(),
+        !owner.opaque_callees.is_empty(),
+    ))
+}
+
 #[test]
 fn given_an_aliased_or_scope_shadowed_memoization_decorator_then_the_helper_is_not_followed()
 -> Result<(), String> {
@@ -1552,7 +1585,22 @@ fn given_an_aliased_or_scope_shadowed_memoization_decorator_then_the_helper_is_n
     let param_shadow = format!(
         "from functools import cache\n\n\n{helper}def build(cache):\n    @cache\n    def make(x):\n        return helper(x)\n    return make\n"
     );
+    // The module-level control: the same decorator is transparent.
+    let control = format!(
+        "from functools import cache\n\n\n{helper}@cache\ndef make(x):\n    return helper(x)\n"
+    );
+    assert_eq!(
+        make_owner_opacity(&control)?.0,
+        None,
+        "a module-level `@cache` is transparent"
+    );
+    assert_eq!(helper_relations(&control, tests, "helper")?.len(), 1);
     for source in [aliased, class_shadow, param_shadow] {
+        let (opaque_decorator, _) = make_owner_opacity(&source)?;
+        assert!(
+            opaque_decorator.is_some(),
+            "the decorator must be opaque: {source}"
+        );
         assert!(
             helper_relations(&source, tests, "helper")?.is_empty(),
             "{source}"

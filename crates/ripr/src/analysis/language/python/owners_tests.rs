@@ -549,34 +549,23 @@ fn text_without_ranges(
     String::from_utf8(bytes).unwrap_or_default()
 }
 
-/// Whether a memoization decorator's call form still returns the decorated
-/// function's own behavior. `functools.cache` takes no arguments, so any
-/// `@cache(...)` call passes its argument as the function and replaces it.
-/// The decision keys on the canonical functools member the name imports (so
-/// `from functools import cache as lru_cache` is still `cache`), not on the
-/// spelling. `lru_cache(...)` is followable only with literal size/flag
-/// arguments (`approx_band::lru_cache_arguments_are_size_literals`): a
-/// callable `maxsize` with a bool `typed` is taken as the function. A
-/// call-of-a-call callee fails closed.
-fn memoization_call_form_followable(
-    decorator: &Expr,
-    name: &str,
-    imports: &[PythonImport],
-) -> bool {
-    let Expr::Call(call) = decorator else {
-        return true;
-    };
-    if matches!(call.func.as_ref(), Expr::Call(_)) {
-        return false;
+/// Whether a memoization decorator keeps the decorated function's own
+/// behavior. The decision keys on the canonical functools member the name
+/// imports (so `from functools import cache as lru_cache` is still `cache`,
+/// and `cached_property` is never transparent), not on the spelling:
+/// `cache` bare only, `lru_cache` bare or with literal size/flag arguments
+/// (`approx_band::lru_cache_arguments_are_size_literals`). A call-of-a-call
+/// callee fails closed.
+fn memoization_form_followable(decorator: &Expr, name: &str, imports: &[PythonImport]) -> bool {
+    let member = super::static_limits::functools_memoization_member(name, imports);
+    match decorator {
+        Expr::Call(call) => {
+            !matches!(call.func.as_ref(), Expr::Call(_))
+                && member == Some("lru_cache")
+                && super::approx_band::lru_cache_arguments_are_size_literals(call)
+        }
+        _ => super::approx_band::memoization_member_followable(member, false),
     }
-    let member = match name.rsplit_once('.') {
-        Some((_, member)) => Some(member),
-        None => imports
-            .iter()
-            .find(|import| import.alias == name && import.source_module == "functools")
-            .map(|import| import.imported.as_str()),
-    };
-    member == Some("lru_cache") && super::approx_band::lru_cache_arguments_are_size_literals(call)
 }
 
 fn owner_from_function(
@@ -617,7 +606,7 @@ fn owner_from_function(
                 &name,
                 context.imports,
             )
-            && memoization_call_form_followable(decorator, &name, context.imports)
+            && memoization_form_followable(decorator, &name, context.imports)
             && super::forwarding_decorator::module_name_bound_once(&name, context.source)
         {
             return true;
