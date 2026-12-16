@@ -219,8 +219,15 @@ fn module_facts(file: &str, source: &str) -> ModuleFacts {
             return ModuleFacts::default();
         }
         let imports = extract_imports_for_test_file(&ret.program.body);
+        // Bindings are collected before any write is read, so a write that
+        // comes before its `require` declaration in source order (a hoisted
+        // function, a helper declared above the loader) still counts.
+        let mut bindings = RequireBindings {
+            names: imports.iter().map(|import| import.local.clone()).collect(),
+        };
+        bindings.visit_program(&ret.program);
         let mut reader = Reader {
-            imported: imports.iter().map(|import| import.local.clone()).collect(),
+            imported: bindings.names,
             facts: ModuleFacts::default(),
         };
         // `const X = require('./x')` binds through the import records.
@@ -231,6 +238,26 @@ fn module_facts(file: &str, source: &str) -> ModuleFacts {
         reader.facts
     })
     .unwrap_or_default()
+}
+
+/// First pass: every local name bound from `require('<literal>')`, at any
+/// depth, on top of the top-level import records.
+struct RequireBindings {
+    names: BTreeSet<String>,
+}
+
+impl<'a> Visit<'a> for RequireBindings {
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        // `const { Cart } = require('./cart')` or `const Cart =
+        // require('./cart').Cart` inside a function: the top-level import
+        // records do not hold it.
+        if declarator.init.as_ref().is_some_and(reads_literal_require) {
+            for identifier in declarator.id.get_binding_identifiers() {
+                self.names.insert(identifier.name.to_string());
+            }
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
 }
 
 struct Reader {
@@ -303,18 +330,6 @@ impl<'a> Visit<'a> for Reader {
             self.load(specifier.value.as_str());
         }
         walk::walk_import_expression(self, import);
-    }
-
-    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
-        // `const { Cart } = require('./cart')` or `const Cart =
-        // require('./cart').Cart` inside a function: the top-level import
-        // records do not hold it.
-        if declarator.init.as_ref().is_some_and(reads_literal_require) {
-            for identifier in declarator.id.get_binding_identifiers() {
-                self.imported.insert(identifier.name.to_string());
-            }
-        }
-        walk::walk_variable_declarator(self, declarator);
     }
 
     fn visit_assignment_expression(&mut self, assign: &AssignmentExpression<'a>) {

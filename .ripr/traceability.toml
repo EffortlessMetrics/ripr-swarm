@@ -4431,6 +4431,12 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/src/output/human/tests.rs::nested_windows_pytest_adds_a_project_route_and_retains_the_generic_command",
+  "crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::windows_project_pytest_diagnostic_confines_the_copy_and_keeps_the_root_command",
+  "crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::stored_project_pytest_argv_must_match_the_recorded_root_command",
+  "crates/ripr/src/output/markdown/windows_python/tests.rs::windows_pytest_forms_quote_raw_values_and_omit_unrepresentable_routes",
+  "crates/ripr/src/output/markdown/windows_python/tests.rs::git_bash_pytest_form_preserves_project_selector_and_exit_status",
+  "crates/ripr/src/output/markdown/windows_python/tests.rs::windows_powershell_pytest_form_preserves_project_selector_and_exit_status",
   "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_only_a_store_or_delete_target_then_the_test_does_not_relate",
   "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_a_read_of_the_attribute_then_the_name_heuristic_is_kept",
   "crates/ripr/src/analysis/language/python/method_store_reference_tests.rs::given_a_call_of_the_method_then_the_call_relation_is_unchanged",
@@ -9216,6 +9222,7 @@ tests = [
   # Human surface â€” field-note and named limitation
   "crates/ripr/src/app/explain/tests.rs::explain_finding_renders_typescript_actionable_packet_field_note",
   "crates/ripr/src/app/explain/tests.rs::explain_finding_renders_typescript_blocked_packet_limitation",
+  "crates/ripr/src/app/explain/tests.rs::explain_finding_keeps_typescript_blocked_target_shape",
   "crates/ripr/src/output/human/sections.rs::tests::typescript_repair_packet_field_note_renders_for_actionable_finding",
   "crates/ripr/src/output/human/sections.rs::tests::typescript_repair_packet_field_note_renders_limitation_for_blocked_finding",
   # JSON surface â€” typescript_repair_packet field
