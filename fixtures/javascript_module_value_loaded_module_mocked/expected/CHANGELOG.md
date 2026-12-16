@@ -36,3 +36,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_module_value_loaded_module_mocked (4)
+
+Reason:
+RIPR-SPEC-0002: JavaScript withheld-start reason names JavaScript (#17731)
+
+Command:
+`cargo xtask goldens bless javascript_module_value_loaded_module_mocked --reason "..."`
+
+Updated:
+- `expected/human.txt`
