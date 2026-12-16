@@ -186,6 +186,10 @@ fn receiver_constructors(
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> Option<ReceiverConstructors> {
+    // The index read is left alone unless the owner reads a receiver field.
+    if !owner.body.as_str().contains("self.") {
+        return None;
+    }
     let file = index.files().get(&owner.file)?;
     ReceiverConstructors::beside_owner(&file.source, owner)
 }

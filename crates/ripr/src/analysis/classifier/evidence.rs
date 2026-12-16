@@ -722,7 +722,12 @@ impl ClassifiedProbeEvidence {
         // folded at a receiver one of the type's own constructors builds.
         let receiver_constructors = context
             .owner_fn
-            .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
+            .filter(|owner| {
+                // The index read is left alone unless the owner reads a
+                // receiver field at all.
+                context.probe.family == ProbeFamily::ReturnValue
+                    && owner.body.as_str().contains("self.")
+            })
             .and_then(|owner| {
                 let file = context.index.files().get(&owner.file)?;
                 crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
@@ -748,6 +753,16 @@ impl ClassifiedProbeEvidence {
                 slice_counter_boundary: gathered.slice_counter_boundary.as_ref(),
                 unary_tail: context.unary_tail.as_ref(),
                 literal_condition: context.literal_condition.as_ref(),
+                owner_file_source: context
+                    .owner_fn
+                    .zip(context.owner_file_changed_lines.as_deref())
+                    .map(
+                        |(owner, changed_lines)| crate::analysis::classify::OwnerFileSource {
+                            index: context.index,
+                            path: &owner.file,
+                            changed_lines,
+                        },
+                    ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
                 receiver_constructors: receiver_constructors.as_ref(),
             },
