@@ -260,6 +260,12 @@ fn every_leaf_row_flag_is_accepted_by_the_leaf_parser() -> Result<(), String> {
     let document = catalog()?;
     let scratch = std::env::temp_dir().join(format!("ripr-14314-{}", std::process::id()));
     std::fs::create_dir_all(&scratch).map_err(|error| error.to_string())?;
+    // Commands without `--root` resolve the workspace root by walking up from
+    // the current directory (#17768). TMPDIR can sit inside this checkout, so
+    // make the scratch directory its own workspace: a placeholder `--out x`
+    // must land here, never in the enclosing repository.
+    std::fs::write(scratch.join("Cargo.toml"), "[workspace]\nmembers = []\n")
+        .map_err(|error| error.to_string())?;
     let mut checked = 0;
     for row in leaf_rows(&document)? {
         let path = row["path"].as_str().ok_or("path missing")?;
