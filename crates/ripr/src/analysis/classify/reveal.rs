@@ -4838,17 +4838,10 @@ fn analyze_related_assertions(
                     })
                     // #17872: the operand carries the value through
                     // arithmetic that collapses both versions to one.
+                    // A boolean test of the value (`.is_positive()`) is
+                    // capped the same way, by the fold and not by spelling.
                     || (predicate_family
-                        && ((return_admission.asserted_operand_collapses_change)(test, assertion)
-                            // The same change read through one bit of the
-                            // result (`.is_empty()`, `.is_positive()`).
-                            || match_context.owner_callee.is_some_and(|owner| {
-                                predicate_method_equality::equality_reads_owner_through_boolean_test(
-                                    &assertion.text,
-                                    owner,
-                                    free_owner,
-                                )
-                            })));
+                        && (return_admission.asserted_operand_collapses_change)(test, assertion));
                 // #19097: the whole-object effect observer must refuse what
                 // the field-collection read refuses: a compared side the
                 // owner may have written through a helper inside a struct
@@ -5567,7 +5560,6 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 mod cap_contract;
 
 mod owner_selected_expected;
-mod predicate_method_equality;
 
 #[cfg(kani)]
 mod kani_proofs;

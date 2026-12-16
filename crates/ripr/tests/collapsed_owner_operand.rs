@@ -132,21 +132,23 @@ fn option_class_with(assertion: &str) -> Result<ExposureClass, String> {
 }
 
 #[test]
-fn an_equality_over_a_boolean_test_reads_as_its_assert_twin() -> Result<(), String> {
-    // `pick(10)` moves from `None` to `Some(10)`, so `is_some()` does tell
-    // the versions apart. The boolean-test reading is lexical: the equality
-    // spelling gets the relational reading its `assert!` twin already has,
-    // not the exact one.
-    let twin = option_class_with("assert!(pick(10).is_some());")?;
-    assert_eq!(twin, ExposureClass::WeaklyExposed);
-    assert_eq!(
-        option_class_with("assert_eq!(pick(10).is_some(), true);")?,
-        twin
-    );
-    // Pinning the value itself is the exact reading.
-    assert_eq!(
-        option_class_with("assert_eq!(pick(10), Some(10));")?,
-        ExposureClass::Exposed
-    );
+fn a_boolean_test_the_fold_cannot_evaluate_keeps_its_reading() -> Result<(), String> {
+    // `pick(10)` moves from `None` to `Some(10)`, so `is_some()` is the bit
+    // that tells the versions apart. The fold does not evaluate an `Option`
+    // owner, so nothing is capped: the equality keeps the exact reading its
+    // spelling earns, like the value pin beside it. The foldable boolean
+    // tests (`size(100).is_positive()`) are capped by the fold alone, in
+    // `an_operand_that_collapses_old_and_new_is_not_credited`.
+    for assertion in [
+        "assert_eq!(pick(10).is_some(), true);",
+        "assert_eq!(pick(10).is_none(), false);",
+        "assert_eq!(pick(10), Some(10));",
+    ] {
+        assert_eq!(
+            option_class_with(assertion)?,
+            ExposureClass::Exposed,
+            "{assertion}"
+        );
+    }
     Ok(())
 }
