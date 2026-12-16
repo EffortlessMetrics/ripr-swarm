@@ -179,6 +179,12 @@ fn render_report(
             out.push_str("stop=nothing was in scope; zero findings is not a clean result (nothing was parsed or analyzed)\n");
             return out;
         }
+        let notes = if incomplete || unanalyzed {
+            String::new()
+        } else {
+            advisory_note_lines(output)
+        };
+        out.push_str(&notes);
         out.push_str(if unanalyzed {
             "stop=changes were not analyzed, so zero findings is not a clean result; see `unanalyzed=`\n"
         } else if incomplete {
@@ -188,6 +194,11 @@ fn render_report(
             // source) examined no behavior; the human format's "Nothing to
             // check" state must not read as `done` here.
             "stop=nothing was analyzed (no changed source in scope); not a clean result\n"
+        } else if !notes.is_empty() {
+            // #18038: the producer said why nothing was checked (only test
+            // code, or only verifier text, changed); a bare `done=` would
+            // read as "checked and clean".
+            "done=no changed production behavior was checked; see `note=` for why; static advisory, not runtime proof\n"
         } else {
             "done=no changed behavior found in scope; static advisory, not runtime proof\n"
         });
@@ -297,6 +308,39 @@ fn requested_scope_note_line(output: &CheckOutput) -> String {
     format!(
         "scope_note={left_out} file(s) left out at your request (--path/--exclude or a configured pattern); not a limitation\n"
     )
+}
+
+/// #18038: on a complete run with no findings, name each advisory disclosure
+/// the producer attached (only test code changed, verifier-only text,
+/// line-ending churn) so the terminal `done=` is not read as "checked and
+/// clean". Requested-scope notes keep their own `scope_note=` line.
+fn advisory_note_lines(output: &CheckOutput) -> String {
+    let Some(outcome) = output
+        .analysis_outcome
+        .as_ref()
+        .filter(|outcome| outcome.kind.is_complete())
+    else {
+        return String::new();
+    };
+    outcome
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind.is_advisory_disclosure() && !limitation.kind.is_requested_scope_note()
+        })
+        .map(|limitation| {
+            let reason = limitation
+                .bounded_detail
+                .as_deref()
+                .unwrap_or_else(|| limitation.kind.plain_label());
+            format!(
+                "note={}|reason={}|recovery={}\n",
+                limitation.kind.as_str(),
+                field(&clip(reason)),
+                field(&limitation.recovery.detail)
+            )
+        })
+        .collect()
 }
 
 /// Project the producer's closed completeness decision, before any terminal
@@ -557,6 +601,14 @@ pub(super) fn render_finding(
     };
     let mut tests: Vec<TestRef> = Vec::new();
     let test_ref = test.map(|test| intern_test(&mut tests, root, test));
+    let keep_context = context_adds_detail(finding, terminal);
+    if !keep_context {
+        // Every retained related test, after the record's own `tK`: with
+        // the pointer dropped, these rows are the packet's `related_tests`.
+        for test in &finding.related_tests {
+            intern_test(&mut tests, root, test);
+        }
+    }
     // The Python route's `missing` line is guidance prose, never a value to
     // assert, so that terminal projects only a concrete discriminator.
     let with_missing = terminal.starts_with("open=a test-side")
@@ -597,7 +649,6 @@ pub(super) fn render_finding(
         out.push_str(&line);
         out.push('\n');
     }
-    let keep_context = context_adds_detail(finding, terminal);
     if !keep_context && let Some(line) = seen_line(finding) {
         out.push_str(&line);
         out.push('\n');
@@ -735,23 +786,28 @@ fn before_line(finding: &Finding) -> Option<String> {
         .then(|| format!("before={}", field(&clip(before))))
 }
 
+/// Most related tests an explain record lists in place of the context packet.
+pub(super) const MAX_EXPLAIN_TESTS: usize = 4;
+
 /// Whether `ripr context` still holds something this projection did not print.
-/// For a test-side gap with no concrete missing discriminator and at most one
-/// related test, the packet's remaining body is the same record, `before`,
-/// owner, observed inputs (printed as `seen=`), stage prose that restates
-/// `stages=` and producer-internal limitations, so `next=` is omitted and the
-/// agent writes the test instead of fetching it. The terminal is matched by its
-/// prefix; a reworded terminal keeps `next=` (fails closed). Any other finding keeps the
-/// pointer: the discriminator's reason, observed inputs, flow sink and extra
-/// related tests live only in the packet.
+/// For a test-side gap with no concrete missing discriminator whose related
+/// tests are all retained and number at most [`MAX_EXPLAIN_TESTS`], the
+/// packet's remaining body is the same record, `before`, owner, the related
+/// tests (printed as `tK=` rows), observed inputs (printed as `seen=`), stage
+/// prose that restates `stages=` and producer-internal limitations, so `next=`
+/// is omitted and the agent writes the test instead of fetching it (#18836:
+/// the packet was 57% of the agent loop's tokens and never the first step to
+/// carry an answer). The terminal is matched by its prefix; a reworded
+/// terminal keeps `next=` (fails closed). Any other finding keeps the pointer:
+/// the discriminator's reason, flow sink, and related tests beyond the cap or
+/// cut by the producer's display limit live only in the packet.
 fn context_adds_detail(finding: &Finding, terminal: &str) -> bool {
+    let retained = finding.related_tests.len();
+    let matched = finding.related_tests_total();
     !(terminal.starts_with("open=a test-side")
         && finding.activation.missing_discriminators.is_empty()
-        && finding
-            .related_tests_matched_total
-            .unwrap_or_default()
-            .max(finding.related_tests.len())
-            <= 1)
+        && matched <= retained
+        && retained <= MAX_EXPLAIN_TESTS)
 }
 
 /// Terminal `stop=` rendering for a finding that is not a current edit target:
@@ -891,23 +947,37 @@ fn render_limited_records(
     terminal: &str,
     repair_command: Option<&str>,
 ) -> String {
-    // #13594: a record with `missing=-` names nothing to fix, so only a
-    // finding carrying a concrete producer discriminator earns one. The rest
-    // stay counted in `limits=` and reachable through the `next=` explain
-    // drill-in, which still names the first limited finding.
-    let records: Vec<&Finding> = limited
-        .iter()
-        .copied()
-        .filter(|finding| limited_record_projects_missing(finding))
-        .collect();
+    // #13594: `missing=` stays limited to a concrete producer discriminator.
+    // A limited finding without one still gets a row (so an agent learns it
+    // exists, not just a `limits=` count), but its `missing=` field is
+    // replaced by `limit=` (`gap_line`), and discriminator-bearing rows print
+    // first so the cap never drops the more actionable ones.
+    let mut records: Vec<&Finding> = limited.to_vec();
+    records.sort_by_key(|finding| !limited_record_projects_missing(finding));
     let mut tests: Vec<TestRef> = Vec::new();
+    // Findings on one owner print one `owner=` line, not one per row.
+    let mut last_owner: Option<String> = None;
     for finding in records.iter().take(MIN_GAP_LINES) {
         let test_ref = finding
             .headline_related_test()
             .map(|test| intern_test(&mut tests, &output.root, test));
-        out.push_str(&gap_line(&output.root, finding, test_ref, true));
+        let with_missing = limited_record_projects_missing(finding);
+        let row = if with_missing {
+            gap_line(&output.root, finding, test_ref, true)
+        } else {
+            limit_row(&output.root, finding, test_ref)
+        };
+        out.push_str(&row);
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        if !with_missing
+            && let Some(line) = owner_line(finding)
+            && last_owner.as_deref() != Some(line.as_str())
+        {
+            out.push_str(&line);
+            out.push('\n');
+            last_owner = Some(line);
+        }
         // #17795: the producer's suggested test and verify command, the
         // manual route human output prints for the same finding.
         if let Some(line) = place_line(finding, &output.root) {
@@ -1499,6 +1569,27 @@ fn test_and_stages_key(root: &Path, finding: &Finding) -> (Option<String>, Strin
 }
 
 fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missing: bool) -> String {
+    gap_row(root, finding, test_ref, with_missing, None, true)
+}
+
+/// The `stop=` record for a limited finding that has no concrete
+/// discriminator: `limit=KIND` takes the place of `missing=`.
+fn limit_row(root: &Path, finding: &Finding, test_ref: Option<usize>) -> String {
+    let kind = finding
+        .static_limit_kind
+        .and_then(|kind| serde_json::to_value(kind).ok())
+        .and_then(|value| value.as_str().map(str::to_string));
+    gap_row(root, finding, test_ref, false, kind, false)
+}
+
+fn gap_row(
+    root: &Path,
+    finding: &Finding,
+    test_ref: Option<usize>,
+    with_missing: bool,
+    limit: Option<String>,
+    show_missing: bool,
+) -> String {
     // In-root gap rows join to the JSON finding even when the producer
     // joined a relative --root to its file. Folding still uses the original key.
     let file = &finding.probe.location.file;
@@ -1538,15 +1629,23 @@ fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missin
         clip(missing)
     };
     let test = test_ref.map_or_else(|| "-".to_string(), |index| format!("t{index}"));
+    // A limited row with no concrete discriminator names the producer's limit kind (its serde spelling) instead of
+    // `missing=-`; with no kind named the row carries neither field, as
+    // `explain` prints `limit=` only for a named kind.
+    let gap = match (limit, show_missing) {
+        (Some(kind), _) => format!("limit={}|", field(&kind)),
+        (None, true) => format!("missing={}|", field(&missing)),
+        (None, false) => String::new(),
+    };
     format!(
-        "{}|{}|{}|missing={}|test={}|id={}",
+        "{}|{}|{}|{}test={}|id={}",
         finding.class.as_str(),
         field(&location),
         field(&clip(&crate::output::flow_sink_line::with_arm_result(
             finding,
             &finding.probe.expression
         ))),
-        field(&missing),
+        gap,
         test,
         finding.id
     )

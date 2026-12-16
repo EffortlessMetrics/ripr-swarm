@@ -130,8 +130,10 @@ settings`; with zero changed behaviors, `Summary: 0 changed behaviors checked`, 
 into a single bucket named only when non-zero. "Partly noticed" and "reached
 but not noticed" both say a test gets to the change, so when a finding in
 either bucket has a reach stage that is not `yes` (or callee-only reach), the
-bucket says how many: `2 partly noticed (1 through a test link ripr could not
-confirm)`. The count uses the same rule as the per-finding reason `test reach
+bucket says how many and what that means for the bucket's word: `2 partly
+noticed (1 only through a test link ripr could not confirm, so no test is known
+to notice it)`, and `... so no test is known to reach it` for "reached but not
+noticed" (#18346). The count uses the same rule as the per-finding reason `test reach
 to this change is not established`, so the Summary and the finding under it
 cannot disagree (#15295); a bucket with no such finding is unchanged. A
 finding withheld by a suppression policy or an owner opt-out has left its
@@ -418,6 +420,34 @@ to a test, and say both can rest on a test link ripr could not confirm, with
 the reach stage saying which. Class, counts, JSON, SARIF, GitHub annotations,
 LSP diagnostics, `missed.txt` and gate decisions are unchanged.
 
+A TypeScript `weakly_exposed` finding whose related tests already hold a strong
+oracle the analyzer cannot tie to the changed line is also a possible gap
+(#19531). The producer marks exactly two readings with the evidence fact
+`untied_strong_oracle: line_shape_unrecognised` or `untied_strong_oracle:
+boundary_unwitnessed`, only when the finding's missing line is still the generic
+"cannot tie an assertion" text: no named static limit, no named or comparable
+boundary input, no spread-argument limitation, and no change-specific reason
+such as literal inputs that give both versions the same value. A finding whose
+related assertion compares against a dynamic expected value
+(`typescript_dynamic_assertion_unresolved`) is included on purpose: that subset
+covered 578 of the 877 corpus mutants in these two readings and was missed 12.1%
+of the time, the same no-signal level as the rest. On the retained Stryker
+corpus those readings were missed 8.4% and 14.2% of the time, against 7.2% for
+`exposed`, 17.1% for the corpus and 24-25% for weak readings that name a missing
+input or have no strong assertion. The shared effective severity shows a
+configured `warning` for them as `note` (human digest and full render, `ripr
+explain`, GitHub annotations, SARIF, LSP finding diagnostics), `Start here`
+ranks them behind every other `weakly_exposed` or `reachable_unrevealed` gap of
+the same file role and preview tier (those keys still lead, and a marked
+finding's own repair route does not lift it) and ahead of `no_static_path`, the
+unknown classes and `exposed`, and the check-JSON budget and the `Hidden:`
+window use the same order. They stay ahead of `no_static_path` and the unknowns
+because a TypeScript `no_static_path` reading often named a gap the tests did
+cover on the Stryker corpus, and an unknown names an analyzer limitation with no
+repair route. Class, counts, the JSON `severity` field and gate decisions are
+unchanged; the JSON `evidence` array gains the fact, and the canonical next
+action follows the new `Start here` choice.
+
 The digest states each fact once (#14308). A stage detail whose prose equals
 the digest's `Missing check` / `Analyzer limit` value (after collapsing
 whitespace, one terminal period and ASCII case) is left out of the two-line
@@ -604,7 +634,12 @@ ordering comparison; equal and different compared values for an equality with
 no ordering operator; the true and false sides for a condition with no
 comparison. String literal contents are ignored, and an angle bracket left
 after removing `=>`, `->`, `<<` and `>>` (an ordering operator, a generic
-argument or a mixed predicate) keeps the limit wording (#14349). A refusal that already names the existing test to
+argument or a mixed predicate) keeps the limit wording (#14349). When test
+reach to the change is not confirmed (reach is not `yes`, or is callee-only),
+the line instead opens `Check the existing tests first: ripr could not confirm
+that any test reaches this change, ... If none checks it, write this test by
+hand: ...`, so it agrees with the Next step above it; real mutation runs caught
+most changes read this way (#2379). A refusal that already names the existing test to
 strengthen (the weak-assertion pointer) gets no such line. When several seams
 share the line and exactly one is the finding's changed expression, the block
 prints the stub command for that seam (`--seam-id`) instead of listing the
@@ -653,6 +688,19 @@ for a spec with no alignment and the arm would never run (#17744). The arm
 must have no guard or attribute, every earlier arm must be `None` or another
 alignment written the same way, and the formatter parameter must not be `mut`
 or rebound before the match. Any other arm keeps the plain spec.
+
+A stub owner that takes a `&mut fmt::Formatter` parameter and is not the `fmt`
+method of a trait impl refuses as `formatter_parameter` (#18827): a test cannot
+build a `Formatter`, so the stub would hold a `todo!()` nobody can fill in. The
+reason names the way out, which is to call the owner from a small type's
+`Display::fmt` in the test and assert on the formatted string, and the
+hand-written test step of `ripr check` says the same. The parameter is matched
+by spelling (`Formatter`, `fmt::Formatter`, or the path through `std`, `core`
+or `alloc`), so a file's own type of that name is refused too and an aliased
+import is not. A trait impl's `fmt` method is left as it was: a `std::fmt`
+trait's `fmt` that the formatted-string rule recognises keeps that stub
+(#15802), and any other trait impl method named `fmt` keeps its direct-call
+stub, which is a remaining limit.
 
 A method stub placed in an inline test module builds its receiver from a
 constructor instead of a labelled `todo!()` when one is established
@@ -905,8 +953,14 @@ completeness, with the shared repair-packet validator as the only authority:
   verified independently before acting.
 - When the packet is blocked but no actionability fields are missing and the
   finding carries a structured static-limit kind, the action names the real
-  blocker: the named static limitation holds the packet, and the operator
-  must resolve the limitation and rerun preview evidence before acting.
+  blocker: a named analysis limit, not a missing field, holds the packet, and
+  the operator follows the Next step by hand, then reruns `ripr check`
+  (#17401). For TypeScript and JavaScript limits raised from the changed
+  production code (`dynamic_dispatch`, `metaprogramming`,
+  `decorator_indirection`, `missing_import_graph`) the line instead says a
+  test change will not clear the limit (#17693), and the Next step is the
+  limit's `next_step_for_language` guidance; other limits use their shared
+  user-facing guidance.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
 - When that limit is `dynamic_dispatch`, `metaprogramming`,
@@ -1507,8 +1561,11 @@ already be tested, so reading it as a gap would be a wrong actionable signal.
 most one `limit=` line, `owner=` and `before=` lines when the producer recorded
 them (plus a `seen=` line of observed test inputs when `next=` is omitted), exactly one terminal line, and a scope-bound `next=ripr context ...`
 command. `next=` is omitted only for an `open=` test-side gap that names no
-concrete missing discriminator and has at most one related test, because the
-packet then restates the record (#14298). The terminal states are:
+concrete missing discriminator and has at most four related tests, all
+retained by the producer. Those tests are then all listed as `tK=` rows, so
+the packet restates the record (#14298, #18836). Past four tests, or when the
+producer's display limit cut any, only the headline test is listed and
+`next=` stays. The terminal states are:
 
 - `open=` only for a candidate-current, unsuppressed test-side gap (or a
   reach-only limit that still carries a weak related test), using the same
@@ -1567,9 +1624,9 @@ gets no route on any format.
   `run_unverified=COMMAND` replaces it when only the producer's unconfirmed
   command is available, and neither prints when no command is available or
   the command holds a `|`. `check --format agent` prints it after each limited
-  record's `stages=` row; limited records still need a concrete discriminator
-  (#13594), so a card-less finding prints no record there and reaches the
-  route through the `next=ripr explain ... --format agent` drill-in.
+  record's `stages=` row (and its `owner=` line, when printed); a card-less
+  finding prints a record without `missing=` (#18397), so its route prints
+  there as well as in the `next=ripr explain ... --format agent` drill-in.
   `explain --format agent` prints it after the `tK=` row of an `open=`
   record, followed by `advice=TEXT` (the producer's missing-check guidance)
   when no discriminator is named. Python findings never take the confirmed
@@ -1595,13 +1652,21 @@ receipt or gap count, and changes no class, severity or `verify=` record.
 ### Zero-gap limited records in `check --format agent` (#13594)
 
 When `check --format agent` stops with no test-side gap and no open-limited
-finding, it prints a record only for a limited finding that carries a concrete
-next step: preview-limited evidence with a producer-established discriminator
-that is not also static-limited. Records are capped at five, with the rest
-counted. A static-limited finding would print `missing=-`, so it gets no record;
-it stays counted in `limits=`. The `next=ripr explain` drill-in targets the
-first printed record, or the first limited finding when none is printed, so a
-report with zero records still carries its route.
+finding, it prints one record per limited finding, capped at five with the rest
+counted, so an agent learns every limited finding exists rather than only a
+`limits=` count. `missing=` stays limited to a concrete producer discriminator
+on preview-limited evidence that is not also static-limited (#13594). Every
+other limited record replaces `missing=` with `limit=KIND` (the producer's
+static-limit kind in its serde spelling; the field is omitted when the
+producer named none) and is followed by its `stages=` row and, when it
+differs from the previous printed row's, an `owner=NAME` line, the function the
+changed line belongs to (the explain grammar's `owner=`), so the row is
+identified without the JSON document. `stop=` rows without `missing=` are
+analyzer limits, not gaps. Records that carry a discriminator print
+first, so the cap drops the least actionable rows. The `next=ripr explain`
+drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
+names what ripr could not establish, never a runtime outcome or a value to
+assert.
 
 ## Test Mapping
 
@@ -1610,9 +1675,9 @@ report with zero records still carries its route.
 - `crates/ripr/src/output/human/triage/removal_action.rs::tests::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.
 - `crates/ripr/src/output/human/agent_tests.rs::agent_explain_navigation_preserves_scope_format_and_policy_compatibility` — three branches, source scopes, quoting and explicit-policy fallback.
 - `crates/ripr/tests/agent_compact_navigation.rs::compact_check_explain_context_journey_preserves_the_selected_subject` — literal built-binary check, explain and context journeys.
-- `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594 negative: no `missing=-` record, `limits=` and drill-in kept.
+- `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594: the limited finding is named by a row with neither `missing=` nor `limit=`; `limits=` and drill-in kept.
 - `crates/ripr/src/output/human/agent_tests.rs::preview_limited_records_with_discriminators_cap_and_count_the_rest` — #13594 positive: discriminator records capped and counted.
-- `crates/ripr/src/output/human/agent_tests.rs::mixed_limited_run_drills_into_the_printed_record` — #13594: `next=` follows the printed record.
+- `crates/ripr/src/output/human/agent_tests.rs::mixed_limited_run_orders_discriminator_rows_first` — #13594: `next=` follows the printed record.
 - `crates/ripr/tests/weak_reach_hint.rs::producer_evidence_and_public_renderers_agree_about_reach` — real shadow and direct-owner findings: digest hint agrees with JSON and full human reach (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::unestablished_reach_never_takes_the_weak_discriminator_shortcut` — every non-`yes` reach state withholds the reaching-test hint (#7330).
 - `crates/ripr/tests/weak_reach_hint.rs::guard_refusal_does_not_override_unestablished_reach` — guard refusal positive and unestablished-reach controls (#7330).
@@ -1620,10 +1685,17 @@ report with zero records still carries its route.
 - `crates/ripr/src/output/human/sections.rs::unrevealed_weak_reach_names_the_link_only_for_proximity_summaries` — marker gate: non-marker weak, `No` and callee-only reach keep their hints (#15336).
 - `crates/ripr/src/output/human.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
 - `crates/ripr/src/output/human.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
+- `crates/ripr/src/output/human.rs::untied_strong_oracle_finding_renders_at_note_severity` — a marked weak finding renders `note`; the marker on another class is ignored; configured `off` passes through (#19531).
+- `crates/ripr/src/output/human/triage.rs::start_here_ranks_untied_strong_oracle_behind_other_weak_gaps` — an unmarked weak gap leads a marked one; the marked one still leads `no_static_path`, a static unknown and `exposed`; without the marker path order returns (#19531).
+- `crates/ripr/src/output/json/findings_priority.rs::untied_strong_oracle_ranks_behind_other_weak_findings` — budget and `Hidden:` order (#19531).
+- `crates/ripr/src/analysis/language/typescript/tests.rs::untied_strong_oracle_marker_only_on_the_two_untied_readings` — the producer marks the unrecognised-shape and unwitnessed-boundary readings only; a named boundary input, same-value literal inputs and `exposed` stay unmarked (#19531).
+- `fixtures/typescript_vitest_ternary_boundary_off_input` and `fixtures/javascript_boundary_flip_returns_compared_operand` — negative controls: same-value literal inputs and a named comparable boundary keep `warning` and carry no marker; `fixtures/typescript_boundary_operand_arithmetic` and `fixtures/ts_field_update_getter_backed` — positive: `note` with the marker (#19531).
 
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_keeps_context_pointer_when_the_packet_holds_more`
+- `crates/ripr/src/output/human/agent_tests.rs::explain_agent_lists_every_retained_related_test_in_place_of_the_context_pointer`
+- `crates/ripr/src/output/human/agent_tests.rs::explain_agent_keeps_the_context_pointer_past_the_related_test_cap_or_display_limit`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_prints_observed_inputs_only_when_it_drops_the_context_pointer`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_before_line_is_omitted_when_it_repeats_the_expression`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_exposed_finding_is_done_not_open`

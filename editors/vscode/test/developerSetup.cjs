@@ -52,6 +52,21 @@ function resetEditorSetupEvidence(artifactRoot = path.resolve(process.env.RIPR_T
   return { publishedReceipt, failureLog };
 }
 
+// @vscode/test-electron selects its explicit agents from npm's lowercase
+// settings. Node may also have a proxy of its own. Observe presence only:
+// never copy credentials, change routing or infer connectivity.
+function editorDownloadSettings(env) {
+  const general = Boolean(env.HTTPS_PROXY || env.HTTP_PROXY || env.https_proxy || env.http_proxy);
+  const npm = Boolean(env.npm_config_https_proxy || env.npm_config_proxy);
+  return {
+    proxy_configured: general,
+    npm_proxy_configured: npm,
+    instruction: general && !npm
+      ? 'If this network requires a proxy, check npm_config_https_proxy or npm_config_proxy for the VS Code downloader. A general HTTP_PROXY or HTTPS_PROXY setting may not reach it.'
+      : undefined,
+  };
+}
+
 function collectDeveloperSetup(options = {}) {
   const root = path.resolve(options.root ?? path.join(__dirname, '../../..'));
   const env = options.env ?? process.env;
@@ -155,10 +170,11 @@ function collectDeveloperSetup(options = {}) {
     path: bounded(entry.path), observation: directoryObservation(entry.path) }));
   add('work_locations', 'not_proven', locations,
     { instruction: 'Prepare the observed Cargo target and each TEMP/TMP/TMPDIR directory derived from .cargo/config.toml before Cargo work. Access checks do not prove writes or a full-build resource budget.' });
-  add('editor_host_acquisition', 'not_run', { proxy_configured: Boolean(env.HTTPS_PROXY || env.HTTP_PROXY || env.https_proxy || env.http_proxy),
+  const { instruction, ...proxy } = editorDownloadSettings(env);
+  add('editor_host_acquisition', 'not_run', { ...proxy,
     extra_ca_configured: Boolean(env.NODE_EXTRA_CA_CERTS),
     limitation: 'No network request, policy permission, proxy/CA validation or host download was performed.' },
-    { cwd: 'editors/vscode', command: ['npm', 'run', 'setup:verify-editor'] });
+    { cwd: 'editors/vscode', command: ['npm', 'run', 'setup:verify-editor'], instruction });
   add('editor_native_host', 'not_run', 'Native libraries and a real extension-host sentinel have not been executed.',
     { cwd: 'editors/vscode', command: ['npm', 'run', 'setup:verify-editor'] });
   add('repository_policy', 'not_run', 'The existing small policy owner has not run.',
@@ -538,7 +554,7 @@ function main(args = process.argv.slice(2)) {
   return report.known_blockers.length ? 1 : 0;
 }
 
-module.exports = { collectDeveloperSetup, renderDeveloperSetup, resetEditorSetupEvidence,
+module.exports = { collectDeveloperSetup, renderDeveloperSetup, resetEditorSetupEvidence, editorDownloadSettings,
   fullScopeRefusals, runFullDevelopment, main };
 if (require.main === module) {
   Promise.resolve().then(() => main()).then(code => { process.exitCode = code; }, error => {

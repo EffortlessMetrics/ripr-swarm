@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_clause_boundary_witness.rs|Command::new|1|typescript-preview|#19510 runs the worktree-built ripr CLI on temporary TypeScript clause-condition fixtures without a shell, network access or changes to user repositories.

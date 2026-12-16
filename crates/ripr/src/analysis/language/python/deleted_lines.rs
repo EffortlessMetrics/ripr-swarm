@@ -86,6 +86,13 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
     related: &mut RelatedCandidateMemo<'a>,
 ) -> Vec<Finding> {
     let paired: BTreeSet<usize> = counterparts.values().map(|removed| removed.line).collect();
+    let whole_match_arms = super::match_alternatives::whole_arm_edits(
+        &changed.path,
+        old_side.source,
+        &changed.removed_lines,
+        changed.added_lines.len(),
+        |line| paired.contains(&line),
+    );
     // Removed headers an added header replaced: the owner they open lives on.
     let re_headed: BTreeSet<usize> = counterparts
         .iter()
@@ -141,6 +148,11 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
         let Some(owner) = owner else {
             continue;
         };
+        // The classification below gets no source, so an owner that runs
+        // again inside a call is marked here from the new file, before the
+        // old-side view copies it (#19548).
+        let run_again = super::owner_reentry::marked_if_run_again(owner, owners, new_source);
+        let owner = run_again.as_ref().unwrap_or(owner);
         // Evidence names the projected new-side coordinate, as the Rust
         // adapter records it; only the owner comes from a live neighbour.
         // A deleted decorator sits above the body, so no guard or membership
@@ -182,6 +194,7 @@ pub(super) fn deleted_line_findings_with_value_origins<'a>(
             owners,
             tests,
             PythonNoBehaviorContext {
+                whole_match_arm: whole_match_arms.get(&removed.line).copied(),
                 sole_unpaired_line: changed.added_lines.is_empty()
                     && changed.removed_lines.len() == 1,
                 compound_loop_edit: compound_loop_owners.contains(&owner.symbol_id()),

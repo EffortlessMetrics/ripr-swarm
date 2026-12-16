@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python `ripr check` no longer reads `self.assertTrue` / `self.assertFalse` as unittest's stock methods, and promotes a boolean pin to `exposed`, when the test file hands the test class or a same-file base to other code as a value (`helpers.soften(AgeChecks)`, a class decorator, or `type(self)`), since that code can install its own lenient assertion; constructing the class, reading a plain attribute and `super(AgeChecks, self)` keep the credit (#17880).
