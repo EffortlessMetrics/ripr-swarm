@@ -3318,13 +3318,15 @@ fn run_agent_repair_phase(
                             }
                             let packet = crate::app::repair_attempt::find_manifest_artifact_by_role(&manifest, "agent_packet").ok_or("repair attempt is missing its retained agent packet; run `ripr agent status` and start a new attempt")?;
                             let packet_path = root.join(&packet.path);
-                            let packet_bytes =
-                                crate::bounded_input::read(&packet_path).map_err(|error| {
-                                    format!(
-                                        "read retained repair packet {} failed: {error}",
-                                        packet.path
-                                    )
-                                })?;
+                            let packet_bytes = crate::bounded_input::read_regular_bytes(
+                                &packet_path,
+                            )
+                            .map_err(|error| {
+                                format!(
+                                    "read retained repair packet {} failed: {error}",
+                                    packet.path
+                                )
+                            })?;
                             crate::app::repair_attempt::receipt_binding_from(
                                 &root,
                                 store_ref,
@@ -6396,7 +6398,7 @@ fn validate_focused_run_input(
             crate::output::path::human_path(result_path)
         ));
     }
-    let raw = crate::bounded_input::read(result_path).map_err(|error| {
+    let raw = crate::bounded_input::read_regular_bytes(result_path).map_err(|error| {
         format!(
             "read the focused test result {} failed: {error}",
             crate::output::path::human_path(result_path)
@@ -6404,7 +6406,7 @@ fn validate_focused_run_input(
     })?;
     let head = crate::agent::artifact::current_git_head(root)?;
     let file = policy.selected_target.path();
-    let source = crate::bounded_input::read_to_string(root.join(file))
+    let source = crate::bounded_input::read_regular_input(root.join(file))
         .map_err(|error| format!("read the selected test file `{file}` failed: {error}"))?;
     let baseline =
         crate::app::repair_attempt::load_edit_cage_baseline_from(root, store, attempt_id)?;

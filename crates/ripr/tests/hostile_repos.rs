@@ -2380,6 +2380,70 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
     Ok(())
 }
 
+/// #19542 / #19239: more user-named reads moved to the refusing readers.
+/// `check --gap-ledger` (repo badge) and `reports kani --input` read a path
+/// the user names; a FIFO there blocked the read until a writer appeared.
+/// Each run now ends with the refusal named.
+#[cfg(unix)]
+#[test]
+fn fifo_gap_ledger_badge_and_kani_inputs_are_refused() -> Result<(), String> {
+    let scratch = Scratch::new("fifoin2")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let as_str = |path: &Path| -> Result<String, String> {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+    };
+    let ledger = root.join("badge-ledger.json");
+    plant_fifo(&ledger)?;
+    let ledger_arg = as_str(&ledger)?;
+    let ran = ripr(
+        &root,
+        &[
+            "check",
+            "--format",
+            "repo-badge-json",
+            "--gap-ledger",
+            ledger_arg.as_str(),
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo check gap ledger")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO check gap ledger\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let input = root.join("kani-native.json");
+    plant_fifo(&input)?;
+    let binding = root.join("kani-binding.json");
+    fs::write(&binding, "{}\n").map_err(|e| format!("write failed: {e}"))?;
+    let (input_arg, binding_arg) = (as_str(&input)?, as_str(&binding)?);
+    let ran = ripr(
+        &root,
+        &[
+            "reports",
+            "kani",
+            "--input",
+            input_arg.as_str(),
+            "--binding",
+            binding_arg.as_str(),
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo kani input")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO kani input\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
 /// The control for the case above: the same readers take a regular file, so
 /// the refusal above is about the file type and not about the path.
 #[test]
