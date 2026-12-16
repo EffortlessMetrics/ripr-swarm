@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 use super::{file_constants, stored_file_constants, workspace_constant_table};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::nesting_parse_calls;

@@ -55,8 +55,8 @@ use super::no_behavior::{
 };
 use super::related_tests::{
     PythonHiddenCode, PythonRelatedCandidate, import_module_may_be_owners,
-    import_source_module_matches_owner, is_python_identifier_char, owner_module_callees,
-    owner_module_paths, python_text_hides_code, test_body_binds_local,
+    import_source_module_matches_owner, is_python_identifier_char, method_call_receiver_is_foreign,
+    owner_module_callees, owner_module_paths, python_text_hides_code, test_body_binds_local,
 };
 use super::{PythonOwner, PythonTest};
 use crate::{
@@ -64,6 +64,8 @@ use crate::{
     value_origins::LocatedValueFact as ValueFact,
 };
 use std::collections::BTreeMap;
+
+mod guarded_rebinding;
 
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
@@ -144,6 +146,9 @@ pub(super) enum BoundaryActivation {
     /// Strong related calls bind literal owner inputs, but none places the
     /// operands on the boundary (or an operand cannot be resolved).
     Missing,
+    /// A strong call supplies an input, but the compared operand cannot be
+    /// evaluated for that input. Its assertion may already cover the edit.
+    UnplacedOperand,
     /// No strong related call binds a literal owner input, so static evidence
     /// cannot see the activating inputs either way.
     Unresolved,
@@ -159,13 +164,41 @@ pub(super) enum BoundaryActivation {
     UnplacedSplat,
 }
 
+/// Only unique call sites are witnesses. Keep ambiguous observations out of
+/// the iterator so a consumer matching by file and line cannot credit one.
+/// The headline still distinguishes ambiguity from a reader without locations.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct ObservedCalls {
+    located: std::collections::BTreeSet<(std::path::PathBuf, usize, String)>,
+    ambiguous: bool,
+}
+
+impl ObservedCalls {
+    fn record(&mut self, file: &std::path::Path, line: usize, statement: Option<&str>) {
+        if let Some(statement) = statement {
+            self.located
+                .insert((file.to_owned(), line, statement.trim().to_owned()));
+        } else {
+            self.ambiguous = true;
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &(std::path::PathBuf, usize, String)> {
+        self.located.iter()
+    }
+
+    fn has_locations(&self) -> bool {
+        self.ambiguous || !self.located.is_empty()
+    }
+}
+
 /// Boundary activation evidence for one changed relational predicate.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PythonBoundaryEvidence {
     pub(super) activation: BoundaryActivation,
     /// Literal owner calls at the edited boundary. Keys retain the source statement
     /// so a separate observation in the same test cannot inherit activation.
-    pub(super) observed_calls: std::collections::BTreeSet<(std::path::PathBuf, usize, String)>,
+    pub(super) observed_calls: ObservedCalls,
     /// The equality discriminator that pins the changed boundary
     /// (`qty == item.on_hand`), named only when both operands are simple
     /// names or literals.
@@ -180,22 +213,58 @@ pub(super) struct PythonBoundaryEvidence {
 impl PythonBoundaryEvidence {
     fn assertion_is_witnessed(
         &self,
-        file: &std::path::Path,
+        owner: &PythonOwner,
+        test: &PythonTest,
         assertion: &super::PythonAssertion,
     ) -> bool {
-        self.observed_calls.contains(&(
-            file.to_owned(),
-            assertion.line,
-            assertion.text.trim().to_string(),
-        ))
+        use super::related_tests::{oracle_operand_names, owner_result_locals};
+        use super::truthiness_swap::strip_trailing_comment;
+
+        self.observed_calls.iter().any(|(file, line, statement)| {
+            if *file != test.file || *line < test.line || *line > assertion.line {
+                return false;
+            }
+            // Call rows retain the first physical line. The assertion can
+            // span lines and does not include a trailing comment.
+            if *line == assertion.line {
+                return assertion.text.trim() == statement
+                    || assertion.text.lines().next().is_some_and(|first| {
+                        strip_trailing_comment(first).trim()
+                            == strip_trailing_comment(statement).trim()
+                    });
+            }
+            // An earlier call can supply the compared value through a local
+            // only if this very assignment bound it once (#4567).
+            let Some((target, _)) = statement.split_once('=') else {
+                return false;
+            };
+            let local = target.trim();
+            super::static_limits::is_simple_python_identifier(local)
+                && oracle_operand_names(&assertion.text, local)
+                && owner_result_locals(
+                    test,
+                    &owner_module_callees(test, owner),
+                    owner.decorators.iter().any(|name| name == "async_def"),
+                )
+                .iter()
+                .any(|name| name == local)
+        })
     }
 
     pub(super) fn headline_observers(
         &self,
+        owner: &PythonOwner,
         rows: &[crate::domain::RelatedTest],
         alignments: &[super::sink_alignment::PythonRowSinkAlignment],
         candidates: &[PythonRelatedCandidate<'_>],
     ) -> Vec<String> {
+        // A lone boundary witness needs no ranking evidence, but a split
+        // call still needs an explicit abstention. Preserve the original
+        // behavior for readers that supply no statement location.
+        let singleton = rows.len() == 1;
+        if singleton && !self.observed_calls.has_locations() {
+            return Vec::new();
+        }
         let mut observers = Vec::new();
         for ((row, state), candidate) in rows.iter().zip(alignments).zip(candidates) {
             if state.state
@@ -212,10 +281,13 @@ impl PythonBoundaryEvidence {
                     && test.line == row.line
                     && test.assertions.iter().any(|assertion| {
                         assertion.text == credit.text
-                            && self.assertion_is_witnessed(&row.file, assertion)
+                            && self.assertion_is_witnessed(owner, test, assertion)
                     })
             });
             if matched {
+                if singleton {
+                    return Vec::new();
+                }
                 observers.push(row.headline_observer_evidence());
             }
         }
@@ -234,6 +306,49 @@ impl PythonBoundaryEvidence {
 /// existing classification untouched. `relational_operators` still skips
 /// `==`/`!=` so returned equalities stay return-value probes.
 pub(super) fn python_boundary_evidence(
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonBoundaryEvidence> {
+    let mut evidence = boundary_evidence_from_test_calls(
+        line_text,
+        old_line_text,
+        owner,
+        owner_source,
+        related_candidates,
+        focus,
+    )?;
+    // "No test call sits on the boundary" covers the test calls only. An
+    // owner that runs again inside one of them (recursion, a function of its
+    // file calling it back) can meet the boundary with an argument no test
+    // spells, so the miss is unknown, not a gap (#19548). Only the miss that
+    // names an input to add is withdrawn: a call read on the boundary still
+    // credits, and a predicate or a test input the reader could not place
+    // (no input named) still fails closed.
+    // A changed `!=` is credited only on a read difference and stays as it
+    // is.
+    let condition = predicate_condition(line_text);
+    let changed_inequality =
+        relational_operators(&condition).is_empty() && condition.contains("!=");
+    if evidence.activation == BoundaryActivation::Missing
+        && evidence.discriminator.is_some()
+        && !changed_inequality
+        && owner.term_facts.runs_beyond_test_calls()
+    {
+        evidence.activation = BoundaryActivation::Unresolved;
+        evidence.discriminator = None;
+        evidence.reason = format!(
+            "`{}` may run again inside a test call (it calls itself, or a function of its file calls it back), so the arguments the tests pass may not be every value the changed condition `{}` sees",
+            owner.qualified_name, condition
+        );
+    }
+    Some(evidence)
+}
+
+fn boundary_evidence_from_test_calls(
     line_text: &str,
     old_line_text: Option<&str>,
     owner: &PythonOwner,
@@ -313,6 +428,11 @@ pub(super) fn python_boundary_evidence(
         gaps,
         unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus);
+    // A call the runner makes outside the related test bodies (module scope,
+    // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
+    // rows alone cannot show that no call reaches the boundary.
+    let setup_side = setup_side::setup_side_owner_channel(owner, related_candidates);
+    let gaps = gaps || setup_side.is_some();
     // A once-bound `local = len(param)` takes the length of the literal string
     // each call passes, so the comparison against it is readable (#11103).
     let mut derived_locals: Vec<String> = Vec::new();
@@ -401,6 +521,7 @@ pub(super) fn python_boundary_evidence(
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
+                && !guarded_rebinding::never_runs(source, owner, operand, &rows)
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
@@ -466,9 +587,58 @@ pub(super) fn python_boundary_evidence(
     if observed_values.is_empty() && (!negated || rows.is_empty()) {
         // A recognized strong call whose arguments went unread (a `*` unpack,
         // a bare name it could not bind) is test-side input the analysis could
-        // not see. A call it did read (a list display, a constructor call) and
-        // no recognized call at all (an implicit dunder, a construct-call)
-        // keep the oracle verdict with the named limitation (#15287).
+        // not see (#15287). A recognized call whose argument is not a literal
+        // (a constructor or function call such as `td(seconds=0.12)`) is the
+        // same: no input is placed at the boundary, so the finding fails
+        // closed instead of keeping exposure credit (#18095). Two shapes keep
+        // the oracle verdict with the named limitation: a call whose compared
+        // operands all resolve (for example through a literal default), and a
+        // call with a readable list display, which the loop-selector and
+        // identity rules judge. No recognized call at all (an implicit dunder,
+        // a construct-call) keeps it too.
+        let read_some_input = rows.iter().any(|row| {
+            let Some((left, right)) = &operands else {
+                return !row.elements.is_empty();
+            };
+            let resolves = |operand: &str| resolve_gate_operand(operand, row, &constants).is_some();
+            // A list display counts only when no compared owner parameter (or
+            // attribute of one, `e.seconds`) is left unread for that call: a
+            // readable list beside an unread compared argument places nothing
+            // at the boundary.
+            let names_parameter = |operand: &str| {
+                let root = operand_name(operand).split('.').next().unwrap_or_default();
+                owner
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.name == root)
+            };
+            [left, right].into_iter().all(|operand| resolves(operand))
+                || (!row.elements.is_empty()
+                    && [left, right]
+                        .into_iter()
+                        .all(|operand| resolves(operand) || !names_parameter(operand)))
+        });
+        // The quoted call is the first by file and line, so the reason (and
+        // every artifact that carries it) is the same on every run.
+        if !unread_inputs
+            && !read_some_input
+            && let Some(call) = rows
+                .iter()
+                .min_by(|a, b| (&a.file, a.line, &a.text).cmp(&(&b.file, b.line, &b.text)))
+        {
+            return Some(PythonBoundaryEvidence {
+                activation: BoundaryActivation::UnreadInput,
+                observed_calls: Default::default(),
+                discriminator: None,
+                observed_values,
+                reason: format!(
+                    "no strong related test call to `{}` binds a literal argument (for example `{}` at line {}), so no call is established to reach the changed boundary of `{condition}`",
+                    owner.name,
+                    call.text.trim(),
+                    call.line
+                ),
+            });
+        }
         if unread_inputs {
             return Some(PythonBoundaryEvidence {
                 activation: BoundaryActivation::UnreadInput,
@@ -505,7 +675,7 @@ pub(super) fn python_boundary_evidence(
             )
         };
         return Some(PythonBoundaryEvidence {
-            activation: BoundaryActivation::Missing,
+            activation: BoundaryActivation::UnplacedOperand,
             observed_calls: Default::default(),
             discriminator,
             observed_values,
@@ -513,15 +683,22 @@ pub(super) fn python_boundary_evidence(
         });
     };
 
-    let mut observed_calls = std::collections::BTreeSet::new();
+    let mut observed_calls = ObservedCalls::default();
     let mut call_counts = BTreeMap::new();
     for row in &rows {
+        // Each source call contributes one row or one run of parametrized
+        // cases. Two distinct calls on a line must stay ambiguous (#17225).
+        if row.expansion.is_some_and(|case| !case.first) {
+            continue;
+        }
         *call_counts.entry((&row.file, row.line)).or_insert(0usize) += 1;
     }
     let mut record_observed = |row: &CallRow| {
-        if call_counts.get(&(&row.file, row.line)) == Some(&1) {
-            observed_calls.insert((row.file.clone(), row.line, row.text.trim().to_string()));
-        }
+        let statement = (call_counts.get(&(&row.file, row.line)) == Some(&1)).then(|| {
+            row.expansion
+                .map_or(row.text.as_str(), |case| &row.text[..case.statement_len])
+        });
+        observed_calls.record(&row.file, row.line, statement);
     };
     let mut observed_new = false;
     let mut observed_old = false;
@@ -569,7 +746,7 @@ pub(super) fn python_boundary_evidence(
         });
     // An unresolved operand no call binds (a rebound module constant such
     // as `DISCOUNT_THRESHOLD`) is not an unplaced call: the calls are
-    // placed, and the observed-values reason below names that operand as
+    // placed, and the boundary diagnostic below names that operand as
     // unresolved (#11103). Only a gap in the calls themselves, or an
     // unresolved call-bound operand (a parameter, its attribute, or a
     // comprehension local over a parameter), makes placement unknown.
@@ -782,10 +959,11 @@ pub(super) fn python_boundary_evidence(
     // so no repair card asks for a test that may already exist.
     let unresolved_operand = [(&left, &left_values), (&right, &right_values)]
         .into_iter()
-        .any(|(operand, values)| {
-            static_operand(operand, &constants).is_none() && values.is_empty()
+        .find_map(|(operand, values)| {
+            (static_operand(operand, &constants).is_none() && values.is_empty())
+                .then(|| operand.to_owned())
         });
-    let discriminator = if observed || (!unresolved_operand && !unplaced_call) {
+    let discriminator = if observed || (unresolved_operand.is_none() && !unplaced_call) {
         discriminator
     } else {
         None
@@ -796,6 +974,14 @@ pub(super) fn python_boundary_evidence(
         && observed_old
     {
         format!("A strong related test call places {old_left} equal to {old_right}")
+    } else if let Some(channel) = &setup_side {
+        format!(
+            "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
+        )
+    } else if let Some(operand) = unresolved_operand.as_deref() {
+        format!(
+            "static evidence cannot bind `{operand}` to a test input, so the boundary equality cannot become a repair target"
+        )
     } else if unplaced_call_input {
         format!(
             "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`"
@@ -846,6 +1032,8 @@ pub(super) fn python_boundary_evidence(
         observed_calls,
         activation: if observed {
             BoundaryActivation::Observed
+        } else if unresolved_operand.is_some() {
+            BoundaryActivation::UnplacedOperand
         } else {
             BoundaryActivation::Missing
         },
@@ -895,7 +1083,13 @@ fn len_local_parameter(
             .iter()
             .any(|parameter| parameter.name == argument)
         && !name_rebound_in_owner(owner_source, owner, argument);
-    if !parameter_ok {
+    // A physical line can hide a second binding in an inline suite, e.g.
+    // `if (lambda q: q)(gnu): n = 5` (#19113). Confirm both names against
+    // the parsed body before assigning the literal's length to the local.
+    if !parameter_ok
+        || owner.term_facts.body_binding_count(local) != Some(1)
+        || owner.term_facts.body_binding_count(argument) != Some(0)
+    {
         return None;
     }
     let changed_index = owner_source
@@ -995,8 +1189,10 @@ pub(super) fn python_row_boundary_omission(
         return false;
     }
     // Recursion or a call back into project code can reach the boundary with
-    // inputs the test never names: the owner may call only builtins.
+    // inputs the test never names: the owner may call only builtins, and no
+    // method of anything but its receiver or a literal (#19501).
     if owner.term_facts.calls_own_name()
+        || owner.term_facts.calls_opaque_attribute()
         || owner
             .module_callees
             .iter()
@@ -1493,7 +1689,7 @@ pub(super) fn python_return_comparison(line_text: &str) -> Option<&str> {
 /// Byte offset and length of every relational comparison operator outside
 /// string literals. Shift (`<<`, `>>`), arrow (`->`) and comparison-equality
 /// (`==`, `!=`) operators are not relational boundaries.
-fn relational_operators(text: &str) -> Vec<(usize, usize)> {
+pub(super) fn relational_operators(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut operators = Vec::new();
     let mut quote: Option<u8> = None;
@@ -1976,9 +2172,18 @@ pub(super) struct Binding {
     pub(super) from_default: bool,
 }
 
+/// Preserve the original statement boundary independently of display labels.
+/// A parameter value can itself contain the label delimiter.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct CaseExpansion {
+    first: bool,
+    statement_len: usize,
+}
+
 /// One analyzable call to the owner from a strong related test.
 #[derive(Clone, Debug)]
 pub(super) struct CallRow {
+    pub(super) expansion: Option<CaseExpansion>,
     /// Test file the call was read from (#8389).
     pub(super) file: std::path::PathBuf,
     pub(super) line: usize,
@@ -2003,7 +2208,26 @@ pub(super) struct CallRow {
 /// that needs every strong input (`term_activation.rs`, `guard_activation.rs`)
 /// treats that as unresolved; the boundary rule also retains such gaps when
 /// deciding whether all calls miss a boundary.
+///
+/// An owner that runs again inside one test call (recursion, or a function
+/// of its file that calls it back) also reports a gap: the rows are then not
+/// every input the changed line sees (#19548).
 pub(super) fn strong_owner_call_rows_with_gaps(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> (Vec<CallRow>, bool) {
+    let (rows, gaps) =
+        strong_owner_call_rows_as_written(owner, constants, related_candidates, focus);
+    (rows, gaps || owner.term_facts.runs_beyond_test_calls())
+}
+
+/// The rows and gaps of the test calls alone, for a reading that credits on
+/// one witnessing row (`match_alternatives.rs`, `range_activation.rs`, the
+/// entered-guard credit of `guard_activation.rs`): a call back into the owner
+/// takes no witness away.
+pub(super) fn strong_owner_call_rows_as_written(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
     related_candidates: &[PythonRelatedCandidate<'_>],
@@ -2120,9 +2344,23 @@ fn candidate_call_rows(
             .map(|call| (assertion.line, call))
     }));
     let mut candidate_rows = 0usize;
+    // A method call on a receiver bound to another class does not run the
+    // owner, so its arguments are no owner inputs (#11044).
+    let owner_class = owner
+        .qualified_name
+        .rsplit_once('.')
+        .map(|(class, _)| class)
+        .filter(|class| !class.is_empty() && *class != "<module>");
     for name in owner_call_names(owner, candidate.test, method_call) {
         for (first_line, text) in &sources {
             for (offset, arglist) in call_arglists_with_offsets(text, &name, method_call) {
+                if method_call
+                    && owner_class.is_some_and(|class| {
+                        method_call_receiver_is_foreign(candidate.test, owner, class, text, offset)
+                    })
+                {
+                    continue;
+                }
                 // A name's value is only read from the test body itself, at
                 // the call's position in it (#10707).
                 let call_start = std::ptr::eq(*text, candidate.test.body_text.as_str())
@@ -2160,7 +2398,7 @@ fn candidate_call_rows(
                                 })
                             })
                         });
-                        rows.extend(parametrize.cases.iter().map(|case| {
+                        rows.extend(parametrize.cases.iter().enumerate().map(|(index, case)| {
                             parametrize_case_row(
                                 &candidate.test.file,
                                 line,
@@ -2168,12 +2406,13 @@ fn candidate_call_rows(
                                 &bindings,
                                 (&elements, &dict_keys),
                                 &case_arguments,
-                                case,
+                                (index, case),
                             )
                         }));
                     }
                     _ => rows.push(CallRow {
                         file: candidate.test.file.clone(),
+                        expansion: None,
                         line,
                         text,
                         bindings,
@@ -2461,7 +2700,7 @@ fn parametrize_case_row(
     bindings: &BTreeMap<String, Binding>,
     (elements, dict_keys): ArgumentDisplays<'_>,
     case_arguments: &[(String, String)],
-    case: &BTreeMap<String, String>,
+    (index, case): (usize, &BTreeMap<String, String>),
 ) -> CallRow {
     let mut bindings = bindings.clone();
     let mut elements = elements.clone();
@@ -2489,6 +2728,10 @@ fn parametrize_case_row(
         }
     }
     CallRow {
+        expansion: Some(CaseExpansion {
+            first: index == 0,
+            statement_len: text.len(),
+        }),
         file: file.to_path_buf(),
         line,
         text: format!("{text}{PARAMETRIZE_ROW_MARKER}{}]", shown.join(", ")),
@@ -2950,6 +3193,7 @@ fn test_body_after_header(text: &str) -> Option<&str> {
 }
 
 mod derived_numeric_local;
+mod setup_side;
 
 #[cfg(test)]
 mod numeric_coercion_tests;

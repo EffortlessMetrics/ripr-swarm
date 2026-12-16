@@ -10,7 +10,19 @@ const OWNER: &str = "function merge(base: any, extra: any): any {\n  const out =
 const CHANGED_LINE: (usize, &str) = (4, "    out[key] = (out[key] ?? 0) + extra[key];");
 
 fn class_of(label: &str, owner_source: &str, test_source: &str) -> Result<ExposureClass, String> {
+    class_with_sibling(label, owner_source, test_source, None)
+}
+
+fn class_with_sibling(
+    label: &str,
+    owner_source: &str,
+    test_source: &str,
+    sibling: Option<&str>,
+) -> Result<ExposureClass, String> {
     let root = ts_unique_tempdir(label)?;
+    if let Some(source) = sibling {
+        ts_write_file(&root.join("src/utils.js"), source)?;
+    }
     ts_write_file(&root.join("src/utils.ts"), owner_source)?;
     ts_write_file(&root.join("tests/utils.test.ts"), test_source)?;
     let result = TypeScriptAdapter.analyze_diff(
@@ -63,6 +75,237 @@ fn default_import_member_call_credits_the_owner() -> Result<(), String> {
         .replace("utils.merge", "helpers.merge");
     assert_eq!(
         class_of("renamed-local", OWNER, &renamed)?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn default_export_object_key_ties_boundary_credit_to_the_called_member() -> Result<(), String> {
+    const LINE: &str = "  return value >= 0;";
+    let declaration =
+        format!("function isInRange(value: number) {{\n{LINE}\n}}\nfunction detect() {{}}\n");
+    for (label, export) in [
+        ("renamed", "export default { inRange: isInRange };"),
+        (
+            "const",
+            "const api = { inRange: isInRange }; export default api;",
+        ),
+        (
+            "assigned",
+            "export default Object.assign(detect, { inRange: isInRange });",
+        ),
+        (
+            "assigned-const",
+            "const api = Object.assign(detect, { inRange: isInRange }); export default api;",
+        ),
+        (
+            "callable-api",
+            "const api = Object.assign(detect, { detect, inRange: isInRange }); function elsewhere(x) { return api(Object.keys(x)); } export default api;",
+        ),
+    ] {
+        for (argument, expected) in [
+            ("0", ExposureClass::Exposed),
+            ("3", ExposureClass::WeaklyExposed),
+        ] {
+            let root = ts_unique_tempdir(label)?;
+            ts_write_file(
+                &root.join("src/utils.ts"),
+                &format!("{declaration}{export}"),
+            )?;
+            ts_write_file(
+                &root.join("test/utils.test.ts"),
+                &test_with(&format!("expect(utils.inRange({argument})).toBe(true);")),
+            )?;
+            let result = TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[changed_with_lines("src/utils.ts", &[(2, LINE)])],
+            )?;
+            let _ = std::fs::remove_dir_all(&root);
+            let finding = result
+                .findings
+                .iter()
+                .find(|f| {
+                    f.probe
+                        .owner
+                        .as_ref()
+                        .is_some_and(|o| o.0.ends_with("::isInRange"))
+                })
+                .ok_or_else(|| format!("missing boundary: {label}"))?;
+            assert_eq!(finding.class, expected, "{label}, argument {argument}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn renamed_default_member_compound_return_requires_a_separating_assertion() -> Result<(), String> {
+    const OLD: &str = "  return value >= 0 && value <= max;";
+    const NEW: &str = "  return value > 0 && value <= max;";
+    let source = format!(
+        "export function isInRange(value: number, max: number): boolean {{\n{NEW}\n}}\nexport default {{ inRange: isInRange }};\n"
+    );
+    for (label, observed, expected, class) in [
+        (
+            "at-boundary",
+            "utils.inRange(0, 5)",
+            "true",
+            ExposureClass::Exposed,
+        ),
+        (
+            "away",
+            "utils.inRange(3, 5)",
+            "true",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "wrong-receiver",
+            "other.inRange(0, 5)",
+            "true",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "wrong-expected",
+            "utils.inRange(0, 5)",
+            "99",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "wrapped",
+            "Boolean(utils.inRange(0, 5))",
+            "true",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(&root.join("src/utils.ts"), &source)?;
+        ts_write_file(
+            &root.join("test/utils.test.ts"),
+            &test_with(&format!(
+                "  expect({observed}).toBe({expected});\n  expect(utils.inRange(6, 5)).toBe(false);"
+            )),
+        )?;
+        let mut change = changed_with_lines("src/utils.ts", &[(2, NEW)]);
+        change.removed_lines = changed_with_lines("src/utils.ts", &[(2, OLD)]).added_lines;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[change],
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+        let found = result
+            .findings
+            .iter()
+            .find(|f| {
+                f.probe
+                    .owner
+                    .as_ref()
+                    .is_some_and(|o| o.0.ends_with("::isInRange"))
+            })
+            .ok_or_else(|| format!("missing returned value: {label}"))?;
+        assert_eq!(found.class, class, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn another_use_of_the_default_object_retains_only_the_possible_member_path() -> Result<(), String> {
+    let source = format!(
+        "type Constructor = typeof globalThis;\n{}",
+        OWNER.replace(
+            "export default { merge };",
+            "export default { combine: merge };"
+        )
+    );
+    let root = ts_unique_tempdir("default-object-possible-path")?;
+    ts_write_file(&root.join("src/utils.ts"), &source)?;
+    let body = format!(
+        "inspect(utils); {}",
+        CALL.replace("utils.merge", "utils.combine")
+    );
+    ts_write_file(&root.join("test/utils.test.ts"), &test_with(&body))?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines(
+            "src/utils.ts",
+            &[(CHANGED_LINE.0 + 1, CHANGED_LINE.1)],
+        )],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result
+        .findings
+        .iter()
+        .find(|f| {
+            f.probe
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.0.ends_with("::merge"))
+        })
+        .ok_or("missing merge finding")?;
+    assert!(!finding.related_tests.is_empty());
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(
+        finding
+            .stop_reasons
+            .contains(&StopReason::TransitiveReachUnresolved)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_renamed_member_with_an_unresolved_binding_credits_nothing() -> Result<(), String> {
+    let call = test_with(&CALL.replace("utils.merge", "utils.combine"));
+    for (label, export) in [
+        (
+            "other-target",
+            "function other() {} export default { combine: other };",
+        ),
+        (
+            "internal-write",
+            "const api = { combine: merge }; api.combine = () => ({}); export default api;",
+        ),
+        (
+            "escaped",
+            "const api = { combine: merge }; register(api); export default api;",
+        ),
+        (
+            "mutable",
+            "let api = { combine: merge }; export default api;",
+        ),
+        (
+            "duplicate",
+            "export default { combine: merge, combine: stub };",
+        ),
+        ("setter", "export default { set combine(v) {} };"),
+        (
+            "shadowed-assign",
+            "const Object = { assign: () => ({}) }; function f() {} export default Object.assign(f, { combine: merge });",
+        ),
+        (
+            "escaped-target",
+            "function f() {} register(f); export default Object.assign(f, { combine: merge });",
+        ),
+        (
+            "later-source",
+            "function f() {} export default Object.assign(f, { combine: merge }, replacement);",
+        ),
+    ] {
+        let source = OWNER.replace("export default { merge };", export);
+        assert_ne!(
+            class_of(label, &source, &call)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    let source = OWNER.replace("export default { merge };", "function replace() { this.combine = () => ({}); } export default { combine: merge, reset: replace };");
+    assert_ne!(
+        class_of(
+            "renamed-sibling",
+            &source,
+            &call.replace("expect(", "utils.reset(); expect(")
+        )?,
         ExposureClass::Exposed
     );
     Ok(())
@@ -520,6 +763,21 @@ fn a_second_binding_of_the_module_withholds_when_a_sibling_is_unsafe() -> Result
             "{label}"
         );
     }
+    // An ambiguous extensionless import could still load the unsafe
+    // sibling, even when the observed member is imported by its exact path.
+    let exact = header.replace("src/utils'", "src/utils.ts'");
+    let ambiguous = format!(
+        "{exact}import {{ extend }} from '../src/utils';\nit('merges', () => {{\n  extend();\n{CALL}\n}});\n"
+    );
+    assert_ne!(
+        class_with_sibling(
+            "ambiguous-second",
+            &unsafe_owner,
+            &ambiguous,
+            Some("export function extend() {}"),
+        )?,
+        ExposureClass::Exposed
+    );
     // Control: with a `this`-free sibling the second binding is harmless.
     let safe_owner = OWNER.replace(
         "export default { merge };",
@@ -767,6 +1025,97 @@ fn class_with_barrel(
 }
 
 #[test]
+fn inline_node_loader_only_withholds_its_current_module_literal() -> Result<(), String> {
+    let unsafe_owner = OWNER.replace(
+        "export default { merge };",
+        "export function extend() { require('./utils').default.merge = () => ({}); }\nexport default { merge, extend };",
+    );
+    let node = "import { createRequire as load } from 'node:module';";
+    // A bare load: current main already withholds every relation in a file
+    // that calls `.default.extend()` on the loaded module, so that spelling
+    // could not tell this rule's withhold from the existing one.
+    let owner_load = "load(import.meta.url)('../src/utils');";
+    for (name, factory, invoke, withheld) in [
+        ("node-alias", node, owner_load, true),
+        (
+            "module-alias",
+            "import { createRequire as load } from 'module';",
+            owner_load,
+            true,
+        ),
+        (
+            // A hook or sibling test that loads the owner module is already
+            // withheld for every owner, so the nested load sits in a suite body.
+            "suite-body",
+            node,
+            "describe('setup', () => { load(import.meta.url)('../src/utils'); });",
+            true,
+        ),
+        (
+            "different-path",
+            node,
+            "load(import.meta.url)('../src/other');",
+            false,
+        ),
+        (
+            "different-base",
+            node,
+            "load('/some/other/file.js')('../src/utils');",
+            false,
+        ),
+        (
+            "different-package",
+            "import { createRequire as load } from './loader';",
+            owner_load,
+            false,
+        ),
+        (
+            "type-only",
+            "import type { createRequire as load } from 'node:module';",
+            owner_load,
+            false,
+        ),
+        // #18624 review: a loop header binds `load` for its body. Other
+        // shadowing shapes are asserted at extraction in
+        // `inline_node_loader_records_only_the_imported_factory_binding`:
+        // their source text is already withheld for every owner here.
+        (
+            "for-of-shadow",
+            node,
+            "for (const load of [localFactory]) { load(import.meta.url)('../src/utils'); }",
+            false,
+        ),
+        (
+            "for-in-shadow",
+            node,
+            "for (const load in { localFactory }) { load(import.meta.url)('../src/utils'); }",
+            false,
+        ),
+        (
+            "loop-without-shadow",
+            node,
+            "for (const other of [1]) { load(import.meta.url)('../src/utils'); }",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "{factory}\nimport utils from '../src/utils';\n{invoke}\nit('merges', () => {{\n{CALL}\n}});\n"
+        );
+        assert_eq!(
+            class_of(name, &unsafe_owner, &source)? == ExposureClass::Exposed,
+            !withheld,
+            "{name}"
+        );
+        assert_eq!(
+            class_of(name, OWNER, &source)?,
+            ExposureClass::Exposed,
+            "{name}: safe owner"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_second_binding_through_a_barrel_withholds_beside_a_credited_control() -> Result<(), String> {
     // #14083 A4: a second binding that names a barrel re-exporting the
     // owner's module reaches the unsafe sibling exactly as one that names the
@@ -869,5 +1218,89 @@ fn a_barrel_name_from_another_module_is_not_a_second_binding() -> Result<(), Str
         )?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+#[test]
+fn a_second_binding_the_resolver_cannot_place_withholds_beside_credited_controls()
+-> Result<(), String> {
+    // #13750 residuals: a path alias with no tsconfig `paths` entry, a
+    // package-shaped alias whose last segment names the owner's module, an
+    // unresolved package import of an unsafe sibling name, and a dynamic
+    // load whose argument is not one plain literal may all be the owner's
+    // module, so each withholds rule-5 credit.
+    let unsafe_owner = OWNER.replace(
+        "export default { merge };",
+        "export function extend(): void {\n  require('./utils').default.merge = () => ({ a: 1, b: 5, c: 4 });\n}\n\nexport default { merge, extend };",
+    );
+    let header = "import { it, expect } from 'vitest';\nimport utils from '../src/utils';\n";
+    for (label, binding, call) in [
+        (
+            "at-slash-alias",
+            "import { extend } from '@/utils';",
+            "extend();",
+        ),
+        (
+            "tilde-alias",
+            "import * as ns from '~/utils';",
+            "ns.default.extend();",
+        ),
+        ("hash-alias", "import u2 from '#utils';", "u2.extend();"),
+        (
+            "scoped-alias-names-module",
+            "import * as ns from '@app/utils';",
+            "ns.default.extend();",
+        ),
+        (
+            "bare-alias-names-module-file",
+            "import u2 from 'utils';",
+            "u2.extend();",
+        ),
+        (
+            "package-shaped-named-sibling",
+            "import { extend } from 'shared-lib';",
+            "extend();",
+        ),
+        (
+            "non-literal-require",
+            "const path = '../src/utils';",
+            "require(path).default.extend();",
+        ),
+        (
+            "concatenated-require",
+            "const name = 'utils';",
+            "require('../src/' + name).default.extend();",
+        ),
+        (
+            "template-import",
+            "const name = 'utils';",
+            "void import(`../src/${name}`).then((m) => m.default.extend());",
+        ),
+    ] {
+        let test = format!("{header}{binding}\n\nit('merges', () => {{\n  {call}\n{CALL}\n}});\n");
+        assert_ne!(
+            class_of(&format!("{label}-unsafe"), &unsafe_owner, &test)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    // Controls: an unrelated package binding (default, namespace or a name
+    // that is no sibling) and a literal load of another module stay credited.
+    for (label, binding) in [
+        ("package-default", "import lodash from 'lodash';"),
+        ("package-namespace", "import * as path from 'node:path';"),
+        ("package-other-name", "import { assign } from 'lodash';"),
+        (
+            "literal-other-load",
+            "const other = require('../src/other');",
+        ),
+    ] {
+        let test = format!("{header}{binding}\n\nit('merges', () => {{\n{CALL}\n}});\n");
+        assert_eq!(
+            class_of(&format!("{label}-control"), &unsafe_owner, &test)?,
+            ExposureClass::Exposed,
+            "{label} control"
+        );
+    }
     Ok(())
 }
