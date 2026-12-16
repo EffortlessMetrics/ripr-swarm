@@ -7924,7 +7924,7 @@ fn bounded_evidence_legend_collapses_to_one_pointer_line() {
         "{pointer}"
     );
     // Full keeps the digest pointer line plus the `Evidence terms:` header
-    // and the ten legend lines after the finding; pointer keeps only the
+    // and the eleven legend lines above `Start here:`; pointer keeps only the
     // pointer line. (One further line is the legend block's trailing split.)
     assert_eq!(full.lines().count() - 12, pointer.lines().count());
     assert_eq!(
@@ -7968,9 +7968,16 @@ fn bounded_evidence_legend_explains_stages_and_states_once() {
     assert_eq!(rendered.matches("    Stages (static evidence):").count(), 1);
     // The glossary no longer sits between the evidence line and the finding's
     // next step: the pointer line follows the evidence, and the full legend
-    // prints once after the finding under its own header.
+    // prints once under its own header above `Start here:`, so the report
+    // ends on the finding's routes (#17835).
     assert!(rendered.contains("· assertion no\n    Terms: rerun with `--legend`"));
     assert!(rendered.contains("  Evidence terms:\n    Stages (static evidence):"));
+    let legend_at = rendered.find("  Evidence terms:\n");
+    let start_at = rendered.find("Start here:\n");
+    assert!(
+        legend_at.is_some() && legend_at < start_at,
+        "the legend closes the header, above `Start here:`\n{rendered}"
+    );
     for meaning in [
         "reach = test path to changed owner",
         "infection = inputs can activate change",

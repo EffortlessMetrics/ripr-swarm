@@ -447,6 +447,29 @@ pub(crate) fn render_human_triage(
     drill_in: Option<&FindingDrillIn>,
     provenance: CheckDiffProvenance,
 ) {
+    // First run only: the full Evidence legend once, never between the
+    // finding and its next step (#10481). Only a run that prints a finding
+    // digest gets it; empty, base-side and suppressed runs have no evidence
+    // line for it to explain.
+    //
+    // #17835: it closes the report-header paragraph, above `Start here:`. It
+    // used to follow the routes, so a first run ended in twelve lines of
+    // definitions and an 80x24 terminal showed no part of the action block
+    // when the command returned. The block's bytes and the run's line count
+    // are unchanged.
+    if triage.selected.is_some()
+        && let Some(legend) = super::sections::evidence_legend_block(config)
+    {
+        let own_paragraph = out.ends_with("\n\n");
+        if own_paragraph {
+            out.pop();
+        }
+        out.push_str("  Evidence terms:\n");
+        out.push_str(legend);
+        if own_paragraph {
+            out.push('\n');
+        }
+    }
     out.push_str("Start here:\n");
     // #18008: a run stopped by unresolved conflict markers inside an
     // in-progress merge/rebase leads with the operation's finish-or-abort step.
@@ -997,16 +1020,6 @@ pub(crate) fn render_human_triage(
                 }
             }
         }
-    }
-    // First run only: the full Evidence legend once, after the top finding
-    // and its routes, never between the finding and its next step (#10481).
-    // Only a run that printed a finding digest gets it; empty, base-side and
-    // suppressed runs have no evidence line for it to explain.
-    if triage.selected.is_some()
-        && let Some(legend) = super::sections::evidence_legend_block(config)
-    {
-        out.push_str("  Evidence terms:\n");
-        out.push_str(legend);
     }
     // #2567: the default human render is the release-facing surface, so it must
     // not claim a hidden remainder that does not exist. `Hidden:` plus a literal

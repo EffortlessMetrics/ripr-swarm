@@ -240,3 +240,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — asserting_same_file_test_positive_control (20)
+
+Reason:
+RIPR-SPEC-0122: first-run Evidence terms legend prints above Start here (#17835)
+
+Command:
+`cargo xtask goldens bless asserting_same_file_test_positive_control --reason "..."`
+
+Updated:
+- `expected/human.txt`
