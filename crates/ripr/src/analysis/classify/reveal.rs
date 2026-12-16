@@ -4165,7 +4165,11 @@ fn analyze_related_assertions(
         let owner_result_names = if match_context.owner_scoped_tokens.is_empty() {
             Vec::new()
         } else {
-            owner_result_bindings(&test.body, match_context.owner_callee)
+            owner_result_bindings(
+                &test.body,
+                match_context.owner_callee,
+                return_admission.owner_is_free_function,
+            )
         };
         for assertion in assertions {
             let assertion_count = if literal_only > 0

@@ -910,9 +910,10 @@ pub(in crate::analysis) fn oracle_binds_sink_identity(
 pub(in crate::analysis) fn owner_result_bindings(
     test_body: &str,
     owner_name: Option<&str>,
+    free_owner: bool,
 ) -> Vec<String> {
     owner_name.map_or_else(Vec::new, |owner| {
-        bound_identifiers_from_owner_calls(test_body, owner)
+        bound_identifiers_from_owner_calls(test_body, owner, free_owner)
     })
 }
 
