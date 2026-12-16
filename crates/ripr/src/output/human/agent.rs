@@ -1051,11 +1051,15 @@ fn unreferenced_owner_hint(finding: &Finding) -> Option<String> {
 /// `evidence_stage_rows` the check JSON emits.
 /// `owner=NAME` after a find row's `stages=` line (#19717): the function the
 /// changed line belongs to, so an agent reading only the find output knows
-/// which function to test. A run of rows on one owner prints it once.
+/// which function to test. A run of rows on one owner prints it once; a row
+/// without an owner ends the run, so the next owned row names its owner again
+/// rather than seeming to inherit it.
 fn push_owner_row(out: &mut String, finding: &Finding, last_owner: &mut Option<String>) {
-    if let Some(line) = owner_line(finding)
-        && last_owner.as_deref() != Some(line.as_str())
-    {
+    let Some(line) = owner_line(finding) else {
+        *last_owner = None;
+        return;
+    };
+    if last_owner.as_deref() != Some(line.as_str()) {
         out.push_str(&line);
         out.push('\n');
         *last_owner = Some(line);
