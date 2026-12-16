@@ -19,6 +19,12 @@ export type RepairUnavailableAction = 'start' | 'copy';
 
 const WITHHELD_HINT_CODE = 'ripr-diagnostic-preview-withheld';
 const PAUSED_CODE = 'ripr-diagnostic-quarantine-withdrawn';
+/**
+ * Service markers (paused, pending, budget-omitted, withheld and so on) share
+ * this prefix; findings use their class or `ripr-seam-*` codes. A marker on
+ * the line is not a finding to hover.
+ */
+const SERVICE_MARKER_PREFIX = 'ripr-diagnostic-';
 
 function codeText(diagnostic: DiagnosticLike): string {
   const code = diagnostic.code;
@@ -57,7 +63,7 @@ export function repairUnavailableMessage(
   const here = ripr.filter((diagnostic) => onLine(diagnostic, line));
   if (here.some((diagnostic) => {
     const code = codeText(diagnostic);
-    return code !== '' && code !== WITHHELD_HINT_CODE && !code.startsWith('ripr-gap-');
+    return code !== '' && !code.startsWith(SERVICE_MARKER_PREFIX) && !code.startsWith('ripr-gap-');
   })) {
     return `The ripr finding on this line is not a test gap ripr can turn into a repair, so ${none}. `
       + 'Hover the finding to see what ripr found and what to check next, or open its Quick Fix (Ctrl+. or Cmd+.) for the actions ripr offers there.';

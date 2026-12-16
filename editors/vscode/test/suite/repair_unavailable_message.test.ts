@@ -51,6 +51,18 @@ suite('Repair commands explain a line with no repair (#19689)', () => {
     assert.strictEqual(repairUnavailableMessage(paused, 40, 'start', START_FALLBACK, false), START_FALLBACK);
   });
 
+  test('a service marker on the line is not called a finding (#19697 review)', () => {
+    for (const code of [
+      'ripr-diagnostic-quarantine-withdrawn',
+      'ripr-diagnostic-budget-omitted',
+      'ripr-diagnostic-analysis-pending',
+      'ripr-diagnostic-language-not-analyzed'
+    ]) {
+      const message = repairUnavailableMessage([diagnostic(code, 0)], 0, 'start', START_FALLBACK, false);
+      assert.strictEqual(message, START_FALLBACK, code);
+    }
+  });
+
   test('a multi-line finding covers the lines inside its range', () => {
     const message = repairUnavailableMessage([diagnostic('weakly_exposed', 10, 14)], 12, 'start', START_FALLBACK, false);
     assert.ok(message.startsWith('The ripr finding on this line'), message);
