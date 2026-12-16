@@ -118,6 +118,7 @@ mod dropped_operand_guard;
 mod dropped_term_guard;
 mod dropped_term_reach;
 mod effect_owner_result;
+mod effect_target;
 mod enum_member_guard;
 mod equal_partial_expected;
 mod error_payload_guard;
