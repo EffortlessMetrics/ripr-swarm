@@ -1217,13 +1217,19 @@ fn invoke_perl_lsp_producer(
     // The shared owned-subprocess authority (#3803) owns containment: on
     // Windows the exporter is assigned to a Job Object before its user code
     // runs, so the timeout/cancellation kill below terminates the whole tree.
-    let mut child = crate::process_owner::OwnedProcess::spawn(command).map_err(|e| {
-        staging.settled_failure(format!(
-            "failed to spawn Perl facts exporter at `{}`: {e}. Configure [perl].executable or \
+    // On Unix the exporter stays in ripr's process group so a terminal
+    // Ctrl-C reaches it directly; the kill below then reaches only the
+    // primary, so on Linux it also sweeps the exporter's descendants (a
+    // wrapper's children would otherwise outlive the timeout, #19412).
+    let mut child = crate::process_owner::OwnedProcess::spawn(command)
+        .map(crate::process_owner::OwnedProcess::sweep_descendants_on_terminate)
+        .map_err(|e| {
+            staging.settled_failure(format!(
+                "failed to spawn Perl facts exporter at `{}`: {e}. Configure [perl].executable or \
              put `perl-ripr-facts` on PATH.",
-            executable.display()
-        ))
-    })?;
+                executable.display()
+            ))
+        })?;
 
     // Real timeout enforcement: wait up to `timeout_ms`; on timeout, the
     // shared deadline-aware wait (#2303, `git::poll_child`) kills and reaps

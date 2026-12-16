@@ -31,6 +31,26 @@ pub(super) fn extract_owners(file: &Path, source: &str) -> Vec<PythonOwner> {
     extract_source_facts(file, source).owners
 }
 
+/// Whether the enclosing def of a nested function is itself reached from its
+/// own parent chain (#19075): a def nested in a def nested in a method runs
+/// only if each enclosing def calls the next. An enclosing def that is not
+/// nested (a module function or a method) is the chain's root and holds. The
+/// second value is whether an enclosing nested def's result is discarded,
+/// which discards everything beneath it.
+fn enclosing_chain_reading(out: &[PythonOwner], file: &Path, parent: &str) -> (bool, bool) {
+    match out.iter().rev().find(|candidate| {
+        candidate.file == file
+            && candidate.qualified_name == parent
+            && candidate.owner_kind == Some(OwnerKind::Function)
+    }) {
+        Some(enclosing) if enclosing.qualified_name != enclosing.name => (
+            enclosing.nested_called_by_parent,
+            enclosing.nested_result_discarded,
+        ),
+        _ => (true, false),
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "owner collection mirrors the per-file extraction inputs; the function-context input names the enclosing def for nested owners"
@@ -69,11 +89,14 @@ pub(super) fn collect_owners_from_statements(
                 push_function_owner(stmt, owner_context, out);
                 if let Some(parent) = function_context {
                     let reading = body_calls_nested_def(source, statements, &function.name);
+                    let (parent_chain_called, parent_result_discarded) =
+                        enclosing_chain_reading(out, file, parent);
                     if let Some(owner) = out.last_mut() {
                         owner.qualified_name = format!("{parent}.{}", function.name);
                         owner.owner_kind = Some(OwnerKind::Function);
-                        owner.nested_called_by_parent = reading.called;
-                        owner.nested_result_discarded = reading.result_discarded;
+                        owner.nested_called_by_parent = reading.called && parent_chain_called;
+                        owner.nested_result_discarded =
+                            reading.result_discarded || parent_result_discarded;
                     }
                 }
                 let parent_qualified = out
@@ -95,11 +118,14 @@ pub(super) fn collect_owners_from_statements(
                 push_function_owner(stmt, owner_context, out);
                 if let Some(parent) = function_context {
                     let reading = body_calls_nested_def(source, statements, &function.name);
+                    let (parent_chain_called, parent_result_discarded) =
+                        enclosing_chain_reading(out, file, parent);
                     if let Some(owner) = out.last_mut() {
                         owner.qualified_name = format!("{parent}.{}", function.name);
                         owner.owner_kind = Some(OwnerKind::Function);
-                        owner.nested_called_by_parent = reading.called;
-                        owner.nested_result_discarded = reading.result_discarded;
+                        owner.nested_called_by_parent = reading.called && parent_chain_called;
+                        owner.nested_result_discarded =
+                            reading.result_discarded || parent_result_discarded;
                     }
                 }
                 let parent_qualified = out
@@ -613,10 +639,16 @@ fn owner_from_function(
     .with_calls_own_name(super::module_callees::calls_own_name(
         &text_for_range(context.source, range),
         name,
+    ))
+    .with_calls_opaque_attribute(super::module_callees::calls_opaque_attribute(
+        body,
+        args,
+        &parameters,
     ));
     let same_class_callees = super::same_class_callees::same_class_callees_from_body(
         body,
         super::same_class_callees::method_receiver_name(&parameters, &decorators),
+        super::same_class_callees::receiver_is_instance(&decorators),
     );
     // A handler whose every decorator is a static route decorator is called
     // by the framework when its route is requested, so a helper it calls is
@@ -640,6 +672,11 @@ fn owner_from_function(
     };
     let module_callees = if transparent_decorators || click_command || routed_handler {
         super::module_callees::bare_callees(&callee_text, &parameters)
+    } else {
+        Vec::new()
+    };
+    let module_attribute_callees = if transparent_decorators || click_command || routed_handler {
+        super::module_callees::attribute_callees(&callee_text, &parameters)
     } else {
         Vec::new()
     };
@@ -687,6 +724,7 @@ fn owner_from_function(
         module_callees,
         route_scope_callees,
         route_scope_awaited_callees,
+        module_attribute_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
         class_facts: super::related_tests::PythonClassFacts {
@@ -709,6 +747,7 @@ fn owner_from_function(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 
@@ -835,6 +874,7 @@ fn owner_from_class(
         module_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -848,6 +888,7 @@ fn owner_from_class(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 
@@ -885,6 +926,7 @@ pub(super) fn module_owner(
         module_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -898,6 +940,7 @@ pub(super) fn module_owner(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 
@@ -907,7 +950,7 @@ pub(super) fn extract_tests(file: &Path, source: &str) -> Vec<PythonTest> {
 }
 
 /// Whether a sibling class lists `class_name` among its bases.
-fn class_is_listed_as_base(statements: &[Stmt], class_name: &str) -> bool {
+pub(super) fn class_is_listed_as_base(statements: &[Stmt], class_name: &str) -> bool {
     statements.iter().any(|stmt| {
         let Stmt::ClassDef(other) = stmt else {
             return false;
@@ -1070,19 +1113,19 @@ fn almost_receiver<'a>(
 }
 
 /// Preserve each assertion's native byte position inside the exact test slice.
+/// Assertions after an early exit the body is known to take are not read
+/// (#18853).
 fn test_assertions(
     statements: &[Stmt],
+    exit_scope: &super::oracles::taken_exit::ExitScope<'_>,
     source: &SourceText<'_>,
     test_range: TextRange,
     standard_unittest_list: bool,
     almost_receiver: Option<&str>,
 ) -> Vec<super::PythonAssertion> {
-    let mut assertions = collect_assertions_from_statements(
-        statements,
-        source,
-        standard_unittest_list,
-        almost_receiver,
-    );
+    let live = super::oracles::taken_exit::live_statements(statements, exit_scope);
+    let mut assertions =
+        collect_assertions_from_statements(&live, source, standard_unittest_list, almost_receiver);
     for assertion in &mut assertions {
         assertion.source_range = assertion.source_range.and_then(|range| {
             (range.start() >= test_range.start() && range.end() <= test_range.end()).then(|| {
@@ -1152,6 +1195,10 @@ pub(super) fn collect_tests_from_statements(
         Vec::new()
     };
     let later_bindings = super::test_activation::LaterBindings::of(statements);
+    // A class another class of the file subclasses, or a mixin read for its
+    // consumer, may have its attributes rebound by the subclass.
+    let exit_class_body =
+        (class_context.is_some() && !import_context.subclassed).then_some(statements);
     for (index, stmt) in statements.iter().enumerate() {
         if let Some(previous) = index.checked_sub(1) {
             apply_definition_import(file, &statements[previous], &mut definition_imports);
@@ -1199,8 +1246,15 @@ pub(super) fn collect_tests_from_statements(
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
                     .collect();
+                let exit_scope = super::oracles::taken_exit::ExitScope {
+                    arguments: &function.args,
+                    class_body: exit_class_body,
+                    file,
+                    source,
+                };
                 let mut assertions = test_assertions(
                     &function.body,
+                    &exit_scope,
                     source,
                     function.range,
                     import_context.standard_unittest_root.is_some()
@@ -1369,8 +1423,20 @@ pub(super) fn collect_tests_from_statements(
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
                     .collect();
-                let mut assertions =
-                    test_assertions(&function.body, source, function.range, false, None);
+                let exit_scope = super::oracles::taken_exit::ExitScope {
+                    arguments: &function.args,
+                    class_body: exit_class_body,
+                    file,
+                    source,
+                };
+                let mut assertions = test_assertions(
+                    &function.body,
+                    &exit_scope,
+                    source,
+                    function.range,
+                    false,
+                    None,
+                );
                 // pytest does not parametrize unittest methods; Hypothesis
                 // `@example` rows run only when settings still include
                 // `Phase.explicit`.

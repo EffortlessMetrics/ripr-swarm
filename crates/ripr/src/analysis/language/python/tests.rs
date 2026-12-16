@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Behavior suite for the Python preview adapter.
 //!
 //! Moved verbatim from the former inline `mod tests` in `python.rs`.
@@ -2381,6 +2382,21 @@ fn assertion_on_a_receiver_not_bound_to_the_owner_class_is_not_owner_identity() 
             "inline receiver",
             "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    TokenValidator([\"a\"]).validate(\"a\")\n    assert PaymentProcessor().validate(\"a\") == True\n",
         ),
+        (
+            // #19180: an attribute read without a call is judged the same way.
+            "attribute of another class",
+            "from src.auth import TokenValidator\n\n\nclass Flags:\n    validate = True\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    assert Flags.validate == True\n",
+        ),
+        (
+            "attribute of another instance",
+            "from types import SimpleNamespace\nfrom src.auth import TokenValidator\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    flags = SimpleNamespace(validate=True)\n    assert flags.validate == True\n",
+        ),
+        (
+            // An uncalled bound method object beside a foreign call observes
+            // nothing of the owner's result (review of #19195).
+            "uncalled bound method beside a foreign call",
+            "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    validator.validate(\"a\")\n    assert [PaymentProcessor().validate(\"a\"), validator.validate][0] == True\n",
+        ),
     ] {
         let finding = classify(source)?;
         assert_eq!(
@@ -2394,6 +2410,9 @@ fn assertion_on_a_receiver_not_bound_to_the_owner_class_is_not_owner_identity() 
     for source in [
         "from src.auth import TokenValidator\nfrom src.billing import PaymentProcessor\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    proc = PaymentProcessor()\n    assert proc.validate(\"a\") == True\n    assert validator.validate(\"a\") == True\n",
         "from src.auth import TokenValidator\n\n\ndef test_validate():\n    assert TokenValidator([\"a\"]).validate(\"a\") == True\n",
+        // #19180: a longer attribute name on a foreign object is not the
+        // method name, so the bound call beside it still decides.
+        "from types import SimpleNamespace\nfrom src.auth import TokenValidator\n\n\ndef test_validate():\n    validator = TokenValidator([\"a\"])\n    flags = SimpleNamespace(validated=True)\n    assert flags.validated == validator.validate(\"a\")\n",
     ] {
         assert_eq!(classify(source)?.class, ExposureClass::Exposed);
     }
@@ -3313,6 +3332,38 @@ fn empty_delta_operator_change_does_not_credit_unchanged_input_operand() -> Resu
         finding.oracle_alignment.as_deref(),
         Some("changed_sink_token")
     );
+    Ok(())
+}
+
+#[test]
+fn empty_delta_predicate_change_does_not_credit_a_parameter_named_token() -> Result<(), String> {
+    // #17434 (tomli `TOMLDecodeError.__init__`): `if pos >= len(doc):` ->
+    // `if pos >= len(doc) and doc:` has an empty token delta, so the
+    // control-flow fallback reads every line token. `doc` is an owner
+    // parameter: the test's local `doc` and the pass-through field `e.doc`
+    // (`self.doc = doc`) match it without observing which branch ran.
+    let source = "class DecodeError(ValueError):\n    def __init__(self, msg, doc, pos):\n        if pos >= len(doc) and doc:\n            where = \"end of document\"\n        else:\n            where = f\"column {pos + 1}\"\n        ValueError.__init__(self, f\"{msg} (at {where})\")\n        self.doc = doc\n        self.pos = pos\n";
+    let owners = extract_owners(Path::new("src/err.py"), source);
+    let tests = extract_tests(
+        Path::new("tests/test_err.py"),
+        "from src.err import DecodeError\n\n\ndef test_fields():\n    doc = \"v=1\"\n    e = DecodeError(\"bad\", doc, 1)\n    assert e.doc == doc\n    assert str(e) == \"bad (at column 2)\"\n",
+    );
+    let Some(finding) = classify_change_with_old(
+        Path::new("src/err.py"),
+        3,
+        "        if pos >= len(doc) and doc:",
+        Some("        if pos >= len(doc):"),
+        &owners,
+        &tests,
+    ) else {
+        return Err("changed predicate should classify".to_string());
+    };
+    assert_ne!(
+        finding.oracle_alignment.as_deref(),
+        Some("changed_sink_token"),
+        "a parameter name is an input operand, not the changed branch"
+    );
+    assert_ne!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
 
@@ -5515,6 +5566,9 @@ fn a_caplog_that_is_not_the_builtin_fixture_keeps_abstaining() -> Result<(), Str
                 isolated: false,
                 scope_imports: Vec::new(),
                 client_fixture_chain: Vec::new(),
+                extra_decorators: false,
+                autouse: false,
+                client_patch_possible: false,
             });
         }
         tests
@@ -12472,6 +12526,120 @@ fn whole_collection_credit_needs_a_literal_display_compared_to_a_result() {
 }
 
 #[test]
+fn whole_collection_compare_reads_expected_first_display_too() {
+    // #18369: equality is symmetric, so the display may be written first.
+    assert!(oracle_compares_whole_collection(
+        "assert {'high': 80, 'low': 10} == labels()"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [80, 10] == list(staff())"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': [1, 2]}==result"
+    ));
+    // The display must be the whole left operand and hold only literals, and
+    // the other side must name data.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'low': labels()['low']} == labels()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert len([1, 2]) == count()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] + extra() == combined()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [10] == list((10,))"
+    ));
+    assert!(!oracle_compares_whole_collection("assert [1] != result"));
+    assert!(!oracle_compares_whole_collection("assert [1] <= result"));
+    // The right operand ends at a message, comment or connective (#18369 review).
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == build(), 'msg'"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == {'a': 1}, f'mismatch'"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1, 2] == [1, 2]  # compare build()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == f'x' or build()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() == other()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() or ok"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == build() and ok"
+    ));
+    // An `or` or conditional after an `and` conjunct still bypasses the
+    // equality: `(== r and c) or d` (#18393 review).
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] == build() and enabled or fallback"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] == build() and enabled if flag else True"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [1] == build() and len(build()) == 1"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [1] == build() and ok, 'or else'"
+    ));
+    // An order- or multiplicity-erasing wrapper cannot observe a reorder
+    // (#18849 over-credit audit, case 18393-expected-first-set-masks-order).
+    assert!(!oracle_compares_whole_collection(
+        "assert {1, 2, 3} == set(build())"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1, 2, 3] == sorted(build())"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {1: 1} == Counter(build())"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert [1, 2, 3] == list(build())"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert (1, 2, 3) == tuple(sorted(build()))"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1, 2] == list(set(build()))"
+    ));
+    // A non-literal operand still ends at the message or comment, so a call in
+    // the tail does not supply the data operand.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == 'x'  # build()"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert [1] == f'x', build()"
+    ));
+    // A keyword binds at any identifier boundary, not only between spaces.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build()\tor\tok"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build()or ok"
+    ));
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() if(c)else other()"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == build_index()"
+    ));
+    // A backslash continuation keeps the next line in the operand.
+    assert!(!oracle_compares_whole_collection(
+        "assert {'a': 1} == build() \\\n    or ok"
+    ));
+    assert!(oracle_compares_whole_collection(
+        "assert {'a': 1} == \\\n    build()"
+    ));
+}
+
+#[test]
 fn numeric_value_is_not_found_inside_a_quoted_string() {
     assert!(!oracle_contains_value_literal(
         "assert labels() is not None and str('80') == '80'",
@@ -12885,6 +13053,9 @@ fn name_prefilter_keeps_a_fixture_only_mention() {
             isolated: false,
             scope_imports: Vec::new(),
             client_fixture_chain: Vec::new(),
+            extra_decorators: false,
+            autouse: false,
+            client_patch_possible: false,
         });
     }
     assert_eq!(owners[0].name, "make_order");
