@@ -374,12 +374,17 @@ bucket:
   reads ancestor and Cargo-home configuration and `CARGO_BUILD_TARGET`, but
   none of those bytes is hashed. The producer folds it from the values its
   corpus cache key computed in the same run (on a stat-only cache hit as on a
-  rebuilt key), so it adds no workspace walk; the fold, including its in-root
+  rebuilt key); its one extra read is a walk of the in-root `Cargo.toml` files for the outside-path check below (#19616); the fold, including its in-root
   configuration reads, runs beside the key before the classification walk,
   and the writer emits it as captured, never recomputed at write time. The gate
   reads the same value standalone, only after a machine-bound mismatch; the
   two are equal for the same tree. The identity is withheld, so the route stays closed and the
-  refusal stays named, for a workspace member outside the root, a symlink that
+  refusal stays named, for a workspace member outside the root, an in-root
+  `Cargo.toml` (a `path` dependency, `[patch]`/`[replace]` path, target path or
+  `package.build`) or in-root `.cargo/config*` (`paths`, a source `directory`
+  or `local-registry`, a `file:` registry `index`/`registry` URL) naming a path that resolves outside the root or is absolute,
+  in-root `.cargo/config*` with any `include` (the included file is neither
+  scanned nor hashed), or one that cannot be parsed (#19616), a symlink that
   leaves the root, an incomplete symlink listing, an unreadable in-root
   configuration file, and a root that reads a `Cargo.lock` or `[workspace]`
   manifest from a parent directory (the root has no lockfile of its own but a
