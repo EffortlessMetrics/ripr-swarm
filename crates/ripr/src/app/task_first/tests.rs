@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 /// A changed finding bound by location to one strongly gripped seam at
 /// line 88 (#15926 gripped-seam reading).
 fn gripped_reading_fixture() -> crate::analysis::ClassifiedSeam {
@@ -3192,10 +3193,31 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages()
         "{javascript}"
     );
     assert!(javascript.contains("--gap-id"), "{javascript}");
+    // #18825: the route states each rule `agent verify` enforces on it, so
+    // following it cannot dead-end on a rule it never named.
+    for route in [&typescript, &javascript] {
+        for rule in [
+            "to a file inside this root",
+            "refuses a path outside the root",
+            "--gap-id <the finding's canonical_gap_id in the saved file>",
+            "records an incomplete analysis (its `analysis_outcome.analysis_complete` is not true)",
+            "ends at the hand-written test and the project's own test run",
+        ] {
+            assert!(route.contains(rule), "route lost {rule:?}: {route}");
+        }
+        // The check screen prints no `Gap ID` line for these findings, so the
+        // route must not send the reader there for the id.
+        assert!(!route.contains("printed by check"), "{route}");
+    }
     let python = no_seam_inventory_reason("Python", "pricing/core.py");
     assert!(!python.contains("check-findings-json"), "{python}");
+    assert!(!python.contains("analysis_complete"), "{python}");
     assert!(
-        python.contains("run the printed verify command"),
+        python.contains("If it names a missing discriminator"),
+        "{python}"
+    );
+    assert!(
+        python.contains("If it prints a verify command, run it."),
         "{python}"
     );
 }
@@ -3208,7 +3230,6 @@ fn plain_terminal_reason_swaps_only_jargon() {
     for (language, file) in [
         ("TypeScript", "src/pricing.ts"),
         ("JavaScript", "src/pricing.js"),
-        ("Python", "pricing/core.py"),
     ] {
         let shared = no_seam_inventory_reason(language, file);
         let plain = no_seam_inventory_reason_plain(language, file);
@@ -3712,6 +3733,12 @@ fn ambiguous_candidates_describe_what_tells_them_apart() {
         text.starts_with(entry.seam.id().as_str())
             && text.contains("`amount >= discount_threshold`")
             && text.contains("in pricing::discounted_total"),
+        "{text}"
+    );
+    // #18062: the line tells apart candidates whose kind, expression and
+    // owner are identical (two `None =>` arms in one function).
+    assert!(
+        text.ends_with(&format!(", line {})", entry.seam.display_line())),
         "{text}"
     );
     let mut long = gate_entry(SeamGripClass::Ungripped, Vec::new());

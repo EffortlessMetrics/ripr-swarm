@@ -658,6 +658,7 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
         PythonRepoRunStatus::Complete
     };
 
+    super::super::verify_interpreter::apply_at(root, &mut findings, &all_tests);
     PythonRepoEvidence {
         value_origins,
         status,
@@ -952,7 +953,7 @@ fn build_behavior_item(
         None,
         related,
         all_tests,
-        false,
+        Default::default(),
         super::super::sink_alignment::AlignmentSite::default(),
     );
     // The same credited test the finding classifier sees, so a live reader
