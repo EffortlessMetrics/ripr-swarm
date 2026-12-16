@@ -24,6 +24,7 @@ fn a_source_that_names_no_member_may_write_any() {
     for src in [
         "Object.assign(service, stubs);",
         "Object.assign(service, { ...stubs });",
+        "Object.assign(service, { [name]: () => 'x' });",
         "Object.assign(service, makeStubs());",
         "Object.assign(service, { a: 1 }, stubs);",
         "const put = Object.assign; put(service, stubs);",

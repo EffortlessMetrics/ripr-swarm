@@ -21,7 +21,8 @@
 //! - otherwise every identifier of each later object-literal argument is
 //!   recorded as a replaced member name (keys included, quoted or not), and
 //!   any later argument that is not an object literal (a variable, a spread,
-//!   a call) names no member, so any method may be replaced;
+//!   a call) or a literal holding a spread or a computed key names no member,
+//!   so any method may be replaced;
 //! - `Object.assign` read without a call (`const put = Object.assign`) may be
 //!   called under another name, so any method may be replaced;
 //! - an argument list longer than the scan bound replaces any method.
@@ -78,7 +79,13 @@ pub(crate) fn instance_assign_writes(source: &str) -> PrototypeWrites {
             continue;
         }
         for source_argument in sources {
-            if !source_argument.trim_start().starts_with('{') {
+            // A spread or a computed key (`{ ...stubs }`, `{ [name]: f }`)
+            // names no member; a `[` elsewhere in the literal can only
+            // withhold.
+            if !source_argument.trim_start().starts_with('{')
+                || source_argument.contains("...")
+                || source_argument.contains('[')
+            {
                 writes.dynamic = true;
                 continue;
             }

@@ -1627,7 +1627,8 @@ replacement too: for each `Object.assign(target, ...)`, `_.assign` or bare
 `assign` call whose first argument is not an object or array literal, every
 identifier of a later object-literal argument joins the file-wide
 replacement names, and a later argument that is not an object literal (a
-variable, a spread, a call) or `Object.assign` read without a call may
+variable, a spread, a call), a literal holding a spread or a computed key,
+or `Object.assign` read without a call may
 replace any method, so no instance or static method of the file keeps its
 tier-1 relation. `Object.assign({}, ...)` builds a fresh object and replaces
 nothing.
