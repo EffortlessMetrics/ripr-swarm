@@ -419,20 +419,156 @@ struct WorkspaceListing {
     manifest_dirs: Vec<PathBuf>,
     /// Canonical targets of every symlink in the workspace.
     symlink_targets: Vec<PathBuf>,
+    /// Where each of those symlinks sits, in the same order.
+    symlink_paths: Vec<PathBuf>,
 }
 
 /// Complete manifest-directory inventory for negative target-identity checks.
 /// Reuse the bounded module-graph listing, including normally skipped source
 /// directories and the committed-source missing-file guard. A symlink can
-/// hide another manifest owner, so it cannot establish a closed inventory.
+/// hide another manifest owner or give a Rust file another spelling, so the
+/// inventory is closed only when every symlink is inert for it (#17451):
+/// see [`symlink_is_inert_for_rust_targets`].
 pub(crate) fn target_manifest_directories(workspace_root: &Path) -> Option<Vec<PathBuf>> {
     // A declared Cargo package may itself live below `target/`; generated
     // output exclusions cannot establish absence of an importable owner.
     let listing = list_workspace_including_targets(workspace_root, true)?;
+    if listing.symlink_targets.is_empty() {
+        return Some(listing.manifest_dirs);
+    }
+    let lexical_root = lexical(&normalize(workspace_root));
+    let canonical_root = std::fs::canonicalize(workspace_root).ok()?;
     listing
         .symlink_targets
-        .is_empty()
+        .iter()
+        .all(|target| {
+            symlink_is_inert_for_rust_targets(target, &listing, &lexical_root, &canonical_root)
+        })
         .then_some(listing.manifest_dirs)
+}
+
+/// The symlinks the bounded listings read, as text for the analysis cache
+/// key (#17734): `None` for a complete listing without symlinks, so such a
+/// workspace keeps its key.
+///
+/// [`target_manifest_directories`], [`covered_rust_source_manifest_dirs`],
+/// [`standalone_packages_have_no_source_aliases`] and the orphan reach all
+/// answer by the symlinks a listing finds, and a link can appear, go or be
+/// retargeted with no listed file changing. This reads the widest of those
+/// listings (build output included). Each resolved link contributes its
+/// root-relative path, its canonical target (root-relative when inside the
+/// root) and whether that target is a directory. A dangling link aliases
+/// nothing and contributes nothing, as in the listings. An incomplete
+/// listing is its own state: it leaves every such answer unknown whatever
+/// the links are.
+pub(crate) fn workspace_symlink_identity(workspace_root: &Path) -> Option<String> {
+    let Some(listing) = list_workspace_including_targets(workspace_root, true) else {
+        return Some("incomplete".to_string());
+    };
+    if listing.symlink_paths.is_empty() {
+        return None;
+    }
+    let lexical_root = lexical(&normalize(workspace_root));
+    let canonical_root = std::fs::canonicalize(workspace_root).ok();
+    let mut lines: Vec<String> = listing
+        .symlink_paths
+        .iter()
+        .zip(&listing.symlink_targets)
+        .map(|(link, target)| {
+            let link = link.strip_prefix(&lexical_root).unwrap_or(link);
+            let inside = canonical_root
+                .as_deref()
+                .and_then(|root| target.strip_prefix(root).ok());
+            let kind = if target.is_dir() { "dir" } else { "file" };
+            match inside {
+                Some(relative) => format!(
+                    "{}\0in\0{}\0{kind}",
+                    symlink_identity_spelling(link),
+                    symlink_identity_spelling(relative)
+                ),
+                None => format!(
+                    "{}\0out\0{}\0{kind}",
+                    symlink_identity_spelling(link),
+                    symlink_identity_spelling(target)
+                ),
+            }
+        })
+        .collect();
+    lines.sort();
+    Some(lines.join("\n"))
+}
+
+/// One path for [`workspace_symlink_identity`], spelled so two different
+/// paths never share a spelling (#17938 review).
+///
+/// Components are split by the platform's own separators and joined with
+/// `/`, so only a real separator becomes `/`. Inside a component, a byte
+/// that is not printable ASCII, or is `%`, `/`, `\\` or NUL, is written as
+/// `%XX` from the platform's encoded bytes: on Unix `a\\b` is one component
+/// and must not read as `a/b`, and two non-UTF-8 names must not collapse to
+/// one U+FFFD spelling. The encoded bytes are only comparable within one
+/// build for one target, which the cache key already pins through its build
+/// identity.
+fn symlink_identity_spelling(path: &Path) -> String {
+    let mut spelled = String::new();
+    for (index, component) in path.components().enumerate() {
+        if index > 0 && !spelled.ends_with('/') {
+            spelled.push('/');
+        }
+        if matches!(component, std::path::Component::RootDir) {
+            spelled.push('/');
+            continue;
+        }
+        for &byte in component.as_os_str().as_encoded_bytes() {
+            if byte.is_ascii_graphic() && !matches!(byte, b'%' | b'/' | b'\\') || byte == b' ' {
+                spelled.push(char::from(byte));
+            } else {
+                spelled.push_str(&format!("%{byte:02X}"));
+            }
+        }
+    }
+    spelled
+}
+
+/// Whether a symlink with canonical `target` can neither hide a manifest nor
+/// alias a Rust source from the complete including-targets listing.
+///
+/// Only a link to a directory can be inert: a file link's own name decides
+/// what Cargo reads through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a
+/// package manifest, `src/extra.rs -> ../notes/extra.txt` a Rust source),
+/// and neither name is listed (#17720 review).
+///
+/// The walk never follows symlinks, so a listed path has no symlink below
+/// the root and its canonical spelling is the canonical root joined with its
+/// relative path. A directory target inside the root (and outside any
+/// `.git`) was therefore walked under its own spelling; when no listed
+/// manifest or Rust file lies at or below it, every path through the link
+/// names a file that is neither, so the link adds no manifest owner and no
+/// spelling of a Rust file. ripgrep's `HomebrewFormula -> pkg/brew` is such a
+/// link. A file target, a target outside the root, or one holding a manifest
+/// or Rust file keeps the inventory open.
+fn symlink_is_inert_for_rust_targets(
+    target: &Path,
+    listing: &WorkspaceListing,
+    lexical_root: &Path,
+    canonical_root: &Path,
+) -> bool {
+    let Ok(relative) = target.strip_prefix(canonical_root) else {
+        return false;
+    };
+    if relative
+        .components()
+        .any(|component| component.as_os_str() == ".git")
+        || !std::fs::metadata(target).is_ok_and(|metadata| metadata.is_dir())
+    {
+        return false;
+    }
+    let reaches = |listed: &PathBuf| {
+        listed
+            .strip_prefix(lexical_root)
+            .is_ok_and(|listed| canonical_root.join(listed).starts_with(target))
+    };
+    !listing.manifest_dirs.iter().any(reaches) && !listing.rust_files.iter().any(reaches)
 }
 
 /// Manifest directories in the requested Cargo workspaces when the bounded
@@ -519,6 +655,7 @@ fn list_workspace_from(
         rust_files: Vec::new(),
         manifest_dirs: Vec::new(),
         symlink_targets: Vec::new(),
+        symlink_paths: Vec::new(),
     };
     let mut visited_entries = 0usize;
     while let Some(dir) = pending.pop() {
@@ -543,10 +680,22 @@ fn list_workspace_from(
                 // A dangling link aliases nothing.
                 if let Ok(target) = std::fs::canonicalize(&path) {
                     listing.symlink_targets.push(target);
+                    listing.symlink_paths.push(lexical(&normalize(&path)));
                 }
             } else if file_type.is_dir() {
                 if !escaping_scan_skips(&path) || (include_targets && entry.file_name() != ".git") {
                     pending.push(path);
+                }
+            } else if !file_type.is_file() {
+                // A FIFO, socket or device is never read: opening a FIFO
+                // blocks forever (#17443). One named like a source file or
+                // manifest leaves the listing incomplete, because its
+                // committed content may still declare another file, and an
+                // incomplete listing refuses the orphan verdict.
+                if path.file_name().is_some_and(|name| name == "Cargo.toml")
+                    || path.extension().and_then(|ext| ext.to_str()) == Some("rs")
+                {
+                    return None;
                 }
             } else if path.file_name().is_some_and(|name| name == "Cargo.toml") {
                 listing.manifest_dirs.push(lexical(&normalize(&dir)));
@@ -1078,7 +1227,9 @@ fn evidence_roots(
             auto_key,
             section,
         ) {
-            roots.extend(autodiscovered(&dir));
+            roots.extend(autodiscovered(&dir).into_iter().filter(|root| {
+                section != "test" || !autodiscovered_test_is_shadowed(manifest, package_dir, root)
+            }));
         } else {
             roots.extend(named_default_roots(
                 workspace_root,
@@ -1091,6 +1242,52 @@ fn evidence_roots(
         .into_iter()
         .map(|root| lexical(&normalize(&root)))
         .collect()
+}
+
+/// Whether an autodiscovered integration-test root (`tests/<name>.rs` or
+/// `tests/<name>/main.rs`) is shadowed: Cargo gives each discovered file the
+/// target name `<name>` and skips it when an explicit `[[test]]` already has
+/// that exact name with a `path` elsewhere, so the file is never built
+/// (#19189, measured with cargo 1.100.0). A same-named entry without `path`
+/// resolves to the discovered file itself and an entry whose `path` is this
+/// file is the target, so neither shadows. Names compare exactly: `my-api`
+/// and `my_api` are different targets. `package_dir` and `file` are in the
+/// same (root-relative or absolute) spelling.
+pub(crate) fn autodiscovered_test_is_shadowed(
+    manifest: &toml::Value,
+    package_dir: &Path,
+    file: &Path,
+) -> bool {
+    let file = lexical(&normalize(file));
+    let tests_dir = lexical(&normalize(&package_dir.join("tests")));
+    let name = if file.parent() == Some(tests_dir.as_path()) {
+        file.file_stem().and_then(|stem| stem.to_str())
+    } else if file.file_name().and_then(|name| name.to_str()) == Some("main.rs")
+        && file.parent().and_then(Path::parent) == Some(tests_dir.as_path())
+    {
+        file.parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+    } else {
+        None
+    };
+    let Some(name) = name else {
+        return false;
+    };
+    manifest
+        .get("test")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|entry| {
+            entry.get("name").and_then(toml::Value::as_str) == Some(name)
+                && entry
+                    .get("path")
+                    .and_then(toml::Value::as_str)
+                    .map(str::trim)
+                    .filter(|path| !path.is_empty())
+                    .is_some_and(|path| lexical(&normalize(&package_dir.join(path))) != file)
+        })
 }
 
 /// The default paths of declared targets that name no `path`:
@@ -1155,14 +1352,9 @@ fn named_default_roots(
         .collect()
 }
 
-/// Whether a candidate target root exists in the committed-source view the
-/// walk reads: `None` when it cannot be read.
+/// Whether a candidate target root exists at `HEAD` for name-only layout walks.
 fn root_present(workspace_root: &Path, file: &Path) -> Option<bool> {
-    match read_source(workspace_root, file) {
-        SourceRead::Text(_) => Some(true),
-        SourceRead::Absent => Some(false),
-        SourceRead::Unreadable => None,
-    }
+    crate::analysis::committed_source::head_regular_file_present(workspace_root, file)
 }
 
 /// Cargo's autodiscovery shapes under one directory: `<dir>/<name>.rs` and
@@ -1930,7 +2122,7 @@ fn read_source(workspace_root: &Path, file: &Path) -> SourceRead {
             }
         }
         // A module outside the analyzed workspace still belongs to the tree.
-        Err(_) => match std::fs::read(file) {
+        Err(_) => match crate::bounded_input::read_repository_file_bytes(file) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return SourceRead::Absent;

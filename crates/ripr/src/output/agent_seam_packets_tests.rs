@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 /// #11023: the hint beside "candidate value: 5 (equality boundary)" must
@@ -976,7 +977,7 @@ fn packet_v2_carries_recommended_test_candidate_values_assertion_shape_and_confi
 -> Result<(), String> {
     let json = render_agent_seam_packets_json(&[weakly_gripped_classified()], None);
     for needle in [
-        "\"recommended_test\": {\"name\": \"discounted_total_boundary_discriminator\"",
+        "\"recommended_test\": {\"name\": \"discounted_total_boundary_test\"",
         "\"file\": \"tests/pricing.rs\"",
         "\"nearest_strong_test_to_imitate\": {\"name\": \"below_threshold_has_no_discount\"",
         "\"candidate_values\": [",
@@ -1134,9 +1135,7 @@ fn packet_carries_shared_evidence_record_projection() -> Result<(), String> {
         "expected record assertion shape in: {json}"
     );
     assert!(
-        json.contains(
-            "\"recommended_test\": {\"name\": \"discounted_total_boundary_discriminator\"",
-        ),
+        json.contains("\"recommended_test\": {\"name\": \"discounted_total_boundary_test\"",),
         "top-level packet fields should remain present: {json}"
     );
     Ok(())
@@ -2704,7 +2703,7 @@ fn targeted_test_brief_carries_plain_text_work_order() -> Result<(), String> {
         "- Missing discriminator: discount_threshold (equality boundary) (observed values do not include the equality-boundary case)",
         "Add a targeted test:",
         "- Suggested file: tests/pricing.rs",
-        "- Suggested name: discounted_total_boundary_discriminator",
+        "- Suggested name: discounted_total_boundary_test",
         "- Candidate value: discount_threshold (equality boundary)",
         "- Assertion guidance: assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)",
         "Imitate:",
@@ -3241,6 +3240,125 @@ fn packet_v2_carries_exact_error_variant_guidance_for_error_seams() -> Result<()
         }
     }
     Ok(())
+}
+
+#[test]
+fn error_variant_pattern_spells_tuple_unit_and_struct_shapes() {
+    // Tuple: the bare path alone is not a valid pattern (#17116).
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::TooManyItems",
+            "return Err(CartError::TooManyItems(self.items.len()))"
+        ),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    // Unit: the bare path is the complete pattern.
+    assert_eq!(
+        error_variant_pattern_for("CartError::Empty", "return Err(CartError::Empty)"),
+        Some("CartError::Empty".to_string())
+    );
+    // Struct: the pattern needs the field wildcard.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::BadLine",
+            "return Err(CartError::BadLine { line: 3 })"
+        ),
+        Some("CartError::BadLine { .. }".to_string())
+    );
+    // Ambiguous occurrences disagree about the shape, so the concrete
+    // pattern is withheld rather than guessed from the first hit.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::BadLine",
+            "if retry { return Err(CartError::BadLine { line: 1 }); } Err(CartError::BadLine(2))"
+        ),
+        None
+    );
+    // No direct `Err(...)` construction: the shape is unknown, so the
+    // pattern uses `{ .. }`, valid for unit, tuple and struct variants.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::Empty",
+            "match e { CartError::Empty => 0, _ => handle(CartError::Empty(1)) }"
+        ),
+        Some("CartError::Empty { .. }".to_string())
+    );
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::Wrapped",
+            "parse(raw).map_err(CartError::Wrapped)"
+        ),
+        Some("CartError::Wrapped { .. }".to_string())
+    );
+    // A same-named string payload or another enum's same-named variant is
+    // not a second construction shape (review finding on #17181).
+    assert_eq!(
+        error_variant_pattern_for(
+            "ParseError::BadLine",
+            r#"return Err(ParseError::BadLine("BadLine"))"#
+        ),
+        Some("ParseError::BadLine(..)".to_string())
+    );
+    assert_eq!(
+        error_variant_pattern_for(
+            "ParseError::BadLine",
+            "return Err(ParseError::BadLine(OtherError::BadLine))"
+        ),
+        Some("ParseError::BadLine(..)".to_string())
+    );
+    // A seam expression that is the constructor itself is direct.
+    assert_eq!(
+        error_variant_pattern_for("AuthError::RevokedToken", "AuthError::RevokedToken"),
+        Some("AuthError::RevokedToken".to_string())
+    );
+    assert_eq!(
+        error_variant_pattern_for("CartError::TooManyItems", "CartError::TooManyItems(3)"),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    // `Self::` spells the same owner.
+    assert_eq!(
+        error_variant_pattern_for("CartError::Empty", "return Err(Self::Empty)"),
+        Some("CartError::Empty".to_string())
+    );
+    // A converted construction is not the value `expect_err` returns.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::Wrapped",
+            "return Err(CartError::Wrapped(e).into())"
+        ),
+        None
+    );
+    assert_eq!(
+        error_variant_pattern_for("CartError::Empty", "Err(CartError::Empty.into())"),
+        None
+    );
+    // Repeated constructions of one shape still establish it.
+    assert_eq!(
+        error_variant_pattern_for(
+            "CartError::TooManyItems",
+            "Err(CartError::TooManyItems(1)).or(Err(CartError::TooManyItems(2)))"
+        ),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    // An identity that spells its own payload carries the shape itself.
+    assert_eq!(
+        error_variant_payload_pattern("CartError::TooManyItems(self.items.len())"),
+        Some("CartError::TooManyItems(..)".to_string())
+    );
+    assert_eq!(
+        error_variant_payload_pattern("CartError::BadLine { line }"),
+        Some("CartError::BadLine { .. }".to_string())
+    );
+    // A constructor followed by a conversion does not occupy the whole
+    // payload, so no pattern for the unconverted value is offered.
+    assert_eq!(
+        error_variant_payload_pattern("Err(ParseError { line }.into())"),
+        None
+    );
+    assert_eq!(
+        error_variant_payload_pattern("Err(ParseError { line })"),
+        Some("ParseError { .. }".to_string())
+    );
 }
 
 #[test]
@@ -5178,6 +5296,7 @@ fn field_write_assertion_templates(borrows: Option<bool>) -> Vec<String> {
             new_test_target: None,
         },
         crate::analysis::field_write_read(&seam),
+        seam.expression(),
     )
 }
 
@@ -5232,6 +5351,7 @@ fn struct_field_construction_suggested_assertion_unchanged_without_field_write()
         Some(entry.seam.required_discriminator()),
         &entry.evidence,
         crate::analysis::field_write_read(&entry.seam),
+        entry.seam.expression(),
     );
     assert_eq!(
         templates,

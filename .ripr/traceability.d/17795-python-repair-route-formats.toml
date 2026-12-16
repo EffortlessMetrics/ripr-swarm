@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/python_repair_route_format_parity.rs::cardless_weak_python_finding_carries_the_same_route_on_every_format",
+  "crates/ripr/tests/python_repair_route_format_parity.rs::repair_card_finding_keeps_its_card_and_concrete_missing_value",
+  "crates/ripr/tests/python_repair_route_format_parity.rs::static_limited_finding_gets_no_route_on_any_format",
+]
+code = [
+  "crates/ripr/src/output/python_repair_card.rs",
+  "crates/ripr/src/output/human/agent.rs",
+  "crates/ripr/src/output/github.rs",
+  "crates/ripr/src/output/sarif.rs",
+]

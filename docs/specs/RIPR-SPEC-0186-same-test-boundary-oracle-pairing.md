@@ -188,9 +188,22 @@ the parser cannot see a rebinding there.
 Cells of one row stay together: a call with two table-bound arguments is one
 input row per table row, so `[(100, 99, ..), (99, 100, ..)]` never feeds
 `amount == threshold`. A literal or `let`-bound argument holds for every row
-and joins each one. An rstest `#[case]` column still contributes only its
-first value to the call's input row: it drops the cases it cannot read, so its
-slots do not line up with another column's.
+and joins each one. Columns of one rstest `#[case(..)]` row stay correlated:
+a call reads each readable case row once, and a case row with an unreadable
+cell is dropped whole rather than zipped with another row's cells (#7127). A
+case row and a constant-row table inside the test are independent dimensions,
+because each case runs every table row, so the call contributes their product.
+That product is bounded at 4096 rows for each argument row of a call
+(`CASE_TABLE_ROW_BUDGET`, #18002). Past the budget the call contributes no
+input rows, never a truncated or invented subset. Because the dropped rows may
+hold the boundary input, the remaining calls' rows cannot name a missing
+boundary test: when any related call to the owner (or to its helper chain's
+entry) passes the budget, the boundary is unresolved, reads
+`infection_unknown`, and its infection reason names the exhausted budget.
+Rows that were read still count: when another call's read row sits on the
+boundary, that observed equality credits the boundary first. A non-predicate
+finding reached only through a helper chain whose entry call passes the
+budget reads infection unknown for the same reason.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`
@@ -240,6 +253,23 @@ The same owner-name defeats as an inline oracle apply. Anything else keeps
 
 Other helper-call transfer, proximity-only oracle credit, and bare-name method
 relation are out of scope.
+
+A per-byte slice-counter boundary (a loop counter that grows once per element
+of a literal slice argument, #5346) pairs each literal call row only through
+that call's own `assert_eq!` (#14372). The expected operand must not mention
+the owner, and a mentioned `Ok` or `Err` must be the prelude's (neither the
+test's file nor the owner's file declares, imports, renames to or
+glob-imports another). A row whose counter reaches the predicate must expect
+exactly the value the guard returns; any other row must expect neither that
+value nor an `Err(..)`. A row that fails earlier, for example on a bad
+element behind `?`, never reaches the boundary, so both versions return the
+same value for it. The expected value names only constants (capitalised
+types and variants, paths such as `u64::MAX`, literals), never a local, a
+call or a free `SCREAMING` constant. The flipping pair of adjacent lengths
+must also share elements: the longer row starts with the shorter row's
+elements, so it runs the same iterations and reaches the boundary on the
+next one. A row read any other way is dropped, which can only withhold the
+boundary credit.
 
 ## Required Evidence
 

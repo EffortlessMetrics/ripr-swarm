@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::binding_return_flow"))]
 use super::{BindingReturnFlow, evaluate_binding_return_flow};
 use crate::analysis::facts::{FunctionSourceRole, FunctionSummary};
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
@@ -66,6 +67,7 @@ fn decide(
         },
         &[source.as_str()],
         &std::collections::BTreeSet::new(),
+        None,
     ))
 }
 
@@ -207,6 +209,7 @@ fn a_duplicate_owner_name_is_unreadable() -> Result<(), String> {
                 .count(),
             &[source.as_str()],
             &std::collections::BTreeSet::new(),
+            None,
         ),
         None
     );

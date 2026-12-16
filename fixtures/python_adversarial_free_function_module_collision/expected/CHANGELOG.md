@@ -768,3 +768,29 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_adversarial_free_function_module_collision (45)
+
+Reason:
+RIPR-SPEC-0028: Python no-path wording says what ripr could not find and asks to check existing tests first (#2379)
+
+Command:
+`cargo xtask goldens bless python_adversarial_free_function_module_collision --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+- `expected/sarif.json`
+- `expected/github.txt`
+
+## Pending — python_adversarial_free_function_module_collision (46)
+
+Reason:
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
+
+Command:
+`cargo xtask goldens bless python_adversarial_free_function_module_collision --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -2,9 +2,16 @@
 
 use super::*;
 
+#[path = "tests_extract_inline_loader.rs"]
+mod inline_loader;
+
 #[path = "tests_extract_hook_identity.rs"]
 mod hook_identity;
+#[path = "local_registration.rs"]
+mod local_registration;
 use hook_identity::HookCalls;
+
+mod wrapped_callee;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum TestDeclarationRoot {
@@ -130,6 +137,51 @@ pub(crate) fn try_extract_tests_with_expansion(
     file: &Path,
     source: &str,
 ) -> Result<Extraction, String> {
+    // #17557: a test's inline `require("<literal>").member` becomes a
+    // file-level namespace binding appended after the last line, so the
+    // ordinary import reader links it. No line moves.
+    let hoisted = if source.contains("require(") {
+        match parse_on_worker(file, source, move |file, source, allocator| {
+            let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+            if !ret.errors.is_empty() {
+                return None;
+            }
+            let hoisted = super::inline_require::hoist_inline_requires(&ret.program, source)?;
+            // A rewrite that fails to parse degrades to the original source.
+            Parser::new(allocator, &hoisted, source_type_for(file))
+                .parse()
+                .errors
+                .is_empty()
+                .then_some(hoisted)
+        }) {
+            Err(reason) if super::parse::is_worker_failure(&reason) => return Err(reason),
+            Ok(hoisted) => hoisted,
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let Some(hoisted) = hoisted else {
+        return try_extract_tests_without_hoisting(file, source);
+    };
+    let mut extraction = try_extract_tests_without_hoisting(file, &hoisted)?;
+    if extraction.0.is_empty() {
+        return try_extract_tests_without_hoisting(file, source);
+    }
+    keep_offsets_within_original_prefix(&mut extraction.0, source, &hoisted);
+    // The tests' `body_text` is cut from the rewritten source, so the
+    // whole-file passes must walk that source, as after helper inlining.
+    if extraction.2.is_none() {
+        extraction.2 = Some(super::suite_factory::SuiteFactoryExpansion {
+            source: hoisted,
+            call_lines: Vec::new(),
+            covered: Vec::new(),
+        });
+    }
+    Ok(extraction)
+}
+
+fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extraction, String> {
     // RIPR-SPEC-0243 decision 19: a same-file assertion helper's call is
     // replaced by its assertion, on the same line, before extraction. One pass
     // only, so self-referential or mutually recursive helpers cannot loop.
@@ -262,7 +314,8 @@ fn extract_tests_expanding_suite_factories(
                 &imports,
             )
             .with_strict_matchers(strict_equality_matchers(&ret.program.body, source))
-            .with_registers_matchers(file_may_register_matchers(source)),
+            .with_registers_matchers(file_may_register_matchers(source))
+            .with_unused_callbacks(&ret.program, source),
             admission,
             hook_calls,
             tap_arguments: super::tap::RegistrationArguments::of_program(&ret.program),
@@ -281,14 +334,26 @@ fn extract_tests_expanding_suite_factories(
         if let Some(fixtures) = &scope.fixtures {
             scope.sites.extend(fixtures.sites.iter().copied());
         }
+        // Keep the original AST and source for registration and file-wide
+        // binding checks. Reach and assertion observations need the same
+        // spelling for calls through transparent callee wrappers (#19168).
+        let test_source = wrapped_callee::direct_call_source(&ret.program, source);
         // One line index per source; every test and assertion line is a
         // binary search against it rather than a rescan from byte 0.
         collect_tests_from_statements(
             &ret.program.body,
             file,
-            &SourceText::new(source),
+            &SourceText::new(&test_source).with_original(source),
             &imports,
             &mut scope,
+            &mut tests,
+        );
+        local_registration::collect(
+            &ret.program,
+            file,
+            &SourceText::new(source),
+            &imports,
+            &scope,
             &mut tests,
         );
         // Comments, module specifiers and call-statement name literals are
@@ -367,7 +432,13 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
-        let loads = dynamic_load_specifiers(source);
+        if super::inline_require::file_binds_require(&ret.program) {
+            for test in &mut tests {
+                test.require_rebound_in_file = true;
+            }
+        }
+        let mut loads = dynamic_load_specifiers(source);
+        inline_loader::record(&ret.program.body, &imports, &mut loads);
         if !loads.is_empty() {
             let loads: Shared<_> = loads.into();
             for test in &mut tests {
@@ -1042,6 +1113,15 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &scope.hook_calls,
             &mut untrusted_hook_entries,
         );
+        // A namespace pick declares a name in this scope. Resolve it
+        // alongside ordinary declarations so other writes and shadows win.
+        if let Some(members) = scope.implementation_tables.declaration_members(stmt) {
+            for (name, value, _) in &mut level[start..] {
+                if let Some(namespaces) = members.get(name) {
+                    *value = ScopeValue::NamespaceMember(namespaces.clone());
+                }
+            }
+        }
         // After a possible early `return`, a binding may never run.
         if returned {
             level[start..]
@@ -1373,8 +1453,21 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             &functions,
             Some(resolved),
         ) {
+            let mut alias_guard = None;
             if let Some(call) = statement_call(stmt) {
+                if let Some(original) = source.original {
+                    wrapped_callee::restore_registration(
+                        &mut test,
+                        original,
+                        call,
+                        referenced_callback_function(call, &functions, source),
+                    );
+                }
                 test.assertion_admission = scope.admission.admission_of(call, &test.assertions);
+                alias_guard = scope
+                    .admission
+                    .conditional_alias_guard(call)
+                    .map(str::to_owned);
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
             // shadow every enclosing binding of the same name.
@@ -1414,10 +1507,20 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 resolved.into()
             };
             test.setup_hook_bodies = scope.hook_levels.iter().flatten().cloned().collect();
-            if !scope.guards.is_empty() {
+            if !scope.guards.is_empty() || alias_guard.is_some() {
                 // Fail-closed cap: the test still reaches its owner, but a
                 // registration that may not happen cannot credit an oracle.
-                test.conditional_registration = Some(scope.guards.join(" && "));
+                // A conditional runner alias (`cond ? test.skip : test`) is
+                // one more guard (#18016 review).
+                test.conditional_registration = Some(
+                    scope
+                        .guards
+                        .iter()
+                        .map(String::as_str)
+                        .chain(alias_guard.as_deref())
+                        .collect::<Vec<_>>()
+                        .join(" && "),
+                );
                 test.assertions.clear();
                 test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
             }
@@ -1624,8 +1727,7 @@ enum ScopeValue {
     Constructed(String),
     /// Anything else, including a shadowing function, class or parameter.
     Other,
-    /// A loop header's `{ name }` destructured from each entry of a table of
-    /// namespace imports: the same-named member of each listed namespace.
+    /// A same-named member destructured from one or more namespace imports.
     NamespaceMember(Vec<String>),
 }
 
@@ -1699,7 +1801,7 @@ impl TestScope {
                             .cloned()
                     }
                 };
-                // Only a loop header binds a namespace member, once.
+                // Only a single, unambiguous declaration can supply a namespace member.
                 let namespace_member_of = match writes.as_slice() {
                     [(ScopeValue::NamespaceMember(namespaces), Phase::Declaration)] => {
                         namespaces.clone()
@@ -1834,12 +1936,26 @@ fn collect_scope_bindings(
                 );
                 let mut writes = Vec::new();
                 let mut returned = false;
+                // NestJS testing modules this callback compiles (#18085). The
+                // file-wide import scan runs only for a callback that compiles
+                // one, so a file with many hooks is not rescanned per hook.
+                let mut modules = super::nest_testing_module::testing_modules(body);
+                if !modules.is_empty() && !super::nest_testing_module::imports_nest_testing(source)
+                {
+                    modules.clear();
+                }
                 for inner in body {
                     // Only a runner hook's writes are recorded; any other
                     // callback's writes stay unrecorded, so they withhold.
                     let mut callback_sites = Vec::new();
                     let start = writes.len();
-                    collect_hook_assignment(inner, source, &mut writes, &mut callback_sites);
+                    collect_hook_assignment(
+                        inner,
+                        source,
+                        &mut writes,
+                        &mut callback_sites,
+                        &modules,
+                    );
                     if phase != Phase::Interleaved {
                         sites.extend(callback_sites);
                     }
@@ -1897,6 +2013,7 @@ fn collect_hook_assignment(
     source: &str,
     out: &mut Vec<(String, ScopeValue)>,
     sites: &mut Vec<usize>,
+    modules: &[super::nest_testing_module::TestingModule],
 ) {
     match stmt {
         Statement::BlockStatement(block) => {
@@ -1906,7 +2023,7 @@ fn collect_hook_assignment(
             collect_registration_scope_names(&block.body, &mut locals, true);
             let mut writes = Vec::new();
             for inner in &block.body {
-                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new());
+                collect_hook_assignment(inner, source, &mut writes, &mut Vec::new(), &[]);
             }
             out.extend(
                 writes
@@ -1942,10 +2059,14 @@ fn collect_hook_assignment(
                     &assignment.left
             {
                 sites.push(target.span.start as usize);
-                out.push((
-                    target.name.to_string(),
-                    constructed_value(&assignment.right),
-                ));
+                // A NestJS testing module's `get(X)` hands back its `X`
+                // instance, like `new X()` (#18085).
+                let value =
+                    match super::nest_testing_module::resolved_class(&assignment.right, modules) {
+                        Some(class) => ScopeValue::Constructed(class),
+                        None => constructed_value(&assignment.right),
+                    };
+                out.push((target.name.to_string(), value));
                 return;
             }
         }
@@ -2152,7 +2273,8 @@ fn identity_helpers(statements: &[Statement<'_>], code: &str) -> Vec<String> {
 /// `importActual(` calls anywhere in the file (#13750), with optional ASCII
 /// whitespace between the callee and `(`. Textual and whole-file, so it
 /// over-collects (comments, strings, the literal prefix of a concatenation)
-/// and never misses a literal load; non-literal arguments are not recorded.
+/// and never misses a literal load; a non-literal argument is recorded as
+/// [`NON_LITERAL_LOAD`].
 fn dynamic_load_specifiers(source: &str) -> Vec<String> {
     let mut specifiers: Vec<String> = Vec::new();
     for callee in ["import", "require", "requireActual", "importActual"] {
@@ -2171,15 +2293,34 @@ fn dynamic_load_specifiers(source: &str) -> Vec<String> {
                 continue;
             }
             let open = after + (rest.len() - trimmed.len()) + 1;
-            if let Some(specifier) = quoted_literal_after(source, open)
-                && !specifiers.contains(&specifier)
-            {
+            // A load whose whole argument is not one plain literal
+            // (`require(path)`, `import(`./${name}`)`, `require('./' + x)`)
+            // may name any module, the owner's included; it is recorded as
+            // `*` so a reader that matches specifiers fails closed (#13750).
+            let specifier = quoted_literal_after(source, open)
+                .filter(|specifier| !specifier.contains("${"))
+                .filter(|specifier| {
+                    let literal_start =
+                        open + (source[open..].len() - source[open..].trim_start().len());
+                    // Quote, payload, quote: the argument list continues with
+                    // `)` or a second argument (import attributes).
+                    source
+                        .get(literal_start + specifier.len() + 2..)
+                        .map(str::trim_start)
+                        .is_some_and(|tail| tail.starts_with([')', ',']))
+                })
+                .unwrap_or_else(|| NON_LITERAL_LOAD.to_string());
+            if !specifiers.contains(&specifier) {
                 specifiers.push(specifier);
             }
         }
     }
     specifiers
 }
+
+/// The entry `dynamic_load_specifiers` records for a load whose argument is
+/// not one plain string literal (#13750).
+pub(crate) const NON_LITERAL_LOAD: &str = "*";
 
 /// `(local, member)` for each default import whose local is used, across the
 /// whole file, only as its own `import local` binding and as direct calls
@@ -2292,6 +2433,7 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
             // through the namespace.
             let mut path_end = tail;
             let mut reaches_prototype = false;
+            let mut chain: Vec<String> = Vec::new();
             loop {
                 let rest = path_end.trim_start();
                 let Some(next) = ["?.", "!.", "."]
@@ -2306,6 +2448,7 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
                 }
                 reaches_prototype |= segment == "prototype" || segment == "__proto__";
                 path_end = &next[segment.len()..];
+                chain.push(segment);
             }
             let after = path_end.trim_start();
             let assigned =
@@ -2327,6 +2470,14 @@ fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec
             }
             if tail.starts_with('(') && !members.contains(&name) {
                 members.push(name);
+            } else if !chain.is_empty() && after.starts_with('(') {
+                // A call through a member chain (`ns.a.b.fn(`, #18086) is
+                // recorded with its dotted path; consumers that read plain
+                // member names never match it.
+                let path = format!("{name}.{}", chain.join("."));
+                if !members.contains(&path) {
+                    members.push(path);
+                }
             }
         }
         if clean {
@@ -3789,6 +3940,8 @@ fn follows_test_title(before: &str) -> bool {
     matches!(root, "test" | "it")
 }
 
+mod erased_signature;
+
 pub(crate) fn test_from_statement<'s, 'a>(
     stmt: &Statement<'_>,
     file: &Path,
@@ -3800,14 +3953,14 @@ pub(crate) fn test_from_statement<'s, 'a>(
 ) -> Option<TypeScriptTest> {
     let call = statement_call(stmt)?;
     let referenced = referenced_callback_function(call, functions, source);
-    let (name, assertions) = test_name_and_assertions_from_registration(
+    let (name, mut assertions) = test_name_and_assertions_from_registration(
         call,
         referenced,
         source,
         bindings,
         registration,
     )?;
-    Some(TypeScriptTest {
+    let mut test = TypeScriptTest {
         name: qualified_test_name(describe_stack, &name),
         local_name: name,
         describe_names: describe_stack.to_vec(),
@@ -3828,6 +3981,8 @@ pub(crate) fn test_from_statement<'s, 'a>(
             referenced,
             source,
             source_type_for(file),
+            bindings,
+            &mut assertions,
         ),
         assertions,
         // Populated by `extract_tests` (the only public extractor) once
@@ -3844,6 +3999,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        require_rebound_in_file: false,
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
@@ -3853,7 +4009,11 @@ pub(crate) fn test_from_statement<'s, 'a>(
         factory_call_line: None,
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
-    })
+    };
+    if source_type_for(file).is_typescript() {
+        erased_signature::filter(&mut test, call, referenced);
+    }
+    Some(test)
 }
 
 /// The shared masker preserves characters, but not byte widths of masked
@@ -3898,13 +4058,15 @@ fn preserve_mask_byte_width(source: &str, masked: &str) -> Option<String> {
 
 /// A reach-only view; the original test source remains the evidence surface.
 /// Creating a function value does not execute its body. Refuse only plain
-/// const-bound function values with no reference outside their declaration;
-/// called, aliased, returned or passed values retain the existing relation rules.
+/// const-bound function values with no reference outside their declaration
+/// and inline functions received by known synchronous value matchers.
 fn unused_function_reach_body(
     call: &oxc_ast::ast::CallExpression<'_>,
     referenced: Option<&oxc_ast::ast::Function<'_>>,
     source: &SourceText<'_>,
     source_type: SourceType,
+    bindings: &TypeScriptAssertionBindings,
+    assertions: &mut Vec<TypeScriptAssertion>,
 ) -> Option<String> {
     let call_text = &source[call.span.start as usize..call.span.end as usize];
     let (start, body, statements) = if let Some(function) = referenced {
@@ -3940,6 +4102,7 @@ fn unused_function_reach_body(
     }
     let mut ranges = Vec::new();
     collect_unused_function_ranges(statements, &code, start, &mut ranges);
+    bindings.mask_unused_callbacks(assertions, start..start + body.len(), &mut ranges);
     if ranges.is_empty() {
         return None;
     }
@@ -4145,6 +4308,13 @@ fn renamed_registration_is_known(
     let Some(resolved) = registration else {
         return false;
     };
+    if matches!(root, TestDeclarationRoot::Test) && resolved.context.tap_test_member(call).is_some()
+    {
+        return declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+            && resolved
+                .context
+                .registration_is_known_in(call, false, &resolved.names);
+    }
     // The renamed local is the root of the callee chain (`t(...)`,
     // `t.only(...)`); a member read off the namespace (`runner.test(...)`)
     // is not a renamed spelling and stays unindexed as before.
@@ -4269,8 +4439,10 @@ fn test_name_and_assertions_from_registration(
     // (#4638 review, fail-closed).
     let receiver =
         test_callback_receiver_name(callback).filter(|receiver| !bindings.binds_local(receiver));
-    let tap_registration = registration
-        .is_some_and(|scope| scope.context.binds_tap_test(callee_root_name(&call.callee)));
+    let tap_registration = registration.is_some_and(|scope| {
+        scope.context.binds_tap_test(callee_root_name(&call.callee))
+            || scope.context.tap_test_member(call).is_some()
+    });
     if tap_registration
         && (!registration.is_some_and(|scope| scope.tap_arguments.admits(call))
             || !super::tap::callback_has_assertion_authority(callback, receiver.as_deref(), source))
@@ -4301,7 +4473,7 @@ fn test_name_and_assertions_from_registration(
     // The registration callee resolves at the call site, so the runner is
     // decided before the callback's own declarations shadow anything.
     let bindings = bindings
-        .for_registration(callee_root_name(&call.callee))
+        .for_registration(callee_root_name(&call.callee), callback)
         .without_shadowed(|name| {
             parameters.iter().any(|parameter| parameter == name)
                 || body_declarations.iter().any(|declared| declared == name)
@@ -4410,10 +4582,12 @@ fn vitest_for_assertions(
             bindings.clone()
         }
         super::table_rows::ForTestContext::DestructuredExpect => {
-            if super::related_tests::local_identifier_declared_in_test_body(
-                &call_text_without_callback_params(call_text, call, callback),
-                "expect",
-            ) {
+            if super::table_rows::callback_writes_row(callback, |name| name == "expect")
+                || super::related_tests::local_identifier_declared_in_test_body(
+                    &call_text_without_callback_params(call_text, call, callback),
+                    "expect",
+                )
+            {
                 return None;
             }
             bindings.clone().with_context_expect()
@@ -5763,6 +5937,38 @@ impl UnextractedTestFinder<'_> {
         self.undefined_bound == 0
     }
 
+    /// A bare generic `test<T>(...)`/`it<T>(...)` whose name a relative import
+    /// binds (`import { test } from '..'`) and whose first argument is a
+    /// function, not a title: superstruct's `test/typings/*.ts` type checks
+    /// call a local no-op `test<T>((x) => ...)` helper that no runner collects
+    /// (#18335). It is not a registration the extractor dropped, so it must
+    /// not mark the whole run partial. A runner import, a global `test`, a
+    /// re-export-only spelling, a member callee (`test.each`), a titled call,
+    /// a call without type arguments and a name a parameter rebinds all keep
+    /// the disclosure. The type arguments are what separate a type-level check
+    /// from a relative module that re-exports a title-optional runner:
+    /// node:test's title-less `test(fn)` takes none, and an AVA call spelled
+    /// `test<[]>(fn)` is rare enough to accept as the residual, so that shape
+    /// stays disclosed without reading the other module, which the per-file
+    /// fact cache forbids.
+    fn title_less_call_of_local_helper(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        let Expression::Identifier(callee) = &call.callee else {
+            return false;
+        };
+        if call.type_arguments.is_none() {
+            return false;
+        }
+        let title_less = matches!(
+            call.arguments.first(),
+            Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_))
+        );
+        title_less
+            && !self.callee_is_parameter(&call.callee)
+            && self
+                .admission
+                .name_bound_only_by_relative_import(callee.name.as_str())
+    }
+
     fn call_is_active_declaration(
         &self,
         call: &oxc_ast::ast::CallExpression<'_>,
@@ -6147,6 +6353,7 @@ impl UnextractedTestFinder<'_> {
                 return;
             }
             if !self.extracted_starts.contains(&(call.span.start as usize))
+                && !self.title_less_call_of_local_helper(call)
                 && (self.call_is_active_declaration(call, TestDeclarationRoot::Test)
                     || self.call_is_active_each_declaration(call, TestDeclarationRoot::Test)
                     || self.call_is_active_for_declaration(call, TestDeclarationRoot::Test))
@@ -6922,6 +7129,26 @@ pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 ///   (`target[key] = ...`) replaces every name;
 /// - an argument list longer than the scan bound replaces every name.
 pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
+    let mut names = member_replacement_names_scan(source);
+    let prototype = super::prototype_write_guard::prototype_writes(source);
+    // A literal key names the one member replaced (#18840 review).
+    names.extend(prototype.named);
+    if prototype.dynamic {
+        names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Marker in [`member_replacement_names`] (#18227): the file writes members
+/// through a prototype-shaped target in a form that names no member (see
+/// `prototype_write_guard`), so any class method may be replaced. A write
+/// with a string-literal key records that member's name instead.
+/// Unlike [`MEMBER_REPLACEMENT_ANY`] it refuses a class-method relation.
+pub(crate) const MEMBER_REPLACEMENT_PROTOTYPE: &str = "*prototype";
+
+fn member_replacement_names_scan(source: &str) -> Vec<String> {
     const ANY_MENTION: [&str; 5] = [
         "defineProperty",
         "defineProperties",

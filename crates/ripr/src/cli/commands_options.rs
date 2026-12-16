@@ -44,6 +44,10 @@ pub(crate) struct PilotOptions {
     pub(crate) root: PathBuf,
     /// `--root` was typed, so the root is used as given (#8767).
     pub(crate) root_explicit: bool,
+    /// `--base REV` (#17423): the comparison base for the current change,
+    /// as `ripr check --base` takes it. `None` keeps default-branch
+    /// detection.
+    pub(crate) base: Option<String>,
     pub(crate) out_dir: PathBuf,
     /// `--out` was typed; otherwise the packet directory follows the root.
     pub(crate) out_explicit: bool,
@@ -92,6 +96,8 @@ pub(crate) struct GateOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BaselineCreateOptions {
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) from: PathBuf,
     /// `from` is a whole-repository `ripr check` JSON artifact
     /// (`--from-check`), not a gate decision (`--from`).
@@ -102,6 +108,8 @@ pub(crate) struct BaselineCreateOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BaselineDiffOptions {
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) baseline: PathBuf,
     pub(crate) current: PathBuf,
     pub(crate) out: PathBuf,
@@ -109,6 +117,8 @@ pub(crate) struct BaselineDiffOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BaselineUpdateOptions {
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) baseline: PathBuf,
     pub(crate) current: PathBuf,
     pub(crate) out: Option<PathBuf>,
@@ -118,6 +128,8 @@ pub(crate) struct BaselineUpdateOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RiprZeroStatusOptions {
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) baseline: Option<PathBuf>,
     pub(crate) delta: PathBuf,
     pub(crate) gap_ledger: Option<PathBuf>,
@@ -202,6 +214,8 @@ pub(crate) struct PolicySuppressionHealthOptions {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct PrEvidenceLedgerOptions {
+    pub(crate) root: PathBuf,
+    pub(crate) root_explicit: bool,
     pub(crate) pr_number: String,
     pub(crate) base: String,
     pub(crate) head: String,

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 mod json_construction;
 mod module_local_glob;
 mod retention_parity;
@@ -997,7 +998,12 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
     for imports in [
         "use demo::TryGetError;",
         "use other_crate::{Buf, TryGetError};",
-        "use demo::*;",
+        // A glob of a module that does not hold the trait delivers nothing.
+        "use demo::helpers::*;",
+        "use other_crate::*;",
+        // #17762: an explicit foreign import of the trait's name shadows the
+        // owner crate's root glob.
+        "use demo::*;\nuse other_crate::Buf;",
     ] {
         let tests = BUF_TESTS.replace("use demo::{Buf, TryGetError};", imports);
         let index = index(&[(LIB, BUF_LIB), (TESTS, &tests)]);
@@ -1014,6 +1020,9 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
     for imports in [
         "use demo::Buf as _;\nuse demo::TryGetError;",
         "use ::demo::{Buf, TryGetError};",
+        // #17762: a glob of the owner crate's root delivers a trait declared
+        // at the top level of its root file.
+        "use demo::*;",
     ] {
         let tests = BUF_TESTS.replace("use demo::{Buf, TryGetError};", imports);
         let index = index(&[(LIB, BUF_LIB), (TESTS, &tests)]);
@@ -1022,6 +1031,97 @@ fn trait_method_needs_its_trait_imported_from_the_workspace() {
             .unwrap_or_default();
         assert_eq!(admitted.len(), 1, "{imports}: {admitted:?}");
     }
+}
+
+const ROOT_GLOB_TRAIT_LIB: &str = r#"pub struct W(pub i32);
+pub struct V(pub i32);
+pub trait T2 {
+    fn a(&self, o: i32) -> i32;
+}
+impl T2 for W {
+    fn a(&self, o: i32) -> i32 {
+        (self.0 & o) - ((self.0 ^ o) >> 1)
+    }
+}
+impl T2 for V {
+    fn a(&self, o: i32) -> i32 {
+        self.0 + o
+    }
+}
+"#;
+const ROOT_GLOB_TRAIT_CHANGED: &str = "(self.0 & o) - ((self.0 ^ o) >> 1)";
+
+/// The pin for `impl T2 for W::a` in `lib`, as admitted in `tests`. The
+/// owner is picked by its impl: the bodyless `T2::a` declaration is indexed
+/// first, and is no owner a return pin can establish.
+fn root_glob_admitted(lib: &str, tests: &str) -> Vec<String> {
+    let index = index(&[(LIB, lib), (TESTS, tests)]);
+    let owner = index.functions().iter().find(|function| {
+        function.name == "a"
+            && function.file == Path::new(LIB)
+            && matches!(
+                &function.item.container,
+                FunctionContainer::TraitImpl { self_ty, .. } if self_ty == "W"
+            )
+    });
+    assert!(owner.is_some(), "premise: `impl T2 for W::a` is indexed");
+    let pin = owner.and_then(|owner| {
+        OwnerReturnPin::establish(&return_probe(owner, ROOT_GLOB_TRAIT_CHANGED), owner, &index)
+    });
+    // An empty answer must mean "pin refused the test", never "no pin".
+    assert!(
+        pin.is_some(),
+        "premise: the `W::a` return pin is established"
+    );
+    pin.map(|pin| admitted_texts(&index, &pin))
+        .unwrap_or_default()
+}
+
+#[test]
+fn trait_impl_method_pinned_through_a_crate_root_glob_import() {
+    // #17762: the same call shape pins an inherent method with no import, and
+    // the owner crate's glob delivers a root-level trait the same way.
+    let tests = "use demo::*;\n#[test]\nfn pins() {\n    assert_eq!(W(14).a(16), 15);\n}\n";
+    assert_eq!(root_glob_admitted(ROOT_GLOB_TRAIT_LIB, tests).len(), 1);
+}
+
+#[test]
+fn crate_root_glob_trait_pin_stays_bound_to_the_owner_receiver_type() {
+    // Negative controls: the other implementor's receiver, an unreadable
+    // receiver and a trait the glob does not deliver admit nothing.
+    for body in [
+        "assert_eq!(V(14).a(16), 30);",
+        "let r = make();\n    assert_eq!(r.a(16), 17);",
+    ] {
+        let tests = format!("use demo::*;\n#[test]\nfn pins() {{\n    {body}\n}}\n");
+        assert!(
+            root_glob_admitted(ROOT_GLOB_TRAIT_LIB, &tests).is_empty(),
+            "{body}"
+        );
+    }
+    let tests = "use demo::*;\n#[test]\nfn pins() {\n    assert_eq!(W(14).a(16), 15);\n}\n";
+    // A trait declared in a submodule is not delivered by the root glob.
+    let nested = ROOT_GLOB_TRAIT_LIB.replace(
+        "pub trait T2 {\n    fn a(&self, o: i32) -> i32;\n}\n",
+        "pub mod inner {\n    pub trait T2 {\n        fn a(&self, o: i32) -> i32;\n    }\n}\n",
+    );
+    assert!(root_glob_admitted(&nested, tests).is_empty());
+    // A second trait of the same name makes the glob's delivery ambiguous.
+    let twin = format!("{ROOT_GLOB_TRAIT_LIB}\npub mod other {{\n    pub trait T2 {{}}\n}}\n");
+    assert!(root_glob_admitted(&twin, tests).is_empty());
+    // A private or `pub(crate)` root trait is not imported by the glob.
+    for visibility in ["", "pub(crate) "] {
+        let hidden = ROOT_GLOB_TRAIT_LIB.replace("pub trait T2", &format!("{visibility}trait T2"));
+        assert!(
+            root_glob_admitted(&hidden, tests).is_empty(),
+            "{visibility:?}"
+        );
+    }
+    // `pub unsafe trait` is still public.
+    let unsafe_trait = ROOT_GLOB_TRAIT_LIB
+        .replace("pub trait T2", "pub unsafe trait T2")
+        .replace("impl T2 for", "unsafe impl T2 for");
+    assert_eq!(root_glob_admitted(&unsafe_trait, tests).len(), 1);
 }
 
 #[test]
@@ -1564,6 +1664,93 @@ fn library_export_summary_is_computed_once_per_owner_root_across_names() {
 }
 
 #[test]
+fn library_value_name_set_answers_match_the_per_name_scan() {
+    let sources = [
+        "pub const LIMIT: u32 = 9;\nstatic mut COUNTER: u8 = 0;\n",
+        "pub static  SPACED : u8 = 1;\nconst _: () = ();\nconst fn helper() {}\n",
+        "static mutable: u8 = 2;\nconst LIMIT_2: u8 = 3;\nconst\tTABBED: u8 = 4;\n",
+        "pub const \u{e9}: u8 = 5;\nconst \u{e9}x: u8 = 6;\nconst X\u{e9}: u8 = 7;\n",
+        "fn f() { const { 1 }; let static_like = 0; }\n",
+    ];
+    let summary = LibraryExportSummary {
+        masked_files: sources.iter().map(|source| String::from(*source)).collect(),
+        ..LibraryExportSummary::default()
+    };
+    for name in [
+        "LIMIT",
+        "LIMIT_2",
+        "LIMI",
+        "COUNTER",
+        "mut",
+        "SPACED",
+        "_",
+        "helper",
+        "fn",
+        "mutable",
+        "TABBED",
+        "X",
+        "x",
+        "absent",
+        "",
+        "é",
+        "\u{e9}x",
+        "a::b",
+        "LIMIT ",
+        "static_like",
+    ] {
+        let expected = sources
+            .iter()
+            .any(|masked| declares_value_named(masked, name));
+        assert_eq!(
+            library_declares_value_named(&summary, name),
+            expected,
+            "{name:?}"
+        );
+    }
+    assert!(library_declares_value_named(&summary, "COUNTER"));
+    assert!(!library_declares_value_named(&summary, "LIMI"));
+    assert!(
+        summary.value_names.get().is_some(),
+        "an identifier reads the set"
+    );
+}
+
+#[test]
+fn library_extern_crate_names_match_the_per_module_scan() {
+    let lib = "extern crate alloc;\nextern crate fastscore as m;\npub mod m;\nmod helpers;\nmod alloc;\npub use self::m::score;\npub use helpers::rebate;\n";
+    let library = index(&[
+        (LIB, lib),
+        ("src/m.rs", "pub fn score() -> i64 { 1 }\n"),
+        (
+            "src/helpers.rs",
+            "extern  crate   std as helpers ;\npub fn rebate() -> i64 { 2 }\n",
+        ),
+        ("src/alloc.rs", "pub fn grow() {}\n"),
+    ]);
+    assert_eq!(library.files().len(), 4);
+    let root = Path::new(LIB);
+    for name in ["score", "rebate", "grow", "alloc", "m", "helpers", "absent"] {
+        assert_eq!(
+            library_may_export_other(&library, root, name),
+            single_walk_library_may_export_other(&library, root, name),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        extern_crate_bound_names(lib).collect::<Vec<_>>(),
+        ["alloc", "m"]
+    );
+    assert!(binds_extern_crate(
+        "extern  crate   std as helpers ;",
+        "helpers"
+    ));
+    assert!(!binds_extern_crate(
+        "extern \"C\" { fn helpers(); }",
+        "helpers"
+    ));
+}
+
+#[test]
 fn an_unsafe_block_holding_only_the_owner_call_pins_it() {
     // `assert_eq!(unsafe { byte_at(b"xyz", 1) }, b'y')`: calling an
     // `unsafe fn` needs the block, and its value is the call's value.
@@ -1684,6 +1871,57 @@ fn bare_call_is_defeated_by_another_free_function_or_a_local_binding() {
 fn gate(body: &str, changed: &str) -> Option<ReturnPathGate> {
     let at = body.rfind(changed.trim_end_matches(';')).unwrap_or(0);
     return_path_gate(body, changed, body[..at].matches('\n').count())
+}
+
+/// #19471: a method call evaluates its receiver on every call, so a change
+/// inside the receiver of a non-combinator method (`collect`) or of an
+/// element-wise `map` through a named function runs on every input. A call
+/// whose own arguments hold a closure, and a combinator that may return
+/// something other than the receiver's contents, keep the change
+/// conditional.
+#[test]
+fn a_change_in_a_map_or_collect_receiver_runs_on_every_input() {
+    let body = |tail: &str| format!("fn tags(list: &str) -> Vec<String> {{\n    {tail}\n}}");
+    let gate_from =
+        |after: &str, before: &str| return_path_gate_from(&body(after), after, Some(before), 1);
+    for (after, before) in [
+        (
+            "list.split(';').map(String::from).collect()",
+            "list.split(',').map(String::from).collect()",
+        ),
+        (
+            "list.lines().skip(2).map(String::from).collect()",
+            "list.lines().skip(1).map(String::from).collect()",
+        ),
+    ] {
+        assert!(
+            matches!(gate_from(after, before), Some(ReturnPathGate::Any)),
+            "{after}"
+        );
+    }
+    for (after, before) in [
+        // The changed value flows through the `map` closure beside it.
+        (
+            "list.split(';').map(|t| t.trim().to_string()).collect()",
+            "list.split(',').map(|t| t.trim().to_string()).collect()",
+        ),
+        // The change is inside the `map` closure.
+        (
+            "list.split(',').map(|t| t.trim_end().to_string()).collect()",
+            "list.split(',').map(|t| t.trim().to_string()).collect()",
+        ),
+        // `and` / `or` may return their argument instead of the receiver.
+        ("first(list).and(second(2))", "first(list).and(second(1))"),
+        (
+            "first(list.trim()).or(second(list))",
+            "first(list).or(second(list))",
+        ),
+    ] {
+        assert!(
+            !matches!(gate_from(after, before), Some(ReturnPathGate::Any)),
+            "{after}"
+        );
+    }
 }
 
 /// #6578: with the changed line's old text, only the part that differs
@@ -2759,7 +2997,8 @@ fn item_container_stops_at_the_nearest_item() {
         item("show", true).map(|item| item.container),
         Some(FunctionContainer::TraitImpl {
             trait_path: "Show".to_string(),
-            self_ty: "Wrapper<T>".to_string()
+            self_ty: "Wrapper<T>".to_string(),
+            impl_generics: Some("<T>".to_string()),
         })
     );
     assert_eq!(
@@ -7208,6 +7447,10 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         "if weight(4) > 12 { return; }",
         "if weight(4) <= 11 { return; }",
         "if weight(4) < -1 { return; }",
+        // #7044: returns only at the expected value, so every wrong value
+        // reaches the assertion.
+        "if weight(4) == 12 { return; }",
+        "if 12 == weight(4) { return }",
     ] {
         let found = refusal(&format!("{guard}\n{pin}"));
         assert_eq!(
@@ -7226,7 +7469,6 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         // The guard fires at the expected value: left to the guarded-return
         // refusal.
         "if weight(4) < 1000 { return; }",
-        "if weight(4) == 12 { return; }",
         "if weight(4) >= 12 { return; }",
         // The guard returns for every wrong value: a certain gap.
         "if weight(4) != 12 { return }",
@@ -7258,6 +7500,41 @@ fn a_return_guard_that_spares_the_expected_value_is_an_analyzer_limit() {
         assert!(
             !found.is_some_and(|refusal| refusal.is_analyzer_limit()),
             "{guard}"
+        );
+    }
+    // #7044: the `== e` guard's disclosure does not claim it spares `e`.
+    let described = |guard: &str| {
+        refusal(&format!("{guard}\n{pin}"))
+            .map(|refusal| refusal.describe())
+            .unwrap_or_default()
+    };
+    let taken = described("if weight(4) == 12 { return; }");
+    assert!(
+        taken.contains("returns only at the value the assertion expects")
+            && !taken.contains("spares"),
+        "{taken}"
+    );
+    assert!(described("if weight(4) > 1000 { return; }").contains("spares the value"));
+    // Negative and underscored literals read the same; `assert_ne!` and a
+    // non-literal expected value stay out of the rule.
+    let negative = refusal("if weight(4) == -3 { return; }\nassert_eq!(weight(4), -3);");
+    assert!(negative.is_some_and(|refusal| refusal.value_guard_subject() == Some("weight(4)")));
+    let underscored = refusal("if weight(4) == 1_2 { return; }\nassert_eq!(weight(4), 12);");
+    assert!(underscored.is_some_and(|refusal| refusal.value_guard_subject() == Some("weight(4)")));
+    for (guard, pin) in [
+        (
+            "if weight(4) == 12 { return; }",
+            "assert_ne!(weight(4), 12);",
+        ),
+        (
+            "if weight(4) == 12 { return; }",
+            "assert_eq!(weight(4), TWELVE);",
+        ),
+    ] {
+        let found = refusal(&format!("{guard}\n{pin}"));
+        assert!(
+            found.is_none_or(|refusal| refusal.value_guard_subject().is_none()),
+            "{guard} {pin}"
         );
     }
     // The guard reads the call the assertion compares, against a literal.
@@ -7432,9 +7709,40 @@ fn each_refusal_names_the_gate_that_failed() {
         conditional("the scrutinee of a `match`")
     );
     assert_eq!(
-        refusal(&format!("match true {{ _ => {{ {pin} }} }}"), ""),
+        refusal(
+            &format!("match true {{ true => {{ {pin} }} false => {{}} }}"),
+            ""
+        ),
         conditional("a `match` arm")
     );
+    // #18800: the one arm through which the test can finish runs, so a lone
+    // irrefutable arm and an arm beside only diverging arms are on the path.
+    assert_eq!(
+        refusal(&format!("match true {{ _ => {{ {pin} }} }}"), ""),
+        None
+    );
+    assert_eq!(
+        refusal(
+            &format!("match true {{ true => {{ {pin} }} false => panic!() }}"),
+            ""
+        ),
+        None
+    );
+    // An arm that binds a name, has a guard, or sits beside an arm that can
+    // finish is refused.
+    for arm_head in ["x => { {pin} }", "true if weight(1) == 1 => { {pin} }"] {
+        assert_eq!(
+            refusal(
+                &format!(
+                    "match true {{ {} _ => panic!() }}",
+                    arm_head.replace("{pin}", pin)
+                ),
+                ""
+            ),
+            conditional("a `match` arm"),
+            "{arm_head}"
+        );
+    }
     assert_eq!(
         refusal(&format!("while {{ {check}; false }} {{}}"), ""),
         conditional("the condition of a `while` loop")
@@ -12951,6 +13259,7 @@ fn test_crate_bindings_of_the_root_are_read_from_that_crate_only() {
 
 mod claims_direction;
 mod claims_import_scope;
+mod conditional_uses;
 mod expect_test_pins;
 mod helper_pins;
 mod path_value_pin;
@@ -14136,6 +14445,8 @@ fn an_integer_projection_that_keeps_the_value_pins() {
     // result below a `.min` bound (above a `.max` bound) is the call's own
     // value, and `* 1` / `+ 0` keep every value.
     for body in [
+        "assert_eq!(crate::weight(4).min(100), 12, \"{}\", format!(\"detail\"));",
+        "assert_eq!(12, crate::weight(4) * 1, \"{:?}\", vec![0]);",
         "assert_eq!(crate::weight(4).min(100), 12);",
         "assert_eq!(12, crate::weight(4).min(1_000));",
         "assert_eq!(crate::weight(4)\n            .min(100), 12);",
@@ -14226,6 +14537,7 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
         "assert_eq!(vec![crate::weight(4),][0], 12);",
         "assert_eq!(vec![\n            crate::weight(4),\n        ][0], 12);",
         "assert_eq!(vec![crate::weight(4)][0], 12, \"first\");",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"detail\"));",
         // A `;` inside a string argument is not the repeat separator.
         "assert_eq!(vec![crate::weight(\"a;b\".len() as u32)][0], 9);",
         // A `vec!` in the expected value or message leaves the bare call.
@@ -14236,6 +14548,13 @@ fn a_one_element_vec_indexed_at_zero_pins_the_owner() {
         assert_eq!(path_admitted(&lib, "x * 3", None), [body], "{body}");
     }
     for body in [
+        // A failure-only owner call cannot supply either compared operand.
+        "assert_eq!(vec![12][0], 12, \"{}\", format!(\"{}\", crate::weight(4)));",
+        // Formatting an opaque diagnostic can run arbitrary user code.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{}\", diagnostic()));",
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", format!(\"{detail}\"));",
+        // A failing comparison can leave the test through its message.
+        "assert_eq!(vec![crate::weight(4)][0], 12, \"{}\", { return; 0 });",
         // Another element, index, repeat form or projection.
         "assert_eq!(vec![crate::weight(4), 1][0], 12);",
         "assert_eq!(vec![1, crate::weight(4)][1], 12);",
@@ -15405,6 +15724,45 @@ fn priming_fans_the_workspace_macro_scan_out_once_and_lookups_only_read_it() -> 
     let leaked = pool.install(scan_fans_out);
     assert!(!leaked, "the priming fan-out must not outlive the prime");
 
+    // #18222: the owner-side non-returning macro scan is primed too, so a
+    // worker that asks for it later only reads the memo, and it holds what
+    // the unprimed in-line scan computes.
+    assert!(
+        primed_index
+            .call_identity_memos
+            .owner_macro_binding_sites
+            .get()
+            .is_some(),
+        "priming fills the owner-side macro scan"
+    );
+    let owner_after = pool.install(|| {
+        LAST_SCAN_FAN_OUT.with(|last| last.set(None));
+        let sites = format!("{:?}", owner_macro_binding_sites(&primed_index));
+        (sites, LAST_SCAN_FAN_OUT.with(std::cell::Cell::get))
+    });
+    assert_eq!(
+        owner_after.1, None,
+        "the owner-side lookup after priming must not scan"
+    );
+    let owner_in_line = pool.install(|| {
+        LAST_SCAN_FAN_OUT.with(|last| last.set(None));
+        let sites = format!("{:?}", owner_macro_binding_sites(&index));
+        (sites, LAST_SCAN_FAN_OUT.with(std::cell::Cell::get))
+    });
+    assert_eq!(
+        owner_in_line.1,
+        Some(false),
+        "unprimed, the owner-side scan runs in line"
+    );
+    assert!(
+        !owner_macro_binding_sites(&index).is_empty(),
+        "the fixture must yield owner-side sites, or the agreement below is vacuous"
+    );
+    assert_eq!(
+        owner_after.0, owner_in_line.0,
+        "primed and in-line owner scans agree"
+    );
+
     // Same answers whether or not the scan was primed.
     for name in assertion_context_macros() {
         for test_root in [None, Some(Path::new(TESTS))] {
@@ -15692,6 +16050,38 @@ fn memoized_file_renames_to_matches_the_direct_scan() {
             );
         }
     }
+}
+
+/// The rename memo copies each text it keeps, so its copied bytes stay under
+/// a fixed budget however many distinct large files a run asks about
+/// (#18035): with only the 2,048-entry cap, 200 distinct 64 KiB texts would
+/// keep about 12.5 MiB.
+#[test]
+fn rename_memo_copied_bytes_stay_under_the_budget() {
+    let body = "x".repeat(64 * 1024);
+    for n in 0..200 {
+        let source = format!("use a::B as Widget{n};\n// {body}");
+        assert!(file_renames_to(&source, &format!("Widget{n}")));
+        let resident = RENAME_MEMO_RESIDENT_PROBE.with(std::cell::Cell::get);
+        assert!(
+            resident <= RENAME_MEMO_MAX_RESIDENT_BYTES,
+            "memo held {resident} bytes after {n} texts"
+        );
+    }
+    // A text larger than the budget is answered without being kept.
+    let huge = format!(
+        "use a::B as Huge;\n// {}",
+        "y".repeat(RENAME_MEMO_MAX_RESIDENT_BYTES)
+    );
+    assert!(file_renames_to(&huge, "Huge"));
+    assert!(file_renames_to(&huge, "Huge"));
+    // The second lookup's entry probe sees the memo after the first: the
+    // oversized text must not have been stored.
+    let resident = RENAME_MEMO_RESIDENT_PROBE.with(std::cell::Cell::get);
+    assert!(
+        resident <= RENAME_MEMO_MAX_RESIDENT_BYTES,
+        "memo held {resident} bytes"
+    );
 }
 
 /// Two long files of equal length that differ only at a byte the memo key does
