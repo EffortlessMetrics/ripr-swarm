@@ -273,8 +273,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "TypeScript preview advisory: static limit `dynamic_dispatch`; Repair route: inspect the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before issuing a repair packet.; no actionable repair packet is emitted.",
-      "suggested_next_action": "TypeScript preview advisory: static limit `dynamic_dispatch`; Repair route: inspect the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before issuing a repair packet.; no actionable repair packet is emitted.",
+      "recommended_next_step": "TypeScript preview advisory: static limit `dynamic_dispatch`; Check by hand that a test pins the dispatched result for the key this change selects, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from the changed line's computed call; no actionable repair packet is emitted.",
+      "suggested_next_action": "TypeScript preview advisory: static limit `dynamic_dispatch`; Check by hand that a test pins the dispatched result for the key this change selects, or confirm it with real mutation testing; a test cannot clear this limit, because it comes from the changed line's computed call; no actionable repair packet is emitted.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",
@@ -320,8 +320,8 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"throw new RangeError(\"missing token\");","line":3}
       ],
-      "evidence": ["owner: parseToken", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/errors.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_errors.ts:typescript_preview:491cf8da;owner=parseToken", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
-      "missing": ["No statically linked test call to `parseToken(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
+      "evidence": ["owner: parseToken", "gap_state: unknown", "actionability_category: missing_context", "why_not_actionable: no trusted related test or observer is available for a bounded TypeScript repair route", "repair_route: add trusted related-test matching for this owner shape before emitting a repair packet", "missing_actionability_fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/errors.ts;line=3;kind=typescript_preview_probe;source_id=probe:src_errors.ts:typescript_preview:491cf8da;owner=parseToken", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "missing": ["No statically linked test call to `parseToken(` was established; inspect existing test calls and their import/export paths.", "TypeScript preview actionability `unknown` / `missing_context`: no trusted related test or observer is available for a bounded TypeScript repair route. Repair route: add trusted related-test matching for this owner shape before emitting a repair packet"],
       "assertion_texts": {
       },
       "activation": {
@@ -364,7 +364,7 @@
         "verify": {
           "command": null
         },
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "preview_actionability": {
         "actionability_category": "missing_context",
@@ -396,7 +396,7 @@
         "repair_packet_ready": false,
         "repair_route": "add trusted related-test matching for this owner shape before emitting a repair packet",
         "unlock_condition": null,
-        "why_not_actionable": "no trusted related Jest/Vitest test or observer is available for a bounded TypeScript repair route"
+        "why_not_actionable": "no trusted related test or observer is available for a bounded TypeScript repair route"
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",

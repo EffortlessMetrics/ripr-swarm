@@ -39,9 +39,11 @@ pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
 pub(super) use dunder_protocol::body_exercises_dunder_protocol;
+#[cfg(test)]
+pub(super) use project_names::apply_project_module_names;
 use project_names::project_name_binds_rival_definition;
 pub(super) use project_names::{
-    ProjectNameIndex, apply_project_module_names, apply_project_module_names_with,
+    ProjectNameIndex, apply_project_module_names_with, owner_defining_modules_for,
     owner_import_modules_for,
 };
 pub(super) use route_response::{
@@ -691,6 +693,136 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let mut found = class_or_module_helper_candidates(owner, owners, all_tests, by_class);
+    // A method a function of its module calls through an attribute of a
+    // typed receiver (`out.flags.is_(...)`, #19633): the tests that reach
+    // that function, for a test no other caller already related.
+    let chain = receiver_attribute_caller_chain(owner, owners);
+    if !chain.callers.is_empty() {
+        let mut scan = CallerScan::default();
+        scan.seen.extend(found.iter().map(|helper| {
+            (
+                helper.candidate.test.file.as_path(),
+                helper.candidate.test.qualified_name.as_str(),
+            )
+        }));
+        let reached =
+            push_candidates_from_callers(owner, chain.callers, all_tests, false, owners, scan)
+                .found;
+        found.extend(reached);
+        sort_candidates(&mut found);
+    }
+    found
+}
+
+/// The functions of the owner's module that call the method `owner` through
+/// an attribute of a typed receiver (`receiver_method_callees`, #19633), and
+/// the callers the helper walk finds above each that is a top-level function
+/// (`loads` for `create_dict_rule`). Reach only. The owner is a plain method
+/// of a top-level class, the only owner of its qualified name in its file.
+fn receiver_attribute_caller_chain<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> CallerChain<'o> {
+    let mut chain = CallerChain {
+        callers: Vec::new(),
+        cut: false,
+        rebound_unfollowed: false,
+        method_caller: None,
+    };
+    if owner.owner_kind != Some(OwnerKind::Method)
+        || owner.class_path.is_empty()
+        || owner.class_path.contains('.')
+        || owner.qualified_name != format!("{}.{}", owner.class_path, owner.name)
+    {
+        return chain;
+    }
+    let mut namesakes = 0usize;
+    let mut direct: Vec<&'o PythonOwner> = Vec::new();
+    for candidate in owners.iter().filter(|other| other.file == owner.file) {
+        if candidate.qualified_name == owner.qualified_name {
+            namesakes += 1;
+        } else if candidate
+            .class_facts
+            .receiver_method_callees
+            .iter()
+            .any(|callee| callee == &owner.qualified_name)
+        {
+            direct.push(candidate);
+        }
+    }
+    if namesakes != 1 {
+        return chain;
+    }
+    // Only a top-level function is a direct caller here. A method that makes
+    // the call is matched by tests on its bare method name, which this
+    // relation has no receiver check for, and its own callers are not walked;
+    // it is left unfollowed, so the walk is not complete (review of #19633).
+    // Above a direct caller the walk is the function owners' one, less the
+    // methods it finds.
+    let (direct, methods): (Vec<&'o PythonOwner>, Vec<&'o PythonOwner>) = direct
+        .into_iter()
+        .partition(|caller| top_level_function(caller));
+    chain.rebound_unfollowed = !methods.is_empty();
+    chain.method_caller = methods
+        .iter()
+        .map(|method| method.qualified_name.as_str())
+        .min();
+    let mut callers: Vec<HelperCaller<'o>> = direct
+        .iter()
+        .map(|caller| (*caller, false, Vec::new()))
+        .collect();
+    for caller in direct {
+        if !helper_owner_is_unique_top_level_function(caller, owners) {
+            // Which binding of the name a caller further up runs is not read.
+            chain.rebound_unfollowed = true;
+            continue;
+        }
+        let above = module_function_caller_chain(caller, owners);
+        chain.cut |= above.cut;
+        chain.rebound_unfollowed |= above.rebound_unfollowed;
+        for (further, crossed, via) in above.callers {
+            if std::ptr::eq(further, owner)
+                || callers
+                    .iter()
+                    .any(|(seen, _, _)| std::ptr::eq(*seen, further))
+            {
+                continue;
+            }
+            // The function walk takes a method that bare-calls `caller` and
+            // matches tests on its method name. For this owner that is left
+            // unfollowed like a direct method caller (review of #19636).
+            if !top_level_function(further) {
+                chain.rebound_unfollowed = true;
+                let name = further.qualified_name.as_str();
+                if chain.method_caller.is_none_or(|seen| name < seen) {
+                    chain.method_caller = Some(name);
+                }
+                continue;
+            }
+            let through = via
+                .into_iter()
+                .chain(std::iter::once(caller.name.clone()))
+                .collect();
+            callers.push((further, crossed, through));
+        }
+    }
+    // Same-module callers first, so the cap drops a cross-module one first.
+    callers.sort_by_key(|(_, crossed, _)| *crossed);
+    if callers.len() > MAX_HELPER_CALLERS {
+        callers.truncate(MAX_HELPER_CALLERS);
+        chain.cut = true;
+    }
+    chain.callers = callers;
+    chain
+}
+
+fn class_or_module_helper_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+    by_class: Option<&DunderOwnerIndex>,
+) -> Vec<HelperOwnerCallCandidate<'a>> {
     // A method owner relates through the same-class methods that call it
     // (RIPR-SPEC-0201 slice 2), after any protocol dunder that reaches it.
     let same_class = same_class_callers::same_class_method_callers(owner, owners);
@@ -841,17 +973,39 @@ struct CallerChain<'o> {
     cut: bool,
     /// A caller the walk did not follow because its name is bound more than
     /// once in its module. Which binding a caller of that name runs is not
-    /// read, so a test further up may still reach the owner.
+    /// read, so a test further up may still reach the owner. Also set for a
+    /// method that calls the owner through a typed receiver's attribute,
+    /// which that walk does not follow (#19633).
     rebound_unfollowed: bool,
+    /// That method, or one that bare-calls a function on the path, when
+    /// there is one: the first by qualified name. Unlike a
+    /// rebound name, the parse shows this call site, so an owner with no
+    /// related test is not read as having no test path.
+    method_caller: Option<&'o str>,
 }
 
 /// Whether the caller walk for `owner` stopped at [`MAX_HELPER_CALLER_DEPTH`]
-/// or [`MAX_HELPER_CALLERS`] with a caller left unfollowed (#18927). A test
+/// or [`MAX_HELPER_CALLERS`] with a caller left unfollowed (#18927), or found
+/// a method caller it does not follow ([`unfollowed_method_caller`]). A test
 /// may reach the owner through that caller, so an owner with no related test
 /// is not shown to have no test path.
 pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
-    helper_owner_is_unique_top_level_function(owner, owners)
-        && module_function_caller_chain(owner, owners).cut
+    (helper_owner_is_unique_top_level_function(owner, owners)
+        && module_function_caller_chain(owner, owners).cut)
+        || {
+            let chain = receiver_attribute_caller_chain(owner, owners);
+            chain.cut || chain.method_caller.is_some()
+        }
+}
+
+/// The method on a path to the method `owner` through an attribute of a
+/// typed receiver that the caller walk does not follow (#19633), when there
+/// is one: it makes that call itself or calls a function that leads to it. [`helper_caller_chain_cut`] is true then.
+pub(super) fn unfollowed_method_caller<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> Option<&'o str> {
+    receiver_attribute_caller_chain(owner, owners).method_caller
 }
 
 /// Whether the caller walk for `owner` left any caller unfollowed: at a bound
@@ -862,7 +1016,8 @@ pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner
 /// complete (review of #19080).
 pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
     if !helper_owner_is_unique_top_level_function(owner, owners) {
-        return false;
+        let chain = receiver_attribute_caller_chain(owner, owners);
+        return chain.cut || chain.rebound_unfollowed;
     }
     let chain = module_function_caller_chain(owner, owners);
     chain.cut || chain.rebound_unfollowed
@@ -1049,6 +1204,7 @@ fn module_function_caller_chain<'o>(
         callers,
         cut,
         rebound_unfollowed,
+        method_caller: None,
     }
 }
 
@@ -1724,15 +1880,7 @@ fn related_test_relation_with(
     // group instead (`cli_subcommand.rs`).
     if let Some(name) = name_anchor(owner)
         && !mentions(name)
-        && !(owner.owner_kind == Some(OwnerKind::Function)
-            && owner.nested_called_by_parent
-            && owner
-                .qualified_name
-                .rsplit_once('.')
-                .is_some_and(|(parent, _)| {
-                    nested_parent_bare_name(owner, parent).is_some_and(&mentions)
-                        || mentions(parent)
-                }))
+        && !nested_reach_root(owner).is_some_and(|root| mentions(root.name))
         && !owner
             .cli_subcommand
             .as_ref()
@@ -2941,21 +3089,60 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
     })
 }
 
+/// The enclosing def a test calls to run a nested function's body.
+pub(super) struct NestedReachRoot<'a> {
+    pub(super) name: &'a str,
+    /// The innermost class of a method root; `None` for a module function.
+    pub(super) class: Option<&'a str>,
+}
+
+/// The outermost enclosing def of a nested function whose every enclosing
+/// def calls the next (`nested_called_by_parent` holds along the chain,
+/// `owners_tests.rs`), so a test that calls it reaches the nested body: the
+/// module function `outer` of `outer.inner`, or the method `render` of
+/// `Box.render._name`. `None` when the owner is no nested function, the chain
+/// has an uncalled def, or a class path the qualified name does not follow
+/// (a def nested under a class nested in a function) leaves the root unknown.
+pub(super) fn nested_reach_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
+    if owner.owner_kind != Some(OwnerKind::Function)
+        || owner.qualified_name == owner.name
+        || !owner.nested_called_by_parent
+    {
+        return None;
+    }
+    let mut segments = owner.qualified_name.split('.');
+    let first = segments.next()?;
+    if owner.class_path.is_empty() {
+        return Some(NestedReachRoot {
+            name: first,
+            class: None,
+        });
+    }
+    let class = owner.class_path.rsplit('.').next()?;
+    (first == class).then_some(())?;
+    let name = segments.next()?;
+    // `Class.method.nested` at least.
+    segments.next()?;
+    Some(NestedReachRoot {
+        name,
+        class: Some(class),
+    })
+}
+
 pub(super) fn body_calls_owner(body_text: &str, owner: &PythonOwner) -> bool {
     contains_call_name(body_text, &owner.name)
         || (owner.qualified_name != owner.name
             && contains_call_name(body_text, &owner.qualified_name))
-        || (owner.owner_kind == Some(OwnerKind::Function)
-            && owner.qualified_name != owner.name
-            && owner.nested_called_by_parent
-            && owner
-                .qualified_name
-                .rsplit_once('.')
-                .is_some_and(|(parent, _)| {
-                    nested_parent_bare_name(owner, parent)
-                        .is_some_and(|parent_name| contains_call_name(body_text, parent_name))
-                        || contains_call_name(body_text, parent)
-                }))
+        || nested_reach_root(owner).is_some_and(|root| match root.class {
+            // A method root is called through a receiver (`box.render(`) or
+            // its class (`Box.render(`), never by the bare name of a
+            // same-named module function (#19074, #19075).
+            Some(class) => {
+                contains_any_attribute_call(body_text, root.name)
+                    || contains_call_name(body_text, &format!("{class}.{}", root.name))
+            }
+            None => contains_call_name(body_text, root.name),
+        })
         || (matches!(
             owner.owner_kind,
             Some(OwnerKind::Method | OwnerKind::ClassMethod)
@@ -3676,11 +3863,20 @@ fn reaches_operand_depth(
 /// (`assert rate == 0.15`), not as an argument of another call or an
 /// attribute of something else.
 pub(super) fn oracle_operand_names(text: &str, name: &str) -> bool {
+    oracle_operand_name_count(text, name) > 0
+}
+
+/// How many times [`oracle_operand_names`] finds `name` as an operand.
+pub(super) fn oracle_operand_name_count(text: &str, name: &str) -> usize {
     let Some(depth) = oracle_operand_depth(text) else {
-        return false;
+        return 0;
     };
-    !name.is_empty()
-        && text.match_indices(name).any(|(idx, _)| {
+    if name.is_empty() {
+        return 0;
+    }
+    text.match_indices(name)
+        .filter(|(idx, _)| {
+            let idx = *idx;
             let end = idx + name.len();
             !text[..idx]
                 .chars()
@@ -3690,6 +3886,7 @@ pub(super) fn oracle_operand_names(text: &str, name: &str) -> bool {
                 && !python_text_hides_code(text, idx)
                 && bracket_depth_at(text, idx) == depth
         })
+        .count()
 }
 
 /// Receivers that reach the owner's module through an import, by its full

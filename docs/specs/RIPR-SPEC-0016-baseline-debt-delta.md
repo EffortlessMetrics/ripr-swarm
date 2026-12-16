@@ -46,6 +46,25 @@ The contract is:
 
 ## Behavior
 
+`ripr baseline create`, `diff` and `update` take `--root` and, without it,
+resolve the workspace root the way `ripr check` does (#18180). Default and
+relative `--out` / `--out-md` paths are written under that root, never the
+invocation directory. Supplied input paths, `--baseline` included, are read as
+typed from the invocation directory, so one spelling names one file across the
+three commands; `baseline update` without `--out` rewrites the `--baseline` file
+it read. A default or relative `--out` is judged against that root before
+anything is written, so a committed `.ripr` or `target` link under the root is
+refused; an absolute `--out` is the caller's choice, and `--dry-run` writes
+nothing and is not judged. The "already exists" retry
+command repeats a typed `--root` and the typed `--from` and `--out` spellings.
+
+When a relative input is absent as typed but the same relative path exists
+under the resolved root (the usual case after an earlier command wrote it
+there from a subdirectory), the command prints a note on stderr naming the
+flag and the path that works (#18989). The read still uses the typed path;
+nothing is redirected. `zero status`, `pr-ledger record` and `plus` print the
+same note.
+
 The command surface is:
 
 ```text
@@ -362,12 +381,17 @@ bucket:
   reads ancestor and Cargo-home configuration and `CARGO_BUILD_TARGET`, but
   none of those bytes is hashed. The producer folds it from the values its
   corpus cache key computed in the same run (on a stat-only cache hit as on a
-  rebuilt key), so it adds no workspace walk; the fold, including its in-root
+  rebuilt key); its one extra read is a walk of the in-root `Cargo.toml` files for the outside-path check below (#19616); the fold, including its in-root
   configuration reads, runs beside the key before the classification walk,
   and the writer emits it as captured, never recomputed at write time. The gate
   reads the same value standalone, only after a machine-bound mismatch; the
   two are equal for the same tree. The identity is withheld, so the route stays closed and the
-  refusal stays named, for a workspace member outside the root, a symlink that
+  refusal stays named, for a workspace member outside the root, an in-root
+  `Cargo.toml` (a `path` dependency, `[patch]`/`[replace]` path, target path or
+  `package.build`) or in-root `.cargo/config*` (`paths`, a source `directory`
+  or `local-registry`, a `file:` registry `index`/`registry` URL) naming a path that resolves outside the root or is absolute,
+  in-root `.cargo/config*` with any `include` (the included file is neither
+  scanned nor hashed), or one that cannot be parsed (#19616), a symlink that
   leaves the root, an incomplete symlink listing, an unreadable in-root
   configuration file, and a root that reads a `Cargo.lock` or `[workspace]`
   manifest from a parent directory (the root has no lockfile of its own but a
@@ -689,6 +713,9 @@ Given a missing current gate-decision input, the report produces
 `missing_current_input` instead of treating the baseline as resolved.
 
 ## Test Mapping
+
+- `crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::baseline_commands_anchor_outputs_to_the_resolved_root` pins root-anchored baseline paths from a foreign directory and a subdirectory (#18180).
+- `crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::a_relative_input_found_only_under_the_root_is_named` pins the note for a relative input that exists only under the resolved root (#18989).
 
 The implementation adds tests for:
 

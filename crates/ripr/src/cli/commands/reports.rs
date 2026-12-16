@@ -135,16 +135,19 @@ fn gap_decision_ledger(args: &[String]) -> Result<(), String> {
         })?;
     let input = output::gap_decision_ledger::GapDecisionLedgerInput {
         // `root` is consumed as a native path. Display escaping would turn
-        // a literal `%` into a different directory named `%25` (#7382).
-        root: selected_root
-            .to_str()
-            .ok_or_else(|| {
+        // a literal `%` into a different directory named `%25` (#7382). On
+        // Windows the canonical root is a `\\?\` verbatim path; fold it to
+        // the stable command spelling that `check` records as `root`, so the
+        // ledger's `root` equals its `input_root` (#19665). Unix is unchanged.
+        root: crate::agent::loop_commands::root_path_text_for_host(
+            selected_root.to_str().ok_or_else(|| {
                 format!(
                     "reports gap-ledger root {} resolves to a non-UTF-8 path; select a UTF-8 repository root",
                     options.root
                 )
-            })?
-            .to_string(),
+            })?,
+            cfg!(windows),
+        ),
         generated_at: gap_decision_ledger_generated_at()?,
         source_kind: options.source.kind(),
         records_path,

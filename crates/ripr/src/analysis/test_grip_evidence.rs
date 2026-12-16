@@ -48,9 +48,9 @@ use value_contradiction::{
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverDiscriminants,
     change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
-    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
-    range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
-    skipped_branch_change, tuple_branch_reached,
+    change_is_invisible_with_module_constants, every_owner_call_separates, fold_owner_body_at,
+    owner_change_visibility, range_change_visibility, reached_tail_pin_operands,
+    return_seam_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -1298,7 +1298,7 @@ fn credited_related_tests<'a>(
     let constant_name_refusal = (seam_kind == SeamKind::ReturnValue
         && owner_reach
             .as_ref()
-            .is_some_and(|(_, reach)| !reach.name_walk_is_blind())
+            .is_some_and(|(owner, reach)| !reach.name_walk_is_blind(owner))
         && !related.iter().any(|(test, reason)| {
             reason.establishes_reach(true) && super::classify::invokes_opaque_macro(&test.body)
         }))
@@ -3370,11 +3370,20 @@ fn unresolved_reach_limit_for_owner(
     reach_summary: &str,
 ) -> Option<StaticLimitKind> {
     match reach_state {
-        StageState::Opaque | StageState::Weak => owner_fn
-            .and_then(|owner| reach_limit::unresolved_reach_evidence(owner, context))
-            .filter(|(summary, _kind)| reach_summary.contains(summary.as_str()))
-            .map(|(_summary, kind)| kind)
-            .or_else(|| reach_limit::summary_limit_kind(reach_summary)),
+        StageState::Opaque | StageState::Weak => {
+            // Every producer summary embeds its own limit-kind token, one of
+            // the five `summary_limit_kind` reads. A stage summary with none
+            // of them therefore carries no producer witness and has no token
+            // fallback either, so the producer is not asked: its trait-dispatch
+            // tier builds the whole-index type-mention table, which a `weak`
+            // reach with another cause would pay for only to discard.
+            let fallback = reach_limit::summary_limit_kind(reach_summary)?;
+            owner_fn
+                .and_then(|owner| reach_limit::unresolved_reach_evidence(owner, context))
+                .filter(|(summary, _kind)| reach_summary.contains(summary.as_str()))
+                .map(|(_summary, kind)| kind)
+                .or(Some(fallback))
+        }
         _ => None,
     }
 }

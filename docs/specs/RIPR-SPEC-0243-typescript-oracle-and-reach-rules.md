@@ -858,8 +858,12 @@ runs `parseStrict`; a separate `assert.strictEqual(parse('Text/HTML'), ...)`
 in the same test relates the test to `parse`, but the payload never reaches
 `parse`'s changed line. A plain local callback (`assert.throws(bad, ...)`)
 is read through its one-line `const` / `let` / `var` binding or
-`function bad(` line in the body; an unread argument, a multi-line binding
-and a rebound local read `broad_error` / weak. A test that never names the
+`function bad(` line in the body, with or without a type annotation
+(`const bad: () => void = () => parse('')`, amended 2026-12-16, #19535). A
+string-literal member key after a receiver (`lib['parse']`) names the
+owner; the same string as data (`other(['parse'])`) does not. An unread
+argument, a multi-line binding and a rebound local read `broad_error` /
+weak. A test that never names the
 owner (reach through a caller or an import alias) keeps its reading: this
 guard does not follow calls.
 
@@ -1270,7 +1274,19 @@ Candidates come from the first non-empty tier:
    reading function stays `no_static_path`. Reach through a factory const's
    bare-call edges does not extend to its own `ModuleFunction` owner.
    Module-const (`ModuleFunction` value) reach stays same-module only: it
-   does not continue across an import, and an exported value is not followed.
+   does not continue across an import, and an exported value is not followed
+   as a value node (its readers can be closure entries; see below).
+   **Exported value readers (#18431).** An exported module value is still
+   never a followable node, but one that is not call-built and that a
+   same-module node references (in its body or a default parameter,
+   `small = SMALL` or `{ small = SMALL } = options`) is a closure target:
+   its readers reach it as closure entries, so a change to it reads
+   `static_unknown` with the readers' tests related, never `exposed` or
+   `weakly_exposed`. A mutation through the value or an alias
+   (`SMALL.add(x)`, `const s = SMALL`) keeps that reading unknown; a bare
+   rebinding of the name anywhere in the module (`SMALL = ...` on a
+   same-named binding) removes the edge, failing closed to
+   `no_static_path`. Type-only, string and comment mentions add no edge.
    **Built values and function references (#15928).** Two more forms are
    edges of the same graph, under the same hop bound and the same limits.
    `new X(...)` is a read of a module-level `const X`: constructing an
@@ -1983,6 +1999,52 @@ StaticUnknown families always pass it.
   aliased calls retain every such local even when another call determines
   the relation kind. A same-named free export cannot stand for a method.
   Other effect confirmations and value-family rules stay unchanged (#7514).
+
+  **Effect target (#18059).** A strong assertion whose observed expression
+  is a plain state read (a name, member path or index path, optionally ending
+  in `.length`) confirms a changed side effect only when that state may be
+  written by the changed statement: the statement names the asserted root
+  identifier as the head of an access path (a property after a `.`, a string
+  or a comment is not the root; `this.<property>` counts when the asserted
+  root is the instance under test), or a call hands it the root as an
+  argument or receiver, or a bare, `this.` or `super.` callee that resolves
+  to exactly one declaration in the owner's file names it in its body (up to
+  three levels). A method call on another receiver may run test-supplied
+  code unless the receiver is sealed in the owner's file: declared once, not
+  exported, bound to an object literal or to `new C(..)` of a non-exported,
+  non-extending class named nowhere else, mentioned elsewhere only as a
+  method-call receiver (`sink.m(..)`), and with no `this` in its body. A
+  parameter, an import, a global such as `console`, `process`, `globalThis`
+  or `window`, an exported binding, and a private binding the file hands out
+  (an exported class, a mutator that writes `sink.m = f`, a getter that
+  returns it, a method that writes through `this`) can all have their methods
+  replaced by a test, a hook, a helper module or a setup file, so they keep
+  the reading. On a sealed receiver (or a `this`/`super` field), a method
+  declared in the owner's file (a class or object-literal member, resolved
+  by name to exactly one body) is read like a callee; with no declaration
+  there, only a builtin collection or string method, which writes nothing
+  but its receiver, is ruled out. A `new` construction reads the file's one
+  `constructor` body, and keeps the reading when there is not exactly one.
+  The asserted root is resolved only when it is an unrenamed named import
+  (`import { log }`; an alias, a namespace or a default import names the
+  state differently and keeps the reading) or a `new X()` instance. Owner
+  code reaches a test-built instance under its own name, so for one, any
+  member read of the asserted first property (`store.items`, `self.items`)
+  counts as naming it. A test local initialized from a literal that names nothing and
+  that the test never mentions again outside the assertion cannot be written
+  by anything, so it never witnesses the change. Any other local (copied
+  from other state, built from another call, written or passed on after its
+  declaration) may hold what the statement writes. A bare name of a test-built instance (`const r = new X()`), a callee that does not
+  resolve to exactly one body (an import, a method inherited from an imported
+  base class, a name declared twice, a bare `super(...)`, an unreadable
+  file), a spy or mock call record (`spy.mock.calls`, a local made by
+  `vi.spyOn`, `mock.method` and the like), a changed line that is only part
+  of a statement (unbalanced brackets, or a line that starts or ends with a
+  continuation such as a call argument followed by `,`), and any observed
+  expression that is not a plain state read keep the existing side-channel
+  reading. Only credit is withdrawn:
+  an exact `expect(log)` cannot notice deleting `audit(..)` when `audit` never
+  touches `log`, so the finding reads `weakly_exposed`.
 
   An exact `toBe`, `toEqual` or `toStrictEqual` comparison of two fixed
   literals cannot observe a changed effect (#11244). This applies to
@@ -4050,6 +4112,13 @@ keys); do not take the next number.
   pins the read-only allowlist, the shadowed, aliased, passed-along, `let`/`var`,
   assigned and module-mutated refusals, the unused and uncalled-reader controls
   (`no_static_path`), and the called-reader `static_unknown` reading.
+- #18431 (exported value read by a same-module function): `tests/module_value_export_reader_tests.rs`
+  pins the body, default-parameter and destructured-option readers as closure
+  entries, the called-reader `static_unknown` reading, the uncalled-reader and
+  unexported-alias `no_static_path` controls, and the shadowing, member,
+  `export { X }`, type-only, string/comment and same-name rebinding refusals.
+  Fixture `typescript_module_value_unused` reads `static_unknown` through
+  its called reader.
 
 - #12950 (module string constant read through `${X}` or `+`):
   `crates/ripr/tests/typescript_module_string_read.rs` pins the exported-primitive

@@ -824,6 +824,54 @@ wrong credits.
      shadows the same way (#6950): the test file's composed parent chain
      is its enclosing scope beyond its own file, except the parent root
      holding a root-level owner, which is the production scope. A
+     qualified call `Type::name(..)` whose type the test's own file
+     declares runs that type, so it keeps a name-only relation rather than
+     `direct_owner_call` (#19619), in one closed form only. The test fn is a
+     module-level `#[test] fn name() { .. }` (its only attribute exactly
+     `#[test]`, doc comments aside; not `async`, `unsafe`, `const` or
+     `extern`; no parameter, generics or return type) whose body, masked for
+     comments and strings, is nothing but assertion macros (`assert!`,
+     `assert_eq!`, `assert_ne!`, `debug_assert*`) over calls
+     `Type::name(..)`, literals, operators, parentheses and `!` (no `let`,
+     `use`, nested item, block, other macro or format capture). The type name
+     at that module is a `struct`, `enum` or `union` the file declares, by a
+     declaration in the module, an explicit `use`, or a glob of an inline
+     module of the file for a plain `pub` item (a `pub(crate)`, `pub(self)`,
+     `pub(super)` or `pub(in ..)` item is not read; a glob of an ancestor
+     module reads any item); the file holds exactly one
+     inherent `impl <Type>` method of the owner's name for it, and that
+     method is closed: no generics, `self` receiver, `where`, attribute other
+     than a doc comment, `async`, `unsafe` or `extern`; every parameter type
+     and the return type a plainly spelled primitive (`bool`, `char`,
+     `u8`..`u128`, `i8`..`i128`, `usize`, `isize`, `f32`, `f64`) with the file
+     declaring and importing no item of such a name; and every identifier of
+     its body a parameter name or one of `if else match true false return`
+     (a parameter directly before `{` is not read). The file spells no name
+     or `use` path segment like an assertion macro, imports no name `test`
+     or like an inert attribute (`derive`, `allow`, `doc`, ..), holds no
+     inner attribute below the file root and no non-inert one at the root,
+     and holds no `macro_use` or `extern crate`. A path through `crate::` is not
+     read, because the same file text can be compiled under another root
+     (`mod x;`, `#[path]` from `src/`, `include!`), and the package must read
+     paths as edition 2018 or later. The rival `impl` sits directly in
+     modules (not a fn body or `const` block) with only inert attributes. No indexed file may mount the test
+     file again or change its meaning (no `#[path]`, word `include`,
+     `macro_use`, assertion-named `macro_rules!`, macro-built `mod $n;` or
+     `#[$a]` in the workspace, no out-of-line `mod` named like the file,
+     case ignored, and no indexed file in an edition 2015 package), because the
+     mounting file brings its own macros, crate and edition. A file the index skips is not read (a known limit). The rival method is plainly `pub`, because method
+     resolution skips a method the test cannot see for a trait method.
+     Any other shape keeps its earlier reading: a body with an operator on a
+     crate type, a `Drop`, a `Deref`, a const or static read, a call, a `let`
+     or a cast; a test that also reaches the crate by a helper, a fn item
+     used as a value or another crate fn; a `type` alias; a longer path, a
+     method call, an out-of-line module, a `use ... as` rename, a cfg or
+     other rewriting attribute on a binding item, a macro definition or
+     item-position macro, a `#[path]`, a second candidate method, and more
+     than 32 declarations or `impl` blocks of the name. The form leaves the
+     test no wrapper (nested fn, closure, attribute) around its assertions,
+     because a name-only relation beside an inert assertion can rank above the
+     direct call it replaces; shapes outside the form read as before. A
      root-level `use ... as <name>` rebinds the name to a different type
      and shadows too; a plain root-level `use` may re-export production,
      so only renames refuse. An unresolved chain, an `include!` edge, or
@@ -2107,7 +2155,28 @@ change.
    -2`, no assertion on that call can tell the change apart and the pin does
    not credit. A rewrite equal on every probed vector (`a + b` to `b + a`)
    and anything outside the subset keep their current result. This is a
-   bounded static check, not a proof of equivalence.
+   bounded static check, not a proof of equivalence. The neither-version
+   check of item 3 applies to the same lowered call (#19592): when the pin is
+   a plain decimal integer, bare behind a `.0` projection or inside the
+   struct's own constructor (`T(99)`), and both versions return another
+   integer for those operands, the pin does not credit. The constructor form
+   compares with the struct's `==`, so it is read only when that is the
+   derived `PartialEq` (one declaration, no hand-written impl) and the
+   call is not read through `.0`. A bare
+   integer compared with the whole struct, not its `.0`, runs through a
+   `PartialEq<integer>` impl and keeps its current result, as does a
+   computed, bound or suffixed pinned value. A float literal such as `15.0`
+   is not a `.0` projection. The rule covers the owners
+   rule 6 lowers.
+   The `.0` projection of such an owner's call (`owner(..).0`, or `r.0` for
+   a `let r = owner(..);` binding) is read through the same gates whether it
+   is spelled `assert_eq!(owner(..).0, v)` or as the lone top-level `==` of
+   one plain `assert!(owner(..).0 == v)` / `assert!(v == owner(..).0)` (a
+   trailing message argument is allowed; #19608). The `assert!` form hands
+   the pin evaluation the two operands its `assert_eq!` twin is handed, so
+   every refusal above applies unchanged and no new evaluator exists. `&&`,
+   `||`, `!`, `!=`, ordering comparisons, `matches!`, `debug_assert!` and an
+   Err-return guard twin keep their earlier reading.
 
 ### Bool-owner pins
 
@@ -3299,6 +3368,89 @@ function-item alias outside the macro whose statement discards the result
 (#16258). A call that a statement keeps in any other way, a block tail
 (`{ pick(0) }`), a named binding (`let v = pick(0);`), a `?` or a further
 method, stays free and keeps the parsed reading.
+
+### A statement that fails whatever the owner returns (#19186)
+
+A pin beside a top-level statement that always fails is not a discriminator:
+the test fails on the old source and on the changed one, so it cannot notice a
+wrong value. Execution admission refuses every assertion of such a test
+(`AlwaysFailingStatement`), named in the "not credited" note, whether the
+statement comes before or after the pin. The reading is lexical and closed.
+Only the test body's own top-level statements and `let` initializers count,
+never an `if`, loop, closure or nested block, and only these literal forms:
+
+- a statement-position `panic!`, `todo!`, `unimplemented!` or `unreachable!`
+  (a `let` initializer such as `let expected: i32 = todo!(..)` keeps the stub
+  reading and its own note);
+- `assert_eq!(a, b)` over two unequal plain literals, `assert_ne!(a, b)` over
+  two equal ones, `assert!(false)` and `assert!(!true)` (`debug_assert*` is not
+  read: whether it runs depends on the build profile);
+- `None.unwrap()` and `None.expect(..)`;
+- indexing `vec![]` or `[]` by an integer literal, directly or through an
+  immutable top-level `let` of that literal no later `let` rebinds.
+
+The scan follows control flow conservatively. It stops at the first top-level
+statement that can leave the test early: a `return`, a `?`, a `let ... else`,
+a `break` or `continue`, a macro token tree holding a `return`, `?`, `break`
+or `continue` token, a macro outside the standard non-exiting set (the
+assertion, panic, formatting and printing macros, `vec!`, `dbg!`, `matches!`
+and the literal expansions such as `concat!` and `stringify!`, spelled bare or
+through a `std::`/`core::` root the file does not rebind),
+a call or method call named `exit` or `abort`, a call of a function the same
+file declares `-> !`, or a call whose callee is not a plain path. A failing
+statement before that point still runs and
+counts; one after it may never run and does not (`return; assert_eq!(1, 2);`
+and `if cond { return; } assert_eq!(1, 2);` stay `exposed`). A statement under
+`#[cfg(..)]` or `#[cfg_attr(..)]` is never counted as failing, because the
+build may drop it (`#[cfg(any())] assert_eq!(1, 2);` stays `exposed`).
+The failing statement itself is held to the same test: one whose own operands
+can leave the test (`None.expect(if c { return; } else { ".." })`) is not
+counted. A `let` under `#[cfg]` clears what the scan knew about its name and
+never records an empty collection, so `let v = vec![1]; #[cfg(any())] let v:
+Vec<i32> = vec![]; v[0]` is not read as failing. A test refused only for a
+nested third-party comparison macro (`assert!(approx_eq!(..))`, #10389) keeps
+that strict refusal when a later statement always fails, so a caller that
+trusts the comparison macro does not credit it.
+`None.unwrap()` and `None.expect(..)` are not read when the file declares an
+enum variant, `struct`, `const`, `static` or `fn` named `None`, or imports a `None`
+through any `use`; the name may then not be `Option::None`. A `None` brought in
+from another file by a glob import is not visible to this reading.
+
+The forms are matched by macro name as text. A test whose file rebinds one of
+those names keeps the earlier macro-binding refusal, which names the macro
+and not a test defect; a local macro that can return keeps the hidden-expansion
+refusal. As a second guard this reading is skipped in a file that holds any
+`macro_rules!` or `macro` definition, a `macro_use` or `no_implicit_prelude`
+token, or an import that binds one of the read names, and in a file that names
+`exit` or `abort` anywhere outside a string or comment (an alias such as
+`use std::process::exit as quit;` or a same-file helper that ends the process
+could leave the test early with a passing status). A string literal that
+spans lines is not compared. A function in another file that never returns
+without failing (`fn stop() -> ! { std::process::exit(0) }` behind an import)
+is not visible to the scan; that shape still reads the always-failing refusal
+and is a known boundary.
+
+The next step for this refusal names a test defect, not a placement problem:
+remove or fix the statement that fails on every run so the test can pass when
+the owner is right.
+
+A test that also holds `#[should_panic]` keeps its attribute refusal first, and
+is read as before. A rebound macro name keeps its binding refusal.
+
+The class follows the existing leading-`panic!` reading: the refused pin leaves
+no credited oracle, so the finding reads `reachable_unrevealed` (the test
+reaches the owner and no assertion is credited). A form with its own weak
+oracle (`None.unwrap()` is a smoke oracle) reads `weakly_exposed`. Neither can
+read `exposed`. Example:
+
+```rust
+assert_eq!(weight(4), 12);
+assert_eq!(1, 2); // the test fails before and after the change
+```
+
+Controls that keep reading `exposed`: the pin alone, a pin plus a passing
+literal assertion (`assert_eq!(2, 2)`), a pin plus `if cond { panic!() }`, and
+a `Vec` the test mutates before indexing.
 
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 

@@ -153,7 +153,7 @@ Editor & Agent:
   ripr agent review-summary --root PATH [--json]   [advanced]
   ripr swarm queue [--root PATH] [--gap-ledger PATH] [--language NAME] [--top N] [--json | --format json]
   ripr swarm ingest [--root PATH] --result PATH [--json | --format json]
-  ripr plus (--repo-exposure-summary PATH|--gap-ledger PATH) [--check]
+  ripr plus (--repo-exposure-summary PATH|--gap-ledger PATH) [--root PATH] [--check]
 
 PR & Review:
   ripr outcome --before PATH --after PATH [--format md|markdown|text|json] [--out PATH]
@@ -165,7 +165,7 @@ PR & Review:
   ripr pr-evidence [--base REV] [--head REV] [--root PATH] [--check] [options]
   ripr impacted-evidence [--pr-evidence PATH] [--label LABEL] [--labels CSV] [--check]
   ripr annotations [--comments PATH] [--out PATH] [--check]
-  ripr pr-ledger record --pr-number N --base SHA --head SHA (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH) [--label LABEL]... [--recommendation-calibration PATH] [--agent-receipt PATH] [--coverage PATH] [--history PATH] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
+  ripr pr-ledger record --pr-number N --base SHA --head SHA (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH) [--root PATH] [--label LABEL]... [--recommendation-calibration PATH] [--agent-receipt PATH] [--coverage PATH] [--history PATH] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
   ripr pr-comments existing [--root PATH] [--raw PATH|-] [--out PATH]
   ripr pr-comments plan --pr-guidance PATH [--existing-comments PATH] [--mode off|plan|inline] [--out PATH] [options]
   ripr pr-comments requests --pull-request N --head-sha SHA [--root PATH] [--plan PATH] [--output-dir PATH]
@@ -183,10 +183,10 @@ Policy & Gate:
   ripr gate evaluate --pr-guidance PATH [--mode visible-only|acknowledgeable|baseline-check|calibrated-gate] [--baseline PATH] [--labels-json PATH] [--out PATH] [options]
   # acknowledgeable mode blocks eligible gaps unless the PR carries the configured waiver label (default: ripr-waive)
   # baseline-check and calibrated-gate modes require --baseline PATH (otherwise exit 2, config_error)
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH] [--dry-run] [--force]
-  ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
-  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--out PATH]
-  ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH] [--gate PATH] [--pr-guidance PATH] [--recommendation-calibration PATH] [--out PATH] [--out-md PATH]
+  ripr baseline create (--from PATH | --from-check PATH) [--root PATH] [--out PATH] [--dry-run] [--force]
+  ripr baseline diff --baseline PATH --current PATH [--root PATH] [--out PATH] [--out-md PATH]
+  ripr baseline update --baseline PATH --current PATH --remove-resolved [--migrate-legacy-identities] [--root PATH] [--out PATH]
+  ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH] [--gate PATH] [--pr-guidance PATH] [--recommendation-calibration PATH] [--root PATH] [--out PATH] [--out-md PATH]
   ripr policy readiness [--gate-decision PATH] [--baseline-delta PATH] [--out PATH] [--out-md PATH] [options]
   ripr policy operations --policy-readiness PATH [--waiver-aging PATH] [--suppression-health PATH] [--out PATH] [--out-md PATH] [options]
   ripr policy history [--root PATH] --current PATH [--history PATH] [--commit REV] [--pr-number N] [--out PATH] [--out-md PATH] [--out-jsonl PATH]
@@ -204,7 +204,7 @@ Reports:
   ripr reports ts-limitations --check-output PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr reports ts-false-actionable --corpus PATH [--root PATH] [--out PATH] [--out-md PATH]
   ripr receipt write --gap <canonical_gap_id> --verify-command "<cmd>" --status <verify_status> [--packet <packet_id>] [--current-head SHA] [--root PATH] [--out PATH] [--json]
-  ripr receipt check [--path PATH] [--ledger PATH] [--gap <canonical_gap_id>] [--json]
+  ripr receipt check [--path PATH] [--ledger PATH] [--gap <canonical_gap_id>] [--root PATH] [--json]
   ripr feedback record --snapshot ID --reason CODE [--item ID] [--root PATH] [--json] [options]
   ripr feedback export [--root PATH] [--route-quality PATH] [--out PATH] [--json]
 

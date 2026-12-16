@@ -567,7 +567,21 @@ same project also yields (`pkg.py` beside `pkg/__init__.py`) identifies
 neither. Repository scans record the same project-relative names and test-local module shadows as diff checks (they do not run the src-layout ambiguity or rival-definition passes, so a rival root's module is withheld there by the project-root gate alone), except that a capped or discovery-incomplete scan records no project-relative names, and a
 package `__init__.py` of the owner's own project that re-exports the owner is
 also known by its project-relative name (`from pkg import f` for
-`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). A dotted
+`svc/b/pkg/__init__.py`), under the same project-root gate (#13737). That
+initializer may itself name the owner's module by an absolute project-relative
+import (`from pkg.core import f` in `svc/b/pkg/__init__.py`) in both modes when
+the initializer and the module sit in the same project and no other source file
+yields that dotted name under any repository- or project-relative path (a
+repo-root `pkg/core.py`, a sibling project's or a src-layout one), every parent
+name (`pkg`) is yielded only by a package `__init__.py` holding the module or by
+nothing (a plain `pkg.py` is what `import pkg` loads instead), and the run's
+file inventory is complete (a capped walk without the reach scan follows no such
+name); otherwise the re-export is not followed. A rival star import, spelled
+relatively, repository-relatively or project-relatively (`from pkg.other import
+*`), withholds the re-export when the star source defines the name or may bind
+it by an import or assignment of its own (`from .rival import limit`): its body
+is read, and an unreadable, dynamically written or star-importing source, or an
+`__all__` this reader cannot evaluate, fails closed. A dotted
 project-relative name of an installable project (`pyproject.toml`, `setup.py`
 or `setup.cfg`; a `pytest.ini` or `tox.ini` only configures a test run) that no
 other workspace file yields under any import root is the name the project is
@@ -608,6 +622,12 @@ return_value=...)` substitution or of a callee-only patch such as
 `patch("pricing.rate", return_value=3)` names the owner's module only while
 that module name identifies the owner for the test, so a test-local shadow
 (#13706) or a rival src-layout module (#4566) of that name gives none of them.
+The module-constant boundary and the `patch` target also accept the owner's
+project-relative names (#13675) under the same gate: `pricing.LIMIT` or
+`patch("clock.time.time", ...)` in a test of the owner's nested project names
+`svc/b/pricing.py` or `svc/b/clock.py`. A package that only re-exports the
+owner's class is never taken as its defining module there: `pkg.LIMIT` reads the
+initializer's own namespace.
 The source-import reachability walk of `imported_call_operator` is deliberately
 not gated: a stricter walk would find fewer withholding operator definitions
 and so widen credit.
@@ -724,6 +744,57 @@ calls `_cmp`; #17472). Whether a test exercises such a dunder follows the
 module-helper dunder rule (RIPR-SPEC-0201 example 7), these callers are
 scanned after every direct caller, and the relation stays the weak, uncertain
 `helper_owner_call` with no oracle.
+A method is related the same way through a top-level function of its module
+that calls it on an attribute of a typed receiver (#19633): `out.flags.is_(...)`
+where the parameter is annotated `out: Output` (or the function binds `out`
+once, in a statement of its own body, to `Output(...)`), and `Output.__init__`
+assigns `self.flags = Flags()` directly. The tests that reach that function,
+itself or through the caller walk above it, get the weak `helper_owner_call`
+relation to `Flags.is_`; it carries no graded oracle and never reaches
+`exposed`. The walk above the function is the one a function owner gets,
+unchanged: the same two bounds and limit, a caller in another module read as
+`cross_module_caller_call`. A method that bare-calls the function is not
+taken as a caller; it is left unfollowed like the method callers below.
+
+Every condition withholds. The receiver is a positional or keyword-only
+parameter annotated with the class's bare name, quoted or not, and bound
+nowhere else in the function; or a local with exactly one binding in the
+function, a direct statement `out = Output(...)`, where neither a parameter
+nor another binding of the function is named `Output`. A lambda parameter or
+comprehension target of the receiver's name drops it, and so does a walrus in
+a lambda's default or a `nonlocal` or `global` declaration of it anywhere in
+the function. A local receiver counts only for calls written after the
+statement that constructs it, and a call written in a lambda body or a
+generator expression is not counted. In a method, an
+annotation whose name the enclosing class body binds is not read, and `self`
+is a receiver of its own class only to find the method callers named below.
+Both classes are top-level, defined once, and written without bases, keywords,
+decorators or an attribute hook (`__new__`, `__getattr__`, `__getattribute__`,
+`__setattr__`); no class of the module names the receiver's class as a base,
+and no assignment binds it directly to a second name (`Base = Output`, alone
+or as an element of a tuple or list).
+`Output` has a single undecorated `__init__`, with no store of an attribute
+named `__init__` in the module, that does not rebind its first
+parameter or bind the name `Flags`, and the assignment is a statement of its
+body, not one under a condition. The class body binds no `flags` of its own,
+and nothing in the module stores an attribute named `flags` a second time, on
+any receiver, or stores one named like the method. The method is a single
+undecorated `def` in its class body, and the call is in the function's own
+scope. A module that names `setattr`, `delattr`, `vars`, `__setattr__`,
+`__delattr__`, `__dict__` or `__class__`, or whose bindings cannot be
+enumerated, yields no such edge.
+
+A method that makes the call is not taken as a caller, since a test's
+`x.method(...)` is matched on the method name alone. The call site is still
+known, so it counts as an unfollowed path for the call-variant and
+constant-arithmetic rules, and a method with no related test reads
+`static_unknown` with `python_transitive_reach_unresolved`, the evidence
+naming the method, instead of `no_static_path`. Not seen: a subclass or an
+attribute store in another module, a class that reaches a base list through
+an expression (`type(...)`, a conditional, a container, a default argument),
+and a call inside a nested function or an `async` method, which stays a silent
+`no_static_path`.
+
 A test is also related with the weak `helper_owner_call` relation when its
 body bare-calls a same-file value helper whose own body calls the owner by the
 direct-call rules, read with the helper's module imports, where a
@@ -761,7 +832,30 @@ target) or passes it as a keyword (`patch.multiple(TestCli, get_params=...)`),
 when the test's text may rebind `self` after its receiver parameter (a tuple
 or loop target, a nested `def` or a `lambda` parameter), or when the test is
 defined in another class, a subclass included. A name assembled at run time,
-a write from another file and a `__getattribute__` hook are not seen.
+a write from another file and a `__getattribute__` hook are not seen. A test
+method may be `async def`; the helper stays synchronous.
+For both helper kinds (#19530), read on the parsed file: a helper call inside
+the body of a `lambda` that nothing in the test invokes
+(`queue.submit(lambda: run(1))`) is not a call of the helper. A lambda is
+invoked when it is called on the spot or handed to a `raises` or `warns`
+checker (`self.assertRaises(ValueError, lambda: run(1))`), `sorted`, `sort`,
+`max`, `min` or `reduce`; a call in a lambda's parameter default runs where
+the lambda is built. Code that does not run on a call of the helper is not
+read for the owner call: a generator expression nothing consumes
+(`return (total(n) for n in values)`), where a generator is consumed when it
+is an argument of a call, and the name of a method called on a literal
+(`{"key": 1}.get("key")`), which is never a workspace method. `iter`, `map`,
+`filter`, `zip`, `enumerate` and `reversed` are lazy: they consume a
+generator, and `map` and `filter` apply a lambda, only when their own result
+is an argument of another call (`list(map(...))`). A generator bound to a
+name and consumed later reads as unconsumed, and so does its eagerly
+evaluated first iterable; a generator or a lazy builtin that is starred,
+unpacked or the iterable of a `for` statement or of a list, set or dict
+comprehension is consumed (`for v in map(lambda n: run(n), cases)`). A lambda handed to any other
+callee (`Thread(target=...)`, `executor.submit`) reads as not invoked. A
+name, a call result or a subscript as a method's receiver keeps the
+attribute-name reading. A test whose definition is nested or repeated keeps
+the text reading alone.
 A top-level helper function that no test calls itself is related, with the
 weak `route_helper_call` relation, to a test that requests a route whose
 handler directly calls the helper (#14150). The handler must be a top-level
@@ -1623,7 +1717,14 @@ Rust activation boundary rule. When a strong related test calls the owner with
 at least one literal argument, `exposed` requires one of those calls to bind
 both comparison operands to equal values: each operand is a literal or an owner
 parameter bound to a literal argument or literal default (positional, keyword,
-import-alias, and method calls after `self`). Literal owner arguments, and the
+import-alias, and method calls after `self`). A call whose result no strong
+assertion of its test reads is not one of those calls (#18243): a bare call
+statement (`cache.expire(3, 3)`), a call bound to plain names no other line
+of the test mentions, and a call inside a weaker assertion
+(`assertIsNotNone(cache.expire(3, 3))`) place the boundary input without
+observing what the owner returns there. Only statements of the test body
+itself are read this way: a call nested in a `with pytest.raises(...)`, a
+loop or another block, and any other statement shape, keeps the call. Literal owner arguments, and the
 boundary equality when observed, are recorded in `observed_values`. Otherwise
 the finding fails closed to `weakly_exposed` and the infection stage reads
 `weak`. A rewrite that keeps the predicate true on exactly the same integers
@@ -2785,6 +2886,29 @@ Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_
 `call_variant_tests.rs::a_held_key_is_read_whatever_the_dict_key_order`,
 `call_variant_tests.rs::a_parametrized_dict_keeps_a_get_fallback_change_exposed`.
 
+The same gate reads a one-line edit that drops the default of a whole-line
+`next(<iterator>, <literal>)` statement, to `next(<iterator>)` or
+`next(<iterator>, )` (#18201). The result differs only once the iterator is
+exhausted, so reach plus an exact oracle is not evidence the edit is noticed.
+Unlike the sibling variants, the finding is withheld (`weakly_exposed`, missing
+check naming an input that exhausts the iterator) unless a strong related call
+provably exhausts it: the owner must be straight-line code binding the
+iterator by `a, b, c = tee(<param>[, n])` (`itertools.tee`, with as many
+targets as `n`, or two when `n` is omitted) or `it = iter(<param>)`, followed only by `next(<iterator>, <scalar>)`
+statements before the changed one, with `<param>` a stable parameter named
+once at the binding, and a strong call must bind `<param>` to a list, tuple or
+set display of scalar literals whose written count (duplicates included, an
+upper bound on the iterator's length) is no more than the count of earlier
+`next` calls on that iterator. An unread owner shape, a parametrized
+or non-display input, or no strong row leaves the edit withheld. `next` and
+`iter` must be the builtins.
+
+Tests: `call_variant_tests.rs::a_dropped_next_default_is_one_call_variant`;
+fixtures `python_dropped_next_default` (`weakly_exposed`),
+`python_dropped_next_default_exhausting` (`exposed`),
+`python_dropped_next_default_tee_mismatch` (`weakly_exposed`) and
+`python_dropped_next_default_duplicates` (`exposed`).
+
 ## Changed Range Header Amendment (#12948)
 
 A strong exact-value assertion on an owner does not establish that a changed
@@ -2850,6 +2974,100 @@ remain unresolved. This does not add a repair-packet producer or change the
 packet validator. The Rust range-bound producer in RIPR-SPEC-0370 remains a
 separate proposed contract.
 
+## Calls Back Into the Owner Amendment (#19548)
+
+The activation rules read the strong related test calls as the inputs the
+changed line sees: the predicate boundary, a guarded arm, a `match` arm, a
+conditional-expression arm, a nested call under a parent guard, membership
+members, a single-operand test swap, an `and`/`or` swap, a removed term and a
+local closure argument, changed `match` alternatives. That reading holds only
+while every run of the owner starts at a test call. An owner that runs again inside one test call sees an
+argument no test spells:
+
+```python
+def fee(n):
+    if n == 0:
+        return fallback()
+    if n > 100:
+        return 2
+    return 1
+
+def fallback():
+    return fee(100)
+```
+
+`fee(0)` evaluates `n > 100` at `n == 100`, so tests that call `fee(0)`,
+`fee(5)` and `fee(500)` tell `>` from `>=`. A function that calls itself is
+the same case: `count(5)` over `1 + count(n + 1)` meets every value up to the
+stop condition.
+
+A textual reading of the owner's file marks such an owner
+(`owner_reentry.rs`): the owner calls itself, or it calls, directly or through
+other functions of the file, a function that calls it. Only a call spelled as
+code counts, not one in a string or a comment, and only in a form that names
+the called function:
+
+- a function outside a class: its bare name followed by `(`;
+- a method: `Class.name(` anywhere, or `self.name(` / `cls.name(` in a method
+  of the same class;
+- `__init__`, `__new__` and `__post_init__`: also the bare `Class(`.
+
+`super().name(`, a call on any other receiver (`self._items.get(`), a bare
+call inside a method to a name the method shares (`round(self.v)`), a bare
+call to a name that is a parameter of the caller, a call to a nested function
+from outside the function that holds it, and a call inside a lambda body on
+the lambda's own line name no function here; the code after the lambda body
+still counts. A function that only calls the owner, with no call path from
+the owner to it, is not a cycle and changes nothing. A walk that visits more than
+64 functions stops and answers "no". The mark is found per classification and
+is not stored with the file's facts.
+
+For a marked owner:
+
+- the shared reader of strong test calls reports a gap, so each rule that
+  needs every strong input declines and the finding keeps the verdict the
+  other rules give;
+- the predicate boundary rule reports a miss that names an input to add as
+  unresolved instead, with the reason that the owner may run again inside a
+  test call, and names no input. A call read on the boundary still credits. A
+  miss that names no input (a predicate the rule cannot read, a test call it
+  could not place) and a changed `!=` comparison stay as they are;
+- the membership rule, which otherwise tolerates an unread test call and says
+  so, declines;
+- the changed `match` alternatives rule declines when no test call witnesses
+  the edit;
+- the whole `match` arm rule (#16300) declines when no test call witnesses
+  the added or removed arm;
+- the nested-call rule declines when the enclosing function is marked;
+- a removed line is classified with the mark read from the new file.
+
+Readings that credit on one witnessing test call read the test calls as
+written, since a second run takes no witness away: the `match` alternatives
+witness, the entered-guard credit, and the changed range header rule (#12948),
+which reports an unknown and keeps doing so.
+
+Limits that leave the earlier reading in place: a cycle through another
+module; a call through an alias, a lambda, a stored attribute or a base class;
+the owner handed on as a value (`apply(fee, 100)`); a method Python calls for
+an operator or a builtin (`self + x`, `len(self)`); recursion through another
+object (`self.left.depth()`); a decorator that calls the function again; a
+cycle longer than the walk's budget.
+
+Limits the other way, where a call is read though it may not run inside the
+test call and the rules then decline: a call written in a nested function the
+caller only defines or hands on (a callback), a bare call to a name a local
+assignment has rebound, a call in a default argument or a decorator
+expression, a call in a lambda body continued on a later line, and
+`self.name(` between two classes that share their innermost name.
+
+Tests:
+`owner_reentry_tests.rs::a_call_back_into_the_owner_withdraws_the_missing_input_gap`,
+`owner_reentry_tests.rs::a_caller_that_closes_no_cycle_leaves_the_gap`,
+`owner_reentry_tests.rs::the_range_rule_keeps_its_unknown`,
+`owner_reentry_tests.rs::the_boundary_reason_names_the_second_run`,
+`owner_reentry_tests.rs::a_walk_past_its_budget_leaves_the_gap` and
+`owner_reentry_tests.rs::a_call_form_names_the_function_it_calls`.
+
 ## Nested Route-Client Fixture Amendment (#14141)
 
 A route client built by a fixture over one of its parameters
@@ -2891,6 +3109,46 @@ Tests: `route_identity_tests.rs::a_nested_fixture_client_over_the_owners_app_is_
 `literal_fixture_tests.rs::a_positional_only_test_parameter_is_not_a_fixture_request`,
 `route_identity_tests.rs::an_exit_whose_value_starts_with_punctuation_fails_the_chain_closed` and
 `route_identity_tests.rs::an_exit_the_reader_cannot_use_fails_the_chain_closed`.
+
+## Owner Re-entry Amendment (#19538)
+
+The rules that withhold `exposed` because every strong related call passes an
+input both versions treat alike (a changed numeric literal, #16973, and the
+call-variant edits of #16203) read only the inputs a test spells. When the
+owner calls a function of its own module that calls the owner back, the
+changed line runs again on another input: `months(1)` returns
+`default_months()`, which returns `months(137)`.
+
+Those rules therefore do not apply when the owner reaches itself through the
+functions of its module: the module's top-level functions and the methods of
+its top-level classes, starting from the owner's body, recursion included. A
+call is read from the tokens: a bare `name(`; `recv.name(` on any receiver when
+a method has that name; for a module function, `mod.name(` whose receiver
+chain starts at a name one of the module's imports binds; and an f-string
+replacement field that spells `name(`. The finding then keeps the verdict the
+other rules give. A method of another object (`"a-b".count("-")`,
+`text.count(sep)`), a mention in a comment, string literal or f-string text
+outside a field, and a caller of the owner that the owner never reaches do not
+stop the rules. Such a caller is a helper, which the existing caller scans read
+through its own tests.
+
+Limit: a function of another module that the owner calls and that calls the
+owner back is not seen, nor is a call through a module fetched at run time
+(`sys.modules[__name__].owner(...)`, `importlib.import_module(...).owner(...)`),
+through a variable bound to the module (`lib = src.lib`), or through an alias
+the module imports for its own function (`from src.lib import owner as
+other`). A function passed as a value (`map(fallback, xs)`), a class whose
+constructor or property calls the owner, and a `def` nested in a block other
+than a class body are not read as call-graph edges. An owner whose own `def`
+is not among the module's top-level functions and top-level class methods (a
+`def` inside an `if` or another function) keeps the other rules' verdict,
+since its calls cannot be walked. For a method owner, `recv.name(` on any
+receiver counts, so a reached function that calls a same-named method of
+another object also keeps that verdict.
+
+Tests:
+`constant_arithmetic_tests.rs::a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict`,
+`constant_arithmetic_tests.rs::only_a_call_back_from_a_function_the_owner_calls_keeps_exposed`.
 
 ## Route Factory and Router Inclusion Amendment (#14144, #14145)
 

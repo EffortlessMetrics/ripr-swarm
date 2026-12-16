@@ -440,8 +440,31 @@ fn assert_static_limit(finding: &Finding, kind: StaticLimitKind, expected_text: 
         finding.missing
     );
     let recommended = finding.recommended_next_step.as_deref().unwrap_or_default();
+    // #17401: the next step is user-facing guidance, never the analyzer's
+    // own repair route ("add ... support"). Limits raised from the changed
+    // production code say a test cannot clear them (#17693) instead of
+    // asking for a test that may already exist; a mocked module keeps the
+    // shared test-shaped guidance, which a test change can settle.
+    let production_side = matches!(
+        kind,
+        StaticLimitKind::DynamicDispatch
+            | StaticLimitKind::Metaprogramming
+            | StaticLimitKind::DecoratorIndirection
+            | StaticLimitKind::MissingImportGraph
+    );
+    // Pinned as literal text, not only compared with the shared owner, so a
+    // regression in `next_step_for_language` itself still goes red here.
+    let guidance_ok = if production_side {
+        recommended.contains("Check by hand that a test")
+            && recommended.contains("a test cannot clear this limit, because")
+            && !recommended.contains(kind.next_step().trim_end_matches('.'))
+    } else {
+        recommended.contains(kind.next_step().trim_end_matches('.'))
+    };
     assert!(
-        recommended.contains(expected_text) && recommended.contains("Repair route:"),
+        recommended.contains(expected_text)
+            && guidance_ok
+            && !recommended.contains("Repair route:"),
         "expected limitation-oriented next step for {expected_text:?}, got {recommended:?}"
     );
     assert!(finding.activation.missing_discriminators.is_empty());
@@ -13376,10 +13399,10 @@ fn tsconfig_alias_resolution_flag_on_credits_test_as_exposed() -> Result<(), Str
 }
 
 /// RIPR-SPEC-0099 test 2 — DEFAULT-OFF CONTROL:
-/// Identical setup, alias_map=None (flag OFF) → stays `no_static_path`,
-/// BUT the `typescript_path_alias_unresolved` disclosure limitation IS emitted.
+/// Identical setup, alias_map=None (flag OFF) → reads `static_unknown` when the
+/// alias gap names the owner (#16971), with the disclosure limitation present.
 #[test]
-fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> Result<(), String> {
+fn tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure() -> Result<(), String> {
     let owner = TypeScriptOwner {
         name: "applyDiscount".to_string(),
         file: PathBuf::from("src/owner.ts"),
@@ -13420,7 +13443,7 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
     let all_owners = [owner];
     let all_tests = [test];
 
-    // Flag OFF (no alias map) → alias cannot resolve → no_static_path.
+    // Flag OFF (no alias map) → alias cannot resolve → static_unknown (#16971).
     let finding = classify_change(
         Path::new("src/owner.ts"),
         1,
@@ -13435,8 +13458,8 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
 
     assert_eq!(
         finding.class,
-        ExposureClass::NoStaticPath,
-        "flag OFF: expected NoStaticPath (alias not resolved), got {:?}",
+        ExposureClass::StaticUnknown,
+        "flag OFF: expected StaticUnknown (unresolved owner import), got {:?}",
         finding.class
     );
     assert!(
@@ -13452,13 +13475,13 @@ fn tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure() -> 
     Ok(())
 }
 
-/// #4550: when the only test that plausibly reaches the owner imports it
-/// through an alias ripr did not resolve, the no-reach `missing` summary and
-/// next step name that import and the limitation's own recovery instead of
-/// claiming no test references the owner. A finding without the limitation
-/// keeps the generic text. The class stays `no_static_path` either way.
+/// #4550 / #16971: when the only test that plausibly reaches the owner imports it
+/// through an alias ripr did not resolve, the `missing` summary and the
+/// `static_unknown` preview advisory name that import, the specifier, and the
+/// limitation's own recovery instead of claiming no test references the owner.
+/// A finding without the limitation keeps the generic no-reach text.
 #[test]
-fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), String> {
+fn unresolved_alias_import_names_import_in_static_limit_next_step() -> Result<(), String> {
     let owner = TypeScriptOwner {
         name: "applyDiscount".to_string(),
         file: PathBuf::from("src/owner.ts"),
@@ -13516,7 +13539,7 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
         "applyDiscount",
         "const result = applyDiscount(100, 10);\nexpect(result).toBe(90);",
     )])?;
-    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
     assert_evidence_contains(
         &finding,
         "typescript_limitation: typescript_path_alias_unresolved",
@@ -13544,9 +13567,12 @@ fn unresolved_alias_import_names_the_import_in_no_reach_text() -> Result<(), Str
         .as_deref()
         .ok_or("expected a next step")?;
     assert!(
-        next.contains("test `discounts` imports `applyDiscount` through `@/owner`")
+        next.starts_with(
+            "TypeScript preview advisory: test `discounts` imports `applyDiscount` through non-relative specifier `@/owner`, which ripr did not resolve"
+        ) && next.contains("alias resolution is not enabled")
+            && next.contains("`[typescript] resolve_tsconfig_paths` is false in ripr.toml")
             && next.contains("set `[typescript] resolve_tsconfig_paths = true` for credit"),
-        "next step must name the import and the recovery, got: {next}"
+        "next step must name the import, specifier, and recovery, got: {next}"
     );
 
     // Negative control: a test that neither imports nor calls the owner
@@ -13930,8 +13956,8 @@ fn tsconfig_alias_resolution_multi_entry_value_fails_closed() -> Result<(), Stri
 
     assert_eq!(
         finding.class,
-        ExposureClass::NoStaticPath,
-        "ambiguous (multi-entry): expected NoStaticPath (fail-closed), got {:?}",
+        ExposureClass::StaticUnknown,
+        "ambiguous (multi-entry): expected StaticUnknown (fail-closed alias gap), got {:?}",
         finding.class
     );
     // Disclosure limitation must be emitted even when flag ON but alias ambiguous.
@@ -22320,6 +22346,7 @@ mod mocked_callee_tests;
 mod module_const_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
+mod module_value_export_reader_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;
@@ -22350,6 +22377,7 @@ mod rounding_mode_tests;
 mod runner_test_exclude_tests;
 mod runner_test_include_tests;
 mod scope_receiver_tests;
+mod self_name_import_static_unknown_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
 mod string_length_boundary_tests;
@@ -22405,6 +22433,7 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
         |_| false,
         Some(&map),
         None,
+        None,
     ) else {
         return Err("expected a workspace package import gap".into());
     };
@@ -22425,6 +22454,7 @@ fn unresolved_workspace_package_import_names_the_manifest() -> Result<(), String
         std::slice::from_ref(&other),
         |_| false,
         Some(&map),
+        None,
         None,
     ) else {
         return Err("expected an unrelated bare specifier gap".into());
