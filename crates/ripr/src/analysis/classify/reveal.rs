@@ -1525,20 +1525,18 @@ fn twin_call_follows(word: &str, after: &str) -> bool {
 /// Whether a name is the callee of a parenthesized call: `(make_bag)(20)`
 /// or `((make_bag))(20)` runs `make_bag` like `make_bag(20)` (#19677).
 /// `before` is the text ahead of the name and `after` the text after it.
-/// The opening parenthesis must group (not follow a callee, an index or
-/// another group), so the argument in `apply(make_bag)(20)` is not read as
-/// the callee.
+/// The opening parenthesis must group (not follow a callee, an index,
+/// another group, a turbofish or a macro name), so the argument in
+/// `apply(make_bag)(20)` is not read as the callee. A keyword (`return`,
+/// `if`, `match`), `=>`, `->`, a spaced comparison or a prefix `!` still
+/// groups.
 fn twin_parenthesized_call(before: &str, after: &str) -> bool {
     let mut before = before.trim_end();
     let mut after = after.trim_start();
     let mut wrapped = false;
     while let (Some(open), Some(close)) = (before.strip_suffix('('), after.strip_prefix(')')) {
         let ahead = open.trim_end();
-        if ahead
-            .chars()
-            .next_back()
-            .is_some_and(|ch| twin_ident(ch) || matches!(ch, ')' | ']' | '>' | '!'))
-        {
+        if twin_paren_follows_callee(ahead, open.len() > ahead.len()) {
             return false;
         }
         before = ahead;
@@ -1665,6 +1663,30 @@ fn twin_path_step(before: &str) -> bool {
 }
 
 /// A keyword that may be followed by a parenthesized expression.
+/// Whether an opening parenthesis after `ahead` (its text with trailing
+/// space trimmed; `spaced` when space was trimmed) calls or indexes into
+/// what `ahead` ends with rather than grouping.
+fn twin_paren_follows_callee(ahead: &str, spaced: bool) -> bool {
+    let mut back = ahead.chars().rev();
+    match (back.next(), back.next()) {
+        (Some(ch), _) if twin_ident(ch) => {
+            let word_start = ahead
+                .char_indices()
+                .rev()
+                .take_while(|(_, ch)| twin_ident(*ch))
+                .last()
+                .map_or(0, |(at, _)| at);
+            !twin_keyword_before_paren(&ahead[word_start..])
+        }
+        (Some(')' | ']'), _) => true,
+        // `f::<T>(..)` calls; `=>`, `->` and a spaced `a > (..)` group.
+        (Some('>'), Some(prev)) => !(matches!(prev, '=' | '-') || spaced || prev.is_whitespace()),
+        // `name!(..)` is a macro; a prefix `!(..)` negates a group.
+        (Some('!'), Some(prev)) => twin_ident(prev),
+        _ => false,
+    }
+}
+
 fn twin_keyword_before_paren(word: &str) -> bool {
     matches!(
         word,

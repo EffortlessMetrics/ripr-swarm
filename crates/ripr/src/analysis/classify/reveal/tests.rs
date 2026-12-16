@@ -9775,6 +9775,22 @@ fn a_parenthesized_helper_call_in_a_twin_argument_is_judged() {
     assert!(!twin_parenthesized_call("x.extend(apply(", ")(20)"));
     assert!(!twin_parenthesized_call("x.extend((", ").items"));
     assert!(!twin_parenthesized_call("x.extend(v[0](", ")(20)"));
+    // A keyword, `=>`, `->`, a spaced comparison and a prefix `!` group;
+    // a turbofish, a macro name and an unspaced `>` call.
+    for before in [
+        "return (",
+        "if (",
+        "match (",
+        "x => (",
+        "-> (",
+        "a > (",
+        "x.extend(!(",
+    ] {
+        assert!(twin_parenthesized_call(before, ")(20)"), "{before}");
+    }
+    for before in ["x.extend(f::<u8>(", "x.extend(vec!(", "x.extend(a>("] {
+        assert!(!twin_parenthesized_call(before, ")(20)"), "{before}");
+    }
 }
 
 /// #18003 queue ejection: a twin whose compared field is wholly replaced
