@@ -395,7 +395,13 @@ pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
     let manifest_path = out_dir.join(SUMMARY_MANIFEST);
     let Some(request) = request else {
         write_manifest(&manifest_path, "", SUMMARY)?;
-        println!("No findings and no earlier RIPR summary comment: nothing to post.");
+        if crate::output::review_comments::digest::preview_files_unlisted(&guidance) {
+            println!(
+                "Nothing to post: the review report lists Rust findings only and has none, and there is no earlier RIPR summary comment. Findings for the changed Python, TypeScript or JavaScript files are in the job summary and the diff check report."
+            );
+        } else {
+            println!("No findings and no earlier RIPR summary comment: nothing to post.");
+        }
         return Ok(());
     };
     let file = options.out_dir.join("summary-request.json");
@@ -502,7 +508,7 @@ fn manifest_field(text: &str) -> String {
 fn read_json(path: &Path, command: &str) -> Result<Value, String> {
     // A `gh api ... > raw.json` or review-guidance file saved by a Windows
     // PowerShell 5.1 redirect is UTF-16 with a mark (#15936).
-    let text = crate::bounded_input::read_artifact_text(path)
+    let text = crate::bounded_input::read_regular_artifact_text(path)
         .map_err(|err| format!("{command} could not read {}: {err}; check the path exists and you can access it, then rerun", path.display()))?;
     serde_json::from_str(&text).map_err(|err| {
         format!(

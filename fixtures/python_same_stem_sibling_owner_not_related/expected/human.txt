@@ -57,7 +57,7 @@ Next: drill into the top finding:
 
 Hidden:
   3 lower-priority finding(s) omitted from default human output (Python preview: 3).
-    - pricing.py:11-13 (no path); 3 changed behaviors in `loyalty_price`; kinds: predicate, return_value; reason: No Python test references `loyalty_price(`; add a pytest or unittest test that calls the changed owner.
+    - pricing.py:11-13 (no path); 3 changed behaviors in `loyalty_price`; kinds: predicate, return_value; reason: ripr found no Python test that references `loyalty_price(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding…
   Hidden classes:
     no path = no test path was found
   Full evidence: rerun with --format human-full

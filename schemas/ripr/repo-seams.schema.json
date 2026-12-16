@@ -193,11 +193,11 @@
               ]
             },
             "base_revision": {
+              "description": "The --base value as given, or null without one. A run with --diff echoes it unresolved, so it can be empty.",
               "type": [
                 "string",
                 "null"
-              ],
-              "minLength": 1
+              ]
             },
             "input_identity": {
               "type": "string",

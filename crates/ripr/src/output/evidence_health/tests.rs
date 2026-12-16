@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use crate::domain::DiscriminatorShape;
 use std::path::PathBuf;
 
@@ -269,7 +270,7 @@ fn calibration_context_refuses_json_that_ripr_calibrate_did_not_write() -> Resul
         Ok(calibration) => return Err(format!("a 500-digit version loaded as {calibration:?}")),
         Err(error) => error,
     };
-    assert!(error.contains("...; evidence-health reads"), "{error}");
+    assert!(error.contains("...; supported schemas"), "{error}");
     assert!(error.len() < 400, "{error}");
     for (contents, expected) in cases {
         let error = match EvidenceHealthCalibration::from_json("cal.json".to_string(), contents) {

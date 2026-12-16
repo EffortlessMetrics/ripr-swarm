@@ -1479,7 +1479,7 @@ fn six_step_agent_contract_holds_through_cli_and_mcp() -> Result<(), String> {
 fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
     use sha2::{Digest as _, Sha256};
     const TEST_FILE: &str = "tests/p.rs";
-    const NEW_TEST: &str = "discounted_total_boundary_discriminator";
+    const NEW_TEST: &str = "discounted_total_boundary_test";
     let weak = "#[test]\nfn below() { assert_eq!(discounted_total(50,100),50); }\n#[test]\nfn above() { assert_eq!(discounted_total(10000,100),9990); }\n";
     let fixture = Fixture::rust("six-step", Some(weak))?;
     let read = |path: &str| std::fs::read(fixture.0.join(path)).map_err(|e| format!("{path}: {e}"));
@@ -1984,5 +1984,242 @@ fn called_unreached_proposal_cannot_prepare_a_repair_over_stdio() -> Result<(), 
         assert!(!fixture.0.join("tests/loyalty_price.rs").exists());
         assert!(!fixture.0.join("target/ripr/repair-attempts").exists());
     }
+    Ok(())
+}
+
+/// #18063: a re-check after a test edit says what changed. The first refresh
+/// carries no `since_previous`; a worktree refresh after adding a direct test
+/// of the changed owner reports the item's class or related-test change
+/// against the previous snapshot, and an unchanged re-check says the snapshot
+/// is identical instead of leaving only a new snapshot id to compare.
+#[test]
+fn recheck_refresh_reports_what_changed_since_the_previous_snapshot() -> Result<(), String> {
+    let lib = |op: &str| {
+        format!(
+            "pub fn discount(qty: u32) -> u32 {{\n    if qty {op} 10 {{ 5 }} else {{ 0 }}\n}}\n"
+        )
+    };
+    let fixture = Fixture::create(
+        "recheck-delta",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib(">=")),
+            (
+                "tests/discount.rs",
+                "use fx::discount;\n#[test]\nfn total_positive() {\n    assert!(discount(12) > 0);\n}\n".to_string(),
+            ),
+            (".gitignore", "target/\n.ripr/\n".to_string()),
+        ],
+        &[("src/lib.rs", lib(">"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let first = mcp.tool("ripr_refresh", json!({}))?;
+    assert_eq!(first["attempt"]["state"], "completed", "{first}");
+    assert!(
+        first.get("since_previous").is_none(),
+        "a first refresh has nothing to compare: {first}"
+    );
+    let before = mcp.tool("ripr_list_gaps", json!({}))?;
+    let items = before["items"].as_array().ok_or("list omitted items")?;
+    assert!(
+        !items.is_empty(),
+        "precondition: the weak test leaves a gap: {before}"
+    );
+
+    // Unchanged re-check: identical snapshot, said so.
+    let same = mcp.tool("ripr_refresh", json!({}))?;
+    let delta = &same["since_previous"];
+    assert_eq!(delta["identical"], true, "{same}");
+    assert_eq!(delta["class_changed_total"], 0, "{same}");
+    assert_eq!(delta["unchanged"], json!(items.len()), "{same}");
+    assert!(
+        delta["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("identical"),
+        "{same}"
+    );
+
+    // Saved test edit: pin the boundary exactly.
+    std::fs::write(
+        fixture.0.join("tests/discount.rs"),
+        "use fx::discount;\n#[test]\nfn total_positive() {\n    assert!(discount(12) > 0);\n}\n#[test]\nfn boundary() {\n    assert_eq!(discount(10), 0);\n    assert_eq!(discount(11), 5);\n}\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let after = mcp.tool("ripr_refresh", json!({ "source": "worktree" }))?;
+    assert_eq!(after["attempt"]["state"], "completed", "{after}");
+    let delta = &after["since_previous"];
+    assert_eq!(delta["identical"], false, "{after}");
+    assert_eq!(
+        delta["previous_snapshot_id"], same["snapshot"]["snapshot_id"],
+        "{after}"
+    );
+    assert_eq!(
+        delta["comparable"], true,
+        "committed then worktree is a re-check: {delta}"
+    );
+    assert_eq!(delta["previous_source"], "committed", "{delta}");
+    // The edited item must be the one that moved, as a class change, a
+    // related-test count change, or a removal (the gap closed).
+    let gap_id = items[0]["canonical_id"].clone();
+    let named = |list: &str, key: Option<&str>| {
+        delta[list].as_array().is_some_and(|entries| {
+            entries.iter().any(|entry| match key {
+                Some(key) => entry[key] == gap_id,
+                None => *entry == gap_id,
+            })
+        })
+    };
+    assert!(
+        named("class_changed", Some("canonical_id"))
+            || named("related_tests_changed", Some("canonical_id"))
+            || named("removed", None),
+        "the edited gap {gap_id} must show as moved: {delta}"
+    );
+
+    // Another base is a different subject, not a re-check.
+    let other = mcp.tool("ripr_refresh", json!({ "base": "HEAD" }))?;
+    assert_eq!(other["attempt"]["state"], "completed", "{other}");
+    assert_eq!(other["since_previous"]["comparable"], false, "{other}");
+    Ok(())
+}
+
+/// #18039: a changed arm whose only test reaches it through a helper the
+/// analysis does not trace resolves to a seam the shared repair gate refuses,
+/// and the card read binds no seam for it. The card refusal must say what
+/// `ripr_list_gaps` (`seam_gate_refused`), `ripr_prepare_repair` and
+/// `ripr agent card` say for the same item: it names the refused seam and the
+/// gate's reason, and routes to the manual `ripr_get_gap` route without a
+/// retry. Before, it said "no classified seam owner-discriminated binds", which
+/// agents read as a contradiction of the list and of the prepare refusal.
+#[test]
+fn gate_refused_unbound_item_card_names_the_refused_seam() -> Result<(), String> {
+    let lib = |arm: &str| {
+        format!(
+            "pub fn matches(version: u32, minor: Option<u32>) -> bool {{\n    greater(version, minor)\n}}\n\nfn greater(version: u32, minor: Option<u32>) -> bool {{\n    match minor {{\n        None => return {arm},\n        Some(m) => version > m,\n    }}\n}}\n"
+        )
+    };
+    let test = "fn assert_all(cases: &[(u32, Option<u32>)]) {\n    for (v, m) in cases {\n        assert!(fx::matches(*v, *m));\n    }\n}\n\n#[test]\nfn basic() {\n    assert_all(&[(3, Some(2))]);\n}\n";
+    let fixture = Fixture::create(
+        "gate-refused-card",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib("false")),
+            ("tests/req.rs", test.to_string()),
+            (".gitignore", "target/\n.ripr/\n".to_string()),
+        ],
+        &[("src/lib.rs", lib("true"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let refresh = mcp.tool("ripr_refresh", json!({}))?;
+    if refresh["attempt"]["state"] != "completed" {
+        return Err(format!("refresh did not complete: {refresh}"));
+    }
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let items = gaps["items"].as_array().ok_or("gap list omitted items")?;
+    assert!(
+        !items.is_empty(),
+        "fixture must list the changed arm: {gaps}"
+    );
+    for item in items {
+        let canonical_id = item["canonical_id"].as_str().ok_or("item omitted id")?;
+        // Precondition: the list reports the gate's refusal for this item.
+        assert_eq!(
+            item["repair_ineligibility"], "seam_gate_refused",
+            "precondition: {item}"
+        );
+        let prepare = mcp.tool(
+            "ripr_prepare_repair",
+            json!({ "canonical_id": canonical_id }),
+        )?;
+        let prepare_detail = prepare["ineligibility"]["detail"]
+            .as_str()
+            .unwrap_or_default();
+        let seam = prepare_detail
+            .split("names seam `")
+            .nth(1)
+            .and_then(|rest| rest.split('`').next())
+            .ok_or_else(|| format!("prepare must name the refused seam: {prepare}"))?;
+        let card = mcp.tool(
+            "ripr_get_repair_card",
+            json!({ "canonical_id": canonical_id }),
+        )?;
+        let failure = &card["failure"];
+        let detail = failure["detail"].as_str().unwrap_or_default();
+        assert_eq!(failure["code"], "seam_not_found", "{card}");
+        assert!(
+            !detail.contains("no classified seam"),
+            "the card must not deny the seam the list and prepare name: {detail}"
+        );
+        assert!(
+            detail.contains(&format!("seam `{seam}`")) && detail.contains("not repair-eligible"),
+            "the card must name the same refused seam as prepare ({seam}): {detail}"
+        );
+        assert!(
+            detail.contains("could not establish which test runs this code"),
+            "the card must carry the gate's own reason: {detail}"
+        );
+        assert_eq!(failure["remedy"]["kind"], "mcp_tool", "{card}");
+        assert_eq!(failure["remedy"]["tool"], "ripr_get_gap", "{card}");
+        assert_eq!(failure["remedy"]["retry_stated"], false, "{card}");
+    }
+    Ok(())
+}
+
+/// #18039: two same-text `None =>` arms in one owner make the changed arm's
+/// probe id name both arm seams, so the list reads `seam_ambiguous`. The card
+/// refusal must name both candidate seams (as `ripr_prepare_repair`'s count
+/// and `ripr agent card` do) and route to `ripr_get_gap` as an MCP tool
+/// remedy, never a CLI command with a placeholder to fill.
+#[test]
+fn ambiguous_unbound_item_card_names_the_candidate_seams() -> Result<(), String> {
+    let lib = |arm: &str| {
+        format!(
+            "pub struct Cmp {{\n    pub major: u64,\n    pub minor: Option<u64>,\n    pub patch: Option<u64>,\n}}\n\npub fn matches(cmp: &Cmp, major: u64, minor: u64) -> bool {{\n    greater(cmp, major, minor)\n}}\n\nfn greater(cmp: &Cmp, major: u64, minor: u64) -> bool {{\n    if major != cmp.major {{\n        return major > cmp.major;\n    }}\n    match cmp.minor {{\n        None => return {arm},\n        Some(m) => {{\n            if minor != m {{\n                return minor > m;\n            }}\n        }}\n    }}\n    match cmp.patch {{\n        None => return false,\n        Some(p) => p > 0,\n    }}\n}}\n"
+        )
+    };
+    let test = "fn assert_all(cmp: &fx::Cmp, cases: &[(u64, u64)]) {\n    for (a, b) in cases {\n        assert!(fx::matches(cmp, *a, *b));\n    }\n}\n\n#[test]\nfn basic() {\n    assert_all(&fx::Cmp { major: 1, minor: Some(0), patch: None }, &[(2, 0)]);\n}\n";
+    let fixture = Fixture::create(
+        "ambiguous-card",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib("false")),
+            ("tests/req.rs", test.to_string()),
+            (".gitignore", "target/\n.ripr/\n".to_string()),
+        ],
+        &[("src/lib.rs", lib("true"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let refresh = mcp.tool("ripr_refresh", json!({}))?;
+    if refresh["attempt"]["state"] != "completed" {
+        return Err(format!("refresh did not complete: {refresh}"));
+    }
+    let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
+    let items = gaps["items"].as_array().ok_or("gap list omitted items")?;
+    let ambiguous = items
+        .iter()
+        .find(|item| item["repair_ineligibility"] == "seam_ambiguous")
+        .ok_or_else(|| format!("precondition: one item must read seam_ambiguous: {gaps}"))?;
+    let canonical_id = ambiguous["canonical_id"]
+        .as_str()
+        .ok_or("item omitted id")?;
+    let card = mcp.tool(
+        "ripr_get_repair_card",
+        json!({ "canonical_id": canonical_id }),
+    )?;
+    let failure = &card["failure"];
+    let detail = failure["detail"].as_str().unwrap_or_default();
+    assert_eq!(failure["code"], "seam_not_found", "{card}");
+    assert!(
+        !detail.contains("no classified seam"),
+        "the card must not deny the seams the list names: {detail}"
+    );
+    assert!(
+        detail.contains("names 2 seams") && detail.matches("match_arm `None =>`").count() == 2,
+        "the card must name both candidate seams: {detail}"
+    );
+    assert_eq!(failure["remedy"]["kind"], "mcp_tool", "{card}");
+    assert_eq!(failure["remedy"]["tool"], "ripr_get_gap", "{card}");
+    assert_eq!(failure["remedy"]["retry_stated"], false, "{card}");
     Ok(())
 }

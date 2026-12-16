@@ -1,10 +1,11 @@
-//! Fixture-only Perl fact packet adapter.
+//! Perl fact-packet adapter (preview, behind the `lang-perl` feature).
 //!
-//! This module is test-scoped for the first Perl implementation slice. It
-//! consumes canned `ripr-perl-facts-v1` packets without launching a Perl facts
-//! exporter, a Perl runtime, or an LSP protocol session. Production routing
-//! lands only after the fact packet and strict actionability slices are
-//! fixture-backed.
+//! ripr does not parse Perl. It consumes a `ripr-perl-facts` packet that an
+//! external producer (`perl-ripr-facts`, or `perllsp ripr-facts` as a managed
+//! producer) wrote, validates it at the ingestion boundary, and projects its
+//! facts into common findings (RIPR-SPEC-0064, RIPR-SPEC-0235). The strict
+//! actionability, repair-card and exporter-command scaffold below still has
+//! only test consumers (see the `dead_code` expectation).
 #![cfg_attr(
     not(test),
     expect(
@@ -35,12 +36,12 @@ mod row_miss;
 mod row_miss_tests;
 mod static_limit;
 mod v2_projection;
+use v2_projection::{
+    ObservedSources, change_lines_from_diff, packet_to_findings,
+    packet_to_findings_with_currentness, perl_change_currentness, unowned_change_findings,
+};
 #[cfg(test)]
 use v2_projection::{behavior_hint_to_probe_family, sink_text_eq};
-use v2_projection::{
-    change_lines_from_diff, packet_to_findings, packet_to_findings_with_currentness,
-    perl_change_currentness, unowned_change_findings,
-};
 
 /// The `ripr-perl-facts-v1` packet schema. Re-uses the canonical declaration
 /// from `app` (Campaign 31 item 5) so the schema version has one source of
@@ -248,7 +249,7 @@ impl LanguageAdapter for PerlAdapter {
             return Err(missing_fact_packet_reason());
         };
 
-        let packet_text = crate::bounded_input::read_to_string(facts_path).map_err(|err| {
+        let packet_text = crate::bounded_input::read_regular_input(facts_path).map_err(|err| {
             format!(
                 "failed to read Perl fact packet `{}`: {err}",
                 facts_path.display()
@@ -259,21 +260,18 @@ impl LanguageAdapter for PerlAdapter {
         // C2: convert the packet into Findings, each located on its changed
         // line when the diff settles which line that is.
         let change_lines = change_lines_from_diff(&packet, changed_files);
+        let sources = ObservedSources::new(&options.root);
         let mut findings =
             packet_to_findings_with_currentness(&packet, &change_lines, |file, change| {
                 perl_change_currentness(
-                    &options.root,
+                    &sources,
                     changed_files,
                     file,
                     change,
                     packet.coordinate_line_basis,
                 )
             });
-        findings.extend(unowned_change_findings(
-            &packet,
-            changed_files,
-            &options.root,
-        ));
+        findings.extend(unowned_change_findings(&packet, changed_files, &sources));
         // #8661: the count names files this diff changes. A packet change in
         // a file the diff adds no line to still yields its (unresolved)
         // finding, but it is base-side evidence, not a changed file.
@@ -340,7 +338,7 @@ impl LanguageAdapter for PerlAdapter {
             return Err(missing_fact_packet_reason());
         };
 
-        let packet_text = crate::bounded_input::read_to_string(facts_path).map_err(|err| {
+        let packet_text = crate::bounded_input::read_regular_input(facts_path).map_err(|err| {
             format!(
                 "failed to read Perl fact packet `{}`: {err}",
                 facts_path.display()
@@ -1354,16 +1352,15 @@ impl PerlFactPacket {
         let evidence = related
             .iter()
             // Campaign 31 PR 12 (#1405): gate by relation KIND, not just class.
-            // Only DirectOwnerCall / HelperCall are eligible for strict
-            // actionability. PackageReference / TestNameMatch / FileProximity
-            // are advisory-only (they provide context but not proof the test
-            // observes the changed owner). Unknown is a limitation.
+            // Only DirectOwnerCall is eligible for strict actionability, the
+            // same gate the projection uses for a suggested test location
+            // (RIPR-SPEC-0235 rule 7, #6606). HelperCall and MethodReceiver
+            // keep weak oracle credit but no repair target; PackageReference /
+            // TestNameMatch / FileProximity are advisory-only. Unknown is a
+            // limitation.
             .find(|evidence| {
                 evidence.class == ExposureClass::WeaklyExposed
-                    && matches!(
-                        evidence.relation_kind,
-                        RelationKind::DirectOwnerCall | RelationKind::HelperCall
-                    )
+                    && evidence.relation_kind.supports_positive_reachability()
             })
             .ok_or(PerlActionabilityBlocker::MissingStrongRelatedEvidence)?;
         if !evidence.confidence.is_strict_actionable() {

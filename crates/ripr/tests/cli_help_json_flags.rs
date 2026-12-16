@@ -8,7 +8,12 @@ use std::process::Command;
 
 /// Run the real binary with no stdin, so a command that reads it sees EOF.
 fn run_ripr(args: &[&str]) -> Result<std::process::Output, String> {
+    run_ripr_in(std::path::Path::new("."), args)
+}
+
+fn run_ripr_in(dir: &std::path::Path, args: &[&str]) -> Result<std::process::Output, String> {
     Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(dir)
         .args(args)
         .stdin(std::process::Stdio::null())
         .output()
@@ -108,7 +113,11 @@ fn writes_json_artifacts_is_independent_of_the_stdout_json_flag() -> Result<(), 
             .ok_or_else(|| format!("{path} missing from help --json"))
     };
     // Both: stdout JSON mode and artifact files.
-    for (path, spelling) in [("check", "--json"), ("pilot", "--format json")] {
+    for (path, spelling) in [
+        ("check", "--json"),
+        ("pilot", "--format json"),
+        ("agent receipt", "--json"),
+    ] {
         let r = row(path)?;
         assert_eq!(r["accepts_json_flag"], spelling, "{path}");
         assert_eq!(r["writes_json_artifacts"], true, "{path}");
@@ -169,6 +178,19 @@ fn leaf_rows(document: &serde_json::Value) -> Result<Vec<&serde_json::Value>, St
         .collect())
 }
 
+/// Gate's machine rows are scoped, but its human page documents both forms.
+fn human_leaf_rows(document: &serde_json::Value) -> Result<Vec<&serde_json::Value>, String> {
+    Ok(leaf_rows(document)?
+        .into_iter()
+        .filter(|row| {
+            !matches!(
+                row["path"].as_str(),
+                Some("gate" | "gate evaluate" | "gate check")
+            )
+        })
+        .collect())
+}
+
 fn run_ripr_text(args: &[&str]) -> Result<(bool, String, String), String> {
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(args)
@@ -189,12 +211,9 @@ fn shared_body_leaf_rows_list_only_the_leaf_flags() -> Result<(), String> {
     let leaves = leaf_rows(&document)?;
     assert_eq!(
         leaves.len(),
-        23,
+        26,
         "every option_section leaf of a leaf-scoped family is leaf_section"
     );
-    // No shared-body row remains for these families. Other families (for
-    // example `gate`, whose body documents both subcommands) may still
-    // share a body.
     let families: Vec<&str> = leaves
         .iter()
         .filter_map(|row| row["path"].as_str()?.split(' ').next())
@@ -277,7 +296,7 @@ fn every_leaf_row_flag_is_accepted_by_the_leaf_parser() -> Result<(), String> {
 fn every_leaf_usage_flag_is_in_the_leaf_row() -> Result<(), String> {
     let document = catalog()?;
     let mut checked = 0;
-    for row in leaf_rows(&document)? {
+    for row in human_leaf_rows(&document)? {
         let path = row["path"].as_str().ok_or("path missing")?;
         let names = flag_names(row);
         let mut args: Vec<&str> = path.split(' ').collect();
@@ -320,7 +339,7 @@ fn leaf_help_is_scoped_and_family_help_is_unchanged() -> Result<(), String> {
     let (_, family_stdout, _) = run_ripr_text(&["help", "reports"])?;
     assert!(family_stdout.contains("Kani result options:"));
     assert!(family_stdout.contains("Index options:"));
-    for row in leaf_rows(&document)? {
+    for row in human_leaf_rows(&document)? {
         let path = row["path"].as_str().ok_or("path missing")?;
         let words: Vec<&str> = path.split(' ').collect();
         let mut via_flag = words.clone();
@@ -354,27 +373,166 @@ fn leaf_help_is_scoped_and_family_help_is_unchanged() -> Result<(), String> {
     Ok(())
 }
 
-/// #14086: `gate check` and `gate evaluate` print the gate help, so their rows
-/// carry its flags. The body documents both subcommands, so all three gate
-/// rows say `shared_help_body` rather than claiming the union as their own.
+/// Gate keeps one human help page. Probe every documented gate option on
+/// all three spellings, including the implicit evaluator. The sentinel stops
+/// each accepted flag at parsing, before a report or analysis can run.
 #[test]
-fn gate_rows_carry_the_shared_gate_flags() -> Result<(), String> {
+fn gate_rows_match_the_gate_parsers() -> Result<(), String> {
+    const SENTINEL: &str = "--zz-catalog-probe";
     let document = catalog()?;
     let commands = document["commands"].as_array().ok_or("commands missing")?;
-    for path in ["gate", "gate check", "gate evaluate"] {
-        let row = commands
+    let row = |path: &str| {
+        commands
             .iter()
             .find(|row| row["path"] == path)
-            .ok_or_else(|| format!("{path} missing from help --json"))?;
-        assert_eq!(row["flags_scope"], "shared_help_body", "{path}");
+            .ok_or("gate row missing")
+    };
+    let check = row("gate check")?;
+    let evaluate = row("gate evaluate")?;
+    assert_eq!(row("gate")?["flags"], evaluate["flags"]);
+    let names = [
+        "--acknowledgement-label",
+        "--acknowledgements",
+        "--agent-receipt",
+        "--agent-verify",
+        "--base",
+        "--baseline",
+        "--exception-policy",
+        "--gap-ledger",
+        "--guidance-out",
+        "--head",
+        "--label",
+        "--labels-json",
+        "--mode",
+        "--mutation-calibration",
+        "--out",
+        "--out-md",
+        "--pr-guidance",
+        "--recommendation-calibration",
+        "--repo-exposure",
+        "--root",
+        "--sarif-policy",
+        "--suppression-policy",
+        "--timeout-ms",
+    ];
+    let catalog_names: std::collections::BTreeSet<_> = flag_names(check)
+        .into_iter()
+        .chain(flag_names(evaluate))
+        .collect();
+    assert_eq!(
+        catalog_names,
+        names.map(str::to_owned).into_iter().collect()
+    );
+    for path in ["gate", "gate check", "gate evaluate"] {
+        let row = row(path)?;
+        assert_eq!(row["flags_scope"], "leaf_section");
         let flags = row["flags"].as_array().ok_or("flags missing")?;
-        for name in ["--base", "--mode", "--root", "--pr-guidance", "--out-md"] {
-            let flag = flags
-                .iter()
-                .find(|flag| flag["name"] == name)
-                .ok_or_else(|| format!("{path} lost {name}: {:?}", flag_names(row)))?;
-            assert_eq!(flag["takes_value"], true, "{path} {name}");
+        for name in names {
+            let value = match name {
+                "--root" => ".",
+                "--mode" => "visible-only",
+                "--timeout-ms" => "1",
+                _ => "x",
+            };
+            let mut args: Vec<_> = path.split(' ').collect();
+            args.extend([name, value, SENTINEL]);
+            let output = run_ripr(&args)?;
+            let refused = if let Some(flag) = flags.iter().find(|flag| flag["name"] == name) {
+                assert_eq!(flag["takes_value"], true, "{path} {name}");
+                assert_eq!(
+                    flag["required"],
+                    path == "gate check" && name == "--base",
+                    "{path} {name}"
+                );
+                assert_eq!(
+                    flag["repeatable"],
+                    matches!(name, "--label" | "--acknowledgement-label"),
+                    "{path} {name}"
+                );
+                SENTINEL
+            } else {
+                name
+            };
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            assert!(
+                stderr.contains(&format!("unknown {path} argument {refused:?}")),
+                "{args:?}: {stderr}"
+            );
         }
+    }
+    Ok(())
+}
+
+/// The bare command has two forms. Its catalog metadata must cover every
+/// status and file the evaluator can produce, while help alone writes nothing.
+#[test]
+fn bare_gate_row_covers_help_and_evaluation() -> Result<(), Box<dyn std::error::Error>> {
+    let document = catalog()?;
+    let gate = document["commands"]
+        .as_array()
+        .ok_or("commands missing")?
+        .iter()
+        .find(|row| row["path"] == "gate")
+        .ok_or("gate missing")?;
+    let empty = tempfile::tempdir()?;
+    let help = run_ripr_in(empty.path(), &["gate"])?;
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8(help.stdout)?.contains("Usage: ripr gate evaluate"));
+    assert_eq!(std::fs::read_dir(empty.path())?.count(), 0);
+
+    let guidance = include_bytes!(
+        "../../../fixtures/boundary_gap/expected/pr-guidance/exact-line/comments.json"
+    );
+    for (input, mode, code, status) in [
+        (guidance.as_slice(), None, 0, "advisory"),
+        (guidance.as_slice(), Some("acknowledgeable"), 3, "blocked"),
+        (b"{broken".as_slice(), None, 2, "config_error"),
+    ] {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("input.json"), input)?;
+        let mut args = vec!["gate", "--pr-guidance", "input.json"];
+        if let Some(mode) = mode {
+            args.extend(["--mode", mode]);
+        }
+        let run = run_ripr_in(dir.path(), &args)?;
+        assert_eq!(
+            run.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let report = dir.path().join("target/ripr/reports");
+        let decision: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(report.join("gate-decision.json"))?)?;
+        assert_eq!(decision["status"], status);
+        assert_eq!(decision["mode"], mode.unwrap_or("visible-only"));
+        assert!(!std::fs::read_to_string(report.join("gate-decision.md"))?.is_empty());
+    }
+    let malformed = run_ripr_in(empty.path(), &["gate", "--pr-guidance"])?;
+    assert_eq!(malformed.status.code(), Some(2));
+    assert_eq!(std::fs::read_dir(empty.path())?.count(), 0);
+
+    assert_eq!(gate["operation"], "writes-artifacts");
+    assert_eq!(gate["writes_json_artifacts"], true);
+    assert_eq!(
+        gate["exit"],
+        serde_json::json!({"kind":"gate_evaluate","completed":0,"config_error":2,"blocked":3})
+    );
+    assert!(gate["outputs"]["default"].is_null());
+    let outputs = gate["outputs"]["optional"]
+        .as_array()
+        .ok_or("optional outputs missing")?;
+    for path in [
+        "target/ripr/reports/gate-decision.json",
+        "target/ripr/reports/gate-decision.md",
+    ] {
+        assert!(
+            outputs
+                .iter()
+                .any(|role| role.as_str().is_some_and(|s| s.contains(path))),
+            "{path}"
+        );
     }
     Ok(())
 }
@@ -391,8 +549,9 @@ fn gate_rows_carry_the_shared_gate_flags() -> Result<(), String> {
 #[test]
 fn every_flag_an_own_body_row_lists_is_accepted_by_the_parser() -> Result<(), String> {
     const SENTINEL: &str = "--zz-not-a-ripr-flag";
-    // `check --all` is the help modifier (`ripr check --help --all`), listed
-    // among check's options but meaningful only next to `--help`.
+    // `check --all` is the help modifier (`ripr check --help --all`). It is
+    // listed among check's help options but left out of the catalog (#17342);
+    // the skip stays so a reappearance is caught by the test below.
     const HELP_ONLY: &[(&str, &str)] = &[("check", "--all")];
     // Listed in the help body as rejected, with the reason.
     const DOCUMENTED_AS_REJECTED: &[(&str, &str)] =
@@ -517,6 +676,70 @@ fn required_names_only_flags_every_usage_form_needs() -> Result<(), String> {
     Ok(())
 }
 
+/// #17342: `Usage:` forms wrap onto indented continuation lines at 80
+/// columns. A line may run longer only when it is one bracketed group that
+/// cannot be split without breaking `usage_lines_parenthesise_flag_choices`
+/// (for example a long `(--a PATH|--b PATH|...)` choice). The wrapped
+/// flags must still reach the catalog: `policy readiness` lists
+/// `--previous-readiness`, which now sits on a continuation line.
+#[test]
+fn usage_lines_wrap_at_80_columns_and_keep_their_flags() -> Result<(), String> {
+    let document = catalog()?;
+    let rows = document["commands"].as_array().ok_or("commands missing")?;
+    let mut offenders = Vec::new();
+    for row in rows {
+        let Some(path) = row["path"].as_str() else {
+            continue;
+        };
+        let mut args: Vec<&str> = path.split(' ').collect();
+        args.push("--help");
+        let output = run_ripr(&args)?;
+        let body = String::from_utf8_lossy(&output.stdout);
+        let mut in_usage = false;
+        for line in body.lines() {
+            if line.starts_with("Usage:") {
+                in_usage = true;
+            } else if line.trim().is_empty() {
+                in_usage = false;
+            }
+            if !in_usage || line.chars().count() <= 80 {
+                continue;
+            }
+            let content = line.trim_start().trim_start_matches("Usage:").trim_start();
+            let mut depth = 0i32;
+            let top_level_space = content.chars().any(|ch| {
+                match ch {
+                    '[' | '(' | '<' => depth += 1,
+                    ']' | ')' | '>' => depth -= 1,
+                    _ => {}
+                }
+                ch == ' ' && depth == 0
+            });
+            if top_level_space {
+                offenders.push(format!("{path}: {line}"));
+            }
+        }
+    }
+    if !offenders.is_empty() {
+        return Err(format!("usage lines over 80 columns: {offenders:#?}"));
+    }
+    let readiness = rows
+        .iter()
+        .find(|row| row["path"] == "policy readiness")
+        .ok_or("policy readiness row missing")?;
+    let listed = readiness["flags"].as_array().is_some_and(|flags| {
+        flags
+            .iter()
+            .any(|flag| flag["name"] == "--previous-readiness")
+    });
+    if !listed {
+        return Err(
+            "policy readiness lost --previous-readiness from its catalog flags".to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// A choice between flags is written `(A | B)`. A bare `--a X | --b Y` in a
 /// usage line reads as two required flags to the catalog (and to a person),
 /// so every own-body usage line keeps its flag alternatives in parentheses.
@@ -562,4 +785,130 @@ fn usage_lines_parenthesise_flag_choices() -> Result<(), String> {
     assert!(usage_lines >= 90, "only {usage_lines} usage lines read");
     assert!(offenders.is_empty(), "{offenders:#?}");
     Ok(())
+}
+
+/// The command lines of `ripr help --all`: everything between the `Setup:`
+/// group and the `What it does:` prose, one entry per `ripr ...` line.
+/// Comment lines (`# ...`) and the task map above `Setup:` are not usage.
+fn help_all_usage_lines() -> Result<Vec<String>, String> {
+    let (ok, stdout, stderr) = run_ripr_text(&["help", "--all"])?;
+    if !ok {
+        return Err(format!("help --all failed: {stderr}"));
+    }
+    let start = stdout
+        .find("\nSetup:\n")
+        .ok_or("help --all lost its Setup: group")?;
+    let end = stdout
+        .find("\nWhat it does:")
+        .ok_or("help --all lost its What it does: prose")?;
+    Ok(stdout[start..end]
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("ripr "))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Whole-token flag spellings on one usage line, so `--out` never matches
+/// `--out-md` and `--from` never matches `--from-check`.
+fn usage_flag_tokens(line: &str) -> Vec<&str> {
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .filter(|token| token.starts_with("--"))
+        .collect()
+}
+
+/// #17770: the hand-written `help --all` lines drifted behind per-command
+/// help. For every command row whose own help (or leaf section) lists flags,
+/// the union of its `--all` lines must name each of them, unless a line says
+/// `[options]`. Reverse: a flag a line names must exist in that command's
+/// help, so a removed flag cannot linger. `--help`/`--version` are universal
+/// and `help --all` documents `-v/--verbose` globally.
+#[test]
+fn help_all_lines_name_every_flag_the_leaf_help_lists() -> Result<(), String> {
+    let document = catalog()?;
+    let commands = document["commands"].as_array().ok_or("commands missing")?;
+    let paths: Vec<&str> = commands
+        .iter()
+        .filter_map(|row| row["path"].as_str())
+        .collect();
+    let mut lines_by_path: std::collections::BTreeMap<&str, Vec<String>> =
+        std::collections::BTreeMap::new();
+    for line in help_all_usage_lines()? {
+        let words: Vec<&str> = line.split_whitespace().skip(1).collect();
+        let path = (1..=3)
+            .rev()
+            .filter(|n| *n <= words.len())
+            .map(|n| words[..n].join(" "))
+            .find_map(|candidate| paths.iter().find(|p| **p == candidate).copied())
+            .ok_or_else(|| format!("help --all line names no catalog command: {line}"))?;
+        // One notation: real defaults and example paths live in leaf help.
+        assert!(
+            !line.contains("target/ripr") && !line.contains(".ripr/"),
+            "help --all must use metavars, not example or default paths: {line}"
+        );
+        lines_by_path.entry(path).or_default().push(line);
+    }
+    let mut checked = 0;
+    for row in commands {
+        if !matches!(
+            row["flags_scope"].as_str(),
+            Some("own_help_body" | "leaf_section")
+        ) {
+            continue;
+        }
+        let path = row["path"].as_str().ok_or("row without path")?;
+        let Some(lines) = lines_by_path.get(path) else {
+            return Err(format!("help --all has no line for `{path}`"));
+        };
+        let documented = flag_names(row);
+        let shown: Vec<&str> = lines
+            .iter()
+            .flat_map(|line| usage_flag_tokens(line))
+            .collect();
+        for extra in &shown {
+            assert!(
+                documented.iter().any(|name| name == extra)
+                    || matches!(*extra, "--help" | "--version"),
+                "help --all names `{extra}` for `{path}` but its help does not list it"
+            );
+        }
+        if lines.iter().any(|line| line.contains("[options]")) {
+            continue;
+        }
+        for name in &documented {
+            if matches!(name.as_str(), "--help" | "--version") {
+                continue;
+            }
+            assert!(
+                shown.iter().any(|token| token == name),
+                "help --all omits `{name}` for `{path}`: add it to the line in \
+                 cli/help/overview.rs or end the line with `[options]` ({lines:?})"
+            );
+        }
+        checked += 1;
+    }
+    assert!(checked >= 50, "only {checked} commands were compared");
+    Ok(())
+}
+
+/// #17342: `--all` only widens `ripr check --help`; the parser refuses it
+/// alone, so no catalog row may list it as a flag to pass.
+#[test]
+fn no_catalog_row_lists_the_help_only_all_modifier() -> Result<(), String> {
+    let document = catalog()?;
+    let commands = document["commands"].as_array().ok_or("commands missing")?;
+    let listed: Vec<&str> = commands
+        .iter()
+        .filter(|row| {
+            row["flags"]
+                .as_array()
+                .is_some_and(|flags| flags.iter().any(|flag| flag["name"] == "--all"))
+        })
+        .filter_map(|row| row["path"].as_str())
+        .collect();
+    if listed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("rows list the help-only --all flag: {listed:?}"))
+    }
 }

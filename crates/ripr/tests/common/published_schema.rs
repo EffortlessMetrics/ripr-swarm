@@ -385,6 +385,11 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
                 }
             }
+            GAP_WORKFLOW_PACKET_PATH_PATTERN => {
+                if !text.ends_with("target/ripr/workflow/gap-repair-packet.json") {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
             RELATIVE_WORKDIR_PATTERN => {
                 if !is_relative_working_directory(text) {
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
@@ -399,6 +404,14 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
                 }
             }
+            UNIX_MS_PATTERN => {
+                let matched = text
+                    .strip_prefix("unix_ms:")
+                    .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
+                if !matched {
+                    return Err(format!("{location}: {text:?} does not match {pattern}"));
+                }
+            }
             SNAPSHOT_PREFIX_PATTERN => {
                 if !text.starts_with("snapshot:") {
                     return Err(format!("{location}: {text:?} does not match {pattern}"));
@@ -406,7 +419,7 @@ fn check_string(text: &str, schema: &Value, location: &str) -> Result<(), String
             }
             other => {
                 return Err(format!(
-                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {SEAM_ID_PATTERN:?}, {LONG_FLAG_PATTERN:?}, {AFTER_PHASE_COMMAND_PATTERN:?}, {WORKFLOW_PACKET_PATH_PATTERN:?}, {RELATIVE_WORKDIR_PATTERN:?}, {GENERATED_AT_PATTERN:?} and {SNAPSHOT_PREFIX_PATTERN:?}"
+                    "{location}: unsupported `pattern` {other:?}; this checker only evaluates {SHA256_DIGEST_PATTERN:?}, {HEX_DIGEST_PATTERN:?}, {SEAM_ID_PATTERN:?}, {LONG_FLAG_PATTERN:?}, {AFTER_PHASE_COMMAND_PATTERN:?}, {WORKFLOW_PACKET_PATH_PATTERN:?}, {GAP_WORKFLOW_PACKET_PATH_PATTERN:?}, {RELATIVE_WORKDIR_PATTERN:?}, {GENERATED_AT_PATTERN:?}, {UNIX_MS_PATTERN:?} and {SNAPSHOT_PREFIX_PATTERN:?}"
                 ));
             }
         }
@@ -429,9 +442,15 @@ pub const LONG_FLAG_PATTERN: &str = "^--[a-z]";
 pub const AFTER_PHASE_COMMAND_PATTERN: &str = "^ripr agent repair .*--phase after";
 /// The root-resolved workflow packet path a repair start renders from.
 pub const WORKFLOW_PACKET_PATH_PATTERN: &str = "target/ripr/workflow/agent-packet\\.json$";
+/// The root-resolved gap packet path a gap-bound repair start renders from
+/// (`agent-gap-packet.schema.json` `gap_repair_attempt`).
+pub const GAP_WORKFLOW_PACKET_PATH_PATTERN: &str = "target/ripr/workflow/gap-repair-packet\\.json$";
 /// A report timestamp: `unix_ms:` then one or more ASCII digits, or the
 /// literal `unavailable`. Anchored at both ends.
 pub const GENERATED_AT_PATTERN: &str = "^(unix_ms:[0-9]+|unavailable)$";
+/// A render timestamp with no `unavailable` form: `unix_ms:` then one or more
+/// ASCII digits, anchored at both ends.
+pub const UNIX_MS_PATTERN: &str = "^unix_ms:[0-9]+$";
 /// A snapshot identity: anything starting with `snapshot:`.
 pub const SNAPSHOT_PREFIX_PATTERN: &str = "^snapshot:";
 /// A relative working directory, as `repair-assurance.schema.json` publishes
@@ -526,8 +545,10 @@ fn collect_unsupported(schema: &Value, found: &mut Vec<String>) {
                             | LONG_FLAG_PATTERN
                             | AFTER_PHASE_COMMAND_PATTERN
                             | WORKFLOW_PACKET_PATH_PATTERN
+                            | GAP_WORKFLOW_PACKET_PATH_PATTERN
                             | RELATIVE_WORKDIR_PATTERN
                             | GENERATED_AT_PATTERN
+                            | UNIX_MS_PATTERN
                             | SNAPSHOT_PREFIX_PATTERN
                     )
                 ) =>

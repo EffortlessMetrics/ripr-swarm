@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::*;
 
 /// One-hunk unified diff of `old` → `new` (common prefix and suffix kept
@@ -148,6 +149,7 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
             "ready",
             line,
             line,
+            || None,
         ))
     };
     let plain = "pub fn ready() -> i32 {\n    2\n}\n";
@@ -172,12 +174,76 @@ fn owner_swap_reads_new_side_gates_and_twins() -> Result<(), String> {
     let changed_file = changed(plain, plain)?;
     let modules = ModuleDeclarations::read([(lib, parent)], [(&changed_file, Some(plain))]);
     assert!(
-        owner_may_be_swapped(plain, Path::new("src/real.rs"), &modules, "ready", 2, 2),
+        owner_may_be_swapped(
+            plain,
+            Path::new("src/real.rs"),
+            &modules,
+            "ready",
+            2,
+            2,
+            || None
+        ),
         "gated module declaration on the chain"
     );
     assert!(
-        owner_may_be_swapped(plain, lib, &ModuleDeclarations::unread(), "ready", 2, 2),
+        owner_may_be_swapped(
+            plain,
+            lib,
+            &ModuleDeclarations::unread(),
+            "ready",
+            2,
+            2,
+            || None
+        ),
         "unread declarations"
+    );
+    Ok(())
+}
+
+/// #17464: a feature that nothing may enable settles a `not(feature)` twin;
+/// a feature that may be on, an unknown feature set, `test`, target atoms
+/// and `cfg_attr` keep the owner swapped.
+#[test]
+fn owner_may_be_swapped_reads_features_that_cannot_be_on() -> Result<(), String> {
+    const DEFAULT_ONLY: &[&str] = &["default"];
+    const EXTRA_ON: &[&str] = &["default", "extra"];
+    let lib = Path::new("src/lib.rs");
+    let swapped = |source: &str, line: usize, enabled: Option<&[&str]>| -> Result<bool, String> {
+        let changed_file = changed(source, source)?;
+        let modules = ModuleDeclarations::read([(lib, source)], [(&changed_file, Some(source))]);
+        let enabled: Option<std::collections::BTreeSet<String>> =
+            enabled.map(|names| names.iter().map(|name| (*name).to_string()).collect());
+        Ok(owner_may_be_swapped(
+            source,
+            lib,
+            &modules,
+            "ready",
+            line,
+            line,
+            || enabled,
+        ))
+    };
+    let twins = "#[cfg(feature = \"extra\")]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(feature = \"extra\"))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(
+        !swapped(twins, 6, Some(DEFAULT_ONLY))?,
+        "default build twin"
+    );
+    assert!(
+        swapped(twins, 2, Some(DEFAULT_ONLY))?,
+        "the feature-on twin"
+    );
+    assert!(swapped(twins, 6, Some(EXTRA_ON))?, "extra may be on");
+    assert!(swapped(twins, 6, None)?, "features not established");
+    let any_twins = "#[cfg(any(feature = \"extra\", unix))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(any(feature = \"extra\", unix)))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(any_twins, 6, Some(DEFAULT_ONLY))?, "target atom");
+    let test_twins = "#[cfg(test)]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(test))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(test_twins, 6, Some(DEFAULT_ONLY))?, "test atom");
+    let attr_twins = "#[cfg_attr(feature = \"extra\", cfg(any()))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(feature = \"extra\"))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(swapped(attr_twins, 6, Some(DEFAULT_ONLY))?, "cfg_attr twin");
+    let all_twins = "#[cfg(all(feature = \"extra\", unix))]\npub fn ready() -> i32 {\n    2\n}\n#[cfg(not(all(feature = \"extra\", unix)))]\npub fn ready() -> i32 {\n    1\n}\n";
+    assert!(
+        !swapped(all_twins, 6, Some(DEFAULT_ONLY))?,
+        "all() with an off feature"
     );
     Ok(())
 }
@@ -222,6 +288,7 @@ fn path_declarations_gate_only_the_files_they_may_move() -> Result<(), String> {
             "ready",
             2,
             2,
+            || None,
         ))
     };
     let test_support = "#[cfg(test)]\n#[path = \"test_support.rs\"]\nmod tests;\n";
@@ -619,6 +686,50 @@ fn a_changed_declaration_on_the_chain_refuses() -> Result<(), String> {
         ),
         None
     );
+    Ok(())
+}
+
+/// #15274: a `cfg_attr` that only adds lint levels, docs, `no_std` or
+/// code-generation hints changes no code a test runs, so it is no gate; one
+/// that can remove or redefine code (`cfg`, `derive`, `path`, a macro or any
+/// unlisted attribute) still gates.
+#[test]
+fn a_cfg_attr_of_only_lints_docs_or_no_std_does_not_gate() -> Result<(), String> {
+    let file = |attribute: &str, tail: &str| {
+        format!("{attribute}\npub fn ready() -> bool {{\n    {tail}\n}}\n")
+    };
+    for (attribute, gated) in [
+        (
+            "#![cfg_attr(all(not(feature = \"std\"), not(test)), no_std)]",
+            false,
+        ),
+        ("#![cfg_attr(docsrs, doc = \"a, b\")]", false),
+        (
+            "#![cfg_attr(test, al_low(dead_code), deny(missing_docs))]",
+            false,
+        ),
+        // A raw `r#cfg_attr` stays a gate (fail closed).
+        ("#![r#cfg_attr(test, r#warn(unused))]", true),
+        ("#![cfg_attr(test, cfg(any()))]", true),
+        ("#![cfg_attr(test, al_low(dead_code), cfg(any()))]", true),
+        ("#![cfg_attr(test, derive(Debug))]", true),
+        ("#![cfg_attr(test, path = \"x.rs\")]", true),
+        ("#![cfg_attr(test, cfg_attr(unix, cfg(any())))]", true),
+        ("#![cfg_attr(test, clippy::al_low(dead_code))]", true),
+        // Every conditional attribute must be listed.
+        ("#![cfg_attr(test, al_low(dead_code), track_caller)]", true),
+        ("#![cfg_attr(test, unsafe(no_mangle))]", true),
+        // An outer `cfg_attr` on the function reads the same way.
+        ("#[cfg_attr(test, inline)]", false),
+        ("#[cfg_attr(test, al_low(dead_code), derive(Debug))]", true),
+    ] {
+        // `al_low` keeps the suppression text out of this source file (the
+        // allow-attribute budget scans fixture strings); restore it here.
+        let attribute = attribute.replace("al_low", "allow");
+        let (old, new) = (file(&attribute, "true"), file(&attribute, "false"));
+        let base = verify(&old, &new, "ready", "false")?.ok_or("identity refused")?;
+        assert_eq!(base.cfg_gated, gated, "{attribute}");
+    }
     Ok(())
 }
 
@@ -1291,4 +1402,137 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
         serial
     );
     Ok(())
+}
+
+/// A changed file's gate reading asks `select` (which may walk the node's
+/// ancestors and their attributes) only of nodes that could hold a gate, not
+/// of every node: asking it of every node made reading a large changed file
+/// cost its node count times its nesting (about 2.5 s on a 20-commit bevy
+/// diff). A plain file of functions has no gate candidate, so `select` is
+/// never asked; a file that also holds `use`/`mod` items asks only of those,
+/// and its reading is unchanged.
+#[test]
+fn gate_reading_asks_select_only_of_gate_candidates() -> Result<(), String> {
+    let plain: String = (0..200)
+        .map(|n| {
+            format!("pub fn f{n}(x: u32) -> u32 {{\n    if x > {n} {{ x + 1 }} else {{ x }}\n}}\n")
+        })
+        .collect();
+    let parse = crate::analysis::syntax::parse_clean_source_file(&plain)
+        .ok_or("fixture premise: plain source did not parse")?;
+    let root = parse.tree().syntax().clone();
+    assert!(
+        root.descendants().count() > 5_000,
+        "fixture premise: a large file"
+    );
+    let asked = std::cell::Cell::new(0usize);
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| {
+        asked.set(asked.get() + 1);
+        true
+    });
+    assert_eq!(
+        asked.get(),
+        0,
+        "select asked of a file with no gate candidate"
+    );
+    assert!(!gates.binds_sysroot && !gates.shadows_sysroot && !gates.defines_concat);
+
+    // A `use` and a `mod` named `core` are candidates: asked, and still read.
+    let binding = format!("use crate::paths as core;\nmod std {{}}\n{plain}");
+    let parse = crate::analysis::syntax::parse_clean_source_file(&binding)
+        .ok_or("fixture premise: binding source did not parse")?;
+    let root = parse.tree().syntax().clone();
+    let asked = std::cell::Cell::new(0usize);
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| {
+        asked.set(asked.get() + 1);
+        true
+    });
+    assert!(
+        gates.binds_sysroot,
+        "a use renamed to core binds a sysroot name"
+    );
+    assert!(
+        (1..=4).contains(&asked.get()),
+        "select asked {} times, not only of the two candidates",
+        asked.get()
+    );
+    // Rejected by `select`, the same candidates bind nothing.
+    let gates = OutsideGates::read(&root, Path::new("src/lib.rs"), |_| false);
+    assert!(!gates.binds_sysroot);
+    Ok(())
+}
+
+/// #11738: a touched attribute on an enclosing item gates the unchanged
+/// `use` under it (#15035 round-7 review), and the gate reads each item's
+/// attributes once: asking every node's ancestors for a touched attribute
+/// child walked all top-level items for every node, quadratic in a file of
+/// many items.
+#[test]
+fn an_enclosing_attribute_gate_stays_linear_in_the_file() -> Result<(), String> {
+    let file = |gate: &str, items: usize| {
+        let mut source = String::new();
+        for index in 0..items {
+            source.push_str(&format!(
+                "pub fn f{index}(x: i32) -> i32 {{ x + {index} }}\n"
+            ));
+        }
+        source.push_str(&format!(
+            "#[cfg({gate})]\nmod api {{\n    pub use crate::x::helper;\n}}\n"
+        ));
+        for index in items..2 * items {
+            source.push_str(&format!(
+                "pub fn f{index}(x: i32) -> i32 {{ x + {index} }}\n"
+            ));
+        }
+        source
+    };
+    let steps_for = |items: usize| -> Result<(ModuleDeclarations, usize), String> {
+        let (old, new) = (file("a", items), file("b", items));
+        let touched = changed(&old, &new)?;
+        let _ = ATTR_GATE_STEPS.with(|steps| steps.replace(0));
+        let modules = ModuleDeclarations::read(
+            [(Path::new("src/lib.rs"), new.as_str())],
+            [(&touched, Some(new.as_str()))],
+        );
+        Ok((modules, ATTR_GATE_STEPS.with(|steps| steps.replace(0))))
+    };
+    let (small, small_steps) = steps_for(200)?;
+    let (large, large_steps) = steps_for(800)?;
+    for modules in [&small, &large] {
+        assert!(
+            modules.changed_names.contains("helper"),
+            "the use under the touched attribute is gated: {:?}",
+            modules.changed_names
+        );
+    }
+    assert!(small_steps > 0, "fixture premise: the gate inspected nodes");
+    // Four times the items: a linear gate inspects about four times the
+    // nodes. Reading each ancestor's children for a touched attribute (the
+    // old gate) inspects every top-level item once per node, about sixteen
+    // times as many.
+    assert!(
+        large_steps <= 6 * small_steps,
+        "{small_steps} steps at 200 items each side, {large_steps} at 800"
+    );
+    // Control: a change elsewhere touches no attribute and gates nothing.
+    let plain_old = file("a", 50);
+    let plain_new = plain_old.replace("x + 7 }", "x + 70 }");
+    let plain = changed(&plain_old, &plain_new)?;
+    let modules = ModuleDeclarations::read(
+        [(Path::new("src/lib.rs"), plain_new.as_str())],
+        [(&plain, Some(plain_new.as_str()))],
+    );
+    assert!(
+        !modules.changed_names.contains("helper"),
+        "{:?}",
+        modules.changed_names
+    );
+    Ok(())
+}
+
+/// `normalized` keeps a leading `..` chain instead of popping it (#19173).
+#[test]
+fn normalized_keeps_a_leading_parent_chain() {
+    assert_eq!(normalized(Path::new("../..")), Some(PathBuf::from("../..")));
+    assert_eq!(normalized(Path::new("a/../..")), Some(PathBuf::from("..")));
 }
