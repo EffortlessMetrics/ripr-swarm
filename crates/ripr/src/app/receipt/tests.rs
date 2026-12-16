@@ -215,6 +215,7 @@ fn receipt_check_valid_receipt_exits_zero() -> Result<(), String> {
         path: Some(path.clone()),
         ledger: None,
         json: false,
+        root: None,
     };
     let (result, cross_ref) = check_receipt(&check_opts)?;
     assert!(
@@ -243,6 +244,7 @@ fn receipt_check_missing_file_exits_nonzero() -> Result<(), String> {
         )),
         ledger: None,
         json: false,
+        root: None,
     };
     match check_receipt(&opts) {
         Ok(_) => Err("check_receipt should have failed for missing file".to_string()),
@@ -295,6 +297,7 @@ fn receipt_check_missing_ledger_names_recovery_route() -> Result<(), String> {
         path: Some(receipt_path),
         ledger: Some(dir.join("missing-ledger.json")),
         json: false,
+        root: None,
     };
     match check_receipt(&opts) {
         Ok(_) => {
@@ -337,6 +340,7 @@ fn receipt_check_malformed_json_exits_nonzero() -> Result<(), String> {
         path: Some(path),
         ledger: None,
         json: false,
+        root: None,
     };
     match check_receipt(&check_opts) {
         Ok(_) => {
@@ -378,6 +382,7 @@ fn receipt_check_missing_required_field_exits_nonzero() -> Result<(), String> {
         path: Some(path),
         ledger: None,
         json: false,
+        root: None,
     };
     match check_receipt(&check_opts) {
         Ok(_) => {
@@ -424,6 +429,7 @@ fn receipt_check_rejects_foreign_identity_fields() -> Result<(), String> {
             path: Some(path),
             ledger: None,
             json: false,
+            root: None,
         }))
     };
     let long = "x".repeat(200);
@@ -546,6 +552,7 @@ fn receipt_check_missing_current_head_exits_nonzero() -> Result<(), String> {
         path: Some(path),
         ledger: None,
         json: false,
+        root: None,
     });
     let _ = std::fs::remove_dir_all(&dir);
     match result {
@@ -595,6 +602,7 @@ fn receipt_check_invalid_current_head_exits_nonzero() -> Result<(), String> {
         path: Some(path),
         ledger: None,
         json: false,
+        root: None,
     });
     let _ = std::fs::remove_dir_all(&dir);
     match result {
@@ -629,6 +637,7 @@ fn receipt_check_invalid_status_in_file_exits_nonzero() -> Result<(), String> {
         path: Some(path),
         ledger: None,
         json: false,
+        root: None,
     };
     match check_receipt(&check_opts) {
         Ok(_) => {
@@ -655,6 +664,7 @@ fn receipt_check_no_path_no_gap_exits_nonzero() -> Result<(), String> {
         path: None,
         ledger: None,
         json: false,
+        root: None,
     };
     match check_receipt(&opts) {
         Ok(_) => Err("check_receipt should have failed with no path and no gap".to_string()),
@@ -730,6 +740,7 @@ fn receipt_check_orphan_when_gap_absent_from_ledger() -> Result<(), String> {
         path: Some(receipt_path),
         ledger: Some(ledger_path),
         json: false,
+        root: None,
     };
     let (msg, cross_ref) = check_receipt(&opts)?;
     assert_eq!(
@@ -761,6 +772,7 @@ fn receipt_check_cross_reference_not_available_when_ledger_absent() -> Result<()
         path: Some(receipt_path),
         ledger: None, // ← no ledger
         json: false,
+        root: None,
     };
     let (msg, cross_ref) = check_receipt(&opts)?;
 
@@ -808,6 +820,7 @@ fn receipt_check_fails_when_named_ledger_is_unreadable_or_unparsable() -> Result
             path: Some(receipt_path.clone()),
             ledger: Some(ledger),
             json: true,
+            root: None,
         })
     };
     let missing_result = check(dir.join("nope.json"));
@@ -843,6 +856,7 @@ fn receipt_check_refuses_receipt_for_a_different_gap() -> Result<(), String> {
             path: Some(receipt_path.clone()),
             ledger: None,
             json: false,
+            root: None,
         })
     };
     let other = check("gap:two:aabbccdd");
@@ -876,6 +890,7 @@ fn receipt_check_ok_when_gap_present() -> Result<(), String> {
         path: Some(receipt_path),
         ledger: Some(ledger_path),
         json: false,
+        root: None,
     };
     let (msg, cross_ref) = check_receipt(&opts)?;
     assert_eq!(
@@ -966,6 +981,7 @@ fn receipt_write_and_check_resolve_the_same_default_path() -> Result<(), String>
         path: None,
         ledger: None,
         json: false,
+        root: None,
     };
     let check_path = resolve_check_path(&check_opts)?;
     assert_eq!(write_path, check_path);
@@ -995,6 +1011,7 @@ fn receipt_check_resolves_a_0_10_raw_gap_id_file_name() -> Result<(), String> {
         path: None,
         ledger: None,
         json: false,
+        root: None,
     };
     let encoded = receipt_default_path(gap);
     let legacy = PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join("gap:4b5fdc1a2a157b0d.json");
@@ -1034,6 +1051,7 @@ fn receipt_check_keeps_a_dangling_current_path_over_the_0_10_name() -> Result<()
         path: None,
         ledger: None,
         json: false,
+        root: None,
     };
     let encoded = receipt_default_path(gap);
     let legacy = PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join("gap:4b5fdc1a2a157b0d.json");
@@ -1103,6 +1121,7 @@ fn gap_check_opts(gap: &str) -> ReceiptCheckOptions {
         path: None,
         ledger: None,
         json: false,
+        root: None,
     }
 }
 
