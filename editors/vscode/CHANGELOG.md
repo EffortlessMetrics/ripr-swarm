@@ -70,6 +70,12 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- When a run completes but some findings name a static analysis limit, the
+  status bar reads `ripr: static limit` in the default colour
+  instead of a yellow `ripr: limited` warning, and Show Status no longer says
+  to refresh for full evidence. A refresh re-derives the same limit
+  ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
 - After a save, the status bar no longer turns yellow `ripr: limited`. Saves
   always defer the spot inventory to stay fast, so that warning was the normal
   state. The status now reads `ripr: spots deferred` in the default colour,
