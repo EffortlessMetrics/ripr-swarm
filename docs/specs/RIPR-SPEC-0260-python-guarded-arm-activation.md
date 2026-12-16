@@ -97,7 +97,44 @@ bind:
   rebinding, so the guard is not evaluated against the call-time argument;
   and the body of a preceding `if` is read without its string text, so a
   multi-line string whose closing line reads `return ..."""` is not an early
-  exit.
+  exit. The scan before the guard also reads a line with a non-ASCII
+  character in code as a rebinding of every name: Python treats identifiers
+  that are equal under NFKC as one name, so a mathematical-script or
+  fullwidth spelling of `kind` binds `kind` without containing its text.
+  The cost is stated plainly: one non-ASCII identifier between the owner's
+  header and the guard makes every reader of this scan stay silent for
+  every name in that owner (this gate, the `match`-arm and `.get`-default
+  readings, the guard atoms, and the guard-entry reading that awards
+  credit, which then withholds it). When an earlier, less indented `for` or
+  `while` line precedes the guard, the scan runs to the end of the file, as
+  the ASCII scan does, so non-ASCII code anywhere below counts. The
+  bare-parameter condition of a conditional expression refuses the same way
+  on non-ASCII code anywhere in the owner's body. Non-ASCII text in a
+  string, docstring or comment is not code and binds nothing; when the
+  string reader cannot follow an f-string somewhere in the module to the end
+  of the text, such text counts as code (#13769).
+  Still missed: an NFKC rebinding on the line where an earlier multi-line
+  string closes, when the string's last line holds a quote or `#`
+  (`it's"""; <spelling> = "error"`), and one on a one-line `def`.
+  Not covered: the readers that report a gap on a rebinding they do not
+  model (the membership rule, the boundary rule and the range rule) keep the
+  exact binding lines, so a non-ASCII local does not give a new gap there,
+  and an NFKC rebinding stays unread by them and by the lookup-table
+  subscript reading (`binds_name`).
+  The same scan reads four more statement shapes as rebindings (#19502): an
+  `as name` target that does not end its line (`with a() as name, b():`, a
+  parenthesized `with` item on a line of its own) or sits in a bracketed
+  target list (`as (name, other)`, `as [name]`); any bare mention of the
+  name on a line that starts with `case` (a capture such as `case (name,):`;
+  a name the pattern's guard only reads, a call statement `case(name)` and
+  ` as name` inside a string count too); an `async for` target; and an
+  `import` statement that binds the name. Before, the guard was evaluated
+  against the call-time argument although the statement had replaced it, and
+  a test that enters the branch read as excluded. `owner_binding_lines`,
+  which the gap-reporting readers use, is unchanged. Still missed: a capture
+  or `for` target on a continuation line of a multi-line header
+  (`case (` / `    name,` / `):`), and an import line with a trailing
+  comment (`from m import name  # note`).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).
@@ -106,7 +143,11 @@ bind:
   Python does beyond f64 precision (`9007199254740993 > 9007199254740992`
   holds): both integer-form operands compare as `i128`, refusing on
   overflow, while float literals keep the f64 path because Python rounds
-  them at parse time too (#7874).
+  them at parse time too (#7874). An integer against a float is ordered on
+  the f64 path only while the integer's magnitude is at most 2**53, where it
+  is an exact f64; beyond that the comparison is unreadable
+  (`9007199254740993 > 9007199254740992.0` holds in Python, and both sides
+  round to one f64), which fails open (#13769).
 
 ## Understood guard forms
 
@@ -136,7 +177,12 @@ an `and` chain (split outside quotes and brackets) may be:
   annotation, a use inside a call or subscript key, a comparison, a
   right-hand-side, iterable or context-expression read and a plain
   `for x in items` / `with ctx() as x` are not rebindings (#12183, #12206,
-  #12222, #12592, #12593, #12591);
+  #12222, #12592, #12593, #12591), and neither is text inside a string
+  literal (`f"cannot convert to bool: {val!r}"`), unless the line holds a
+  walrus, which can bind inside an f-string (#17393). A literal list, tuple,
+  set or dict display bound to `NAME` satisfies none of these classes
+  (`to_bool([])` never enters `if isinstance(val, str):`, #17393); a class
+  outside the list (`list`, a user class) is still not read;
 - a `for TARGET in NAME:` header, read as `len(NAME) > 0` over a literal
   display or string, so a loop body never runs for `total([])`.
 
@@ -165,7 +211,16 @@ The same all-rows-excluded rule covers two more branch shapes, in
 - An edit that changes only the literal default of `TABLE.get(key, default)`,
   where `TABLE` is one module-level dict literal of scalar keys that nothing
   in the file but `.get` reads touches and no related test mentions or
-  rebinds. A row is excluded when its literal key equals a table key.
+  rebinds. A row is excluded when its literal key equals a table key. A
+  related test with setup it does not name (a fixture or hook in a
+  `conftest.py` up its directory chain, an autouse fixture or setup hook in
+  its own module) can have the table emptied before the call, so the rule
+  does not read the table for it. The same holds when the test's file spells
+  the table's own name outside its test functions (a fixture the test
+  requests, a helper it calls), or when that code cannot be read for names
+  (an f-string field holding a quote). An alias of the table, its name in a
+  string (`getattr(m, "TABLE")`), a helper imported from another module and
+  an earlier test that changes the table are not seen (#19200).
 
 Both fail open exactly like the guard rule: an unbound call row, a `*args`
 unpack, a non-literal input or any unreadable structure keeps the existing
@@ -210,6 +265,15 @@ pattern. For example, removing `'yes'` from `case [1, 2] | 'yes'` needs a
 row on `'yes'`. If a retained pattern could itself take that input, such as
 `str()`, the evaluator withholds credit and leaves the distinguishing value
 unknown (#16300).
+
+For a whole unpaired `case a | b`, each changed probe from the header through
+its suite uses the case on the side that contains it. One distinguishing
+member suffices. For an isolated edit in a directly entered match, a direct
+literal assertion can pin either of the two different singleton returns
+(`True`, `False`, or `None`) from that arm and its first matching successor.
+A row that takes a surviving arm leaves both the deleted header and its suite
+`weakly_exposed`. A guarded or unreadable selection, compound edit, or equal
+return supplies no witness (#16300).
 
 ## Guarded self-field credit (#9833, #9868)
 

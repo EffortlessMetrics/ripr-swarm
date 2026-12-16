@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "agent"))]
 #[test]
 fn generated_at_override_is_exact_or_refused_and_only_unset_reads_the_clock() {
     use std::env::VarError;
@@ -3056,7 +3057,9 @@ fn fresh_temp_path(label: &str) -> Result<PathBuf, String> {
 /// commit, manifest, and lockfile contents under different roots.
 fn clone_git_root(source: &Path) -> Result<PathBuf, String> {
     let destination = fresh_temp_path("clone")?;
-    let output = git_spawn(
+    // Fixture setup, not an analysis call: the trusted fixture runner allows
+    // the local `file` transport that ripr's own git calls refuse (#17489).
+    if let Err(error) = crate::testing::fixture_git::fixture_git_ok(
         source,
         &[
             "clone",
@@ -3064,14 +3067,12 @@ fn clone_git_root(source: &Path) -> Result<PathBuf, String> {
             &source.display().to_string(),
             &destination.display().to_string(),
         ],
-    )?;
-    if !output.status.success() {
+    ) {
         let _ = std::fs::remove_dir_all(&destination);
         return Err(format!(
-            "git clone {} -> {} failed: {}",
+            "git clone {} -> {} failed: {error}",
             source.display(),
             destination.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
     Ok(destination)

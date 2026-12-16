@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use crate::domain::StaticLimitKind;
 use std::path::PathBuf;
@@ -50,6 +51,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         module_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -63,6 +65,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 
@@ -426,6 +429,40 @@ fn competing_module_alias_stays_limited() {
     );
 }
 
+/// One-argument `type(x)` reads a class and creates nothing (#18824), so it
+/// is not a metaprogramming limit. Every other spelling keeps the limit.
+#[test]
+fn one_argument_type_call_is_not_metaprogramming() {
+    for code in [
+        "    return type(x)",
+        "    return builtins.type(x)",
+        "    return f\"{type(x)}\"",
+        "        raise TypeError(f'text must be str, not {type(text).__name__}')",
+        "    if type(value) is int:",
+        "    return type(items[0]).__name__ == \"Row\"",
+        "    return type(lookup(a, b)) == type(other)",
+        "    return type(d[\"a,b\"])",
+        "    return type (x)",
+    ] {
+        assert!(!contains_metaprogramming(code), "{code}");
+    }
+    for code in [
+        "    return type(name, bases, ns)",
+        "    Model = type(\"Model\", (Base,), {\"id\": 1})",
+        "    return type(*args)",
+        "    return type()",
+        "    return type(self)(value)",
+        "    return type(x) (value)",
+        "    cls = type(",
+        "    return type(name,",
+        "    return type(\"unclosed)",
+        "    return type(x) is int and type(name, bases, ns)",
+        "    return type(x]",
+    ] {
+        assert!(contains_metaprogramming(code), "{code}");
+    }
+}
+
 /// Token-shaped detection reads names, not substrings (RIPR-SPEC-0238
 /// rule 8): a call named `content_type`, the word `lambda` inside a string
 /// and an HTTP client's `.patch` are not metaprogramming, lambda syntax or a
@@ -437,10 +474,10 @@ fn substring_lookalikes_are_not_metaprogramming_lambda_or_mock_patch() {
     }
     // Fail closed where string hiding is unsafe: f-string expressions run.
     for code in [
-        "    return f\"{type(x)}\"",
+        "    return f\"{type(name, bases, ns)}\"",
         "    return f\"{setattr(o, n, v)}\"",
-        "    return type(x)",
-        "    return builtins.type(x)",
+        "    return type(name, (Base,), {})",
+        "    return builtins.type(name, bases, ns)",
         "    setattr(obj, name, value)",
         "    return cls.__getattr__(name)",
     ] {

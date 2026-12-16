@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 //! #9982: a workspace facade crate that re-exports the owner's crate and
 //! carries the tests names the unresolved re-export path instead of reading
 //! as a definite `no_static_path`. Production path: `analyze_diff` over real

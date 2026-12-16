@@ -39,7 +39,7 @@
   "target": {
     "file": "tests/pricing.rs",
     "related_test": "above_threshold_gets_discount",
-    "suggested_test_name": "discounted_total_boundary_discriminator",
+    "suggested_test_name": "discounted_total_boundary_test",
     "suggested_assertion": "assert_eq!(discounted_total(/* boundary input where amount == discount_threshold */), /* expected */)"
   },
   "commands": {

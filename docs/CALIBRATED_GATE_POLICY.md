@@ -44,8 +44,13 @@ attributions remain visible but non-blocking. Missing, ambiguous, or low
 coverage comparison evidence is disclosed and fails closed rather than being
 treated as a complete causal comparison.
 
-Only `--pr-guidance`, `--mode`, `--out`, and `--out-md` are required for the
-smallest local run. Other inputs refine the decision when available:
+The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
+either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
+`target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
+`--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
+`--baseline`) to evaluate this policy. `ripr gate check --base REV` runs
+`review-comments` and `gate evaluate` in one command and defaults to
+`acknowledgeable`. Other inputs refine the decision when available:
 
 | Input | Effect |
 | --- | --- |
@@ -146,6 +151,13 @@ Copyable generated-CI adoption examples live in
 `visible-only`, `acknowledgeable`, `baseline-check`, or `calibrated-gate` on an
 external repository; do not fork the generated workflow just to change gate
 mode.
+
+To reproduce a generated-CI gate decision locally, run `ripr gate check --base
+origin/main --mode baseline-check --baseline .ripr/gate-baseline.json`; see
+[Reproduce the CI gate locally](ADOPTING_IN_CI.md#reproduce-the-ci-gate-locally).
+`gate check` produces its own PR guidance and does not take the calibration
+inputs above; supply those through `ripr review-comments` and `ripr gate
+evaluate`.
 
 The baseline create, diff, and shrink-only update workflow lives in
 [Baseline ledger workflow](BASELINE_LEDGER_WORKFLOW.md). Use that workflow

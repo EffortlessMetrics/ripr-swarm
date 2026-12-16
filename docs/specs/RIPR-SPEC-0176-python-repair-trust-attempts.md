@@ -525,11 +525,11 @@ cache filter (tracked in #10801).
 
 ## Test Mapping
 
-- `xtask/src/reports/python_repair_trust.rs::python_repair_trust` — the
+- Test module `xtask/src/reports/python_repair_trust.rs::python_repair_trust_semantics` — the
   validator test module (data-driven acceptance, every fail-closed rule,
   verdict precedence, deterministic report rendering). Listed in
   `.ripr/traceability.toml` under this spec.
-- `xtask/src/reports/python_repair_driver.rs::python_repair_driver_binding` —
+- `xtask/src/reports/python_repair_driver/tests.rs` —
   the driver binding validator test module (digest anchors, target identity
   agreement, denied surfaces, authorization, non-claims, apply-phase shapes,
   end-to-end file and directory inputs). Listed in
@@ -553,7 +553,7 @@ cache filter (tracked in #10801).
   `crates/ripr/src/app/python_repair_verification.rs::python_repair_verification_semantics::dangling_ripr_toml_symlink_is_subject_config_not_defaults`
   — a dangling `ripr.toml` is the subject config profile, not built-in
   defaults.
-- `xtask/src/reports/python_repair_verification.rs::python_repair_verification_semantics`
+- `xtask/src/reports/python_repair_verification/tests.rs`
   — the verification-receipt validator test module (the issue's example
   execution/movement pairs, every execution state, disposition agreement,
   output commitments, degradation reasons, unrelated visibility, rollback
