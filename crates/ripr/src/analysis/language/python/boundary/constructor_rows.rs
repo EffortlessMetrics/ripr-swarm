@@ -276,6 +276,15 @@ fn method_stores(
         return None;
     }
     let module = parse_module_result(&owner.file, owner_source).ok()?;
+    // A `__new__` may return an object without running `__init__`, and a
+    // dataclass's own `__init__` may not pass the fields on to
+    // `__post_init__`: the call's arguments are then not the owner's inputs
+    // (#18123 review).
+    if defines_method(&module, class, "__new__")
+        || (owner.name == "__post_init__" && defines_method(&module, class, "__init__"))
+    {
+        return None;
+    }
     let body = method_body(&module, class, &owner.name)?.to_vec();
     let mut stored = Vec::new();
     collect_stores(&body, &mut stored)?;
@@ -302,6 +311,23 @@ fn method_body<'m>(module: &'m Mod, class: &str, method: &str) -> Option<&'m [St
         (Some(Stmt::FunctionDef(function)), None) => Some(function.body.as_slice()),
         _ => None,
     }
+}
+
+/// Whether any top-level `class <class>` body defines `method`.
+fn defines_method(module: &Mod, class: &str, method: &str) -> bool {
+    let Mod::Module(module) = module else {
+        return true;
+    };
+    module.body.iter().any(|statement| match statement {
+        Stmt::ClassDef(definition) if definition.name.as_str() == class => {
+            definition.body.iter().any(|inner| match inner {
+                Stmt::FunctionDef(function) => function.name.as_str() == method,
+                Stmt::AsyncFunctionDef(function) => function.name.as_str() == method,
+                _ => false,
+            })
+        }
+        _ => false,
+    })
 }
 
 /// `attr` for a `self.attr` expression.

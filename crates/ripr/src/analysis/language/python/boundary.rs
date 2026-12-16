@@ -2335,20 +2335,10 @@ fn strong_owner_call_rows_detail(
     let mut rows = Vec::new();
     let mut gaps = false;
     let mut unread_inputs = false;
-    for candidate in related_candidates {
-        if !candidate.relation.uses_oracle() {
-            continue;
-        }
-        // A strong row is one whose family-selected assertion (#5572) is
-        // strong: the same assertion the finding's row displays.
-        let strong = select_relevant_assertion(&candidate.test.assertions, Some(focus))
-            .assertion()
-            .is_some_and(|assertion| {
-                assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-            });
-        if !strong {
-            continue;
-        }
+    // A strong row is one whose family-selected assertion (#5572) is strong:
+    // the same assertion the finding's row displays. Constructor rows read
+    // the same set (#18123 review).
+    for candidate in strong_candidates(related_candidates, focus) {
         let (candidate_rows, candidate_gaps, candidate_unread) =
             candidate_call_rows(owner, constants, candidate, method_call, skip, expand_loops);
         rows.extend(candidate_rows);

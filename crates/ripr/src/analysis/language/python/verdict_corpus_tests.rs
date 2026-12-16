@@ -3146,10 +3146,19 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // read a field taken from the built object as a different sink, so that
     // reading is weakly_exposed for most of them; each pinned pair is what
     // the same case gives with the constructor rows disabled.
-    let reading = |finding: crate::domain::Finding| (finding.class, finding.alignment_reason);
+    // The third field is whether the finding reports the boundary input
+    // unmatched: rows that should abstain but are read anyway report it
+    // here, while class and alignment can stay the same (#18123 review).
+    let reading = |finding: crate::domain::Finding| {
+        let unmatched = finding
+            .confidence_basis
+            .contains(&crate::domain::ConfidenceCap::BoundaryInputNotMatched);
+        (finding.class, finding.alignment_reason, unmatched)
+    };
     let different_sink = (
         ExposureClass::WeaklyExposed,
         Some("strong_oracle_observes_different_sink".to_string()),
+        false,
     );
     let plain = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let replaced: [(&str, usize, &str, bool); 3] = [
@@ -3177,6 +3186,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             (
                 ExposureClass::Exposed,
                 Some("strong_oracle_observes_changed_sink_token".to_string()),
+                false,
             )
         } else {
             different_sink.clone()
@@ -3214,6 +3224,30 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             )?),
             different_sink,
             "{test}"
+        );
+    }
+    // #18123 review: a `__new__` may skip `__init__`, and a dataclass's own
+    // `__init__` may not pass its fields to `__post_init__`, so a call's
+    // arguments are not the owner's inputs and the rows abstain.
+    let with_new = "class Config:\n    def __new__(cls, *args, **kwargs):\n        return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let own_init = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __init__(self, n):\n        self.retries = n\n        self.__post_init__()\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    for (owner, line) in [(with_new, 7), (own_init, 13)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, off_boundary),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(
+            reading(finding),
+            (
+                ExposureClass::Exposed,
+                Some("strong_oracle_observes_changed_sink_token".to_string()),
+                false,
+            ),
+            "{owner}"
         );
     }
     // #18123 review: a method call on a non-ASCII receiver reads the whole
