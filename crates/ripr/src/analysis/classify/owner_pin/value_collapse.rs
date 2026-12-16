@@ -25,8 +25,11 @@
 //! (`(BASE_MS * 2u64.pow(attempt)).min(5_000)`) is read by the same fold once
 //! the const is read as its literal, under the refusals of the
 //! invisible-change reading (#17347). The comparison built that way is the
-//! one the pin keeps for its per-call readings, so the const spelling reads
-//! exactly like the literal spelling.
+//! one the pin keeps for its per-call readings. It is also the only thing
+//! admitting that pin, so it credits a call just where it evaluates both
+//! versions there and they differ: a variable argument, a loop binding or a
+//! call both versions answer alike stays unpinned, as before the const was
+//! read.
 
 use crate::analysis::classify::changed_span::ChangedSpan;
 use crate::analysis::extract::mask_comments_and_strings;
@@ -69,7 +72,8 @@ const COLLAPSING_CALLS: &[&str] = &[
 /// plain owner text does not fold on both versions, #19662 reads the module
 /// integer consts it names as their literals and keeps that comparison when
 /// it folds, so the collapse gate and every per-call refusal evaluate the
-/// same two versions. The caller asks only once a collapsing step encloses
+/// same two versions. A comparison built from consts credits only a call it
+/// evaluates as separating (`PointerReturnChange::refuses_call`). The caller asks only once a collapsing step encloses
 /// the changed part ([`changed_part_may_collapse`]); a comparison that does
 /// not fold on both versions leaves the pin unconfirmed. Without the diff's lines the plain comparison stands.
 pub(super) fn both_versions_change(
@@ -100,6 +104,24 @@ pub(super) fn both_versions_change(
         })
         .filter(PointerReturnChange::folds_both_versions)
         .or(plain)
+}
+
+/// The `name(..)` call text of an operand that is one call of the bare owner
+/// `name`, spelled bare or through a path (`krate::name(..)`). `None` when
+/// anything but path segments precedes the name (a receiver, a wrapping
+/// call, a reference, a parenthesis), so the caller reads the arguments of
+/// the owner call and of nothing else.
+pub(super) fn bare_owner_call<'a>(operand: &'a str, name: &str) -> Option<&'a str> {
+    let operand = operand.trim();
+    let open = operand.find('(')?;
+    let path = operand.get(..open)?.trim_end();
+    let qualifier = path.strip_suffix(name)?;
+    let path_only = qualifier.is_empty()
+        || (qualifier.ends_with("::")
+            && qualifier
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'));
+    operand.get(qualifier.len()..).filter(|_| path_only)
 }
 
 /// Whether a collapsing step encloses the part of `expression` that differs

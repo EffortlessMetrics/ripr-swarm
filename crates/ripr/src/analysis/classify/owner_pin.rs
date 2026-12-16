@@ -5946,7 +5946,27 @@ impl OwnerReturnPin {
         !self
             .pointer_return_change
             .as_ref()
-            .is_some_and(|change| change.is_invisible_at_call(call))
+            .is_some_and(|change| change.refuses_call(call))
+    }
+
+    /// #19662: a pin admitted only because the comparison reads module
+    /// integer consts is kept for a direct, `let`-bound or `assert!` call
+    /// just where that comparison evaluates the call and the two versions
+    /// differ. Without the const reading the collapse gate left this owner
+    /// unpinned, so everything else stays unpinned: an operand that is not
+    /// one path-spelled call of a bare owner, an argument the fold does not
+    /// read, or a call both versions answer alike. Withhold-only, and no
+    /// reading of a comparison built from the plain owner text changes.
+    fn const_read_call_is_unconfirmed(&self, operand: Option<&str>) -> bool {
+        self.pointer_return_change
+            .as_ref()
+            .filter(|change| change.reads_module_constants())
+            .is_some_and(|change| {
+                !(matches!(self.call, PinCall::Bare)
+                    && operand
+                        .and_then(|operand| value_collapse::bare_owner_call(operand, &self.name))
+                        .is_some_and(|call| !change.refuses_call(call)))
+            })
     }
 
     /// #15345: the call text the closed owner subset evaluates. An admitted
@@ -7559,7 +7579,7 @@ impl OwnerReturnPin {
                     if self
                         .pointer_return_change
                         .as_ref()
-                        .is_some_and(|change| change.is_invisible_at_call(&call))
+                        .is_some_and(|change| change.refuses_call(&call))
                     {
                         return None;
                     }
@@ -7605,7 +7625,7 @@ impl OwnerReturnPin {
                                     && !self
                                         .pointer_return_change
                                         .as_ref()
-                                        .is_some_and(|change| change.is_invisible_at_call(call))
+                                        .is_some_and(|change| change.refuses_call(call))
                             })?;
                             Some((at, call))
                         })
@@ -7989,6 +8009,9 @@ impl OwnerReturnPin {
         } else {
             return false;
         };
+        if self.const_read_call_is_unconfirmed(call_text) {
+            return false;
+        }
         if !syntax.admits(test, assertion, index) {
             return false;
         }

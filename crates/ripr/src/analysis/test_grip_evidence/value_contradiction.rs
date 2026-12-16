@@ -432,6 +432,11 @@ pub(in crate::analysis) struct PointerReturnChange {
     before: String,
     after: String,
     baseline: OnceLock<Option<String>>,
+    /// #19662: the comparison reads module integer consts as their
+    /// literals. Before that reading such an owner kept no pin behind a
+    /// collapsing step, so it credits a call only where both versions were
+    /// evaluated and differ; see [`Self::refuses_call`].
+    reads_module_constants: bool,
 }
 
 impl PointerReturnChange {
@@ -449,6 +454,7 @@ impl PointerReturnChange {
             before: before.to_string(),
             after: after.to_string(),
             baseline: OnceLock::new(),
+            reads_module_constants: false,
         })
     }
 
@@ -471,7 +477,14 @@ impl PointerReturnChange {
             file_source,
             changed_new_lines,
         )?;
-        Self::new(&inlined, Some(&before), &after)
+        let mut change = Self::new(&inlined, Some(&before), &after)?;
+        change.reads_module_constants = true;
+        Some(change)
+    }
+
+    /// Whether this comparison was built by reading module integer consts.
+    pub(in crate::analysis) fn reads_module_constants(&self) -> bool {
+        self.reads_module_constants
     }
 
     /// The baseline body, when the fold reads both versions and a small
@@ -491,7 +504,7 @@ impl PointerReturnChange {
     }
 
     /// #17872: whether the fold evaluates both versions of the owner, so a
-    /// call at which they agree is caught by [`Self::is_invisible_at_call`]
+    /// call at which they agree is caught by [`Self::refuses_call`]
     /// and the both-versions reading, not left to the changed text's shape.
     ///
     /// A shared constructor or one-argument call peeled off both versions
@@ -507,33 +520,34 @@ impl PointerReturnChange {
         })
     }
 
-    /// Refuse only a completed comparison that proves this call misses the
-    /// change. Unknown folds and equivalent rewrites keep today's reading.
-    pub(in crate::analysis) fn is_invisible_at_call(&self, call: &str) -> bool {
-        let Some(baseline) = self.folded_baseline() else {
-            return false;
-        };
-        let Some(open) = call.find('(') else {
-            return false;
-        };
-        let Some(inside) = super::delimited_contents_at(call, open) else {
-            return false;
-        };
+    /// Whether a pin on `call` is refused. A plain comparison refuses only
+    /// a completed comparison that proves this call misses the change:
+    /// unknown folds and equivalent rewrites keep their reading. A comparison that reads module
+    /// integer consts (#19662) is the only thing admitting its pin, so it
+    /// also refuses a call it cannot evaluate (a variable argument, a loop
+    /// binding): credit needs both versions evaluated and different there.
+    pub(in crate::analysis) fn refuses_call(&self, call: &str) -> bool {
+        match self.versions_agree_at_call(call) {
+            Some(agree) => agree,
+            None => self.reads_module_constants,
+        }
+    }
+
+    /// Both versions folded at the literal arguments of `call`: `Some(true)`
+    /// when they return one value, `Some(false)` when they differ, `None`
+    /// when either version or an argument is not read.
+    fn versions_agree_at_call(&self, call: &str) -> Option<bool> {
+        let baseline = self.folded_baseline()?;
+        let open = call.find('(')?;
+        let inside = super::delimited_contents_at(call, open)?;
         let environment = BTreeMap::new();
         let mut values = Vec::new();
         for argument in super::split_top_level_commas(&inside) {
-            let Some(value) = fold_expression(&argument, &environment) else {
-                return false;
-            };
-            values.push(value);
+            values.push(fold_expression(&argument, &environment)?);
         }
-        match (
-            fold_function_text(&self.current, &values),
-            fold_function_text(baseline, &values),
-        ) {
-            (Some(changed), Some(unchanged)) => changed == unchanged,
-            _ => false,
-        }
+        let changed = fold_function_text(&self.current, &values)?;
+        let unchanged = fold_function_text(baseline, &values)?;
+        Some(changed == unchanged)
     }
 }
 

@@ -28,6 +28,8 @@ versions, so the finding keeps its `exposed` reading.
 The #17872 collapsing-step rule leaves an owner pin unconfirmed when a
 `.min(..)` encloses the change and the both-versions fold cannot evaluate the
 owner. The owner pin now builds that comparison with `BASE_MS` read as its
-literal, under the same refusals as the invisible-change reading, so the pin
-on `delay_ms(6)` is confirmed exactly as it is for the literal spelling
-`(100 * 2u64.pow(attempt)).min(5_000)`.
+literal, under the same refusals as the invisible-change reading, and
+evaluates `delay_ms(6)` on both versions (6400 and 5000), so the pin is
+confirmed. That comparison credits only a call it evaluates as separating:
+see `module_const_clamp_other_caller_equal_input` and
+`module_const_clamp_variable_argument_unpinned`.

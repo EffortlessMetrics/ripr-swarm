@@ -1762,9 +1762,57 @@ fn a_module_const_clamp_folds_on_both_versions_once_the_const_is_read() -> Resul
     let read = read.ok_or("the module const is read")?;
     assert!(read.folds_both_versions());
     // 100 on both versions at 0 and 400 at 2; 6400 against 5000 at 6.
-    assert!(read.is_invisible_at_call("owner(0)"));
-    assert!(read.is_invisible_at_call("owner(2)"));
-    assert!(!read.is_invisible_at_call("owner(6)"));
+    assert_eq!(read.versions_agree_at_call("owner(0)"), Some(true));
+    assert_eq!(read.versions_agree_at_call("owner(2)"), Some(true));
+    assert_eq!(read.versions_agree_at_call("owner(6)"), Some(false));
+    Ok(())
+}
+
+#[test]
+fn a_const_reading_comparison_credits_only_a_call_it_evaluates_as_separating() -> Result<(), String>
+{
+    let (_, read) = clamp_comparisons(&[3])?;
+    let read = read.ok_or("the module const is read")?;
+    assert!(read.reads_module_constants());
+    // 6400 against 5000: evaluated on both versions and different.
+    assert!(!read.refuses_call("owner(6)"));
+    // Both versions return 100: the same refusal a plain comparison makes.
+    assert!(read.refuses_call("owner(0)"));
+    // An argument the fold does not read, and a value that overflows on
+    // both versions: nothing shows the call separates them, and the const
+    // reading is all that admits this pin, so it is refused. Neither is a
+    // proof of agreement.
+    for call in ["owner(n)", "owner(70)"] {
+        assert!(read.refuses_call(call), "{call}");
+        assert_eq!(read.versions_agree_at_call(call), None, "{call}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
+    // The literal spelling keeps its reading: only a proven agreement is
+    // refused, an unread argument is not.
+    let source =
+        "pub fn owner(attempt: u32) -> u64 {\n    (100 * 2u64.pow(attempt)).min(5_000)\n}\n";
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let plain = PointerReturnChange::new(
+        owner,
+        Some("100 * 2u64.pow(attempt)"),
+        "(100 * 2u64.pow(attempt)).min(5_000)",
+    )
+    .ok_or("the change is recorded")?;
+    assert!(!plain.reads_module_constants());
+    assert!(plain.refuses_call("owner(0)"));
+    assert!(!plain.refuses_call("owner(6)"));
+    assert!(!plain.refuses_call("owner(n)"));
     Ok(())
 }
 
