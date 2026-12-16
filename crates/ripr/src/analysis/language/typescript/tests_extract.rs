@@ -432,6 +432,11 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
+        if super::inline_require::file_binds_require(&ret.program) {
+            for test in &mut tests {
+                test.require_rebound_in_file = true;
+            }
+        }
         let mut loads = dynamic_load_specifiers(source);
         inline_loader::record(&ret.program.body, &imports, &mut loads);
         if !loads.is_empty() {
@@ -2268,7 +2273,8 @@ fn identity_helpers(statements: &[Statement<'_>], code: &str) -> Vec<String> {
 /// `importActual(` calls anywhere in the file (#13750), with optional ASCII
 /// whitespace between the callee and `(`. Textual and whole-file, so it
 /// over-collects (comments, strings, the literal prefix of a concatenation)
-/// and never misses a literal load; non-literal arguments are not recorded.
+/// and never misses a literal load; a non-literal argument is recorded as
+/// [`NON_LITERAL_LOAD`].
 fn dynamic_load_specifiers(source: &str) -> Vec<String> {
     let mut specifiers: Vec<String> = Vec::new();
     for callee in ["import", "require", "requireActual", "importActual"] {
@@ -2287,15 +2293,34 @@ fn dynamic_load_specifiers(source: &str) -> Vec<String> {
                 continue;
             }
             let open = after + (rest.len() - trimmed.len()) + 1;
-            if let Some(specifier) = quoted_literal_after(source, open)
-                && !specifiers.contains(&specifier)
-            {
+            // A load whose whole argument is not one plain literal
+            // (`require(path)`, `import(`./${name}`)`, `require('./' + x)`)
+            // may name any module, the owner's included; it is recorded as
+            // `*` so a reader that matches specifiers fails closed (#13750).
+            let specifier = quoted_literal_after(source, open)
+                .filter(|specifier| !specifier.contains("${"))
+                .filter(|specifier| {
+                    let literal_start =
+                        open + (source[open..].len() - source[open..].trim_start().len());
+                    // Quote, payload, quote: the argument list continues with
+                    // `)` or a second argument (import attributes).
+                    source
+                        .get(literal_start + specifier.len() + 2..)
+                        .map(str::trim_start)
+                        .is_some_and(|tail| tail.starts_with([')', ',']))
+                })
+                .unwrap_or_else(|| NON_LITERAL_LOAD.to_string());
+            if !specifiers.contains(&specifier) {
                 specifiers.push(specifier);
             }
         }
     }
     specifiers
 }
+
+/// The entry `dynamic_load_specifiers` records for a load whose argument is
+/// not one plain string literal (#13750).
+pub(crate) const NON_LITERAL_LOAD: &str = "*";
 
 /// `(local, member)` for each default import whose local is used, across the
 /// whole file, only as its own `import local` binding and as direct calls
@@ -3974,6 +3999,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        require_rebound_in_file: false,
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),

@@ -208,7 +208,7 @@ pub(in crate::analysis) use indirect_owner::{
     withhold_indirect_owner_gap,
 };
 pub(in crate::analysis) use infection::{
-    OwnerInputs, exercised_bool_chain_return_sink, infection_evidence_for_owner,
+    OwnerFileSource, OwnerInputs, exercised_bool_chain_return_sink, infection_evidence_for_owner,
 };
 pub(in crate::analysis) use literal_condition::{LiteralConditionChange, literal_condition_change};
 pub(in crate::analysis) use literal_length_boundary::refine_literal_length_boundary;
@@ -311,7 +311,8 @@ pub(in crate::analysis) use reveal::{
     predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
+    assertion_shares_only_constant_names, only_proximity_oracles, reveal_outcome,
+    test_body_shadows_owner,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;

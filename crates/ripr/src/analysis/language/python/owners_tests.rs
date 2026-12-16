@@ -31,6 +31,26 @@ pub(super) fn extract_owners(file: &Path, source: &str) -> Vec<PythonOwner> {
     extract_source_facts(file, source).owners
 }
 
+/// Whether the enclosing def of a nested function is itself reached from its
+/// own parent chain (#19075): a def nested in a def nested in a method runs
+/// only if each enclosing def calls the next. An enclosing def that is not
+/// nested (a module function or a method) is the chain's root and holds. The
+/// second value is whether an enclosing nested def's result is discarded,
+/// which discards everything beneath it.
+fn enclosing_chain_reading(out: &[PythonOwner], file: &Path, parent: &str) -> (bool, bool) {
+    match out.iter().rev().find(|candidate| {
+        candidate.file == file
+            && candidate.qualified_name == parent
+            && candidate.owner_kind == Some(OwnerKind::Function)
+    }) {
+        Some(enclosing) if enclosing.qualified_name != enclosing.name => (
+            enclosing.nested_called_by_parent,
+            enclosing.nested_result_discarded,
+        ),
+        _ => (true, false),
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "owner collection mirrors the per-file extraction inputs; the function-context input names the enclosing def for nested owners"
@@ -69,11 +89,14 @@ pub(super) fn collect_owners_from_statements(
                 push_function_owner(stmt, owner_context, out);
                 if let Some(parent) = function_context {
                     let reading = body_calls_nested_def(source, statements, &function.name);
+                    let (parent_chain_called, parent_result_discarded) =
+                        enclosing_chain_reading(out, file, parent);
                     if let Some(owner) = out.last_mut() {
                         owner.qualified_name = format!("{parent}.{}", function.name);
                         owner.owner_kind = Some(OwnerKind::Function);
-                        owner.nested_called_by_parent = reading.called;
-                        owner.nested_result_discarded = reading.result_discarded;
+                        owner.nested_called_by_parent = reading.called && parent_chain_called;
+                        owner.nested_result_discarded =
+                            reading.result_discarded || parent_result_discarded;
                     }
                 }
                 let parent_qualified = out
@@ -95,11 +118,14 @@ pub(super) fn collect_owners_from_statements(
                 push_function_owner(stmt, owner_context, out);
                 if let Some(parent) = function_context {
                     let reading = body_calls_nested_def(source, statements, &function.name);
+                    let (parent_chain_called, parent_result_discarded) =
+                        enclosing_chain_reading(out, file, parent);
                     if let Some(owner) = out.last_mut() {
                         owner.qualified_name = format!("{parent}.{}", function.name);
                         owner.owner_kind = Some(OwnerKind::Function);
-                        owner.nested_called_by_parent = reading.called;
-                        owner.nested_result_discarded = reading.result_discarded;
+                        owner.nested_called_by_parent = reading.called && parent_chain_called;
+                        owner.nested_result_discarded =
+                            reading.result_discarded || parent_result_discarded;
                     }
                 }
                 let parent_qualified = out
@@ -649,6 +675,11 @@ fn owner_from_function(
     } else {
         Vec::new()
     };
+    let module_attribute_callees = if transparent_decorators || click_command || routed_handler {
+        super::module_callees::attribute_callees(&callee_text, &parameters)
+    } else {
+        Vec::new()
+    };
     // `module_callees` keeps its over-approximation for the relations that
     // already read it. The route-helper relation claims the handler calls the
     // helper itself, so it reads the handler's own scope only (#14150 review).
@@ -693,6 +724,7 @@ fn owner_from_function(
         module_callees,
         route_scope_callees,
         route_scope_awaited_callees,
+        module_attribute_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
         class_facts: super::related_tests::PythonClassFacts {
@@ -842,6 +874,7 @@ fn owner_from_class(
         module_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -893,6 +926,7 @@ pub(super) fn module_owner(
         module_callees: Vec::new(),
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),

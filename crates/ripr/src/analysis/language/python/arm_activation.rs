@@ -860,6 +860,17 @@ fn default_site(
         mentions_identifier(&test.body_text, &table)
             || test.constant_rebinding.assigns_attribute(&table)
             || test.constant_rebinding.rebinds(&table)
+            // Setup the test does not name (an autouse fixture or hook in a
+            // conftest up its directory chain, module-level setup) can empty
+            // or refill the table before the call runs (#19200).
+            || test.constant_rebinding.implicit_reach
+            // A fixture the test requests or a helper it calls, defined in its
+            // own file, can do the same; an unread file counts as naming it.
+            || test
+                .constant_rebinding
+                .outside_test_names
+                .as_deref()
+                .is_none_or(|names| names.iter().any(|name| name == &table))
     });
     // An owner parameter or local of the same name replaces the module table
     // inside the owner, so its keys say nothing about the lookup.

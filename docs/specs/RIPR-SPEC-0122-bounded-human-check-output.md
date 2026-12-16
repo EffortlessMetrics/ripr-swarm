@@ -130,8 +130,10 @@ settings`; with zero changed behaviors, `Summary: 0 changed behaviors checked`, 
 into a single bucket named only when non-zero. "Partly noticed" and "reached
 but not noticed" both say a test gets to the change, so when a finding in
 either bucket has a reach stage that is not `yes` (or callee-only reach), the
-bucket says how many: `2 partly noticed (1 through a test link ripr could not
-confirm)`. The count uses the same rule as the per-finding reason `test reach
+bucket says how many and what that means for the bucket's word: `2 partly
+noticed (1 only through a test link ripr could not confirm, so no test is known
+to notice it)`, and `... so no test is known to reach it` for "reached but not
+noticed" (#18346). The count uses the same rule as the per-finding reason `test reach
 to this change is not established`, so the Summary and the finding under it
 cannot disagree (#15295); a bucket with no such finding is unchanged. A
 finding withheld by a suppression policy or an owner opt-out has left its
@@ -951,8 +953,14 @@ completeness, with the shared repair-packet validator as the only authority:
   verified independently before acting.
 - When the packet is blocked but no actionability fields are missing and the
   finding carries a structured static-limit kind, the action names the real
-  blocker: the named static limitation holds the packet, and the operator
-  must resolve the limitation and rerun preview evidence before acting.
+  blocker: a named analysis limit, not a missing field, holds the packet, and
+  the operator follows the Next step by hand, then reruns `ripr check`
+  (#17401). For TypeScript and JavaScript limits raised from the changed
+  production code (`dynamic_dispatch`, `metaprogramming`,
+  `decorator_indirection`, `missing_import_graph`) the line instead says a
+  test change will not clear the limit (#17693), and the Next step is the
+  limit's `next_step_for_language` guidance; other limits use their shared
+  user-facing guidance.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
 - When that limit is `dynamic_dispatch`, `metaprogramming`,

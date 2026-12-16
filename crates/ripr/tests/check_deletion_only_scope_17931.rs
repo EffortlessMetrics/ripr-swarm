@@ -192,6 +192,27 @@ fn actually_empty_diff_keeps_its_wording() -> Result<(), String> {
     require(&ranged, "deleted_files_not_analyzed", false)
 }
 
+/// #17440: an untracked new file puts its staging repair under Start here,
+/// but the deletion in the same run keeps its not-an-all-clear disclosure.
+#[test]
+fn deletion_with_untracked_file_keeps_both_repairs() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "src/old.rs"])?;
+    repo.write("src/new.rs", "pub fn three() -> i32 {\n    3\n}\n")?;
+    let human = repo.check(&[])?;
+    require(&human, "untracked: 1 file not analyzed (src/new.rs)", true)?;
+    require(
+        &human,
+        "Safe next action: run `git add -N <paths>` for the new files, then re-run `ripr check`, or pass `--diff PATH`. Also, against `main`, the diff deleted 1 file(s), first `src/old.rs`",
+        true,
+    )?;
+    require(&human, "not an all-clear for the deleted behavior", true)?;
+    if human.matches("git add -N <paths>").count() != 1 {
+        return Err(format!("the staging repair must appear once:\n{human}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn deletion_only_diff_file_claims_no_analyzed_range() -> Result<(), String> {
     // `--diff` reads no Git range, so the JSON must not name a base it never
