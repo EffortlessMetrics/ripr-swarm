@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 
 fn json_str<'a>(value: &'a Value, pointer: &str) -> Result<&'a str, String> {
@@ -1751,10 +1752,27 @@ fn tools_list_byte_budget_pins_the_session_context_sink() -> Result<(), String> 
     // `"oneOf"` on all ten object-valued tool schemas adds 160 bytes to
     // the opt-in full listing (measured 43,211; slim 12,140 unchanged),
     // so only the opt-in full budget moves, from 43,200 to 43,400.
+    // #17007 budget decision: the full listing declares the optional
+    // stale-marker fields (`stale`, `freshness_state`, `retained_from`,
+    // `failed_request_base`) on the refresh and workspace-status scope.
+    // Measured full 43,727 over stdio (slim 12,090, unchanged), so only the
+    // opt-in full budget moves, from 43,400 to 43,900.
+    // #18296 budget decision: the same optional marker is declared on the
+    // success branch of the gap list, gap, limitation, repair card and
+    // prepare schemas (one `with_stale_marker` helper; `const` without a
+    // redundant `type`). Measured full 44,433 over stdio (slim 12,090,
+    // unchanged), so only the opt-in full budget moves, from 43,900 to 44,600.
+    // #18063 budget decision: the full listing declares the closed
+    // `since_previous` re-check object on the refresh document (+1,278
+    // bytes; measured full 45,744 on the tree composed with #18296, slim
+    // unchanged), so only the opt-in full budget moves, from 44,600 to
+    // 45,900. A loose
+    // `{"type":"object"}` would fit the old ceiling but leave a validating
+    // host unable to type the fields agents read to judge a re-check.
     // AGENT_QUICKSTART.md rounds the complete stdio reply, not this result
     // payload. The default_tools_list_is_slim_and_full_is_the_opt_in test
     // checks the guide when a descriptor change moves that rounded cost.
-    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 43_400)] {
+    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 45_900)] {
         let payload = tools_list_result_for(mode);
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("measure tools/list payload: {error}"))?

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Tests for annotation-only TypeScript signature changes (#4282).
 
 use super::*;

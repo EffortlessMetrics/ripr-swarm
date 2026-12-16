@@ -287,6 +287,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
                 corpus_key: None,
+                portable_workspace_identity: None,
                 analyzed_production_files: Vec::new(),
                 diff_bound_corpus: false,
                 limit_info: None,
@@ -324,6 +325,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             options.format,
             output::pilot::PilotSummaryContext {
                 root: &input.root,
+                config: Some(&config),
                 mode: &input.mode,
                 config_path: config.source_path(),
                 max_seams: options.max_seams,
@@ -374,6 +376,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // the inventory limit is the outer bound.
     let mut classified = report.classified;
     let corpus_key = report.corpus_key;
+    let portable_workspace_identity = report.portable_workspace_identity;
     let analyzed_production_files = report.analyzed_production_files;
     let diff_bound_corpus = report.diff_bound_corpus;
     let mut inventory_limit_info = report.limit_info;
@@ -517,7 +520,12 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // The cut keeps the current change first, then the pilot ranking (#12152),
     // so the ranked list is only built when a byte budget applies.
     let ranked_for_byte_bound = if repo_exposure_byte_budget.is_some() {
-        output::pilot::top_actionable_seams(&classified, usize::MAX, Some(&current_change))
+        output::pilot::top_actionable_seams(
+            &classified,
+            usize::MAX,
+            Some(&current_change),
+            Some(&config),
+        )
     } else {
         Vec::new()
     };
@@ -576,6 +584,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     timings.record("language_scan", scan_started, None);
     let context = output::pilot::PilotSummaryContext {
         root: &input.root,
+        config: Some(&config),
         mode: &input.mode,
         config_path: config.source_path(),
         max_seams: options.max_seams,
@@ -610,7 +619,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                 None,
                 &config,
             )?
-            .with_rust_inventory(corpus_key.as_ref(), &analyzed_production_files),
+            .with_rust_inventory(
+                corpus_key.as_ref(),
+                portable_workspace_identity.as_deref(),
+                &analyzed_production_files,
+            ),
         )
     };
     let write_started = Instant::now();

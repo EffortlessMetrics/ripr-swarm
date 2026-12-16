@@ -79,10 +79,22 @@ fn producer_evidence_and_public_renderers_agree_about_reach() -> Result<(), Stri
             .lines()
             .find(|line| line.starts_with("Summary: "))
             .ok_or_else(|| format!("{name}: no Summary line: {compact}"))?;
-        let note = " (1 through a test link ripr could not confirm)";
+        // #18346: the qualifier says what the unconfirmed link means for the
+        // bucket's own word.
+        let note = |known: &str| {
+            format!(
+                " (1 only through a test link ripr could not confirm, so no test is known to {known} it)"
+            )
+        };
         let bucket = match class {
-            "weakly_exposed" => format!("1 partly noticed{note}, 0 reached but not noticed, "),
-            _ => format!("0 partly noticed, 1 reached but not noticed{note}, "),
+            "weakly_exposed" => format!(
+                "1 partly noticed{}, 0 reached but not noticed, ",
+                note("notice")
+            ),
+            _ => format!(
+                "0 partly noticed, 1 reached but not noticed{}, ",
+                note("reach")
+            ),
         };
         if reach == "yes" {
             assert!(!summary.contains("could not confirm"), "{name}: {summary}");
@@ -122,7 +134,9 @@ fn unestablished_reach_never_takes_the_weak_discriminator_shortcut() -> Result<(
             "{state:?}: {human}"
         );
         assert!(
-            human.contains("1 partly noticed (1 through a test link ripr could not confirm)"),
+            human.contains(
+                "1 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it)"
+            ),
             "{state:?}: {human}"
         );
     }
@@ -268,7 +282,9 @@ fn exercise_summary_suppression(
     // Control: only one of two partly noticed findings has established reach.
     let unsuppressed = summary_of(None)?;
     assert!(
-        unsuppressed.contains("2 partly noticed (1 through a test link ripr could not confirm), "),
+        unsuppressed.contains(
+            "2 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it), "
+        ),
         "{unsuppressed}"
     );
 
@@ -307,7 +323,9 @@ fn exercise_summary_suppression(
     let other_suppressed = summary_of(Some(&policy))?;
     assert!(
         other_suppressed
-            .contains("1 partly noticed (1 through a test link ripr could not confirm), "),
+            .contains(
+                "1 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it), "
+            ),
         "{other_suppressed}"
     );
     assert!(
