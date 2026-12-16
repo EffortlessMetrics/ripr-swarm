@@ -112,6 +112,8 @@ mod findings_byte_budget;
 #[cfg(unix)]
 #[path = "cli_smoke/first_pr_write_failure.rs"]
 mod first_pr_write_failure;
+#[path = "cli_smoke/gap_ledger_schema_version.rs"]
+mod gap_ledger_schema_version;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/human_full_shared.rs"]
 mod human_full_shared;
@@ -22554,6 +22556,7 @@ fn rerun_gap_before_receipt_names_selector_ledger_change() -> Result<(), String>
         .map_err(|err| format!("create ledger fingerprint workspace: {err}"))?;
     let ledger = workspace.join("gap-ledger.json");
     let ledger_json = serde_json::json!({
+        "schema_version": "0.1",
         "kind": "gap_decision_ledger",
         "root": workspace_root().join(root_arg),
         "records": [{
@@ -22765,6 +22768,7 @@ fn rerun_gap_recomputes_fixture_anchor_from_explicit_canonical_ledger() -> Resul
         .map_err(|err| format!("create ledger dir {}: {err}", ledger_dir.display()))?;
     let ledger = ledger_dir.join("gap-ledger.json");
     let ledger_json = serde_json::json!({
+        "schema_version": "0.1",
         "kind": "gap_decision_ledger",
         "root": workspace_root().join(root_arg),
         "records": [{
@@ -23053,6 +23057,7 @@ fn rerun_gap_groups_multiple_current_seams() -> Result<(), String> {
     std::fs::write(
         &ledger,
         serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": "0.1",
             "kind": "gap_decision_ledger",
             "root": root_arg.clone(),
             "records": records.clone(),

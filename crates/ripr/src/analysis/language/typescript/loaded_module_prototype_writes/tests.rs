@@ -30,6 +30,19 @@ fn writes_are_counted_on_imported_prototypes_only() {
         ),
         ["last"]
     );
+    // The write may come before the declaration in source order.
+    assert_eq!(
+        writes(
+            "function patch() {\n  Cart.prototype.first = () => 1;\n}\nfunction install() {\n  var { Cart } = require('./cart');\n  patch();\n}\n"
+        ),
+        ["first"]
+    );
+    assert_eq!(
+        writes(
+            "function install() {\n  Cart.prototype.last = () => 1;\n  var Cart = require('./cart').Cart;\n}\n"
+        ),
+        ["last"]
+    );
     // A constructor the file declares is the owner-side rule's subject.
     assert!(
         writes("import './cart';\nfunction Cart() {}\nCart.prototype.first = () => 1;\n")

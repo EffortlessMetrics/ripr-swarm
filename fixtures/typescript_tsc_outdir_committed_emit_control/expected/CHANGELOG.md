@@ -33,3 +33,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_tsc_outdir_committed_emit_control (4)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+
+Command:
+`cargo xtask goldens bless typescript_tsc_outdir_committed_emit_control --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

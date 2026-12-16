@@ -2442,8 +2442,11 @@ not touched. An explicit branch `base` (`origin/main` or `main`) or full
 commit SHA is fetched and deepened the same way; a `base` starting with `-` is
 refused with exit 2 (#15399). On a `push` event to the default branch the base
 is the commit before the push, so the pushed commits are what ripr checks. A
+`merge_group` run compares with the commit the group was built on
+(`merge_group.base_sha`), so a queue that targets a release branch does not
+report commits that branch already had. A
 run on any other ref with no pull request base (a push to another branch, a
-manual `workflow_dispatch` or scheduled run there, a `merge_group` run)
+manual `workflow_dispatch` or scheduled run there)
 compares with the default branch, which the Action fetches and deepens the
 same way (#17884). A manual or scheduled run on the default branch itself has
 nothing to compare and reports an empty diff. With a base such as a tag or
