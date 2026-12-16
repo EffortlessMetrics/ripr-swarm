@@ -3389,6 +3389,9 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (factory_imports, "cfg = sorted([\")\"], key=build)[0]"),
         (accented.as_str(), "cfg = fabriqué(0)"),
         (builtin.as_str(), "cfg = abs(0)"),
+        (factory_imports, "chosen = (abs := build)\n    cfg = abs(0)"),
+        (factory_imports, "cfg = [abs(0) for abs in [build]][0]"),
+        (factory_imports, "cfg = (lambda abs: abs(0))(build)"),
     ] {
         let test = format!(
             "{off_boundary}\n\ndef test_built():\n    assert Config(retries=5).retries == 5\n    {built}\n    assert cfg.retries == 0\n"
