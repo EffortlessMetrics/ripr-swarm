@@ -359,11 +359,13 @@ fn write_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
         (&transaction, packet_base, &options.check_output)
     {
         selected = options.clone();
-        selected.gap_ledger = owner
-            .select(Path::new(&options.gap_ledger), &root, &base)?
-            .to_str()
-            .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?
-            .to_owned();
+        selected.gap_ledger = recorded_locator(
+            owner
+                .select(Path::new(&options.gap_ledger), &root, &base)?
+                .to_str()
+                .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?,
+            cfg!(windows),
+        );
         &selected
     } else {
         options
@@ -976,6 +978,17 @@ fn render_start_here_packet_with_selection(
         packet["preflight"] = preflight.to_json();
     }
     packet
+}
+
+/// `PathBuf::with_file_name` pushes the host separator, so a selected ledger
+/// would be recorded as `target/ripr/reports\saved.json` on Windows. Record
+/// the stable `/` spelling there; on Unix a backslash is a literal file byte.
+fn recorded_locator(text: &str, windows: bool) -> String {
+    if windows {
+        crate::output::path::display_path_text(text)
+    } else {
+        text.to_owned()
+    }
 }
 
 /// The derived `--gap-ledger` file needs its parent directory. A file in the
