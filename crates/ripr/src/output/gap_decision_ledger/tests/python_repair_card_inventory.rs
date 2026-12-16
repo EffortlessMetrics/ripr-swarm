@@ -197,6 +197,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         Direct,
         1,
     ),
+    ("python_len_guard_unentered_weakly_exposed", Direct, 1),
     ("python_len_local_boundary_repair_gap", Direct, 1),
     (
         "python_literal_value_inside_longer_number",
@@ -234,6 +235,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_named_constant_boundary_repair_gap", Direct, 1),
     ("python_nested_result_discarded", Direct, 1),
     ("python_no_config_repair_gap", NoStrongOracle, 1),
+    ("python_or_guard_unentered_weakly_exposed", Direct, 1),
     ("python_parametrize_basic", NoStrongOracle, 1),
     ("python_parametrize_tuple_unpack", Direct, 1),
     ("python_parametrized_boundary_repair_gap", NoStrongOracle, 1),
