@@ -623,6 +623,9 @@ fn owner_from_function(
                 line_for_range_end(context.source, last.range()),
             )
         });
+    // Read before `decorators` becomes the recorded names below.
+    let classmethod_only =
+        matches!(decorators, [Expr::Name(name)] if name.id.as_str() == "classmethod");
     let mut decorators = decorator_names;
     if is_async {
         decorators.push("async_def".to_string());
@@ -692,6 +695,14 @@ fn owner_from_function(
         (Vec::new(), Vec::new())
     };
     let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
+    let constructs_own_class = context.class_context.is_some()
+        && classmethod_only
+        && super::owner_method_result::constructs_own_class(
+            args,
+            body,
+            is_async,
+            term_facts.may_yield(),
+        );
     PythonOwner {
         name: name.to_string(),
         qualified_name,
@@ -732,6 +743,7 @@ fn owner_from_function(
         class_facts: super::related_tests::PythonClassFacts {
             direct_statements: direct_expression_statements(context.source, body),
             direct_class_return: direct_class_return(body),
+            constructs_own_class,
             bound_names: super::module_constants::function_bound_names(
                 args,
                 body,

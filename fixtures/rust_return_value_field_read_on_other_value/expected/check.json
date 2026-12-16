@@ -39,7 +39,7 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches constructed field: lift: 1"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no field-value assertion observes the constructed field"}
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
@@ -48,11 +48,11 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_beside_built_point", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: lift: 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no field-value assertion observes the constructed field", "local flow reaches constructed field: lift: 1 (line 8)", "related test src/lib.rs:16 shift_beside_built_point uses strong exact value oracle: assert_eq!(expected.lift, 1);", "source function argument value dx = 3 at line 18", "source assertion argument value 1 at line 19", "missing discriminator lift: 1: No field-value assertion observes the constructed field: lift: 1"],
+      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_beside_built_point", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: lift: 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches constructed field: lift: 1 (line 8)", "related test src/lib.rs:16 shift_beside_built_point uses strong exact value oracle: assert_eq!(expected.lift, 1);", "source function argument value dx = 3 at line 18", "source assertion argument value 1 at line 19", "missing discriminator lift: 1: No field-value assertion observes the constructed field: lift: 1"],
       "flow_sinks": [
         {"kind":"struct_field","text":"lift: 1","line":8}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: lift: 1", "Discriminator unconfirmed: no field-value assertion observes the constructed field", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach origin_shift: shift_beside_built_point"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: lift: 1", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach origin_shift: shift_beside_built_point"],
       "missing": ["Missing check value: lift: 1", "No strong discriminator was detected"],
       "assertion_texts": {
         "18": "let _shifted = origin_shift(3);",

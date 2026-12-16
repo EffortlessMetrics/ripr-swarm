@@ -147,6 +147,9 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
+        || finding
+            .confidence_basis
+            .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
         || ((matches!(
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
@@ -280,7 +283,13 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
             label == "Analyzer limit" && restates_digest_fact(hint, value)
         })
     };
-    unresolved_fixture_hint(finding)
+    finding
+        .confidence_basis
+        .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+        .then(|| {
+            crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language)
+        })
+        .or_else(|| unresolved_fixture_hint(finding))
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
             untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())
@@ -505,9 +514,14 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         // next step. The full block prints once after the top finding on a
         // first run (see `evidence_legend_block`), so first-run tracking in
         // `check` still records only a legend that actually rendered.
-        out.push_str(
-            "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
-        );
+        // A run that prints that block (first run, or `--legend` itself)
+        // skips the pointer: telling the reader to rerun with `--legend`
+        // above the legend it already shows is a doubled, circular line.
+        if evidence_legend_block(config).is_none() {
+            out.push_str(
+                "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
+            );
+        }
         // A stage detail that repeats the missing-evidence line above adds
         // no fact to the two-line window; the full form keeps it.
         let details: Vec<String> = evidence

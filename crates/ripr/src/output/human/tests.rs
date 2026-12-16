@@ -2273,6 +2273,7 @@ fn unconfirmed_reach_state_and_glossaries_do_not_claim_reach() -> Result<(), Str
             );
         }
         assert!(first.contains(super::HUMAN_EVIDENCE_LEGEND), "{first}");
+        assert!(!first.contains("rerun with `--legend`"), "{first}");
         assert!(!repeat.contains("Summary terms:"), "{repeat}");
         assert_eq!(
             repeat.matches("    Terms: rerun with `--legend`").count(),
@@ -5001,7 +5002,7 @@ fn preview_limited_safe_action_names_limitation_block_when_no_fields_missing() {
 
     assert!(rendered.contains("State: preview language, advisory only"));
     assert!(rendered.contains(
-        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n"
+        "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`\n"
     ));
     assert!(!rendered.contains("complete the missing repair-packet fields before acting"));
     assert!(!rendered.contains("the repair packet is complete but remains advisory"));
@@ -5046,7 +5047,7 @@ fn preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind
         ),
         "{rendered}"
     );
-    assert!(!rendered.contains("blocked by the named static limitation"));
+    assert!(!rendered.contains("a named analysis limit, not a missing field"));
     assert!(!rendered.contains("complete the missing repair-packet fields"));
 }
 
@@ -7923,15 +7924,12 @@ fn bounded_evidence_legend_collapses_to_one_pointer_line() {
             .any(|line| Some(line) == evidence.as_deref()),
         "{pointer}"
     );
-    // Full keeps the digest pointer line plus the `Evidence terms:` header
-    // and the ten legend lines after the finding; pointer keeps only the
-    // pointer line. (One further line is the legend block's trailing split.)
-    assert_eq!(full.lines().count() - 12, pointer.lines().count());
-    assert_eq!(
-        full.matches("    Terms: rerun with `--legend`").count(),
-        1,
-        "{full}"
-    );
+    // Full prints the `Evidence terms:` header and the eleven legend lines
+    // after the finding (12 lines) and drops the pointer line, which would
+    // tell the reader to rerun for the legend it already shows; pointer
+    // keeps only the pointer line. Net: 12 - 1 = 11.
+    assert_eq!(full.lines().count() - 11, pointer.lines().count());
+    assert_eq!(full.matches("rerun with `--legend`").count(), 0, "{full}");
 }
 
 /// #9373 item 1: stage names and conservative state words are explained
@@ -7967,9 +7965,10 @@ fn bounded_evidence_legend_explains_stages_and_states_once() {
     assert_eq!(rendered.matches("  Evidence: reach ").count(), 1);
     assert_eq!(rendered.matches("    Stages (static evidence):").count(), 1);
     // The glossary no longer sits between the evidence line and the finding's
-    // next step: the pointer line follows the evidence, and the full legend
-    // prints once after the finding under its own header.
-    assert!(rendered.contains("· assertion no\n    Terms: rerun with `--legend`"));
+    // next step: the full legend prints once after the finding under its own
+    // header, and this run prints no `--legend` pointer above the legend it
+    // already shows.
+    assert!(!rendered.contains("rerun with `--legend`"), "{rendered}");
     assert!(rendered.contains("  Evidence terms:\n    Stages (static evidence):"));
     for meaning in [
         "reach = test path to changed owner",
@@ -8093,7 +8092,17 @@ fn bounded_evidence_legend_observation_does_not_claim_changed_arm_execution() ->
         .ok_or("first-run legend block must render")?;
     assert!(legend.contains("observation = related test/assertion evidence"));
     assert!(!legend.contains("observation = assertion observes changed effect"));
-    assert!(digest.contains("Terms: rerun with `--legend`"));
+    // That first-run block is the definition, so the digest points at
+    // `--legend` only on later runs, which print no block.
+    assert!(!digest.contains("Terms: rerun with `--legend`"), "{digest}");
+    let mut pointer_config = RiprConfig::default();
+    pointer_config.reports.human_legend = crate::config::HumanLegend::Pointer;
+    let repeat = super::sections::render_finding_digest_with_config(
+        &finding,
+        &pointer_config,
+        Path::new("."),
+    );
+    assert!(repeat.contains("Terms: rerun with `--legend`"), "{repeat}");
     Ok(())
 }
 

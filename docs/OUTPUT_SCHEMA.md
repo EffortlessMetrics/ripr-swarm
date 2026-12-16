@@ -4776,7 +4776,7 @@ rows in Evidence-block order (`reach`, `infect`, `propagate`, `observe`,
   `discriminator_not_established`→`discriminate`. The finding-, adapter-,
   oracle- and activation-level caps (`preview_stages_not_modeled`,
   `syntax_first_no_type_resolution`, `oracle_below_strong`,
-  `boundary_input_not_matched`) claim no row. Rust findings carry no
+  `boundary_input_not_matched`, `boundary_input_not_established`) claim no row. Rust findings carry no
   `confidence_basis`, so no row carries `basis`.
 - No row carries test or assertion references. No producer records which
   assertion established a stage, and the general `related_tests` role is
@@ -4805,6 +4805,7 @@ Rust's. `confidence_basis` is a non-empty list
 of `{code, summary}` objects naming why the score is capped (codes:
 `preview_stages_not_modeled`, `syntax_first_no_type_resolution`,
 `infection_not_established`, `propagation_not_established`, `no_related_test`, `heuristic_related_test_only`, `oracle_below_strong`, `boundary_input_not_matched`,
+`boundary_input_not_established` (the related call could already reach a computed or unbound operand’s boundary),
 `observation_not_confirmed`, `discriminator_not_established`), and
 `confidence_why_capped` is the one-line English form. Both are omitted for Rust
 findings and when empty. The same fields appear on `ripr context` packets and
@@ -6235,7 +6236,9 @@ not compare parent-directory Cargo configuration, Cargo home, `PATH`,
 `CARGO_*`/`RUSTUP_*` values, the toolchain label or `cargo metadata` provider
 metadata (the dependency information Cargo reports for this machine), and it also binds whether Cargo configuration may select a build
 target. Line endings are compared as bytes (a CRLF checkout refuses). It is
-absent (route closed) for a workspace member outside the root, a link leaving
+absent (route closed) for a workspace member outside the root, an in-root
+manifest or Cargo configuration naming a path outside the root or Cargo
+configuration using `include` (#19616), a link leaving
 the root, a root nested under a parent `[workspace]` or parent `Cargo.lock` or naming
 another workspace through `package.workspace`, an unreadable in-root Cargo
 configuration, and for older ledgers. Admission through it adds
@@ -22031,7 +22034,9 @@ top-level `source_subject`:
   checkout path), `lockfile_hash`, `toolchain_hash` and `analyzer_version`.
   A top-level `portable_workspace_identity` string (#10166) sits beside them
   when the tree can be described without machine-bound inputs; it is absent for
-  a workspace member outside the root, a link leaving the root, a root nested
+  a workspace member outside the root, an in-root manifest or Cargo configuration
+  naming a path outside the root or using `include` (#19616), a link leaving the
+  root, a root nested
   under a parent `[workspace]` or `Cargo.lock`, a root `Cargo.toml` that is
   missing, unparseable or sets `package.workspace` elsewhere, and an unreadable
   in-root Cargo configuration. A gate recomputes them to admit baseline

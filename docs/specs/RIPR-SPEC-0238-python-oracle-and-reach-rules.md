@@ -1206,7 +1206,33 @@ module-qualified call or a result local that is an asserted operand
 (RIPR-SPEC-0028, #4567; for a coroutine owner the local may bind
 `await f(..)` or `await(f(..))`, which hands back the value its body returned.
 Balanced parentheses also preserve a synchronous result, as in
-`result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `changed_sink_token` from the changed-line token
+`result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `direct` through a method owner's result
+(`strong_oracle_observes_owner_method_result`, #17883): an exact equality
+(`assert a == b` or a two-operand `assertEqual`, `assertListEqual`,
+`assertTupleEqual`, `assertSequenceEqual`, `assertDictEqual` or
+`assertMultiLineEqual` call; `assertCountEqual`, `assertItemsEqual` and
+`assertSetEqual` ignore order or repeats and grant none) with exactly one side
+that is, directly or under a sole-argument `list`, `tuple` or `str` (not
+`set`, `frozenset` or `sorted`, which erase order or repeats, #18849), a call of the owner on a receiver bound to
+the owner's class or a local whose every binding in the test is such a call.
+A receiver is bound when it is a construction of the class as the test
+imports it, also by calling a subscripted generic alias (`Cls[int]`); a call
+of one of the class's own alternate constructors (`Cls.parse(..)`, a method
+decorated with exactly `@classmethod` whose every `return` is `cls(..)` on
+its unrebound first parameter); a local bound exactly once to either; or a
+receiver the bound-receiver branch already accepts. The rest of the
+assertion must not name the method or a result local again, so the expected
+side is never the owner's own output. A receiver from any other function or
+classmethod, a chained call on another call's result, an attribute of the
+result, a dunder, coroutine or otherwise decorated owner, and a test that
+rebinds the method, names it in a string or carries a `patch` decorator
+grant no credit through this branch. The branch credits only a changed
+predicate (an `if`, `elif` or `while` header whose arms return a value or bind
+a name a `return` reads, a returned comparison, or a conditional assignment
+to such a name) with no write effect, since the boundary and arm-activation
+rules check its input: a dead local, a field write, output, a call on a
+parameter and a changed value expression, which has no input check here,
+grant none (#18849); `changed_sink_token` from the changed-line token
 delta; `direct` through the channel a changed write reaches (rule 17);
 else `orthogonal`. When the token delta is empty and the changed line is
 control flow, the delta falls back to the line's tokens without the plain name
@@ -1287,7 +1313,11 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
    parse counts every call argument; and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
-   body, #17865; the class name must still be the imported one: a test
+   body, #17865; the assertion must read such a local exactly once and
+   must not call the method itself, since `first == second`,
+   `out["a"] == out["b"]` or `out == v.m(..)` compares two outputs of the
+   same change, #18849; the
+   class name must still be the imported one: a test
    module that rebinds it after the import (`Cls = Other`, a later
    `class Cls` or `def Cls`, a `global` write, a star import,
    `mod.Cls = Other`, or a `globals()`/`setattr` write that spells the
@@ -1853,7 +1883,27 @@ mutant calibrates the rule; ripr reports only the static shape.
     parameters and local/module bindings, opaque scopes, namespace writers
     and escaping `builtins` references refuse the type read. This does not
     resolve external monkey-patching or change the existing handler-body
-    failure approximation. The `else` and `finally` blocks
+    failure approximation. The same holds for a `with` item that is
+    `contextlib.suppress(...)` or `raises`/`assertRaises` of `AssertionError`,
+    `Exception` or `BaseException`: its body assertions are not read, because
+    the failure is swallowed or required; an unbounded exception type keeps
+    them as unresolved oracles. Under a `raises` or `suppress` of another type only the
+    statements up to the first one that can raise are read, since later ones
+    never run; only `pass` and binding a literal to plain names count as unable
+    to raise, and when the first statement that can raise is compound
+    (`if`, `for`, `while`, `try`, `with`, `match`, a definition) none of its
+    nested assertions are read (#17971). A `suppress` item is recognised by its
+    import binding, not its spelling: `from contextlib import suppress as quiet`
+    and `import contextlib as cl` count, while a `suppress` name bound to
+    anything else, or bound more than once in the file, keeps the body's
+    assertions as unresolved oracles, as does a name assigned from an expression
+    that mentions `suppress` or another such name (in any order, across
+    bracketed lines), a class whose bases do, an attribute so assigned
+    (`self.quiet = suppress`), and a prebuilt manager used bare (`with cm:`).
+    A parameter named like the import also makes it unresolved. The binding
+    scan is file-wide text: an import inside one function counts for the
+    whole file. Other context managers (`open`, `patch`) are read
+    in full. The `else` and `finally` blocks
     are still read. A swallowed or dead assertion cannot notice a change, so
     it must not credit one (`py-trap-dead-branch`,
     `py-trap-swallowed-assert`, #9691; the `py-unrun-*` cases add `if 0:`,
@@ -2604,6 +2654,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     `cfg["key"]`), and an owner source that does not parse. The membership
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.
+    A computed left operand (`value % 100 in (11, 12, 13)`; #18094) engages
+    when it is arithmetic (`+ - * // %`, unary minus, a call) that names
+    exactly one owner parameter. Integer arithmetic of that parameter with
+    integer literals (`p % N`, `p // N`, `p + N`, `p - N`, `p * N`,
+    `abs(p)`, nested) is evaluated with Python semantics, floor division and
+    modulo included, so `-13 % 100` is `87`; a strong row hits an altered
+    member only when its literal integer input evaluates through the operand
+    to that member and the old and new membership results differ. Any other
+    expression of the parameter (`len(p)`, `p ** 2`, `p / 100`, a zero
+    divisor, a constant name) places no input, so every altered member reads
+    as missing and the change reads `weakly_exposed` naming the first one
+    (`value%100 == 13`). The parameter must be unrebound before the
+    comparison: a normalization or any other rebinding places no input.
 
 35. **A changed literal argument of a short-circuiting local closure needs a
     call that reads it** (#18096). The rule only withholds `exposed`; it never

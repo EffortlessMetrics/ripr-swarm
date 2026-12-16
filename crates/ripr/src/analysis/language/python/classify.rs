@@ -1074,6 +1074,17 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    // Only the owner-result branch reads this, for a method owner's changed
+    // predicate; skip the parse for every other line.
+    let feeds_return = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    ) && matches!(
+        super::probe_shape::classify_probe_shape(line_text).0,
+        ProbeFamily::Predicate
+    ) && owner_source.is_some_and(|source| {
+        super::owner_method_result::changed_line_feeds_return(source, owner, line)
+    });
     let result_unread_effect = owner_source.is_some_and(|source| {
         effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
     });
@@ -1114,6 +1125,7 @@ fn classify_change_for_owner_inner<'a>(
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            feeds_return,
             unreturned_field_store,
         },
     );
@@ -1631,7 +1643,9 @@ fn classify_change_for_owner_inner<'a>(
     let loop_boundary_unknown = boundary.as_ref().is_some_and(|e| {
         matches!(
             e.activation,
-            BoundaryActivation::Unresolved | BoundaryActivation::UnreadInput
+            BoundaryActivation::Unresolved
+                | BoundaryActivation::UnreadInput
+                | BoundaryActivation::UnplacedOperand
         ) || (e.activation == BoundaryActivation::Missing && e.discriminator.is_none())
     }) && super::boundary::unresolved_loop_list_boundary(
         line,
@@ -1689,7 +1703,9 @@ fn classify_change_for_owner_inner<'a>(
     let boundary_gap = boundary.as_ref().filter(|evidence| {
         matches!(
             evidence.activation,
-            BoundaryActivation::Missing | BoundaryActivation::UnreadInput
+            BoundaryActivation::Missing
+                | BoundaryActivation::UnreadInput
+                | BoundaryActivation::UnplacedOperand
         )
     });
     let mut boundary_downgraded = false;
@@ -2476,15 +2492,21 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Yes,
             StageState::Yes,
             StageState::Weak,
-            vec![format!(
-                "A strong Python oracle reaches `{}`, but static evidence does not place a related test input at the changed predicate boundary{}. {}.",
-                owner.name,
-                gap.discriminator
-                    .as_deref()
-                    .map(|value| format!(" `{value}`"))
-                    .unwrap_or_default(),
-                gap.reason,
-            )],
+            vec![if gap.activation == BoundaryActivation::UnplacedOperand {
+                // The first diagnostic belongs to the boundary producer. The
+                // typed cap lets renderers repeat it without parsing it.
+                gap.reason.clone()
+            } else {
+                format!(
+                    "A strong Python oracle reaches `{}`, but static evidence does not place a related test input at the changed predicate boundary{}. {}.",
+                    owner.name,
+                    gap.discriminator
+                        .as_deref()
+                        .map(|value| format!(" `{value}`"))
+                        .unwrap_or_default(),
+                    gap.reason,
+                )
+            }],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
@@ -2701,6 +2723,7 @@ fn classify_change_for_owner_inner<'a>(
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
+                feeds_return,
                 unreturned_field_store,
             },
         );
@@ -3182,13 +3205,23 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         family.clone()
     };
-    let recommended = python_recommended_next_step(
-        &class,
-        owner,
-        &repair_family,
-        has_oracle_eligible_relation,
-        &missing_discriminators,
-    );
+    // Only explain the producer decision that actually capped this finding.
+    let unplaced_operand = boundary_downgraded
+        && boundary_gap.is_some_and(|gap| gap.activation == BoundaryActivation::UnplacedOperand);
+    let recommended = if unplaced_operand {
+        Some(format!(
+            "Inspect the related test inputs to `{}` and run the focused test to check whether it distinguishes this boundary change.",
+            owner.name
+        ))
+    } else {
+        python_recommended_next_step(
+            &class,
+            owner,
+            &repair_family,
+            has_oracle_eligible_relation,
+            &missing_discriminators,
+        )
+    };
     // #17853: when a strong related call already places the changed boundary,
     // another boundary case is not what is missing; the finding stays weak
     // because static evidence cannot tie that test's assertion to the owner.
@@ -3224,7 +3257,7 @@ fn classify_change_for_owner_inner<'a>(
     // score or any actionability decision.
     let strong_oracle_present = strongest_strength >= OracleStrength::Strong.rank();
     let boundary_input_matched = !strong_oracle_present || boundary_gap.is_none();
-    let confidence_basis = crate::domain::ConfidenceCap::for_preview(
+    let mut confidence_basis = crate::domain::ConfidenceCap::for_preview(
         &class,
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: has_oracle_eligible_relation,
@@ -3234,6 +3267,13 @@ fn classify_change_for_owner_inner<'a>(
             boundary_input_matched,
         },
     );
+    if unplaced_operand
+        && let Some(cap) = confidence_basis
+            .iter_mut()
+            .find(|cap| **cap == crate::domain::ConfidenceCap::BoundaryInputNotMatched)
+    {
+        *cap = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
+    }
 
     let mut evidence = vec![
         format!("owner: {}", owner.qualified_name),
@@ -3334,6 +3374,7 @@ fn classify_change_for_owner_inner<'a>(
             line_text,
             old_line_text,
             line_facts,
+            feeds_return,
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,

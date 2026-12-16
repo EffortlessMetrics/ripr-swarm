@@ -56,7 +56,8 @@ use super::no_behavior::{
 use super::related_tests::{
     PythonHiddenCode, PythonRelatedCandidate, import_module_may_be_owners,
     import_source_module_matches_owner, is_python_identifier_char, method_call_receiver_is_foreign,
-    owner_module_callees, owner_module_paths, python_text_hides_code, test_body_binds_local,
+    owner_defining_modules_for, owner_module_callees, python_text_hides_code,
+    test_body_binds_local,
 };
 use super::{PythonOwner, PythonTest};
 use crate::{
@@ -146,6 +147,9 @@ pub(super) enum BoundaryActivation {
     /// Strong related calls bind literal owner inputs, but none places the
     /// operands on the boundary (or an operand cannot be resolved).
     Missing,
+    /// A strong call supplies an input, but the compared operand cannot be
+    /// evaluated for that input. Its assertion may already cover the edit.
+    UnplacedOperand,
     /// No strong related call binds a literal owner input, so static evidence
     /// cannot see the activating inputs either way.
     Unresolved,
@@ -424,7 +428,7 @@ fn boundary_evidence_from_test_calls(
         mut rows,
         gaps,
         unread_inputs,
-    } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus);
+    } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     // A call the runner makes outside the related test bodies (module scope,
     // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
     // rows alone cannot show that no call reaches the boundary.
@@ -672,7 +676,7 @@ fn boundary_evidence_from_test_calls(
             )
         };
         return Some(PythonBoundaryEvidence {
-            activation: BoundaryActivation::Missing,
+            activation: BoundaryActivation::UnplacedOperand,
             observed_calls: Default::default(),
             discriminator,
             observed_values,
@@ -743,7 +747,7 @@ fn boundary_evidence_from_test_calls(
         });
     // An unresolved operand no call binds (a rebound module constant such
     // as `DISCOUNT_THRESHOLD`) is not an unplaced call: the calls are
-    // placed, and the observed-values reason below names that operand as
+    // placed, and the boundary diagnostic below names that operand as
     // unresolved (#11103). Only a gap in the calls themselves, or an
     // unresolved call-bound operand (a parameter, its attribute, or a
     // comprehension local over a parameter), makes placement unknown.
@@ -956,10 +960,11 @@ fn boundary_evidence_from_test_calls(
     // so no repair card asks for a test that may already exist.
     let unresolved_operand = [(&left, &left_values), (&right, &right_values)]
         .into_iter()
-        .any(|(operand, values)| {
-            static_operand(operand, &constants).is_none() && values.is_empty()
+        .find_map(|(operand, values)| {
+            (static_operand(operand, &constants).is_none() && values.is_empty())
+                .then(|| operand.to_owned())
         });
-    let discriminator = if observed || (!unresolved_operand && !unplaced_call) {
+    let discriminator = if observed || (unresolved_operand.is_none() && !unplaced_call) {
         discriminator
     } else {
         None
@@ -973,6 +978,10 @@ fn boundary_evidence_from_test_calls(
     } else if let Some(channel) = &setup_side {
         format!(
             "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
+        )
+    } else if let Some(operand) = unresolved_operand.as_deref() {
+        format!(
+            "static evidence cannot bind `{operand}` to a test input, so the boundary equality cannot become a repair target"
         )
     } else if unplaced_call_input {
         format!(
@@ -1024,6 +1033,8 @@ fn boundary_evidence_from_test_calls(
         observed_calls,
         activation: if observed {
             BoundaryActivation::Observed
+        } else if unresolved_operand.is_some() {
+            BoundaryActivation::UnplacedOperand
         } else {
             BoundaryActivation::Missing
         },
@@ -1679,7 +1690,7 @@ pub(super) fn python_return_comparison(line_text: &str) -> Option<&str> {
 /// Byte offset and length of every relational comparison operator outside
 /// string literals. Shift (`<<`, `>>`), arrow (`->`) and comparison-equality
 /// (`==`, `!=`) operators are not relational boundaries.
-fn relational_operators(text: &str) -> Vec<(usize, usize)> {
+pub(super) fn relational_operators(text: &str) -> Vec<(usize, usize)> {
     let bytes = text.as_bytes();
     let mut operators = Vec::new();
     let mut quote: Option<u8> = None;
@@ -2147,7 +2158,12 @@ type BoundArguments = (
     BTreeMap<String, Vec<String>>,
     BTreeMap<String, Vec<String>>,
     bool,
+    LoopArguments,
 );
+
+/// Owner parameters whose argument is a test `for`-loop name over a closed
+/// literal sequence, with the values it takes (#18201).
+type LoopArguments = Vec<(String, Vec<String>)>;
 
 /// The element literals and dict key literals one call binds, by parameter.
 type ArgumentDisplays<'a> = (
@@ -2223,8 +2239,27 @@ pub(super) fn strong_owner_call_rows_as_written(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> (Vec<CallRow>, bool) {
-    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus);
+    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus, false);
     (detail.rows, detail.gaps)
+}
+
+/// [`strong_owner_call_rows_with_gaps`] that also expands an owner argument
+/// naming a test `for` loop over a closed literal sequence into one row per
+/// value (#18201). The expanded rows are a superset of the inputs the loop
+/// runs, so it serves only a rule that proves EVERY input misses a guard;
+/// the credit-side readers keep the unexpanded rows. A call back into the
+/// owner runs inputs no test wrote, so it counts as a gap here too.
+pub(super) fn strong_owner_call_rows_expanding_loops(
+    owner: &PythonOwner,
+    constants: &[PythonModuleConstant],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> (Vec<CallRow>, bool) {
+    let detail = strong_owner_call_rows_detail(owner, constants, related_candidates, focus, true);
+    (
+        detail.rows,
+        detail.gaps || owner.term_facts.runs_beyond_test_calls(),
+    )
 }
 
 /// [`strong_owner_call_rows_with_gaps`], also saying whether some strong
@@ -2243,6 +2278,7 @@ fn strong_owner_call_rows_detail(
     constants: &[PythonModuleConstant],
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    expand_loops: bool,
 ) -> StrongOwnerCallRows {
     let (method_call, skip) = match owner.owner_kind {
         Some(OwnerKind::Method) => (true, 1),
@@ -2282,7 +2318,7 @@ fn strong_owner_call_rows_detail(
             continue;
         }
         let (candidate_rows, candidate_gaps, candidate_unread) =
-            candidate_call_rows(owner, constants, candidate, method_call, skip);
+            candidate_call_rows(owner, constants, candidate, method_call, skip, expand_loops);
         rows.extend(candidate_rows);
         gaps |= candidate_gaps;
         unread_inputs |= candidate_unread;
@@ -2306,7 +2342,7 @@ pub(super) fn owner_call_rows_for_candidate(
     if owner.owner_kind != Some(OwnerKind::Function) || !candidate.relation.uses_oracle() {
         return None;
     }
-    let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0);
+    let (rows, gaps, _) = candidate_call_rows(owner, constants, candidate, false, 0, false);
     (!gaps && !rows.is_empty()).then_some(rows)
 }
 
@@ -2319,6 +2355,7 @@ fn candidate_call_rows(
     candidate: &PythonRelatedCandidate<'_>,
     method_call: bool,
     skip: usize,
+    expand_loops: bool,
 ) -> (Vec<CallRow>, bool, bool) {
     let mut rows = Vec::new();
     let mut gaps = false;
@@ -2355,20 +2392,33 @@ fn candidate_call_rows(
                 // the call's position in it (#10707).
                 let call_start = std::ptr::eq(*text, candidate.test.body_text.as_str())
                     .then(|| arglist.as_ptr().addr() - text.as_ptr().addr());
-                let Some((bindings, case_arguments, elements, dict_keys, unread_name)) =
-                    bind_call_arguments(
-                        owner,
-                        constants,
-                        candidate.test,
-                        skip,
-                        arglist,
-                        call_start,
-                    )
+                let Some((
+                    bindings,
+                    case_arguments,
+                    elements,
+                    dict_keys,
+                    mut unread_name,
+                    loop_arguments,
+                )) = bind_call_arguments(
+                    owner,
+                    constants,
+                    candidate.test,
+                    skip,
+                    arglist,
+                    call_start,
+                    expand_loops,
+                )
                 else {
                     gaps = true;
                     unbound = true;
                     continue;
                 };
+                let binding_sets = expand_loop_bindings(
+                    &bindings,
+                    &loop_arguments,
+                    !case_arguments.is_empty(),
+                    &mut unread_name,
+                );
                 unbound |= unread_name;
                 candidate_rows += 1;
                 let line = first_line + text[..offset].matches('\n').count();
@@ -2400,21 +2450,67 @@ fn candidate_call_rows(
                             )
                         }));
                     }
-                    _ => rows.push(CallRow {
+                    _ => rows.extend(binding_sets.into_iter().map(|bindings| CallRow {
                         file: candidate.test.file.clone(),
                         expansion: None,
                         line,
-                        text,
+                        text: text.clone(),
                         bindings,
-                        elements,
-                        dict_keys,
-                    }),
+                        elements: elements.clone(),
+                        dict_keys: dict_keys.clone(),
+                    })),
                 }
             }
         }
     }
     gaps |= candidate_rows == 0;
     (rows, gaps, unbound)
+}
+
+/// The most call rows one call expands to across loop-driven arguments.
+const LOOP_ROW_LIMIT: usize = 256;
+
+/// One binding set per combination of loop-driven argument values (#18201).
+/// Without loop arguments this is the call's own bindings. A loop argument
+/// beside a parametrize pairing, or a product past [`LOOP_ROW_LIMIT`], is
+/// not expanded and the argument stays unread.
+fn expand_loop_bindings(
+    bindings: &BTreeMap<String, Binding>,
+    loop_arguments: &LoopArguments,
+    has_case_arguments: bool,
+    unread: &mut bool,
+) -> Vec<BTreeMap<String, Binding>> {
+    let mut sets = vec![bindings.clone()];
+    if loop_arguments.is_empty() {
+        return sets;
+    }
+    let product: usize = loop_arguments
+        .iter()
+        .try_fold(1usize, |total, (_, values)| total.checked_mul(values.len()))
+        .unwrap_or(usize::MAX);
+    if has_case_arguments || product > LOOP_ROW_LIMIT {
+        *unread = true;
+        return sets;
+    }
+    for (parameter, values) in loop_arguments {
+        sets = sets
+            .into_iter()
+            .flat_map(|set| {
+                values.iter().map(move |value| {
+                    let mut expanded = set.clone();
+                    expanded.insert(
+                        parameter.clone(),
+                        Binding {
+                            value: value.clone(),
+                            from_default: false,
+                        },
+                    );
+                    expanded
+                })
+            })
+            .collect();
+    }
+    sets
 }
 
 /// The owner's own name plus any `from M import owner as alias` alias and
@@ -2521,6 +2617,7 @@ fn bind_call_arguments(
     skip: usize,
     arglist: &str,
     call_start: Option<usize>,
+    expand_loops: bool,
 ) -> Option<BoundArguments> {
     let positional: Vec<&str> = owner
         .parameters
@@ -2535,6 +2632,7 @@ fn bind_call_arguments(
     let mut dict_keys = BTreeMap::new();
     let mut case_arguments = Vec::new();
     let mut unread_name = false;
+    let mut loop_arguments = Vec::new();
     let mut position = 0usize;
     for segment in split_top_level_args(arglist) {
         let segment = segment.trim();
@@ -2615,6 +2713,12 @@ fn bind_call_arguments(
             && !case_name_may_be_rebound(&test.body_text, value)
         {
             case_arguments.push((name, value.to_string()));
+        } else if let Some(values) = expand_loops
+            .then_some(call_start)
+            .flatten()
+            .and_then(|start| super::test_local_literal::test_loop_values(test, value, start))
+        {
+            loop_arguments.push((name, values));
         } else if is_bare_name(value) {
             unread_name = true;
         }
@@ -2633,7 +2737,14 @@ fn bind_call_arguments(
             );
         }
     }
-    Some((bindings, case_arguments, elements, dict_keys, unread_name))
+    Some((
+        bindings,
+        case_arguments,
+        elements,
+        dict_keys,
+        unread_name,
+        loop_arguments,
+    ))
 }
 
 /// A bare (optionally dotted) name such as `quantity` or `cases.LOW`: test
@@ -2746,7 +2857,11 @@ fn imported_constant_value(
     test: &PythonTest,
     argument: &str,
 ) -> Option<String> {
-    let owner_modules = owner_module_paths(&owner.file);
+    // The project-relative names (#13675) a test inside the owner's nested
+    // project may import it under count too, but never a package that only
+    // re-exports the owner's class: its own namespace answers the attribute
+    // (#14035).
+    let owner_modules = owner_defining_modules_for(owner, &test.file);
     let constant = constants.iter().find(|constant| {
         test.imports.iter().any(|import| {
             if test.constant_rebinding.rebinds(&import.alias) {
@@ -2754,6 +2869,7 @@ fn imported_constant_value(
             }
             if import.alias == argument {
                 return import.imported == constant.name
+                    && owner_modules.contains(&import.source_module)
                     && import_source_module_matches_owner(import, owner, &test.file);
             }
             let module = if import.source_module.is_empty() {

@@ -19,7 +19,9 @@
 //! verbatim, so they still catch a wording regression or a lost line. Bless
 //! keeps writing the actual bytes; only the gate's equivalence changes.
 
-/// Exact legend pointer lines (indentation included).
+/// Exact legend pointer lines (indentation included). Since #18710 a run that
+/// prints the legend block omits the pointer; goldens blessed before that still
+/// carry it, and this class comparison lets them pass until their next bless.
 pub(super) const LEGEND_POINTER_LINES: [&str; 1] =
     ["    Terms: rerun with `--legend` for the stage, state and summary definitions"];
 
@@ -44,8 +46,9 @@ pub(super) const PREVIEW_NOTE_CAVEATS: [(&str, &str); 4] = [
     ("Treat its findings as advisory.", "<findings caveat>"),
 ];
 
-/// Fixtures whose human goldens keep the shared lines byte-exact: one with the
-/// legend pointer, one with each preview caveat class.
+/// Fixtures whose human goldens keep the shared lines byte-exact: one that
+/// prints the legend block (and, since #18710, no legend pointer), one with
+/// each preview caveat class.
 pub(super) const PINNED_FIXTURES: [&str; 3] = [
     "asserting_same_file_test_positive_control",
     "python_deleted_guarded_assignment_entered",
