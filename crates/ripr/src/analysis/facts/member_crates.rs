@@ -1107,15 +1107,14 @@ impl MemberCrates {
 }
 
 /// Every manifest the tree listing finds under `read_root`, read through the
-/// committed-source overlay, by root-relative directory (#17464). `None`
+/// committed-source overlay, by root-relative directory (#17464). The listing is root-relative, so
+/// no root spelling is compared (#19665). `None`
 /// when the listing is incomplete (a symlink, a committed manifest missing
 /// on disk, the entry limit) or a manifest cannot be read or parsed; a
 /// manifest absent at the analyzed commit is left out.
 fn read_tree_manifests(read_root: &Path) -> Option<TreeManifests> {
-    let canonical = lexical(read_root);
     let mut manifests = Vec::new();
-    for directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
-        let relative = below_root(&directory, &canonical)?.to_path_buf();
+    for relative in crate::analysis::workspace::target_manifest_directories(read_root)? {
         match read_manifest(read_root, &read_root.join(&relative), true) {
             Ok(Some(text)) => manifests.push((relative, text.parse::<toml::Table>().ok()?)),
             Ok(None) => {}
@@ -1131,10 +1130,13 @@ fn read_tree_manifests(read_root: &Path) -> Option<TreeManifests> {
 /// or malformed manifest leaves the inventory unknown. Library paths may
 /// leave their declaring package, unlike the binary paths certified above.
 fn selected_library_roots(read_root: &Path) -> Option<BTreeSet<PathBuf>> {
+    // Roots are spelled from `read_root` itself, as every consumer compares
+    // them against `lexical(read_root)` (#19665).
     let root = lexical(read_root);
     let mut roots = BTreeSet::new();
-    for directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
-        let relative = below_root(&directory, &root)?.join("Cargo.toml");
+    for relative_directory in crate::analysis::workspace::target_manifest_directories(read_root)? {
+        let directory = root.join(&relative_directory);
+        let relative = relative_directory.join("Cargo.toml");
         let Some(bytes) =
             crate::analysis::committed_source::read_source_bytes(read_root, &relative).ok()?
         else {

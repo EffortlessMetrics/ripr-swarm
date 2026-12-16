@@ -19604,6 +19604,79 @@ fn unresolved_reach_case(
 }
 
 #[test]
+fn reach_limit_lookup_skips_the_producer_for_a_summary_without_a_limit_token() -> Result<(), String>
+{
+    // #19586: a `weak` reach with another cause used to ask the producer,
+    // whose trait-dispatch tier builds the whole-index type-mention table,
+    // and then discard the answer.
+    let files = [
+        (
+            PathBuf::from("src/lib.rs"),
+            "pub struct Amount(pub u32);\n\
+             impl std::fmt::Display for Amount {\n\
+                 fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n\
+                     let amount = self.0;\n\
+                     if amount > 100 { write!(f, \"large\") } else { write!(f, \"small\") }\n\
+                 }\n\
+             }\n",
+        ),
+        (
+            PathBuf::from("tests/amount.rs"),
+            "use ripr_fixture::Amount;\n\
+             #[test] fn renders() { assert_eq!(Amount(150).to_string(), \"large\"); }\n",
+        ),
+    ];
+    let index = index_from_files(&files)?;
+    let context = CompactGripContext::new(&index);
+    let owner = context
+        .owner_function(Path::new("src/lib.rs"), 5)
+        .ok_or("fixture: `fmt` owns line 5")?;
+
+    for state in [StageState::Weak, StageState::Opaque] {
+        assert_eq!(
+            unresolved_reach_limit_for_owner(
+                state,
+                Some(owner),
+                &context,
+                "Related tests reach the owner by name only",
+            ),
+            None
+        );
+    }
+    assert!(
+        !context.type_mentions_built(),
+        "a summary with no limit token must not build the type-mention table"
+    );
+
+    // Control: the producer does name this owner, and the lookup still reads
+    // its kind once the stage summary carries that witness.
+    let (summary, kind) = reach_limit::unresolved_reach_evidence(owner, &context)
+        .ok_or("fixture: the trait-dispatch producer names `fmt`")?;
+    assert_eq!(kind, StaticLimitKind::RustTraitDispatchUnresolved);
+    assert!(context.type_mentions_built(), "fixture control");
+    assert_eq!(
+        unresolved_reach_limit_for_owner(StageState::Opaque, Some(owner), &context, &summary),
+        Some(StaticLimitKind::RustTraitDispatchUnresolved)
+    );
+    // A token without the witness keeps the token fallback.
+    assert_eq!(
+        unresolved_reach_limit_for_owner(
+            StageState::Weak,
+            Some(owner),
+            &context,
+            "Reach unresolved (rust_macro_reach_unresolved): elsewhere",
+        ),
+        Some(StaticLimitKind::RustMacroReachUnresolved)
+    );
+    // Other stage states never carry a limit.
+    assert_eq!(
+        unresolved_reach_limit_for_owner(StageState::Yes, Some(owner), &context, &summary),
+        None
+    );
+    Ok(())
+}
+
+#[test]
 fn seam_reached_by_no_test_path_stays_ungripped() -> Result<(), String> {
     let (evidence, class) = unresolved_reach_case(&[
         (
