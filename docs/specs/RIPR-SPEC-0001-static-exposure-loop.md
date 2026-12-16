@@ -259,7 +259,14 @@ a `cfg` or `cfg_attr` may compile the function out or swap it for a twin. A
 claim that sees that gate does not credit the function, so a test that runs a
 twin, or a function that no build compiles, never reads `exposed`,
 `weakly_exposed` or `reachable_unrevealed` with propagation credited from the
-changed body. The identity reports a gate when any of these holds:
+changed body. Throughout, a `cfg_attr` counts only when it may change code:
+one whose conditional attributes are all plain lint levels (`allow`, `warn`,
+`deny`, `forbid`, `expect`), `doc`, `no_std`, `deprecated`, `must_use`,
+`inline` or `cold` is no gate, so a crate root's
+`#![cfg_attr(not(feature = "std"), no_std)]` keeps its functions comparable
+(#15274). A `cfg`, `derive`, `path`, nested `cfg_attr`, path-qualified or
+unlisted attribute, or a raw `r#cfg_attr` still gates. The
+identity reports a gate when any of these holds:
 
 - a `cfg`/`cfg_attr` on the function, an enclosing item or the owner file, or
   an inner attribute of the function's own body (`fn f() { #![cfg(..)] .. }`),
@@ -762,6 +769,14 @@ whose return is actually observed. It does not borrow an inner call from a call
 argument, arithmetic, a message or an unsupported wrapper/operator. A readable
 inner input remains evidence; a missing observer association is not a missing
 boundary input. An independently observed direct boundary call retains credit.
+A record literal passed to an owner that reads its parameter only as
+`param.field` feeds the owner only the fields it reads (#17961). In
+`adult(&P { age: 40, score: 18 })` with owner `p.age > 18`, the `18` sits on
+`score`, which `adult` never reads, so it is no boundary input and the value
+finding reads at most `weakly_exposed`. A boundary literal on the read field
+(`P { age: 18, .. }`) keeps its credit. An owner that uses the parameter any
+other way (passes it on, or names it inside a macro) keeps the whole literal as
+its input, the existing reading.
 
 An edit that adds or removes a `&&` or `||` operand (`other > 0 && 100 <=
 points` to `100 < points`, in an `if` or a match guard) changes more than the

@@ -25,6 +25,7 @@
 //! with several candidate bindings is expanded through all of them.
 
 use super::approx_band::parse_expression;
+use super::related_tests::{PROTOCOL_ENTRIES, dunder_method_class};
 use super::source_utils::text_for_range;
 use super::{PythonAssertion, PythonOracleShape, PythonOwner, PythonTest};
 use crate::domain::{OracleKind, OracleStrength};
@@ -207,6 +208,9 @@ fn compact(text: &str) -> String {
 struct OwnerIndex<'o, 'a> {
     /// Owner name to where its definitions live: file, first line, last line.
     sites: BTreeMap<&'o str, Vec<(&'o Path, usize, usize)>>,
+    /// Protocol dunder name (`__hash__`, `__len__`, ...) to the names of the
+    /// workspace classes that define it.
+    protocol_classes: BTreeMap<&'static str, BTreeSet<&'o str>>,
     read_source: &'o (dyn Fn(&Path) -> Option<&'a str> + Sync),
     lines_by_file: Mutex<BTreeMap<&'o Path, Arc<Vec<&'a str>>>>,
     /// Owner name to the owner names its bodies call (memoized).
@@ -224,7 +228,18 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
         read_source: &'o (dyn Fn(&Path) -> Option<&'a str> + Sync),
     ) -> Self {
         let mut sites: BTreeMap<&str, Vec<(&Path, usize, usize)>> = BTreeMap::new();
+        let mut protocol_classes: BTreeMap<&'static str, BTreeSet<&str>> = BTreeMap::new();
         for owner in owners.iter().filter(|owner| owner.owner_kind.is_some()) {
+            if let Some((_, dunder)) = PROTOCOL_ENTRIES
+                .iter()
+                .find(|(_, dunder)| *dunder == owner.name)
+                && let Some(class) = dunder_method_class(owner)
+            {
+                protocol_classes
+                    .entry(dunder)
+                    .or_default()
+                    .insert(class.rsplit('.').next().unwrap_or(class));
+            }
             sites.entry(owner.name.as_str()).or_default().push((
                 owner.file.as_path(),
                 owner.start_line,
@@ -233,6 +248,7 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
         }
         Self {
             sites,
+            protocol_classes,
             read_source,
             lines_by_file: Mutex::new(BTreeMap::new()),
             callees: Mutex::new(BTreeMap::new()),
@@ -247,6 +263,17 @@ impl<'o, 'a> OwnerIndex<'o, 'a> {
     /// Whether `name` is a workspace owner.
     fn has_owner(&self, name: &str) -> bool {
         self.sites.contains_key(name)
+    }
+
+    /// The dunder a builtin protocol entry runs (`hash` -> `__hash__`) and the
+    /// workspace classes that define it; None when no workspace class does.
+    fn protocol_entry(&self, builtin: &str) -> Option<(&'static str, &BTreeSet<&'o str>)> {
+        let (_, dunder) = PROTOCOL_ENTRIES
+            .iter()
+            .find(|(entry, _)| *entry == builtin)?;
+        self.protocol_classes
+            .get(dunder)
+            .map(|classes| (*dunder, classes))
     }
 
     /// The owner names the bodies of the owners called `name` call.
@@ -829,24 +856,34 @@ impl<'a> TestScope<'a> {
         // One entry per open bracket: whether it opened an owner call's args.
         let mut stack: Vec<bool> = Vec::new();
         let mut hidden = 0usize;
-        for token in tokens(text) {
+        let tokens = tokens(text);
+        for (position, token) in tokens.iter().enumerate() {
             match token {
-                Token::Chain(chain) if hidden == 0 => chains.push(chain),
+                Token::Chain(chain) if hidden == 0 => chains.push(chain.clone()),
                 Token::Ident {
                     name,
                     called: true,
                     chain,
                     attr,
                 } if hidden == 0 => {
-                    if let Some(owner) = self.owner_of(&name, &chain, attr, imports, index) {
+                    if let Some(owner) = self.owner_of(name, chain, *attr, imports, index) {
                         roots.insert(owner);
+                    } else if let Some(dunder) = self.protocol_entry_owner(
+                        name,
+                        chain,
+                        *attr,
+                        &tokens[position + 1..],
+                        imports,
+                        index,
+                    ) {
+                        roots.insert(dunder.to_string());
                     }
                 }
                 Token::Open { call } => {
                     let owner_args = hidden == 0
-                        && call.is_some_and(|(chain, attr)| {
-                            let name = chain.rsplit('.').next().unwrap_or(&chain).to_string();
-                            self.owner_of(&name, &chain, attr, imports, index).is_some()
+                        && call.as_ref().is_some_and(|(chain, attr)| {
+                            let name = chain.rsplit('.').next().unwrap_or(chain).to_string();
+                            self.owner_of(&name, chain, *attr, imports, index).is_some()
                         });
                     hidden += usize::from(owner_args);
                     stack.push(owner_args);
@@ -859,6 +896,68 @@ impl<'a> TestScope<'a> {
             }
         }
         chains
+    }
+
+    /// The owner dunder a builtin protocol entry runs on its argument
+    /// (#17849): `hash(v)` runs `type(v).__hash__`, so
+    /// `hash(v) == hash(Ver("1.0"))` relates `Ver.__hash__` to itself the way
+    /// `f(a) == f(b)` relates `f`, and a uniform change to it cancels out.
+    ///
+    /// The entry counts only when static evidence places an instance of a
+    /// workspace class that defines the dunder in the argument: the class is
+    /// constructed inline (`hash(Ver("1.0"))`) or a name the argument reads is
+    /// bound from its construction (`v = Ver("1.0")`). `len(cache) ==
+    /// len(expected)` with `expected` a plain list keeps its credit. `rest`
+    /// is the token stream after the builtin's name.
+    fn protocol_entry_owner(
+        &self,
+        name: &str,
+        chain: &str,
+        attr: bool,
+        rest: &[Token],
+        imports: &BTreeMap<String, String>,
+        index: &OwnerIndex<'_, '_>,
+    ) -> Option<&'static str> {
+        if attr || chain != name {
+            return None;
+        }
+        let (dunder, classes) = index.protocol_entry(name)?;
+        // The builtin itself: not imported, not rebound by the test, its
+        // class or its module.
+        if imports.contains_key(name) || !self.bound(name).is_empty() {
+            return None;
+        }
+        let constructs = |called: &str| {
+            let resolved = imports.get(called).map_or(called, String::as_str);
+            classes.contains(resolved)
+        };
+        let mut depth = 0usize;
+        for token in rest {
+            match token {
+                Token::Open { .. } => depth += 1,
+                Token::Close => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return None;
+                    }
+                }
+                Token::Ident {
+                    name, called: true, ..
+                } if constructs(name) => return Some(dunder),
+                Token::Chain(read) => {
+                    let first = read.split('.').next().unwrap_or(read);
+                    if self
+                        .bound(first)
+                        .iter()
+                        .any(|text| called_names(text).iter().any(|called| constructs(called)))
+                    {
+                        return Some(dunder);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// The workspace owner a call names, receiver-aware: a bare name or an
