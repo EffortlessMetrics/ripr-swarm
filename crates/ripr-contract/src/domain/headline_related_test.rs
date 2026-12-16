@@ -30,7 +30,18 @@ impl RelatedTest {
             .filter_map(|line| line.strip_prefix("related_test_uncertain: "))
             .find_map(|value| {
                 let (relation, name) = value.split_once(" (")?;
-                (name.strip_suffix(')')? == self.name).then_some(relation)
+                if name.strip_suffix(')') == Some(self.name.as_str()) {
+                    return Some(relation);
+                }
+                if !matches!(finding.language, Some(LanguageId::Python)) {
+                    return None;
+                }
+                let (name, location) = name.split_once(") at ")?;
+                let (file, line) = location.rsplit_once(':')?;
+                (name == self.name
+                    && self.line == line.parse::<usize>().ok()?
+                    && self.file.to_string_lossy().replace('\\', "/") == file)
+                    .then_some(relation)
             })
     }
 
@@ -140,6 +151,22 @@ impl Finding {
                     reason.is_proximity_only() || reason == super::RelationReason::OwnerNamedTest
                 })
             });
+        // #17145: an exposed class comes from aggregate related-test evidence,
+        // so claiming that no discriminating test exists would contradict the
+        // verdict printed beside it. Say only what is true on every path: the
+        // verdict rests on related-test evidence, but the retained rows do not
+        // say which test observes the change.
+        if self.class == super::ExposureClass::Exposed {
+            let rows = if only_location_matches {
+                "the retained rows are only name or file matches"
+            } else {
+                "the retained rows do not say which test observes the change"
+            };
+            return format!(
+                "Observing test not singled out: the exposed verdict rests on related-test evidence, but {rows} ({} matched before the display limit).",
+                self.related_tests_total()
+            );
+        }
         let detail = if only_location_matches {
             "only name or file matches were retained, with no established test path"
         } else {

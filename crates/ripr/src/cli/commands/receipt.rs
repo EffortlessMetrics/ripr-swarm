@@ -61,12 +61,6 @@ fn run_receipt_write(args: &[String]) -> Result<(), String> {
     }
     let rendered = write_receipt(&opts)?;
 
-    if opts.json || opts.out.is_none() {
-        // When --out is given without --json we still print the JSON to stdout
-        // (the file write happens below regardless).  When --json alone, print.
-        // Either way: print if --json flag is set OR no --out path given.
-    }
-
     let path = receipt_out_path(&opts);
 
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -81,8 +75,13 @@ fn run_receipt_write(args: &[String]) -> Result<(), String> {
         )
     })?;
 
-    // Always print the rendered JSON (matches spec: --out writes AND prints).
-    print!("{rendered}");
+    // The file is always written. stdout carries the JSON document only under
+    // `--json`; otherwise it is the one `Wrote <path>` line (#17769).
+    if opts.json {
+        print!("{rendered}");
+    } else {
+        println!("Wrote {}", output::path::human_path(&path));
+    }
     Ok(())
 }
 
@@ -100,11 +99,15 @@ fn run_receipt_check(args: &[String]) -> Result<(), String> {
     // The missing-selector refusal is a required-flag error, not an unusable
     // input, and stays with the required-flag owner.
     let names_a_receipt = opts.path.is_some() || opts.gap.is_some();
-    let report = check_receipt_report(&opts).map_err(|message| {
+    let report = check_receipt_report(&opts).map_err(|error| {
         if names_a_receipt {
-            crate::cli::usage_refusal::input_unusable(None, &message)
+            crate::cli::usage_refusal::input_unusable_with_next(
+                None,
+                &error.message,
+                error.next_command,
+            )
         } else {
-            message
+            error.message
         }
     })?;
     if opts.json {
@@ -351,12 +354,13 @@ Usage: ripr receipt <subcommand>
 Subcommands:
   write    Author a receipt JSON for a completed repair attempt.
              Options:
-               --current-head <SHA>  Optional asserted HEAD; must match the actual repository HEAD.
+               --current-head <SHA>  Optional asserted HEAD; must match the
+                                     actual repository HEAD.
   check    Structurally validate a receipt JSON file.
 
-The `ripr receipt write` command is the canonical receipt command.
-New emitters must use `ripr receipt write`; `ripr agent receipt` remains
-a legacy alias during the transition.
+Use `ripr receipt check` on a canonical gap receipt from `ripr receipt write`.
+For the workflow receipt at target/ripr/reports/agent-receipt.json from
+`ripr continue` or `ripr agent receipt`, use `ripr agent review-summary`.
 
 Run `ripr receipt write --help` or `ripr receipt check --help` for details.
 "#;
@@ -371,7 +375,8 @@ Options:
   --gap ID              The canonical_gap_id this receipt closes. Required.
   --packet ID           The repair packet the agent acted on. Optional; records
                         null when not available.
-  --verify-command CMD  The exact shell command run to verify the repair. Required.
+  --verify-command CMD  The exact shell command run to verify the repair.
+                        Required.
   --status STATUS       Outcome of the verify command. Required.
                         Valid values: passed, failed, not_run, unknown.
   --current-head SHA    Optional 40-character hex SHA asserted as the repository
@@ -390,25 +395,27 @@ Options:
                         so the default path is portable across platforms. The
                         complete relative default path is capped at 260 bytes;
                         long IDs use a bounded prefix and digest.
-  --json                Print JSON output to stdout (also written to --out path).
+  --json                Print the receipt JSON to stdout (also written to --out
+                        path). Without --json, stdout is one `Wrote <path>`
+                        line.
 
 Fail-closed:
   Missing --gap or --verify-command or --status -> error, no receipt written.
   Invalid --status value -> error listing valid values, no receipt written.
 
-This command is the canonical receipt writer.
-The legacy alias `ripr agent receipt` continues to work during the transition.
+Check the saved gap receipt with `ripr receipt check --gap <canonical_gap_id>`
+or, for a custom --out path, `ripr receipt check --path <path>`.
 "#;
 
-pub(in crate::cli) const RECEIPT_CHECK_HELP: &str = r#"Validate a receipt JSON file against structure and optionally the live gap set.
+pub(in crate::cli) const RECEIPT_CHECK_HELP: &str = r#"Validate a canonical gap receipt from `ripr receipt write` against its structure and optionally the live gap set.
 
 Usage: ripr receipt check [--path <receipt_path>] [--gap <canonical_gap_id>]
                           [--ledger <gap-decision-ledger.json>] [--json]
        ripr receipt check <receipt_path>
 
 Options:
-  --path PATH       Path to the receipt JSON file to validate. Give --path or --gap
-                    (or a positional path); with neither, check exits 2.
+  --path PATH       Path to the receipt JSON file to validate. Give --path or
+                    --gap (or a positional path); with neither, check exits 2.
   --gap ID          Resolve path from canonical location
                     target/ripr/receipts/<canonical_gap_id>.json with
                     filename-unsafe characters (`:`, etc.) percent-encoded. The

@@ -78,7 +78,7 @@ pub(super) const INSTRUCTIONS: &str = "Flow for a known workspace: `ripr_refresh
 
 const STATUS_TOOL_DESCRIPTION: &str = "Reports repository-root discovery (ready or unavailable, with why), authority facts (source edit, verification, mutation and model provider are all none) and session state: attempt (no_snapshot, in_flight, completed, failed), last completed snapshot, last-known-good, freshness and config profile. `workspace_state: ready` means only that a root was found, not that analysis ran or found nothing. No gap evidence: call ripr_refresh to analyze. It never edits source, runs tests or mutation, or executes verification commands.";
 
-const REFRESH_TOOL_DESCRIPTION: &str = "Analyze the diff against the default branch (or `base`) through shared check authority and store the completed snapshot. By default, like `ripr check`: saved tracked edits if any, else committed; `source: \"committed\"`/`source: \"worktree\"` forces one (see INSTRUCTIONS). Cards require established producer custody; otherwise withheld with the cause. Readiness depends on per-item gates. Call before reading evidence and again after edits. Blocks until completed (snapshot identity), failed (isError with code and recovery; last-known-good kept), in_flight (poll status), workspace_unavailable (restart with `--root <repository>`) or unsupported_profile. Can take minutes; ripr_workspace_status still answers. After a timeout do not re-send: poll status. An unresolvable default branch fails with analysis_failed naming candidate branches: retry with `base`. A `base` starting with `-` or naming no commit fails closed; omitting `base` returns to the default branch. A cancelled attempt still commits as a completed snapshot when it finishes; a superseded attempt is never committed. It never edits source, executes verification or mutation commands, or prepares a repair.";
+const REFRESH_TOOL_DESCRIPTION: &str = "Analyze the diff against the default branch (or `base`) through shared check authority and store the completed snapshot. By default, like `ripr check`: saved tracked edits if any, else committed; `source: \"committed\"`/`source: \"worktree\"` forces one (see INSTRUCTIONS). Cards require established producer custody; otherwise withheld with the cause. Readiness depends on per-item gates. Call before reading evidence and again after edits. Blocks until completed (snapshot identity), failed (isError with code and recovery; last-known-good kept), in_flight (poll status), workspace_unavailable (restart with `--root <repository>`) or unsupported_profile. Can take minutes; ripr_workspace_status still answers. After a timeout do not re-send: poll status. An unresolvable default branch fails with analysis_failed naming candidate branches: retry with `base`. A `base` starting with `-` or naming no commit fails closed; omitting `base` returns to the default branch. Cancel or stdin EOF aborts the attempt (failed, nothing committed, last-known-good kept); a superseded attempt is never committed. It never edits source, executes verification or mutation commands, or prepares a repair.";
 
 const LIST_GAPS_TOOL_DESCRIPTION: &str = "After ripr_refresh, return the deterministic bounded working set: counts, omitted identities with reasons, one summary per item. Same selection as the CLI and editor; never truncates silently, infers no business risk. Without class, already-gripped exposed items are omitted and counted in exposed_omitted. Filters narrow before paging; follow page.next_offset. Failures: no_snapshot, stale_snapshot, workspace_unavailable, invalid_argument, result_too_large. Detail: ripr_get_gap, or ripr_get_repair_card to repair.";
 
@@ -1240,7 +1240,7 @@ fn get_top_limitation_tool_descriptor() -> Value {
 }
 
 fn limitation_output_schema() -> Value {
-    json!({
+    success_with_stale_marker(json!({
         "type": "object",
         "oneOf": [
             {
@@ -1283,7 +1283,7 @@ fn limitation_output_schema() -> Value {
             },
             typed_failure_document_schema(LIMITATION_SCHEMA_VERSION)
         ]
-    })
+    }))
 }
 
 fn prepare_repair_tool_descriptor() -> Value {
@@ -1384,8 +1384,37 @@ fn get_repair_card_tool_descriptor() -> Value {
     })
 }
 
+/// The optional stale marker (#17007, #18296) every document served from a
+/// retained last-good snapshot carries after a failed refresh, inserted into
+/// each closed output schema from this one definition.
+fn with_stale_marker(mut schema: Value) -> Value {
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        // `const` alone types each value; no `type` beside it (byte budget).
+        properties.insert("stale".to_string(), json!({ "const": true }));
+        properties.insert(
+            "freshness_state".to_string(),
+            json!({ "const": "stale_after_failed_attempt" }),
+        );
+        properties.insert("retained_from".to_string(), json!({ "const": "last_good" }));
+        properties.insert(
+            "failed_request_base".to_string(),
+            json!({ "type": "string" }),
+        );
+    }
+    schema
+}
+
+/// [`with_stale_marker`] on a tool schema's success branch (`oneOf[0]`); the
+/// typed failure branch serves no snapshot and stays unmarked.
+fn success_with_stale_marker(mut schema: Value) -> Value {
+    if let Some(success) = schema.pointer_mut("/oneOf/0") {
+        *success = with_stale_marker(success.take());
+    }
+    schema
+}
+
 fn repair_card_output_schema() -> Value {
-    json!({
+    success_with_stale_marker(json!({
         "type": "object",
         "oneOf": [
             {
@@ -1397,6 +1426,7 @@ fn repair_card_output_schema() -> Value {
                     "item": { "type": "object" },
                     "card": { "type": "object" },
                     "finding_guidance": { "type": "object" },
+                    "repair_route": { "type": "object" },
                     "mcp_detail_routes": { "type": "array", "items": { "type": "object" } },
                     "currentness": { "type": "object" },
                     "claim_boundary": { "type": "string" },
@@ -1421,7 +1451,7 @@ fn repair_card_output_schema() -> Value {
             },
             typed_failure_document_schema(REPAIR_CARD_SCHEMA_VERSION)
         ]
-    })
+    }))
 }
 
 fn status_resource_descriptor() -> Value {
@@ -1496,7 +1526,7 @@ fn status_output_schema() -> Value {
 /// Scope facts emitted by `workspace::scope_disclosure` for a committed snapshot.
 /// No snapshot or a clean tree emits null; untracked details are optional.
 fn scope_disclosure_schema() -> Value {
-    json!({
+    with_stale_marker(json!({
         "type": ["object", "null"],
         "properties": {
             "analyzed": {
@@ -1538,7 +1568,7 @@ fn scope_disclosure_schema() -> Value {
         },
         "required": ["analyzed", "uncommitted_edits", "note"],
         "additionalProperties": false
-    })
+    }))
 }
 
 pub(super) fn status_success_schema() -> Value {
@@ -1906,6 +1936,30 @@ fn refresh_output_schema() -> Value {
                         "properties": { "owner_opt_outs": owner_opt_outs_schema() }
                     },
                     "last_known_good": { "type": ["object", "null"] },
+                    "since_previous": {
+                        "type": "object",
+                        "properties": {
+                            "previous_snapshot_id": { "type": "string" },
+                            "previous_base": { "type": ["string", "null"] },
+                            "previous_source": { "type": "string", "enum": ["committed", "worktree"] },
+                            "comparable": { "type": "boolean" },
+                            "identical": { "type": "boolean" },
+                            "added": { "type": "array", "items": { "type": "string" } },
+                            "added_total": { "type": "integer", "minimum": 0 },
+                            "removed": { "type": "array", "items": { "type": "string" } },
+                            "removed_total": { "type": "integer", "minimum": 0 },
+                            "class_changed": { "type": "array", "items": { "type": "object" } },
+                            "class_changed_total": { "type": "integer", "minimum": 0 },
+                            "related_tests_changed": { "type": "array", "items": { "type": "object" } },
+                            "related_tests_changed_total": { "type": "integer", "minimum": 0 },
+                            "unchanged": { "type": "integer", "minimum": 0 },
+                            "unchanged_with_static_limitation": { "type": "array", "items": { "type": "object" } },
+                            "unchanged_with_static_limitation_total": { "type": "integer", "minimum": 0 },
+                            "note": { "type": "string" }
+                        },
+                        "required": ["previous_snapshot_id", "previous_base", "previous_source", "comparable", "identical", "added", "added_total", "removed", "removed_total", "class_changed", "class_changed_total", "related_tests_changed", "related_tests_changed_total", "unchanged", "unchanged_with_static_limitation", "unchanged_with_static_limitation_total", "note"],
+                        "additionalProperties": false
+                    },
                     "claim_boundary": { "type": "string" },
                     "limitations": {
                         "type": "array",
@@ -1921,7 +1975,7 @@ fn refresh_output_schema() -> Value {
 }
 
 fn gap_list_output_schema() -> Value {
-    json!({
+    success_with_stale_marker(json!({
         "type": "object",
         "oneOf": [
             {
@@ -2089,11 +2143,11 @@ fn gap_list_output_schema() -> Value {
             },
             typed_failure_document_schema(super::gaps::GAP_LIST_SCHEMA_VERSION)
         ]
-    })
+    }))
 }
 
 fn gap_output_schema() -> Value {
-    json!({
+    success_with_stale_marker(json!({
         "type": "object",
         "oneOf": [
             {
@@ -2119,11 +2173,11 @@ fn gap_output_schema() -> Value {
             },
             typed_failure_document_schema(GAP_SCHEMA_VERSION)
         ]
-    })
+    }))
 }
 
 fn repair_packet_output_schema() -> Value {
-    json!({
+    success_with_stale_marker(json!({
         "type": "object",
         "oneOf": [
             {
@@ -2176,7 +2230,7 @@ fn repair_packet_output_schema() -> Value {
             },
             typed_failure_document_schema(REPAIR_PACKET_SCHEMA_VERSION)
         ]
-    })
+    }))
 }
 
 fn repair_attempt_output_schema() -> Value {

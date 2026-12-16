@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! `node:assert` and chai assertion-library oracle extraction (#4547).
 
 use super::*;
@@ -427,14 +428,14 @@ it('totals', () => {
     );
 }
 
-/// Negative: a Jest/Vitest `expect` keeps its own mapping, and chai chain
-/// syntax on a non-chai `expect` is not credited.
+/// Negative: Jest's `expect` keeps its own mapping, and chai chain syntax on
+/// it (a `TypeError` at run time) is not credited.
 #[test]
 fn jest_expect_is_unchanged_and_not_read_as_chai() {
     let assertions = only_assertions(
         "test/cart.test.ts",
         r#"
-import { expect, it } from 'vitest'
+import { expect, it } from '@jest/globals'
 
 it('totals', () => {
   expect(total([1, 2])).toBe(3)
@@ -450,6 +451,201 @@ it('totals', () => {
         assertion_oracle_text(&assertions[0]),
         "expect(...).toBe(...)"
     );
+}
+
+/// Vitest's `expect` is built on chai and answers both APIs (#19166): the
+/// chai chain reads as it does on chai's own `expect`, and the Jest matchers
+/// beside it are unchanged.
+#[test]
+fn vitest_expect_reads_chai_chains_beside_jest_matchers() {
+    let assertions = only_assertions(
+        "test/cart.test.ts",
+        r#"
+import { expect, it } from 'vitest'
+
+it('totals', () => {
+  expect(total([1, 2])).toBe(3)
+  expect(total([1, 2])).to.equal(3)
+  expect(items()).to.deep.equal(['a'])
+  expect(isEmpty([])).to.be.true
+  expect(total([])).not.to.equal(1)
+  expect(total([])).not.toBe(1)
+  expect(total([])).to.be.a('number')
+})
+"#,
+    );
+    let summary: Vec<(OracleKind, OracleStrength, String)> = assertions
+        .iter()
+        .map(|assertion| {
+            (
+                assertion.oracle_kind.clone(),
+                assertion.oracle_strength.clone(),
+                assertion_oracle_text(assertion),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                "expect(...).toBe(...)".to_string()
+            ),
+            (
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                "expect(...).to.equal(...)".to_string()
+            ),
+            (
+                OracleKind::ExactValue,
+                OracleStrength::Strong,
+                "expect(...).to.deep.equal(...)".to_string()
+            ),
+            (
+                OracleKind::SmokeOnly,
+                OracleStrength::Smoke,
+                "expect(...).to.be.true".to_string()
+            ),
+            (
+                OracleKind::RelationalCheck,
+                OracleStrength::Weak,
+                "expect(...).not.to.equal(...)".to_string()
+            ),
+            (
+                OracleKind::RelationalCheck,
+                OracleStrength::Weak,
+                "expect(...).toBe(...)".to_string()
+            ),
+        ],
+        "an unknown chai terminal earns nothing"
+    );
+}
+
+/// `expect.extend` can replace a chai terminal with a matcher that always
+/// passes, so a file that extends its Vitest `expect` gets no chai reading;
+/// the Jest matchers beside it are unchanged. An aliased binding is read,
+/// and a type-only import binds nothing.
+#[test]
+fn extended_or_type_only_vitest_expect_reads_no_chai_chain() {
+    let extended = only_assertions(
+        "test/cart.test.ts",
+        r#"
+import { expect, it } from 'vitest'
+
+expect.extend({ equal: () => ({ pass: true, message: () => '' }) })
+
+it('totals', () => {
+  expect(total([1, 2])).to.equal(3)
+  expect(total([1, 2])).toBe(3)
+})
+"#,
+    );
+    assert_eq!(
+        extended
+            .iter()
+            .map(assertion_oracle_text)
+            .collect::<Vec<_>>(),
+        vec!["expect(...).toBe(...)".to_string()]
+    );
+    let aliased = only_assertions(
+        "test/cart.test.ts",
+        r#"
+import { expect as check, it } from 'vitest'
+
+it('totals', () => {
+  check(total([1, 2])).to.equal(3)
+})
+"#,
+    );
+    assert_eq!(
+        aliased
+            .iter()
+            .map(|assertion| (
+                assertion.oracle_kind.clone(),
+                assertion_oracle_text(assertion)
+            ))
+            .collect::<Vec<_>>(),
+        vec![(
+            OracleKind::ExactValue,
+            "check(...).to.equal(...)".to_string()
+        )]
+    );
+    let type_only = only_assertions(
+        "test/cart.test.ts",
+        r#"
+import { it } from 'vitest'
+import type { expect } from 'vitest'
+
+it('totals', () => {
+  expect(total([1, 2])).to.equal(3)
+})
+"#,
+    );
+    assert!(type_only.is_empty(), "{type_only:?}");
+}
+
+/// A chai equality gets the caps `toBe` gets: a self-comparing dynamic
+/// expected, a top-level asymmetric matcher and an equality on a derived
+/// property are partial checks on Vitest's `expect` and on chai's own. A
+/// literal expected on the plain value stays exact.
+#[test]
+fn chai_equality_partial_checks_are_capped_like_to_be() {
+    for module in ["vitest", "chai"] {
+        let source = format!(
+            r#"
+import {{ expect }} from '{module}'
+
+it('totals', () => {{
+  const a = total([1, 2])
+  expect(a).to.equal(a)
+  expect([total([1, 2])].length).to.equal(1)
+  expect(typeof total([1, 2])).to.deep.equal('number')
+  expect(total([1, 2])).to.eql(expect.any(Number))
+  expect(a).to.equal(3)
+}})
+"#
+        );
+        let assertions = only_assertions("test/cart.test.ts", &source);
+        let summary: Vec<(OracleKind, OracleStrength)> = assertions
+            .iter()
+            .map(|assertion| {
+                (
+                    assertion.oracle_kind.clone(),
+                    assertion.oracle_strength.clone(),
+                )
+            })
+            .collect();
+        let partial = (OracleKind::RelationalCheck, OracleStrength::Weak);
+        assert_eq!(
+            summary,
+            vec![
+                partial.clone(),
+                partial.clone(),
+                partial.clone(),
+                partial,
+                (OracleKind::ExactValue, OracleStrength::Strong),
+            ],
+            "{module}"
+        );
+    }
+}
+
+/// A test body that shadows the Vitest binding gets no chai reading.
+#[test]
+fn shadowed_vitest_expect_reads_no_chai_chain() {
+    let assertions = only_assertions(
+        "test/cart.test.ts",
+        r#"
+import { expect, it } from 'vitest'
+
+it('totals', () => {
+  const expect = (value: unknown) => ({ to: { equal: (_: unknown) => value } })
+  expect(total([1, 2])).to.equal(3)
+})
+"#,
+    );
+    assert!(assertions.is_empty(), "{assertions:?}");
 }
 
 /// End to end: a mocha test asserting the owner's return value with
@@ -1475,6 +1671,175 @@ fn exported_bindings_preserve_genuine_imported_runner_expect() {
             assertions[0].oracle_strength,
             OracleStrength::Strong,
             "{source}"
+        );
+    }
+}
+
+/// #17780: an all-literal array or nested literal object is a fixed expected
+/// value for a deep comparison; anything that names a value, and any
+/// reference comparison, stays dynamic.
+#[test]
+fn deep_equality_reads_a_literal_array_or_nested_object_as_expected() {
+    let assertions = only_assertions(
+        "test/range.test.js",
+        r#"
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { range } from '../range.js'
+
+test('range counts up', () => {
+  assert.deepEqual(range(0, 3), [0, 1, 2])
+  assert.deepStrictEqual(range(0, 1), { rows: [[0, 'a'], [-1, null]], ok: true })
+  assert.deepEqual(range(0, 2), [0, last])
+  assert.deepEqual(range(0, 2), [...head, 1])
+  assert.deepStrictEqual(range(0, 1), { rows })
+  assert.strictEqual(range(0, 1), [0])
+  assert.notDeepStrictEqual(range(0, 1), [1])
+})
+"#,
+    );
+    let summary: Vec<(OracleKind, Option<&str>, bool)> = assertions
+        .iter()
+        .map(|assertion| {
+            (
+                assertion.oracle_kind.clone(),
+                assertion.expected_value_or_variant.as_deref(),
+                assertion.has_dynamic_matcher_arg,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            (OracleKind::ExactValue, Some("[0, 1, 2]"), false),
+            (
+                OracleKind::ExactValue,
+                Some("{ rows: [[0, 'a'], [-1, null]], ok: true }"),
+                false
+            ),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::ExactValue, None, true),
+            (OracleKind::RelationalCheck, None, true),
+        ]
+    );
+    // chai's `assert.deepEqual` is a strict deep comparison too.
+    let chai = only_assertions(
+        "test/range.test.js",
+        "const { assert } = require('chai')\nconst { range } = require('../range')\n\nit('range', () => {\n  assert.deepEqual(range(0, 3), [0, 1, 2])\n})\n",
+    );
+    assert_eq!(chai[0].oracle_kind, OracleKind::ExactValue);
+    assert_eq!(
+        chai[0].expected_value_or_variant.as_deref(),
+        Some("[0, 1, 2]")
+    );
+    assert!(!chai[0].has_dynamic_matcher_arg);
+}
+
+#[test]
+fn direct_uvu_tests_distinguish_identity_deep_equality_and_truthiness() {
+    let assertions = only_assertions(
+        "test/index.js",
+        r#"
+import { test } from 'uvu';
+import * as assert from 'uvu/assert';
+import { is as same } from 'uvu/assert';
+import clsx from '../src';
+test('strings', () => {
+  assert.is(clsx('a', 'b'), 'a b', 'separator');
+  same(clsx(''), '');
+  assert.equal([clsx('a')], ['a']);
+  assert.ok(clsx('a'));
+  assert.not(clsx(''));
+});
+test.run();
+"#,
+    );
+    assert_eq!(assertions.len(), 5, "{assertions:?}");
+    for (assertion, rendered) in
+        assertions
+            .iter()
+            .zip(["assert.is(...)", "same(...)", "assert.equal(...)"])
+    {
+        assert_oracle(
+            assertion,
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+            rendered,
+        );
+    }
+    assert_eq!(
+        assertions[0].observed_expression.as_deref(),
+        Some("clsx('a', 'b')")
+    );
+    assert_eq!(
+        assertions[0].expected_value_or_variant.as_deref(),
+        Some("'a b'")
+    );
+    assert!(assertions[0].compares_reference_identity);
+    assert!(assertions[1].compares_reference_identity);
+    assert!(!assertions[2].compares_reference_identity);
+    assert!(!assertions[2].has_dynamic_matcher_arg);
+    for assertion in &assertions[3..] {
+        assert_eq!(assertion.oracle_kind, OracleKind::SmokeOnly);
+        assert_eq!(assertion.oracle_strength, OracleStrength::Smoke);
+    }
+}
+
+#[test]
+fn uvu_only_awaits_the_handler_result() {
+    for (head, expected) in [
+        ("function* ()", 0),
+        ("async function* ()", 0),
+        ("function ()", 1),
+        ("async function ()", 1),
+    ] {
+        let source = format!(
+            "import {{ test }} from 'uvu';\nimport * as a from 'uvu/assert';\ntest('x', {head} {{ a.is(f(1), 2); }});\ntest.run();"
+        );
+        let tests = extract_tests(Path::new("test/index.js"), &source);
+        let count: usize = tests.iter().map(|test| test.assertions.len()).sum();
+        assert_eq!(count, expected, "{head}");
+    }
+}
+
+#[test]
+fn uvu_assertions_need_real_bindings_and_a_run_after_the_test() {
+    let namespace = "import * as a from 'uvu/assert';";
+    let check = "a.is(f(1), 2)";
+    for (binding, assertion, finish) in [
+        (namespace, check, ""),
+        (namespace, check, "if (flag) test.run();"),
+        (
+            namespace,
+            check,
+            "test.only('other', () => {}); test.run();",
+        ),
+        (namespace, "const a = fake; a.is(f(1), 2)", "test.run();"),
+        (namespace, "a.is.not(f(1), 2)", "test.run();"),
+        (namespace, "a.is(f(1))", "test.run();"),
+        (namespace, "a.is(f(1), ...expected)", "test.run();"),
+        (namespace, "a.strictEqual(f(1), 2)", "test.run();"),
+        ("import * as a from './uvu/assert';", check, "test.run();"),
+        (
+            "import {is as same} from 'uvu/assert';",
+            "const same = fake; same(f(1), 2)",
+            "test.run();",
+        ),
+        (
+            "export {is as same} from 'uvu/assert';",
+            "same(f(1), 2)",
+            "test.run();",
+        ),
+    ] {
+        let source = format!(
+            "import {{ test }} from 'uvu';\n{binding}\ntest('x', () => {{ {assertion}; }});\n{finish}\n"
+        );
+        let tests = extract_tests(Path::new("test/index.js"), &source);
+        assert!(
+            tests.iter().all(|test| test.assertions.is_empty()),
+            "{source} {tests:?}"
         );
     }
 }

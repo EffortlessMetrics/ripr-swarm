@@ -1,8 +1,8 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
+use super::guidance::{repair_intent, repair_prompt, repair_text};
+use super::markdown::{push_analysis_scope_summary, push_markdown_items};
 use super::publish_plan::reason_for;
-use super::render::{
-    gap_record_proposed_target, gap_record_related_test, push_analysis_scope_summary,
-    push_markdown_items, repair_intent, repair_prompt, repair_text,
-};
+use super::render::{gap_record_proposed_target, gap_record_related_test};
 use super::*;
 use crate::agent::loop_commands::shell_arg;
 use crate::output::agent_seam_packets::missing_discriminator_records_for as missing_records_for;
@@ -387,6 +387,7 @@ fn selection<'a>(seams: &'a [ClassifiedSeam]) -> AgentBriefSelection<'a> {
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
         omitted_static_limited: 0,
+        omitted_strongly_gripped: 0,
     }
 }
 
@@ -1368,6 +1369,7 @@ fn review_comments_suppresses_repo_actionable_fallback() -> Result<(), String> {
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
         omitted_static_limited: 0,
+        omitted_strongly_gripped: 0,
     };
 
     let rendered = render_review_comments_json(
@@ -3026,6 +3028,7 @@ fn review_comments_pr_guidance_fixtures_pin_required_cases() -> Result<(), Strin
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
         omitted_static_limited: 0,
+        omitted_strongly_gripped: 0,
     };
     assert_json_fixture(
         "configured-off",
@@ -3036,6 +3039,59 @@ fn review_comments_pr_guidance_fixtures_pin_required_cases() -> Result<(), Strin
         &render_markdown_with_selection(&exact, &configured_off_selection),
     )?;
 
+    Ok(())
+}
+
+/// #18050: the strongly gripped part of the policy omissions is disclosed
+/// so baseline diff can resolve an entry whose seam is now strong; it is
+/// absent when zero, keeping other documents byte-stable.
+#[test]
+fn review_comments_scope_discloses_strongly_gripped_policy_omissions() -> Result<(), String> {
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 88)]);
+    let selection = |omitted_by_policy, omitted_strongly_gripped| AgentBriefSelection {
+        requested: 10,
+        returned: 0,
+        default: 10,
+        hard_cap: 10,
+        top_seams: Vec::new(),
+        warnings: Vec::new(),
+        omitted_by_cap: 0,
+        omitted_by_policy,
+        withheld_changed_gaps: Vec::new(),
+        omitted_static_limited: 0,
+        omitted_strongly_gripped,
+    };
+    let strong = render_value_with_selection(&working_set, &selection(3, 2))?;
+    assert_eq!(strong["analysis_scope"]["omitted_by_policy"], 3);
+    assert_eq!(
+        strong["analysis_scope"]["strongly_gripped_omitted_seams"],
+        2
+    );
+    let none = render_value_with_selection(&working_set, &selection(3, 0))?;
+    assert_eq!(none["analysis_scope"]["omitted_by_policy"], 3);
+    assert!(
+        none["analysis_scope"]
+            .get("strongly_gripped_omitted_seams")
+            .is_none()
+    );
+    // The rendered scope feeds the shared baseline absence predicate: only
+    // an all-strong policy omission lets an absent entry resolve.
+    // The unit render has no repository, so pin the file coverage the real
+    // diff-scoped producer would disclose; the omission keys stay as rendered.
+    let reason = |document: &Value| {
+        let mut scope = document["analysis_scope"].clone();
+        scope["scope"] = json!("diff_scoped_changed_files");
+        scope["changed_production_files"] = json!(["src/pricing.rs"]);
+        crate::output::baseline_delta::absence_not_evaluated_reason(
+            &crate::output::baseline_delta::PreparedAnalysisScope::new(Some(&scope)),
+            Some("src/pricing.rs"),
+        )
+    };
+    let all_strong = render_value_with_selection(&working_set, &selection(2, 2))?;
+    assert_eq!(reason(&all_strong), None);
+    assert!(reason(&strong).is_some_and(|r| r.contains("`omitted_by_policy` > 0")));
+    assert!(reason(&none).is_some_and(|r| r.contains("`omitted_by_policy` > 0")));
     Ok(())
 }
 
@@ -3841,4 +3897,31 @@ fn working_set_card_projects_first_related_test_oracle_when_no_strong() -> Resul
     }
     assert!(saw_card, "expected at least one working-set card");
     Ok(())
+}
+
+/// #17806: the cap can hide a changed-line seam only when the last seam it
+/// kept is itself on a changed line (or a retention overflow happened).
+#[test]
+fn cap_omission_names_whether_a_changed_line_seam_can_be_missing() {
+    let seams = vec![classified(10), classified(20)];
+    let mut on_changed = selection(&seams);
+    on_changed.omitted_by_cap = 3;
+    assert!(cap_may_omit_changed_line_seams(&on_changed));
+
+    let mut context_last = selection(&seams);
+    context_last.omitted_by_cap = 3;
+    if let Some(last) = context_last.top_seams.last_mut() {
+        last.why_now.reason = AgentBriefWhyNowReason::SameFileSeam;
+    }
+    assert!(!cap_may_omit_changed_line_seams(&context_last));
+
+    // Discriminating alternates: a retention overflow or nothing kept stays
+    // conservative.
+    let mut overflow = context_last;
+    overflow
+        .warnings
+        .push(crate::app::agent_brief::RETENTION_OVERFLOW_WARNING.to_string());
+    assert!(cap_may_omit_changed_line_seams(&overflow));
+    let empty: Vec<ClassifiedSeam> = Vec::new();
+    assert!(cap_may_omit_changed_line_seams(&selection(&empty)));
 }
