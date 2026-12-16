@@ -6154,14 +6154,17 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
-        Self::establish_for_diff(probe, owner, index, None)
+        Self::establish_for_diff(probe, owner, index, None, None)
     }
 
+    /// `owner_file_changed_lines` are the new-side lines the diff adds or
+    /// removes in the owner's file, when the diff is at hand (#19662).
     pub(in crate::analysis) fn establish_for_diff(
         probe: &Probe,
         owner: &FunctionSummary,
         index: &RustIndex,
         paired_old_function: Option<&str>,
+        owner_file_changed_lines: Option<&[usize]>,
     ) -> Option<Self> {
         // #6900: a crate's own binding of a trusted macro name the owner
         // invokes may hide a `return`, so no return path is established.
@@ -6368,6 +6371,8 @@ impl OwnerReturnPin {
         }) {
             return None;
         }
+        let pointer_return_change =
+            value_collapse::both_versions_change(probe, owner, index, owner_file_changed_lines);
         // #17872: a value-collapsing call around the changed part of the
         // tail can return one value for both versions at the pinned input.
         if matches!(
@@ -6375,7 +6380,7 @@ impl OwnerReturnPin {
             ReturnPathGate::Any | ReturnPathGate::FallbackReceiver(_)
         ) && probe.family == ProbeFamily::ReturnValue
             && value_collapse::change_may_collapse_unproven(
-                owner,
+                pointer_return_change.as_ref(),
                 &probe.expression,
                 probe.before.as_deref(),
             )
@@ -6454,11 +6459,7 @@ impl OwnerReturnPin {
                 &owner.body,
                 index,
             ),
-            pointer_return_change: crate::analysis::test_grip_evidence::PointerReturnChange::new(
-                owner,
-                probe.before.as_deref(),
-                &probe.expression,
-            ),
+            pointer_return_change,
             tuple_projection,
             tuple_change,
             awaited: declares_async(owner, index),

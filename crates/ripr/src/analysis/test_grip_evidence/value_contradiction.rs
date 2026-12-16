@@ -452,6 +452,28 @@ impl PointerReturnChange {
         })
     }
 
+    /// #19662: the same comparison after the module integer consts the
+    /// owner names are read as their literals (see [`module_const_inline`]),
+    /// so `(BASE_MS * 2u64.pow(attempt)).min(5_000)` is evaluated at each
+    /// asserted call like its literal spelling. `None` when the owner names
+    /// no such const or any refusal there applies.
+    pub(in crate::analysis) fn with_module_constants<'s>(
+        owner: &FunctionSummary,
+        before: Option<&str>,
+        after: &str,
+        file_source: impl FnOnce() -> Option<&'s str>,
+        changed_new_lines: &[usize],
+    ) -> Option<Self> {
+        let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
+            owner,
+            before?,
+            after,
+            file_source,
+            changed_new_lines,
+        )?;
+        Self::new(&inlined, Some(&before), &after)
+    }
+
     /// The baseline body, when the fold reads both versions and a small
     /// input grid finds a call at which they differ.
     fn folded_baseline(&self) -> Option<&String> {

@@ -20,10 +20,19 @@
 //! stands. Where it cannot (a call to another function, an `Option`
 //! receiver, a pointer-width integer), a collapsing step around the changed
 //! part leaves the pin unconfirmed. This can only withhold credit.
+//!
+//! #19662: an owner that names a module integer const
+//! (`(BASE_MS * 2u64.pow(attempt)).min(5_000)`) is read by the same fold once
+//! the const is read as its literal, under the refusals of the
+//! invisible-change reading (#17347). The comparison built that way is the
+//! one the pin keeps for its per-call readings, so the const spelling reads
+//! exactly like the literal spelling.
 
 use crate::analysis::classify::changed_span::ChangedSpan;
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::rust_index::FunctionSummary;
+use crate::analysis::rust_index::{FunctionSummary, RustIndex};
+use crate::analysis::test_grip_evidence::PointerReturnChange;
+use crate::domain::Probe;
 use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 
 /// Methods (and same-named functions such as `cmp::max`) that map many
@@ -61,8 +70,12 @@ const COLLAPSING_CALLS: &[&str] = &[
 /// tail's value, while the both-versions fold does not evaluate `owner`.
 /// Without a paired old text nothing is localized and the tail keeps its
 /// reading.
+///
+/// `change` is the owner's both-versions comparison, which the caller also
+/// keeps for its per-call reading; #19662 hands in the one that reads the
+/// owner's module integer consts when the plain one cannot fold.
 pub(super) fn change_may_collapse_unproven(
-    owner: &FunctionSummary,
+    change: Option<&PointerReturnChange>,
     expression: &str,
     before: Option<&str>,
 ) -> bool {
@@ -70,12 +83,42 @@ pub(super) fn change_may_collapse_unproven(
         return false;
     };
     changed_part_may_collapse(expression, before)
-        && !crate::analysis::test_grip_evidence::PointerReturnChange::new(
-            owner,
-            Some(before),
-            expression,
-        )
-        .is_some_and(|change| change.folds_both_versions())
+        && !change.is_some_and(|change| change.folds_both_versions())
+}
+
+/// The owner's before/after comparison for the per-call readings. Where the
+/// plain owner text does not fold on both versions, #19662 reads the module
+/// integer consts it names as their literals and keeps that comparison when
+/// it folds, so the collapse gate and every per-call refusal evaluate the
+/// same two versions. Without the diff's lines the plain comparison stands.
+pub(super) fn both_versions_change(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    owner_file_changed_lines: Option<&[usize]>,
+) -> Option<PointerReturnChange> {
+    let plain = PointerReturnChange::new(owner, probe.before.as_deref(), &probe.expression);
+    if plain
+        .as_ref()
+        .is_some_and(PointerReturnChange::folds_both_versions)
+    {
+        return plain;
+    }
+    owner_file_changed_lines
+        .and_then(|changed_lines| {
+            PointerReturnChange::with_module_constants(
+                owner,
+                probe.before.as_deref(),
+                &probe.expression,
+                || {
+                    let file = index.files().get(&owner.file)?;
+                    Some(&*file.data().source)
+                },
+                changed_lines,
+            )
+        })
+        .filter(PointerReturnChange::folds_both_versions)
+        .or(plain)
 }
 
 /// Whether a collapsing step encloses the part of `expression` that differs

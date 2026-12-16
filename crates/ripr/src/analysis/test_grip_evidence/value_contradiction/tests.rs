@@ -1721,6 +1721,62 @@ fn a_module_const_clamp_an_asserted_input_reaches_keeps_the_credit() -> Result<(
     Ok(())
 }
 
+/// #19662: the owner pin's both-versions comparison for [`CLAMPED_BACKOFF`],
+/// plain and with its module const read, for a diff touching
+/// `changed_new_lines`.
+fn clamp_comparisons(
+    changed_new_lines: &[usize],
+) -> Result<(Option<PointerReturnChange>, Option<PointerReturnChange>), String> {
+    let adapter = RaRustSyntaxAdapter;
+    let source = format!(
+        "{BASE_CONST}
+{CLAMPED_BACKOFF}
+"
+    );
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let function = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    Ok((
+        PointerReturnChange::new(function, Some(CLAMP_BEFORE), CLAMP_AFTER),
+        PointerReturnChange::with_module_constants(
+            function,
+            Some(CLAMP_BEFORE),
+            CLAMP_AFTER,
+            || Some(source.as_str()),
+            changed_new_lines,
+        ),
+    ))
+}
+
+#[test]
+fn a_module_const_clamp_folds_on_both_versions_once_the_const_is_read() -> Result<(), String> {
+    // The changed owner line is line 3; the const is declared on line 1.
+    let (plain, read) = clamp_comparisons(&[3])?;
+    // The owner text alone names `BASE_MS`, which the fold cannot evaluate.
+    assert!(!plain.ok_or("the change is recorded")?.folds_both_versions());
+    let read = read.ok_or("the module const is read")?;
+    assert!(read.folds_both_versions());
+    // 100 on both versions at 0 and 400 at 2; 6400 against 5000 at 6.
+    assert!(read.is_invisible_at_call("owner(0)"));
+    assert!(read.is_invisible_at_call("owner(2)"));
+    assert!(!read.is_invisible_at_call("owner(6)"));
+    Ok(())
+}
+
+#[test]
+fn a_module_const_the_diff_also_changes_gives_no_both_versions_comparison() -> Result<(), String> {
+    // A diff that touches the declaration may hold another literal on the
+    // base side, so the comparison is refused and the collapse gate stands.
+    let (_, read) = clamp_comparisons(&[1, 3])?;
+    assert!(read.is_none());
+    Ok(())
+}
+
 #[test]
 fn a_module_const_clamp_at_an_overflowing_input_stays_unread() -> Result<(), String> {
     // `2u64.pow(70)` overflows on both versions: the fold has no value there.

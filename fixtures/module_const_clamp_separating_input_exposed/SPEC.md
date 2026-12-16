@@ -23,11 +23,11 @@ versions, so the finding keeps its `exposed` reading.
 - Withhold credit from a test whose asserted input reaches the clamp.
 - Use mutation-runtime outcome vocabulary.
 
-## Known under-credit (#19662)
+## Owner pin (#19662)
 
-On main `d762dce5` this control reads `weakly_exposed` (assertion `weak`)
-with or without the module-constant reading: the #18209 collapsing-step rule
-leaves the owner pin unconfirmed because the both-versions fold does not read
-`BASE_MS`. The golden records that current reading; #19662 tracks restoring
-`exposed`. The module-constant reading itself still claims nothing here
-(infection stays `yes`).
+The #17872 collapsing-step rule leaves an owner pin unconfirmed when a
+`.min(..)` encloses the change and the both-versions fold cannot evaluate the
+owner. The owner pin now builds that comparison with `BASE_MS` read as its
+literal, under the same refusals as the invisible-change reading, so the pin
+on `delay_ms(6)` is confirmed exactly as it is for the literal spelling
+`(100 * 2u64.pow(attempt)).min(5_000)`.
