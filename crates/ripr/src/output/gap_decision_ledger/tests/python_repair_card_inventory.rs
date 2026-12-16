@@ -331,6 +331,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_unreached_get_default", Direct, 1),
+    ("python_unreached_get_default_unused_helper", Direct, 1),
     ("python_unreached_match_arm", Direct, 1),
     ("python_while_counter_past_bound", Direct, 1),
     ("python_wrong_receiver_assertion", Orthogonal, 1),
