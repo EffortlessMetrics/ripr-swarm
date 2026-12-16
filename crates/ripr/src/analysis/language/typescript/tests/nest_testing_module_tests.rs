@@ -152,9 +152,15 @@ fn a_testing_module_get_in_the_test_body_relates_the_provided_class() -> Result<
             "await module.resolve(AppService)",
         ),
     ] {
-        let finding = finding(label, &body_spec(module, resolve, ""))?;
-        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
-        assert!(!finding.related_tests.is_empty(), "{label}");
+        let plain = finding(label, &body_spec(module, resolve, ""))?;
+        assert_eq!(plain.class, ExposureClass::Exposed, "{label}");
+        assert!(!plain.related_tests.is_empty(), "{label}");
+        // A typed declaration records no write of its own name (#19687 review).
+        let typed = body_spec(module, resolve, "")
+            .replace("const service = ", "const service: AppService = ");
+        let typed_finding = finding(&format!("{label}-typed"), &typed)?;
+        assert_eq!(typed_finding.class, ExposureClass::Exposed, "{label}-typed");
+        assert!(!typed_finding.related_tests.is_empty(), "{label}-typed");
     }
     Ok(())
 }
@@ -192,6 +198,20 @@ fn a_test_body_receiver_that_may_hold_another_object_stays_unrelated() -> Result
             provided,
             "registry.get(AppService)",
             "",
+        ),
+        // #19687 review: a parameter or `catch` binding of the name holds
+        // another object inside its scope.
+        (
+            "nest-body-callback-parameter",
+            provided,
+            "module.get(AppService)",
+            "    [{ getHello: () => 'Hello, World!' }].forEach((service) => {\n      expect(service.getHello()).toBe('Hello, World!');\n    });\n",
+        ),
+        (
+            "nest-body-catch-binding",
+            provided,
+            "module.get(AppService)",
+            "    try {\n      throw { getHello: () => 'Hello, World!' };\n    } catch (service) {\n      expect(service.getHello()).toBe('Hello, World!');\n    }\n",
         ),
     ] {
         let finding = finding(label, &body_spec(module, resolve, between))?;

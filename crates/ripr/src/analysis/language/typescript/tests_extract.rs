@@ -4030,20 +4030,30 @@ fn body_testing_module_receivers(
     source: &str,
     body_text: &str,
 ) -> Vec<(String, String)> {
-    let mut callbacks = call
-        .arguments
-        .iter()
-        .filter_map(function_body_statements_from_argument);
-    let (Some(statements), None) = (callbacks.next(), callbacks.next()) else {
+    let mut callbacks = call.arguments.iter().filter_map(|argument| {
+        function_body_statements_from_argument(argument).map(|statements| (argument, statements))
+    });
+    let (Some((callback, statements)), None) = (callbacks.next(), callbacks.next()) else {
         return Vec::new();
     };
-    let mut receivers = super::nest_testing_module::body_receivers(statements, source);
+    let receivers = super::nest_testing_module::body_receivers(callback, statements, source);
     if receivers.is_empty() {
-        return receivers;
+        return Vec::new();
     }
+    // A write anywhere but the declaration itself (`service = other`) may
+    // leave another object in the name. A typed declaration
+    // (`const service: AppService = ...`) records no write of its own.
     let writes = strict_identifier_writes(body_text);
-    receivers.retain(|(name, _)| writes.iter().filter(|(write, _)| write == name).count() == 1);
+    let call_start = call.span.start as usize;
     receivers
+        .into_iter()
+        .filter(|(name, _, declared_at)| {
+            writes
+                .iter()
+                .all(|(write, at)| write != name || call_start + at == *declared_at)
+        })
+        .map(|(name, class, _)| (name, class))
+        .collect()
 }
 
 /// The shared masker preserves characters, but not byte widths of masked
