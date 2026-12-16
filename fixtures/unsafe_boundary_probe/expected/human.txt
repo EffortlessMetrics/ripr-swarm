@@ -17,6 +17,7 @@ Start here:
   Changed behavior: let mut total: u8 = 1;
   Next step: Add a Rust test with an input that reaches the changed line and assert the result or effect you expect
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: No static test path found for the changed owner (unreferenced in workspace)
     - infection unknown: Changed syntax is not mapped to a high-confidence change type
     - 4 more detail line(s) in --format human-full

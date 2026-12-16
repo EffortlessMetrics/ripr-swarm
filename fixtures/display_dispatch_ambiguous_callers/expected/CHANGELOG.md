@@ -33,14 +33,3 @@ Command:
 
 Updated:
 - `expected/check.json`
-
-## Pending — display_dispatch_ambiguous_callers (4)
-
-Reason:
-RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless display_dispatch_ambiguous_callers --reason "..."`
-
-Updated:
-- `expected/human.txt`

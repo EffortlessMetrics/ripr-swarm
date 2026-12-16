@@ -25,14 +25,3 @@ Command:
 
 Updated:
 - `expected/github.txt`
-
-## Pending — exposed_severity_off_omits_annotations (3)
-
-Reason:
-RIPR-SPEC-0008: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless exposed_severity_off_omits_annotations --reason "..."`
-
-Updated:
-- `expected/human.txt`

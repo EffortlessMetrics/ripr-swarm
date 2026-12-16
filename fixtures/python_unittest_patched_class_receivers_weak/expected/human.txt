@@ -28,6 +28,7 @@ Start here:
   Suggested command (unverified; inspect and run from the selected root): python -m unittest tests.test_ages.AgeChecks.test_boundary
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `age == 18`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `is_adult`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `return age > 18`
     - 5 more detail line(s) in --format human-full

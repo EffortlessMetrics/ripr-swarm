@@ -22,14 +22,3 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
-
-## Pending — typescript_clause_boundary_other_clause_off (3)
-
-Reason:
-RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless typescript_clause_boundary_other_clause_off --reason "..."`
-
-Updated:
-- `expected/human.txt`

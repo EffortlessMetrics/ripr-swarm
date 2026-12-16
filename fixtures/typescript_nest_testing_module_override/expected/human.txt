@@ -27,6 +27,7 @@ Start here:
     decorator-aware owner modeling or verify decorator-modified behavior manually before issuing a
     repair packet.; no actionable repair packet is emitted
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: 0 related test(s) found for owner `getHello`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 4 more detail line(s) in --format human-full

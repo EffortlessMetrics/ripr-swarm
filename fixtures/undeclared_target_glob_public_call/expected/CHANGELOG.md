@@ -177,14 +177,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — undeclared_target_glob_public_call (16)
-
-Reason:
-RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless undeclared_target_glob_public_call --reason "..."`
-
-Updated:
-- `expected/human.txt`

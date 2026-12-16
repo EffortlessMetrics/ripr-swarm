@@ -211,14 +211,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — ts_one_line_if_dead_pin (19)
-
-Reason:
-RIPR-SPEC-0027: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless ts_one_line_if_dead_pin --reason "..."`
-
-Updated:
-- `expected/human.txt`

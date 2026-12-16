@@ -30,6 +30,7 @@ Start here:
   Test node: tests/test_box.py::test_render_runs
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_owner_name_foreign_attribute/input && python -m pytest tests/test_box.py::test_render_runs) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `render`
     - infection yes: Changed Python predicate can alter branch selection: `if kind != str:`
     - 5 more detail line(s) in --format human-full

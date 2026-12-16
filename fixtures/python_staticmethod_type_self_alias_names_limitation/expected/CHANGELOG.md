@@ -47,14 +47,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — python_staticmethod_type_self_alias_names_limitation (5)
-
-Reason:
-RIPR-SPEC-0201: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
-
-Updated:
-- `expected/human.txt`

@@ -826,14 +826,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — python_adversarial_error_path_untaken_branch (50)
-
-Reason:
-RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless python_adversarial_error_path_untaken_branch --reason "..."`
-
-Updated:
-- `expected/human.txt`

@@ -56,14 +56,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — typescript_body_local_class_shadow_control (6)
-
-Reason:
-RIPR-SPEC-0095: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless typescript_body_local_class_shadow_control --reason "..."`
-
-Updated:
-- `expected/human.txt`

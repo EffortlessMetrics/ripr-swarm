@@ -23,14 +23,3 @@ Command:
 
 Updated:
 - `expected/check.json`
-
-## Pending — javascript_module_value_loaded_module_mocked (3)
-
-Reason:
-RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless javascript_module_value_loaded_module_mocked --reason "..."`
-
-Updated:
-- `expected/human.txt`

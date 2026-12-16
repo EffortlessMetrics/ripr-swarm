@@ -40,6 +40,7 @@ Start here:
     `name.lower().replace("_", "-").replace(".", "-")` and `name.lower().replace("_",
     "+").replace(".", "-")` evaluate differently, such as `"_"``
   Evidence: reach yes · infection weak · propagation weak · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `canonicalize`
     - infection weak: Related tests reach the changed call, but no strong related test call is seen to pass `name` with a value that `name.lower().replace("_", "-").replace(".", "-")`…
     - 5 more detail line(s) in --format human-full

@@ -30,6 +30,7 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_protocol_entry_both_sides_relational/input && python -m pytest tests/test_ver.py::test_hash_matches_equal_version) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `__hash__`
     - infection yes: Changed Python return expression can alter the owner return value: `return hash(self._parts) + 1`
     - 5 more detail line(s) in --format human-full

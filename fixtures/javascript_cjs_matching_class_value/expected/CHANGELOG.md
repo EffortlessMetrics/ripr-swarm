@@ -24,14 +24,3 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
-
-## Pending — javascript_cjs_matching_class_value (3)
-
-Reason:
-RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless javascript_cjs_matching_class_value --reason "..."`
-
-Updated:
-- `expected/human.txt`

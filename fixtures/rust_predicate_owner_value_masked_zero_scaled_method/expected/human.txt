@@ -19,6 +19,7 @@ Start here:
   Related test: tests/u1.rs:4 zero_scaled_comparison (ripr could not confirm that this assertion observes the changed behavior)
   Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach discount: zero_scaled_comparison
     - infection yes: Detected related test input at the changed boundary
     - 8 more detail line(s) in --format human-full

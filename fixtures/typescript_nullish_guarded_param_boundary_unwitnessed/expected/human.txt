@@ -29,6 +29,7 @@ Start here:
     check `return value == minimum <= value && value <= maximum`; the repair packet is complete
     (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related test(s) found for owner `inRange`
     - infection unknown: TypeScript preview adapter does not yet model infection
     - 6 more detail line(s) in --format human-full

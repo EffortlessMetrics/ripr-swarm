@@ -33,14 +33,3 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
-
-## Pending — typescript_tsc_outdir_committed_emit_control (4)
-
-Reason:
-RIPR-SPEC-0099: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless typescript_tsc_outdir_committed_emit_control --reason "..."`
-
-Updated:
-- `expected/human.txt`

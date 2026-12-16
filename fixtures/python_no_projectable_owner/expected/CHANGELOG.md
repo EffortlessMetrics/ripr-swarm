@@ -847,14 +847,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — python_no_projectable_owner (45)
-
-Reason:
-RIPR-SPEC-0028: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless python_no_projectable_owner --reason "..."`
-
-Updated:
-- `expected/human.txt`

@@ -22,14 +22,3 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
-
-## Pending — typescript_node_assert_error_instance_message (3)
-
-Reason:
-RIPR-SPEC-0243: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless typescript_node_assert_error_instance_message --reason "..."`
-
-Updated:
-- `expected/human.txt`

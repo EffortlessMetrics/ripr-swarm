@@ -380,14 +380,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — predicate_empty_macro_boundary (30)
-
-Reason:
-RIPR-SPEC-0197: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless predicate_empty_macro_boundary --reason "..."`
-
-Updated:
-- `expected/human.txt`

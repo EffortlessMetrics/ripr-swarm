@@ -30,6 +30,7 @@ Start here:
   Test node: tests/test_ledger.py::test_add_returns_the_amount
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_field_store_guard_clause_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_add_returns_the_amount) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `add`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `self.total += amount * 3`
     - 5 more detail line(s) in --format human-full

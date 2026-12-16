@@ -32,6 +32,7 @@ Start here:
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_local_receiver_other_branch_weak/input && python -m pytest tests/test_ver.py::test_bump_pre_token) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `token == ""`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `bump_pre`
     - infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed…
     - 6 more detail line(s) in --format human-full

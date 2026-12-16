@@ -27,6 +27,7 @@ Start here:
     a direct pytest or unittest call to `_cmp` with an exact-value assertion
   No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection yes · propagation yes · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 1 heuristic Python test link(s) found for owner `_cmp`; relation is uncertain
     - infection yes: Changed Python return expression can alter the owner return value: `return (a < b) - (a > b)`
     - 5 more detail line(s) in --format human-full

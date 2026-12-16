@@ -23,14 +23,3 @@ Command:
 
 Updated:
 - `expected/check.json`
-
-## Pending — rust_method_out_param_exact_assert_exposed (3)
-
-Reason:
-RIPR-SPEC-0108: formatting-only re-bless; a run that prints the Evidence terms legend no longer also prints the rerun-with-legend pointer (#17342)
-
-Command:
-`cargo xtask goldens bless rust_method_out_param_exact_assert_exposed --reason "..."`
-
-Updated:
-- `expected/human.txt`
