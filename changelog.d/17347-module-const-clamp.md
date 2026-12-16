@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust change that clamps a value built from a module-level integer constant, such as `BASE_MS * 2u64.pow(attempt)` to `(BASE_MS * 2u64.pow(attempt)).min(5_000)`, no longer reads `exposed` when every related test asserts the owner only at inputs below the clamp. The finding stays `weakly_exposed`; an asserted input that reaches the clamp keeps its credit, and a constant that is not one plain integer literal is left as before (#17347).
