@@ -1928,18 +1928,24 @@ fn classify_change_for_owner_inner<'a>(
             )
             .or_else(|| {
                 // #18850: the expected message is none the owner raises, and
-                // an argument call evaluated first can raise it instead.
-                matches!(family, ProbeFamily::Predicate)
-                    .then(|| {
-                        message_pin::argument_raise::python_argument_raise_gap(
-                            owner,
-                            owner_source,
-                            line,
-                            &related_candidates,
-                            &focus,
-                        )
-                    })
-                    .flatten()
+                // an argument call evaluated first can raise it instead. A
+                // changed raise line (#19721) also counts its old message.
+                use message_pin::argument_raise::ChangedLine;
+                let changed = match family {
+                    ProbeFamily::Predicate => Some(ChangedLine::Guard),
+                    ProbeFamily::ErrorPath => {
+                        old_line_text.map(|old_line_text| ChangedLine::Raise { old_line_text })
+                    }
+                    _ => None,
+                }?;
+                message_pin::argument_raise::python_argument_raise_gap(
+                    owner,
+                    owner_source,
+                    line,
+                    changed,
+                    &related_candidates,
+                    &focus,
+                )
             })
             .or_else(|| {
                 // #15356: a raised-class swap that no assertion names exactly.

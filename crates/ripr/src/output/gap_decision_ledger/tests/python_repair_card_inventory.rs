@@ -263,6 +263,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ),
     ("python_pytest_raises", NoStrongOracle, 1),
     (
+        "python_raise_line_argument_call_no_credit",
+        FamilySelection,
+        1,
+    ),
+    (
         "python_raises_bare_owner_outside_body_no_credit",
         Orthogonal,
         1,
