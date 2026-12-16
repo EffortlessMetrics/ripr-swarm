@@ -5,6 +5,7 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/byte_literal/tests.rs::a_byte_literal_in_code_reads_as_its_u8_integer",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/byte_literal/tests.rs::text_without_a_plain_byte_literal_in_code_is_left_alone",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/byte_literal/tests.rs::an_unknown_byte_spelling_does_not_hide_a_later_literal",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/byte_literal/tests.rs::a_snippet_cut_off_inside_a_quoted_literal_is_left_alone",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_byte_literal_input_or_operand_is_read_as_its_integer",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_byte_literal_owner_folds_on_both_versions_for_the_owner_pin",
 ]

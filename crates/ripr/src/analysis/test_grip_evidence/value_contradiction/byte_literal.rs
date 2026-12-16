@@ -200,7 +200,9 @@ fn char_literal_end(bytes: &[u8], at: usize) -> Option<usize> {
         b'\\' => {
             // The escaped byte is skipped whole, so `'\''` closes at its
             // second quote.
-            let close = bytes[at + 3..].iter().position(|byte| *byte == b'\'')?;
+            // A snippet cut off after the backslash has nothing to search.
+            let rest = bytes.get(at + 3..)?;
+            let close = rest.iter().position(|byte| *byte == b'\'')?;
             // A `char` escape is at most `\u{10FFFF}`.
             (close <= 9).then_some(at + 3 + close + 1)
         }

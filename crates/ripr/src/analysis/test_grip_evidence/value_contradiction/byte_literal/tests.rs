@@ -86,3 +86,31 @@ fn an_unknown_byte_spelling_does_not_hide_a_later_literal() {
         Some(r"b'\q' + 49u8")
     );
 }
+
+#[test]
+fn a_snippet_cut_off_inside_a_quoted_literal_is_left_alone() {
+    // Every prefix of these texts is read without a slice out of range.
+    for text in [
+        r"x == '\",
+        r"x == b'\",
+        "x == b'",
+        "x == '",
+        r"b'\x4",
+        "r#\"b'3'",
+        "\"b'3'\\",
+        "/* b'3'",
+        r"f(b'3', '\n', b'\x41', '\u{e9}') // b'1'",
+    ] {
+        for end in (0..=text.len()).filter(|end| text.is_char_boundary(*end)) {
+            let prefix = &text[..end];
+            // Only the complete last text holds whole byte literals in code.
+            let _ = read_byte_literals(prefix);
+        }
+    }
+    assert_eq!(read_byte_literals(r"x == '\"), None);
+    assert_eq!(read_byte_literals(r"x == b'\"), None);
+    assert_eq!(
+        read_byte_literals(r"f(b'3', '\n', b'\x41', '\u{e9}') // b'1'").as_deref(),
+        Some(r"f(51u8, '\n', 65u8, '\u{e9}') // b'1'")
+    );
+}
