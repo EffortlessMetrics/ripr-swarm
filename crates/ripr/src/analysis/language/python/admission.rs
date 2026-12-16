@@ -1968,16 +1968,29 @@ impl BodyScan<'_> {
     }
 }
 
-/// Whether code outside any test function can run at the owner implicitly in
-/// this module, from evidence RIPR can see (#5491 `missing_input`): an autouse
-/// fixture, any `pytestmark`, `pytest_plugins`, a runtest hook, any setup or
-/// teardown hook or class-body statement, a class with a base other than
-/// `object`/`unittest.TestCase`/none or with a decorator (it can inherit or
-/// install hooks), or a module-level effect. Decided by existence so the row
-/// pass fails closed without reading what that code calls. Autouse fixtures
-/// imported by name, import side effects, plugins from ini/addopts and
-/// `sitecustomize` stay invisible.
-pub(super) fn module_implicit_reach(
+/// The two helper heuristics the broad `implicit_reach` fact adds to
+/// [`module_setup_reach`]: a function with an assertion-like name and an
+/// ordinary method of a test class. `implicit_reach` is whether code outside
+/// any test function can run at the owner implicitly in this module, from
+/// evidence RIPR can see (#5491 `missing_input`), decided by existence so the
+/// row pass fails closed without reading what that code calls; autouse
+/// fixtures imported by name, import side effects, plugins from ini/addopts
+/// and `sitecustomize` stay invisible.
+pub(super) fn module_helper_heuristics(statements: &[Stmt]) -> bool {
+    defines_assertion_like_helper(statements) || has_non_test_class_method(statements)
+}
+
+/// The narrower half of the broad `implicit_reach` fact (#19567): code in this
+/// module that the runner executes around a test without the test body naming
+/// it. Everything `implicit_reach` counts except its two helper
+/// heuristics, a function with an assertion-like name and an ordinary method
+/// of a test class: those run only when a test calls them, so a rule that
+/// asks "can setup change this value before the test's own lines run" reads
+/// this fact, while a rule that reads the test body as every call into the
+/// owner keeps the broad one. A class method the runner itself may call stays
+/// counted: a dunder, or an override of a `unittest.TestCase` member on a
+/// class that has a base.
+pub(super) fn module_setup_reach(
     source: &str,
     statements: &[Stmt],
     imports: &[PythonImport],
@@ -1997,11 +2010,14 @@ pub(super) fn module_implicit_reach(
         || imports
             .iter()
             .any(|import| import.alias == "*" || import.imported == "*")
-        || defines_assertion_like_helper(statements)
-        || has_non_test_class_method(statements)
+        || has_runner_called_method(statements)
         || statements.iter().any(|statement| match statement {
             // A `pytest_*` function in a test module is a live hook, like conftest's.
-            Stmt::FunctionDef(function) => function.name.as_str().starts_with("pytest_"),
+            // `load_tests` is the unittest loader protocol, run before any
+            // test of the module (#19567 review).
+            Stmt::FunctionDef(function) => {
+                function.name.as_str().starts_with("pytest_") || function.name.as_str() == "load_tests"
+            }
             Stmt::AsyncFunctionDef(function) => function.name.as_str().starts_with("pytest_"),
             _ => false,
         })
@@ -2211,6 +2227,249 @@ fn has_non_test_class_method(statements: &[Stmt]) -> bool {
         _ => false,
     })
 }
+
+/// A method the test runner or the object protocol may call without the test
+/// naming it: a dunder (`__getattr__`, `__eq__`, a module `__getattr__`), or,
+/// on a class with a base, a method that overrides a `unittest.TestCase`
+/// member (`run`, `id`, `_callTestMethod`, an `assert*` another assert method
+/// calls), or a `pytest_*` hook defined on a test class. Setup and teardown
+/// hooks are collected separately.
+fn has_runner_called_method(statements: &[Stmt]) -> bool {
+    let is_dunder = |name: &str| name.len() > 4 && name.starts_with("__") && name.ends_with("__");
+    // A `pytest_*` method on a test class is a hook pytest calls at
+    // collection (`pytest_generate_tests`), before any test runs.
+    let runner_called = |name: &str, has_base: bool| {
+        is_dunder(name)
+            || name.starts_with("pytest_")
+            || (has_base && UNITTEST_MEMBERS.contains(&name))
+    };
+    statements.iter().any(|statement| match statement {
+        Stmt::FunctionDef(function) => is_dunder(function.name.as_str()),
+        Stmt::AsyncFunctionDef(function) => is_dunder(function.name.as_str()),
+        Stmt::ClassDef(class) => {
+            let has_base = !class.bases.is_empty();
+            class.body.iter().any(|member| {
+                match member {
+                Stmt::FunctionDef(function) => runner_called(function.name.as_str(), has_base),
+                Stmt::AsyncFunctionDef(function) => runner_called(function.name.as_str(), has_base),
+                // `pytest_generate_tests = staticmethod(_gen)` or a lambda is
+                // the same hook.
+                Stmt::Assign(assign) => assign.targets.iter().any(|target| {
+                    matches!(target, Expr::Name(name) if name.id.as_str().starts_with("pytest_"))
+                }),
+                Stmt::AnnAssign(assign) => matches!(
+                    assign.target.as_ref(),
+                    Expr::Name(name) if name.id.as_str().starts_with("pytest_")
+                ),
+                Stmt::ClassDef(_) => has_runner_called_method(std::slice::from_ref(member)),
+                _ => false,
+            }
+            })
+        }
+        _ => false,
+    })
+}
+
+/// Names a test module binds outside its test functions to code a test can
+/// run (#19567 review): `def` and `class` names at module level and in class
+/// bodies (nested classes included), module- or class-level assignment
+/// targets whose value is not a plain literal (a constant or a container of
+/// constants), and `for` targets, read into
+/// compound blocks (`if`, `try`, `with`, loops, `match`) too. A `test*` function is a test,
+/// not a helper, and is left out. Sorted and unique.
+pub(super) fn module_helper_names(statements: &[Stmt]) -> Vec<String> {
+    // A constant, or a container whose elements are all constants
+    // (`CASES = [("gold", 10)]`), cannot hold a callable.
+    fn plain_literal(value: &Expr) -> bool {
+        match value {
+            Expr::Constant(_) => true,
+            Expr::UnaryOp(unary) => matches!(unary.operand.as_ref(), Expr::Constant(_)),
+            Expr::Tuple(tuple) => tuple.elts.iter().all(plain_literal),
+            Expr::List(list) => list.elts.iter().all(plain_literal),
+            Expr::Set(set) => set.elts.iter().all(plain_literal),
+            Expr::Dict(dict) => {
+                dict.keys
+                    .iter()
+                    .all(|key| key.as_ref().is_some_and(plain_literal))
+                    && dict.values.iter().all(plain_literal)
+            }
+            _ => false,
+        }
+    }
+    fn walk(statements: &[Stmt], out: &mut BTreeSet<String>) {
+        for statement in statements {
+            match statement {
+                Stmt::FunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::AsyncFunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::ClassDef(class) => {
+                    out.insert(class.name.to_string());
+                    walk(&class.body, out);
+                }
+                Stmt::Assign(assign) if !plain_literal(&assign.value) => {
+                    assign
+                        .targets
+                        .iter()
+                        .for_each(|target| target_names(target, out));
+                }
+                Stmt::AnnAssign(assign)
+                    if assign
+                        .value
+                        .as_deref()
+                        .is_some_and(|value| !plain_literal(value)) =>
+                {
+                    target_names(&assign.target, out);
+                }
+                // A loop variable can hold a helper (`for HOOK in [_wipe]`).
+                Stmt::For(for_stmt) => {
+                    target_names(&for_stmt.target, out);
+                    for block in nested_blocks(statement) {
+                        walk(block, out);
+                    }
+                }
+                Stmt::AsyncFor(for_stmt) => {
+                    target_names(&for_stmt.target, out);
+                    for block in nested_blocks(statement) {
+                        walk(block, out);
+                    }
+                }
+                // Names bound inside `if`, `try`, `with`, `while` and `match`
+                // blocks at module or class level are bound all the same.
+                Stmt::If(_)
+                | Stmt::Try(_)
+                | Stmt::TryStar(_)
+                | Stmt::With(_)
+                | Stmt::AsyncWith(_)
+                | Stmt::While(_)
+                | Stmt::Match(_) => {
+                    for block in nested_blocks(statement) {
+                        walk(block, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(statements, &mut out);
+    out.into_iter().collect()
+}
+
+/// Whether a function the test module defines outside its tests is named
+/// anywhere outside function bodies (#19567 review): bound to a hook name
+/// (`pytest_generate_tests = check_gen`), passed in a decorator
+/// (`ids=check_ids`, a parametrize row), kept in a module list or class
+/// attribute. Such a helper can run without a test body naming it. An
+/// unreadable file counts as wired.
+pub(super) fn module_helpers_wired(source: &str, statements: &[Stmt]) -> bool {
+    fn defs(statements: &[Stmt], out: &mut BTreeSet<String>) {
+        for statement in statements {
+            match statement {
+                Stmt::FunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::AsyncFunctionDef(function) if !function.name.as_str().starts_with("test") => {
+                    out.insert(function.name.to_string());
+                }
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) => {}
+                _ => {
+                    for block in nested_blocks(statement) {
+                        defs(block, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut helpers = BTreeSet::new();
+    defs(statements, &mut helpers);
+    if helpers.is_empty() {
+        return false;
+    }
+    super::constant_arithmetic::names_outside(source, statements, |_| true)
+        .is_none_or(|names| names.iter().any(|name| helpers.contains(name)))
+}
+
+/// Non-dunder members of `unittest.TestCase` and `IsolatedAsyncioTestCase`
+/// that a subclass method can override, setup and teardown hooks aside,
+/// including the runner internals of Python 3.8 to 3.10.
+const UNITTEST_MEMBERS: &[&str] = &[
+    "_addDuration",
+    "_addExpectedFailure",
+    "_addSkip",
+    "_addUnexpectedSuccess",
+    "_assertNotWarns",
+    "_asyncioLoopRunner",
+    "_baseAssertEqual",
+    "_callAsync",
+    "_callCleanup",
+    "_callMaybeAsync",
+    "_callSetUp",
+    "_callTearDown",
+    "_callTestMethod",
+    "_executeTestPart",
+    "_feedErrorsToResult",
+    "_formatMessage",
+    "_getAssertEqualityFunc",
+    "_setupAsyncioLoop",
+    "_setupAsyncioRunner",
+    "_tearDownAsyncioLoop",
+    "_tearDownAsyncioRunner",
+    "_truncateMessage",
+    "addAsyncCleanup",
+    "addClassCleanup",
+    "addCleanup",
+    "addTypeEqualityFunc",
+    "assertAlmostEqual",
+    "assertCountEqual",
+    "assertDictEqual",
+    "assertEqual",
+    "assertFalse",
+    "assertGreater",
+    "assertGreaterEqual",
+    "assertIn",
+    "assertIs",
+    "assertIsInstance",
+    "assertIsNone",
+    "assertIsNot",
+    "assertIsNotNone",
+    "assertLess",
+    "assertLessEqual",
+    "assertListEqual",
+    "assertLogs",
+    "assertMultiLineEqual",
+    "assertNoLogs",
+    "assertNotAlmostEqual",
+    "assertNotEqual",
+    "assertNotIn",
+    "assertNotIsInstance",
+    "assertNotRegex",
+    "assertRaises",
+    "assertRaisesRegex",
+    "assertRegex",
+    "assertSequenceEqual",
+    "assertSetEqual",
+    "assertTrue",
+    "assertTupleEqual",
+    "assertWarns",
+    "assertWarnsRegex",
+    "countTestCases",
+    "debug",
+    "defaultTestResult",
+    "doClassCleanups",
+    "doCleanups",
+    "enterAsyncContext",
+    "enterClassContext",
+    "enterContext",
+    "fail",
+    "id",
+    "run",
+    "shortDescription",
+    "skipTest",
+    "subTest",
+];
 
 /// A module-level statement that can run code or rewrite another module at
 /// import: any `pytestmark`, a statement whose source holds a call, or an

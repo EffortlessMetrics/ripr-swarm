@@ -59,7 +59,7 @@ Evidence
 
 Weakness
   - Every related assertion calls `isInRange` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm
-  - missing discriminator return value == value > 0 && value <= max: changed TypeScript returned-value at line 2 lacks a concrete preview discriminator
+  - missing discriminator return value == (value > 0 && value <= max): changed TypeScript returned-value at line 2 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -69,7 +69,7 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/index.ts:2: `return value > 0 && value <= max;`
   related test: test/index.test.ts:4 inRange
   oracle: exact_value (strong)
-  missing discriminator: return value == value > 0 && value <= max
+  missing discriminator: return value == (value > 0 && value <= max)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   verify: npx --no-install vitest run test/index.test.ts
   repair packet ready: false
@@ -86,7 +86,7 @@ TypeScript repair packet (advisory)
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == value > 0 && value <= max`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (value > 0 && value <= max)`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_default_export_shorthand_key_agreeing_input_weak/input --diff <cwd>/fixtures/typescript_default_export_shorthand_key_agreeing_input_weak/diff.patch --mode fast probe:src_index.ts:typescript_preview:419a4e40
