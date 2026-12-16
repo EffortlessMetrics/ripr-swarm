@@ -560,6 +560,12 @@ implies but does not spell out:
   evaluates (`A => bonus + 11`) keeps its reading. Which branch a call takes
   is not evaluated, so a call that does take the changed branch is also left
   unconfirmed.
+- The same holds when the changed part of the one-line body sits inside a
+  value-collapsing step (`A => cap.min(10)` to `cap.min(11)`; the steps are
+  those of RIPR-SPEC-0197, #17872): a small `cap` returns `cap` on both
+  versions, so no assertion confirms that arm (#17871). The arm is not
+  evaluated, so a call that does separate the versions is also left
+  unconfirmed.
 - A diff that rewrites the arm's whole one-line body keeps the arm's
   reading, except where the old body reappears whole in a part of the new
   body that the arm does not evaluate on every run (`A => 7` to
@@ -672,7 +678,8 @@ the diff changes `None => 1` to `None => 0`.
 - `fixtures/match_arm_result_method_tail_not_credited`,
   `fixtures/match_arm_let_bound_returned_bare_credited` (#12143)
 - `fixtures/match_arm_selected_untaken_inner_branch_control`,
-  `fixtures/match_arm_selected_whole_body_edit_credited` (#17871)
+  `fixtures/match_arm_selected_whole_body_edit_credited`,
+  `fixtures/match_arm_selected_collapsing_body_step_control` (#17871)
 - `fixtures/match_arm_selected_kept_value_branch_control` (#19182)
 - `fixtures/match_arm_blind` (example 1, with the arm added rather than
   changed; the expected result is the same)
