@@ -146,6 +146,21 @@ The user should be able to answer:
 
 ### Producer-owned finding coordinates
 
+Diagnostic `data.line_level` carries producer-owned precision into hover coverage
+and same-kind ordering (#6799). Coarse Rust origins, seams and gap records are
+line-level; exact origins and nonempty fallback expression spans are precise.
+A precise span equal to the display cap (`0..120`) stays half-open and cannot
+reach unrelated text beyond its endpoint.
+A precise range is capped at that display width. When a single-line
+expression is longer, its finding diagnostic also carries
+`data.hover_end_character`, the expression's true end in the negotiated
+encoding, so hover still covers the expression's tail but not the text after
+it. Older diagnostics without this
+optional boolean retain whole-line behavior only for a zero-width range.
+A withheld-findings marker takes both its range and its `line_level` from the
+finding it is anchored on. An empty range is line-level whatever its origin.
+The additive field does not change `data.schema_version` or source coordinates.
+
 Rust finding origins use captured analysis bytes, not a later filesystem read.
 Editor rows end at LF, CRLF or bare CR; the analyzer's recorded rows end at LF.
 For a file containing a standalone CR, a current parser anchor that matches the
@@ -465,8 +480,9 @@ The editor surface must not end on an empty list either. Each file with
 withheld preview gap findings carries exactly one passive Hint diagnostic,
 code `ripr-diagnostic-preview-withheld`, anchored on the first withheld
 finding, with a `preview:`-prefixed message such as `preview: 1 preview python
-finding(s) not shown in the editor; set diagnosticProfile: full or run
-`ripr check``. It carries no finding identity, repair data, witness,
+finding(s) not shown in the editor; to show them, set diagnosticProfile to
+full (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile =
+"full"` in ripr.toml) or run `ripr check``. It carries no finding identity, repair data, witness,
 `delivery_eligible` or `preview_actionability`, offers no code action beyond
 refresh, and is exempt from the diagnostic delivery budget: it takes no slot
 and the eligible-diagnostic caps are unchanged. It exists only under the
@@ -507,8 +523,10 @@ and share the 50 cap). The typed `data.kind`
 (`gap_findings_withheld`, limitation `actionable_profile_withheld_gap`)
 distinguishes it from `preview_findings_withheld`, and the message differs:
 `ripr: N changed-behavior finding(s) with no static test path found or weak
-static evidence not shown under the actionable profile; set diagnosticProfile:
-full or run `ripr check``. It uses static vocabulary only, names the count and
+static evidence, hidden by the actionable profile; to show them, set
+diagnosticProfile to full (VS Code setting `ripr.diagnosticProfile`, or
+`[lsp] diagnostic_profile = "full"` in ripr.toml) or run `ripr check`` (#18817
+named the client settings). It uses static vocabulary only, names the count and
 the `full` escape hatch, and carries no finding identity, repair data,
 witness, `delivery_eligible` or `preview_actionability`; its only code action
 is refresh. The code name keeps its historical `preview` spelling; renaming a

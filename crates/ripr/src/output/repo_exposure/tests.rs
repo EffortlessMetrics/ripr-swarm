@@ -293,6 +293,7 @@ fn prerendered_seam_json_matches_streamed_document_and_respects_budget() {
         python_guidance: None,
         generated_skip: None,
         analysis_inputs: None,
+        portable_workspace_identity: None,
         byte_bound: None,
         evidence_limitations: &[],
         owner_opt_outs: &RepoOwnerOptOuts::default(),

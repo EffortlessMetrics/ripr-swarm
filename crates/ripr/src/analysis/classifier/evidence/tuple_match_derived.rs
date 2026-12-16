@@ -6,7 +6,7 @@
 
 use crate::analysis::classify::ProbeContext;
 use crate::analysis::rust_index::find_file_facts;
-use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis::syntax::{parse_clean_source_file, unraw_identifier};
 use crate::domain::{Confidence, Probe, ProbeFamily, RelationReason, StageEvidence, StageState};
 use ra_ap_syntax::ast::{HasArgList, HasAttrs, HasName};
 use ra_ap_syntax::{AstNode, SyntaxNode, ast};
@@ -41,7 +41,7 @@ pub(super) fn discrimination(
             .index
             .functions()
             .iter()
-            .filter(|function| function.name == owner.name)
+            .filter(|function| unraw_identifier(&function.name) == unraw_identifier(&owner.name))
             .count()
             != 1
     {
