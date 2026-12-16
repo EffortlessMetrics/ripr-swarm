@@ -1,0 +1,22 @@
+# Registers the focused-registration reading (#17986) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_focused_registration.rs::a_test_beside_a_focused_registration_earns_no_credit",
+  "crates/ripr/tests/typescript_focused_registration.rs::a_focused_test_and_a_test_in_a_focused_suite_keep_their_credit",
+  "crates/ripr/tests/typescript_focused_registration.rs::node_test_only_needs_a_flag_so_the_file_keeps_its_reading",
+]
+fixtures = [
+  "fixtures/typescript_only_elsewhere_in_file",
+  "fixtures/typescript_only_on_crediting_test_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/focused_registration.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_only_elsewhere_in_file",
+  "fixtures/typescript_only_on_crediting_test_control",
+]
