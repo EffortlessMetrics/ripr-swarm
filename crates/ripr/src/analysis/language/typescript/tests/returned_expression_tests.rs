@@ -154,3 +154,109 @@ fn one_agreeing_and_one_differing_call_list_in_one_assertion_keeps_exposed() -> 
     assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
+
+#[test]
+fn an_identity_operand_needs_a_numeric_difference_to_earn_credit() -> Result<(), String> {
+    let exact = clamp_test(&[("clamp(8, 2)", "4"), ("clamp(6, 3)", "2")]);
+    for suffix in ["+ 0", "- 0", "* 1", "/ 1"] {
+        let before = "  return a / b;";
+        let after = format!("  return a / b {suffix};");
+        for (old, new) in [(before, after.as_str()), (after.as_str(), before)] {
+            let source = format!("export function clamp(a: number, b: number) {{\n{new}\n}}\n");
+            let finding = finding_for("identity", &source, old, &exact)?;
+            assert_eq!(
+                finding.class,
+                ExposureClass::InfectionUnknown,
+                "{old} -> {new}: {:?}",
+                finding.missing
+            );
+            assert_eq!(finding.ripr.infect.state, StageState::Unknown);
+            assert!(finding.ripr.infect.summary.contains("same number"));
+            assert!(
+                finding
+                    .missing
+                    .iter()
+                    .any(|note| note.contains("same number"))
+            );
+            assert!(finding.activation.missing_discriminators.is_empty());
+            assert!(
+                finding
+                    .evidence
+                    .iter()
+                    .any(|item| item == "typescript_infection: unknown (arithmetic_noop)")
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn identity_operands_refuse_coercion_and_respect_negative_zero() -> Result<(), String> {
+    let source = "export function clamp(a: number, b: number) {\n  return a / b + 0;\n}\n";
+    for (label, calls) in [
+        ("minus-zero", vec![("clamp(0, -1)", "-0")]),
+        ("mixed", vec![("clamp(8, 2)", "4"), ("clamp(0, -1)", "-0")]),
+        ("opaque", vec![("clamp(amount, 2)", "4")]),
+    ] {
+        let finding = finding_for(label, source, "  return a / b;", &clamp_test(&calls))?;
+        if label != "opaque" {
+            assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+        }
+        assert_ne!(finding.class, ExposureClass::InfectionUnknown, "{label}");
+        assert_not_decided_by_evaluation(&finding);
+    }
+    for (label, signature) in [
+        ("rebound-default", "a: number, b = (a = -0)"),
+        ("async", "a: number"),
+    ] {
+        let modifier = if label == "async" { "async " } else { "" };
+        let source =
+            format!("export {modifier}function clamp({signature}) {{\n  return a + 0;\n}}\n");
+        let finding = finding_for(
+            label,
+            &source,
+            "  return a;",
+            &clamp_test(&[("clamp(2)", "2")]),
+        )?;
+        assert!(
+            !finding.ripr.infect.summary.contains("same number"),
+            "{label}"
+        );
+    }
+    for (label, input, expected) in [("string", "'abc'", "'abc'"), ("bigint", "1n", "1n")] {
+        let source = "export function clamp(a: any) {\n  return a + 0;\n}\n";
+        let test = clamp_test(&[(&format!("clamp({input})"), expected)]);
+        let finding = finding_for(label, source, "  return a;", &test)?;
+        assert_not_decided_by_evaluation(&finding);
+        assert_ne!(finding.class, ExposureClass::InfectionUnknown, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn numeric_identity_needs_a_whole_call_without_global_folds() -> Result<(), String> {
+    let owner = "export function clamp(a: number) {\n  return a + 0;\n}\n";
+    for assertion in [
+        "expect(clamp(2) * clamp?.(-0)).toBe(-0);",
+        "const n = clamp(-0); expect(clamp(2) * n).toBe(-0);",
+        "expect(clamp(Math.min(0, -0))).toBe(-0);",
+    ] {
+        let test = format!(
+            "import {{ clamp }} from '../src/owner';\ntest('signed', () => {{ {assertion} }});\n"
+        );
+        let finding = finding_for("partial", owner, "  return a;", &test)?;
+        assert!(
+            !finding.ripr.infect.summary.contains("same number"),
+            "{assertion}"
+        );
+    }
+    let shadowed = "export function clamp(a: number) {\n  return Math.abs(a) + 0;\n}\nconst Math = { abs: (_: number) => -0 };\n";
+    let finding = finding_for(
+        "shadowed-math",
+        shadowed,
+        "  return Math.abs(a);",
+        &clamp_test(&[("clamp(2)", "-0")]),
+    )?;
+    assert!(!finding.ripr.infect.summary.contains("same number"));
+    Ok(())
+}
