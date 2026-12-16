@@ -166,3 +166,41 @@ fn a_boundary_input_to_the_owner_itself_still_exposes() -> Result<(), String> {
     assert_eq!(class, ExposureClass::Exposed, "table rows beside a rival");
     Ok(())
 }
+
+/// A test-file module `m` with a type named like the owner's.
+const SAME_NAMED: &str = "mod m {\n    pub struct C;\n\n    impl C {\n        pub fn check(q: u32) -> bool {\n            q > 10\n        }\n    }\n}\n\n";
+
+#[test]
+fn a_same_named_test_file_type_lends_input_only_where_the_crate_type_is_bound() -> Result<(), String>
+{
+    // `use m::C;` binds the test file's type (the #19619 reader's closed
+    // form), so the bare `C::check(10)` in another test is no owner input.
+    let class = predicate_class(&one_file(format!(
+        "use m::C;\n\n{SAME_NAMED}{OFF_BOUNDARY}#[test]\nfn other() {{\n    assert_eq!(C::check(10), false);\n}}\n"
+    )))?;
+    assert_eq!(
+        class,
+        ExposureClass::WeaklyExposed,
+        "bare call bound to the test-file type"
+    );
+    // A module path that names the test-file type.
+    let class = predicate_class(&one_file(format!(
+        "{SAME_NAMED}{OFF_BOUNDARY}#[test]\nfn other() {{\n    assert_eq!(m::C::check(10), false);\n}}\n"
+    )))?;
+    assert_eq!(
+        class,
+        ExposureClass::WeaklyExposed,
+        "module path to the test-file type"
+    );
+    // Control: with the crate type imported, the same bare call is the
+    // owner's, and the test-file type beside it takes nothing away.
+    let class = predicate_class(&one_file(format!(
+        "use demo::C;\n\n{SAME_NAMED}{OFF_BOUNDARY}#[test]\nfn other() {{\n    assert_eq!(C::check(10), false);\n}}\n"
+    )))?;
+    assert_eq!(
+        class,
+        ExposureClass::Exposed,
+        "bare call bound to the crate type"
+    );
+    Ok(())
+}

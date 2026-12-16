@@ -117,7 +117,11 @@ For an owner declared in an `impl` or `trait` block, activation reads a call of
 the owner's name as an owner input only when every spelling of that name on
 the call's line settles on the owner: a method call, or a type path whose last
 segment is the owner's self type (anchored to the owner's module when another
-type of that name has a same-named method) (#19638). A bare `check(10)` of the
+type of that name has a same-named method) (#19638). For a bare `C::check`,
+a same-named type declared in the test's own file counts as such a type only
+when the test-file type reader (#19619) reads `C` there as that type; a
+module path such as `m::C::check` must settle on the owner whenever one
+exists. A bare `check(10)` of the
 test file's own `fn check`, `L::check(10)` on a test-file type, and a line that
 also holds such a call (`C::check(50) && !check(10)`) supply no boundary input,
 whether they sit in the test that runs the owner, another test or another test
