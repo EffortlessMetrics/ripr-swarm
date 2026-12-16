@@ -13,7 +13,8 @@
 //! ```
 //!
 //! [`method_replaced_in_test`] refuses the relation, fail-closed, when the
-//! file names the member in a replacement call or a member assignment. A spy
+//! file names the member in a replacement call or a member assignment, or
+//! writes it with `Object.assign(c, { apply: () => 100 })` (#19707). A spy
 //! that only calls through is refused as well: telling it from a fabricating
 //! one across hooks is not attempted here, and a withheld relation is the
 //! safe side.
@@ -46,6 +47,11 @@ const REPLACEMENT_CALLS: [&str; 7] = [
 ///   the file, hooks included. The any-name marker alone does not refuse an
 ///   ordinary method: a `.mock.calls` read or an index assignment sets it, and
 ///   refusing on it would withhold nearly every method relation;
+/// - the file's function replacements (`function_replacements_in_file`, read
+///   by `function_replacement`): an `Object.assign` onto an object rooted at
+///   an identifier that writes the name, or whose source keys cannot be read,
+///   and a whole-object stub. The entry names the object but not whether it
+///   is this receiver, so any object refuses (#19707);
 /// - the test body itself: a member assignment, a `defineProperty` or a
 ///   prototype `delete` naming it, or a replacement call whose member
 ///   argument is the literal name. The body is read directly because the
@@ -56,11 +62,24 @@ pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool
     }) {
         return true;
     }
+    if test
+        .function_replacements_in_file
+        .iter()
+        .any(|entry| replaced_member(entry) == name || replaced_member(entry) == "*")
+    {
+        return true;
+    }
     // Read unmasked: `defineProperty(c, 'apply', ...)` names the member in a
     // string, and a match inside a comment or string only withholds.
     class_entries::assigns_member_named(&test.body_text, name)
         || bracket_assigns_member_named(&test.body_text, name)
         || replacement_call_names_member(&test.body_text, name)
+}
+
+/// The member of a `function_replacements_in_file` entry: `name` for
+/// `local.name` or `name`, `*` for `local.*` or `*`.
+fn replaced_member(entry: &str) -> &str {
+    entry.split_once('.').map_or(entry, |(_, member)| member)
 }
 
 /// An indirect same-class call keeps a call-through spy (#9942). Use the
@@ -70,12 +89,10 @@ pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool
 pub(super) fn class_entry_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool {
     class_entries::assigns_member_named(&test.body_text, name)
         || bracket_assigns_member_named(&test.body_text, name)
-        || test.function_replacements_in_file.iter().any(|entry| {
-            entry
-                .split_once('.')
-                .map_or(entry.as_str(), |(_, member)| member)
-                == name
-        })
+        || test
+            .function_replacements_in_file
+            .iter()
+            .any(|entry| replaced_member(entry) == name)
 }
 
 /// `true` when `body` assigns through a literal bracket key naming the

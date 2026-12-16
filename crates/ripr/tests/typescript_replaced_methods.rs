@@ -390,3 +390,73 @@ fn a_static_method_relates_unless_the_file_replaces_it() -> Result<(), String> {
         false,
     )
 }
+
+#[test]
+fn a_method_copied_on_by_object_assign_withholds() -> Result<(), String> {
+    // #19707: `Object.assign(c, { apply })` replaces the method the same way
+    // a member assignment does.
+    assert_all(
+        Owner::Apply,
+        &[
+            (
+                "a-control-other-key",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    Object.assign(c, {{ total: 5 }});\n{CALL}"
+                ),
+            ),
+            (
+                "a-control-fresh-target",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    const copy = Object.assign({{}}, {{ apply: () => 100 }});\n{CALL}\n    expect(copy.apply()).toBe(100);"
+                ),
+            ),
+        ],
+        true,
+    )?;
+    assert_all(
+        Owner::Apply,
+        &[
+            (
+                "a-arrow",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    Object.assign(c, {{ apply: () => 100 }});\n{CALL}"
+                ),
+            ),
+            (
+                "a-shorthand",
+                "",
+                &format!(
+                    "    const apply = () => 100;\n    const c = new Cart();\n    Object.assign(c, {{ apply }});\n{CALL}"
+                ),
+            ),
+            (
+                "a-quoted-method",
+                "",
+                &format!(
+                    "    const c = new Cart();\n    Object.assign(c, {{ total: 1, 'apply'(): number {{ return 100; }} }});\n{CALL}"
+                ),
+            ),
+            (
+                "a-opaque-source",
+                "",
+                &format!(
+                    "    const stubs = {{ apply: () => 100 }};\n    const c = new Cart();\n    Object.assign(c, stubs);\n{CALL}"
+                ),
+            ),
+            (
+                "a-hook",
+                "let c: Cart;\nbeforeEach(() => { c = new Cart(); Object.assign(c, { apply: () => 100 }); });\n",
+                CALL,
+            ),
+            (
+                "a-hook-opaque-source",
+                "const stubs = { apply: () => 100 };\nlet c: Cart;\nbeforeEach(() => { c = new Cart(); Object.assign(c, stubs); });\n",
+                CALL,
+            ),
+        ],
+        false,
+    )
+}

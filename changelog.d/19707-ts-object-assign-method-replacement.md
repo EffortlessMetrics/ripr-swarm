@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test that replaces a class method with `Object.assign(service, { getHello: () => 'stub' })` (in the test body or a hook) no longer credits the original method through that receiver. Before, the asserted call ran the stub but the finding read `exposed`. A source whose keys cannot be read (`Object.assign(service, stubs)`) or a whole-object stub withholds the relation too, as `spyOn`, `stub` and direct assignment already did (#19707).

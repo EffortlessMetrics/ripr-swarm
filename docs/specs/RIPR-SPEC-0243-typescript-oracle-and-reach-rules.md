@@ -1611,7 +1611,11 @@ tier-1 relation when the test file may replace the member. That is: the
 member's name is among the file-wide replacement names (an argument token of
 a `spyOn`, `stub`, `replace`, `mock`, `doMock`, `stubGlobal`,
 `mockImplementation` or `mockReturnValue` call, or a `.name =` target,
-hooks included); or the test body assigns the member (`c.apply =`, `c['apply'] =`), names it in a
+hooks included); or the file's function replacements name it or replace a
+whole object: an `Object.assign` onto an identifier-rooted object whose
+source writes the name or has keys that cannot be read, and a whole-object
+stub (#19707; the entry names the object, not whether it is this receiver,
+so any object withholds); or the test body assigns the member (`c.apply =`, `c['apply'] =`), names it in a
 `defineProperty` or a prototype `delete`, or calls `spyOn`, `stub`,
 `replace`, `replaceGetter`, `replaceSetter`, `method` or `replaceProperty`
 with the literal name as second argument. A call-through spy is withheld as
