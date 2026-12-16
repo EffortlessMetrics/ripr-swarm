@@ -1853,7 +1853,27 @@ mutant calibrates the rule; ripr reports only the static shape.
     parameters and local/module bindings, opaque scopes, namespace writers
     and escaping `builtins` references refuse the type read. This does not
     resolve external monkey-patching or change the existing handler-body
-    failure approximation. The `else` and `finally` blocks
+    failure approximation. The same holds for a `with` item that is
+    `contextlib.suppress(...)` or `raises`/`assertRaises` of `AssertionError`,
+    `Exception` or `BaseException`: its body assertions are not read, because
+    the failure is swallowed or required; an unbounded exception type keeps
+    them as unresolved oracles. Under a `raises` or `suppress` of another type only the
+    statements up to the first one that can raise are read, since later ones
+    never run; only `pass` and binding a literal to plain names count as unable
+    to raise, and when the first statement that can raise is compound
+    (`if`, `for`, `while`, `try`, `with`, `match`, a definition) none of its
+    nested assertions are read (#17971). A `suppress` item is recognised by its
+    import binding, not its spelling: `from contextlib import suppress as quiet`
+    and `import contextlib as cl` count, while a `suppress` name bound to
+    anything else, or bound more than once in the file, keeps the body's
+    assertions as unresolved oracles, as does a name assigned from an expression
+    that mentions `suppress` or another such name (in any order, across
+    bracketed lines), a class whose bases do, an attribute so assigned
+    (`self.quiet = suppress`), and a prebuilt manager used bare (`with cm:`).
+    A parameter named like the import also makes it unresolved. The binding
+    scan is file-wide text: an import inside one function counts for the
+    whole file. Other context managers (`open`, `patch`) are read
+    in full. The `else` and `finally` blocks
     are still read. A swallowed or dead assertion cannot notice a change, so
     it must not credit one (`py-trap-dead-branch`,
     `py-trap-swallowed-assert`, #9691; the `py-unrun-*` cases add `if 0:`,
