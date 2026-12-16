@@ -175,7 +175,7 @@ fn integer_parameters(owner_text: &str) -> Option<IntegerParameters> {
             continue;
         };
         let ty = ty.syntax().text().to_string();
-        if INTEGER_TYPES.contains(&ty.trim()) && bound(&name.text()) == 1 {
+        if INTEGER_TYPES.contains(&ty.trim()) && bound(name.text()) == 1 {
             names.push((name.text().to_string(), position));
         }
     }
