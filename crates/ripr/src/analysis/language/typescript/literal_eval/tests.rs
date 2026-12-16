@@ -203,3 +203,82 @@ fn unsupported_inputs_stay_unknown() {
     // mixed-type coercion is not modelled
     assert_eq!(agree("n + 1", "n + 2", &params, &["\"a\""]), None);
 }
+
+/// #19680: `replaceAll` edited to `replace` agrees on an input with one
+/// match, and a doubled input (two matches) separates them; an input with
+/// two matches differs at once.
+#[test]
+fn replace_all_to_replace_agrees_on_one_match_and_separates_on_two() {
+    let old = "s.replaceAll(\"-\", \"_\")";
+    let new = "s.replace(\"-\", \"_\")";
+    assert_eq!(agree(old, new, &["s"], &["\"a-b\""]), Some(true));
+    assert_eq!(agree(old, new, &["s"], &["\"a-b-c\""]), Some(false));
+    // A `$` replacement pattern and a regex pattern are not evaluated.
+    assert_eq!(
+        agree(
+            "s.replaceAll(\"-\", \"$&\")",
+            "s.replace(\"-\", \"$&\")",
+            &["s"],
+            &["\"a-b\""]
+        ),
+        None
+    );
+    assert_eq!(
+        agree(
+            "s.replaceAll(/-/g, \"_\")",
+            "s.replace(/-/g, \"_\")",
+            &["s"],
+            &["\"a-b\""]
+        ),
+        None
+    );
+}
+
+/// #19680: changed `slice` bounds agree on an input shorter than both, and
+/// a long probe input separates them; an input past the smaller bound
+/// differs at once.
+#[test]
+fn changed_slice_bounds_agree_on_a_short_input_and_separate_on_a_long_one() {
+    let old = "s.slice(0, 10)";
+    let new = "s.slice(0, 8)";
+    assert_eq!(agree(old, new, &["s"], &["\"abc\""]), Some(true));
+    assert_eq!(agree(old, new, &["s"], &["\"abcdefghijkl\""]), Some(false));
+    assert_eq!(
+        agree("s.slice(-2)", "s.slice(-3)", &["s"], &["\"ab\""]),
+        Some(true)
+    );
+    assert_eq!(
+        agree("s.slice(-2)", "s.slice(-3)", &["s"], &["\"abcd\""]),
+        Some(false)
+    );
+    // A fractional bound is not evaluated.
+    assert_eq!(
+        agree("s.slice(0, 1.5)", "s.slice(0, 2.5)", &["s"], &["\"a\""]),
+        None
+    );
+}
+
+#[test]
+fn slice_follows_javascript_bounds() {
+    assert_eq!(
+        string_methods::slice("abcdef", 1.0, Some(3.0)),
+        Some("bc".to_string())
+    );
+    assert_eq!(
+        string_methods::slice("abcdef", -2.0, None),
+        Some("ef".to_string())
+    );
+    assert_eq!(
+        string_methods::slice("abcdef", 4.0, Some(2.0)),
+        Some(String::new())
+    );
+    assert_eq!(
+        string_methods::slice("abc", 0.0, Some(99.0)),
+        Some("abc".to_string())
+    );
+    assert_eq!(
+        string_methods::slice("abc", -99.0, Some(-1.0)),
+        Some("ab".to_string())
+    );
+    assert_eq!(string_methods::slice("abc", 0.5, None), None);
+}
