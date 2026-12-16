@@ -2991,6 +2991,7 @@ tests = [
   "crates/ripr/src/analysis/seam_cache/portable_workspace_identity_tests.rs::identical_trees_at_different_paths_agree_whatever_surrounds_them",
   "crates/ripr/src/analysis/seam_cache/portable_workspace_identity_tests.rs::each_in_tree_input_moves_the_identity",
   "crates/ripr/src/analysis/seam_cache/portable_workspace_identity_tests.rs::a_member_outside_the_root_withholds_the_identity",
+  "crates/ripr/src/analysis/seam_cache/portable_workspace_identity_tests.rs::a_path_leaving_the_root_withholds_the_identity",
   "crates/ripr/src/analysis/seam_cache/portable_workspace_identity_tests.rs::a_symlink_leaving_the_root_withholds_the_identity",
   "crates/ripr/src/analysis/seam_cache/portable_workspace_identity_tests.rs::the_target_selection_flag_moves_the_identity",
   "crates/ripr/src/analysis/seam_cache/portable_workspace_identity_tests.rs::line_endings_are_compared_as_bytes",
