@@ -27,6 +27,7 @@ pub(super) struct ConstructorRaiseCredit<'a> {
 pub(super) fn constructor_raise_credit<'a>(
     owner: &PythonOwner,
     owner_source: &str,
+    line: usize,
     focus: &PythonAssertionFocus,
     candidates: &[PythonRelatedCandidate<'a>],
 ) -> Option<ConstructorRaiseCredit<'a>> {
@@ -34,6 +35,26 @@ pub(super) fn constructor_raise_credit<'a>(
         focus.family(),
         ProbeFamily::ErrorPath | ProbeFamily::Predicate
     ) || !construction_runs_owner(owner, owner_source)
+    {
+        return None;
+    }
+    // `Config(int("x"))` under `raises(ValueError, match="invalid literal")`
+    // passes before the constructor runs: when every strong error assertion
+    // expects a message the owner never raises and passes a call result as
+    // an argument, building the class is not shown to reach the changed
+    // raise (#18850's gate; the classifier applies it to a changed guard,
+    // this applies it to a changed raise too). A pattern that matches only
+    // the old message of a changed raise also withholds here: missed credit,
+    // never over-credit (#18220 review).
+    if matches!(focus.family(), ProbeFamily::ErrorPath)
+        && super::message_pin::argument_raise::python_argument_raise_gap(
+            owner,
+            Some(owner_source),
+            line,
+            candidates,
+            focus,
+        )
+        .is_some()
     {
         return None;
     }

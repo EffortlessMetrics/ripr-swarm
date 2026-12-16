@@ -3270,6 +3270,42 @@ fn an_exception_assertion_that_builds_the_class_observes_its_constructor_raise()
         classify_with_owner_source(dataclass, 10, old, &test_module(imports, outside))?,
         ExposureClass::WeaklyExposed
     );
+    // #18220 review: `int("x")` raises the expected `invalid literal` error
+    // before the class is built, so the constructor raise is not observed.
+    // A pattern that matches the owner's own message keeps the credit with
+    // the same call argument.
+    let foreign = "def test_invalid():\n    with pytest.raises(ValueError, match=\"invalid literal\"):\n        Config(retries=int(\"x\"))\n";
+    let own = "def test_negative():\n    with pytest.raises(ValueError, match=\"must be positive\"):\n        Config(retries=int(\"-1\"))\n";
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, foreign),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{owner}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, own),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{owner}");
+        assert_eq!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+    }
     Ok(())
 }
 

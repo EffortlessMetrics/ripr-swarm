@@ -1281,6 +1281,7 @@ fn classify_change_for_owner_inner<'a>(
                 super::constructor_raise::constructor_raise_credit(
                     owner,
                     source,
+                    line,
                     &focus,
                     &related_candidates,
                 )
