@@ -1219,7 +1219,8 @@ builds the class from literals, leaves the field unset and reads it through an
 undecorated one-`return` method or an attribute is the oracle when it holds with
 the old default and fails with the new one. For this read the evaluator adds floats
 (`+`, `-`, `*`, `/`, comparisons and unary signs, declining integers beyond 2^53)
-and the unshadowed one-argument builtin `round`.
+and the unshadowed builtin `round` in its one-argument form or with a
+non-negative integer digit count of at most 20.
 An explicit value for the field, a field default that is `field(...)` or
 computed, a method outside the evaluator, a rebound class or field, or a test
 that shadows, writes or may skip the construction keeps `decorator_indirection`.
@@ -1753,12 +1754,16 @@ or a related test file that assigns the attribute (`pricing.DISCOUNT_THRESHOLD
 = 5`). A call inside a `@pytest.mark.parametrize` (or `@mark.parametrize`)
 test whose argument is a
 parametrize argname (`bulk_discount(quantity)`) expands into one call per
-generated case, binding each case's literal argvalue (#4559). Cases are
-recorded only when statically certain: string or list/tuple argnames, a
-list/tuple argvalues literal with rows of the right arity (`pytest.param(...)`
-unwrapped), stacked decorators as a product of at most 256 cases. A
+generated case; boundary input binding reads each argvalue when it is a
+scalar literal or a pure integer constant expression (#4559). Cases are recorded
+only when statically certain: string or list/tuple argnames, a list/tuple
+argvalues literal with rows of the right arity (`pytest.param(...)` unwrapped),
+stacked decorators as a product of at most 256 cases. A
 single-name list/tuple argnames takes tuple rows, as pytest unpacks them.
-Another decorator named `parametrize` (a plugin or project helper) records
+A pure integer constant argvalue contains only integer literals, unary signs,
+`+`, `-` and `*`; it is read as its exact integer value, while names, calls,
+floats, powers, division and results outside the evaluator's signed 128-bit
+integer range stay unread. Another decorator named `parametrize` (a plugin or project helper) records
 no cases; the mark is read through imports and module names as
 RIPR-SPEC-0238 L8 describes, and a mark whose root that read cannot pin to
 pytest records none for the whole test (#10867). Argvalues named by a variable, `indirect=`, starred rows, a `pytest.param`

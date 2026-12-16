@@ -63,6 +63,8 @@ use crate::{
     domain::{OracleStrength, OwnerKind, ValueContext},
     value_origins::LocatedValueFact as ValueFact,
 };
+use rustpython_parser::ast::{self, Expr, Mod};
+use rustpython_parser::{Mode, parse};
 use std::collections::BTreeMap;
 
 mod guarded_rebinding;
@@ -2686,13 +2688,60 @@ pub(super) fn literal_elements(text: &str) -> Option<Vec<String>> {
         .collect()
 }
 
+/// A parametrized owner input spelled as a scalar literal or as a pure
+/// integer constant expression (`1024 * 1024`). The expression evaluator is
+/// deliberately narrower than Python: only integer literals joined by `+`,
+/// `-`, `*` and a sign are read; names, calls, floats, powers, division and
+/// integer results outside `i128` stay unread. Direct owner-call arguments
+/// keep their existing readers.
+fn parametrize_input_value(text: &str) -> Option<String> {
+    literal_value(text).or_else(|| constant_integer_value(text))
+}
+
+fn constant_integer_value(text: &str) -> Option<String> {
+    let Mod::Expression(expression) = parse(text.trim(), Mode::Expression, "<argument>").ok()?
+    else {
+        return None;
+    };
+    constant_integer_expression(expression.body.as_ref()).map(|value| value.to_string())
+}
+
+fn constant_integer_expression(expr: &Expr) -> Option<i128> {
+    match expr {
+        Expr::Constant(constant) => match &constant.value {
+            ast::Constant::Int(value) => i128::try_from(value).ok(),
+            _ => None,
+        },
+        Expr::UnaryOp(unary) => {
+            let operand = constant_integer_expression(&unary.operand)?;
+            match unary.op {
+                ast::UnaryOp::USub => operand.checked_neg(),
+                ast::UnaryOp::UAdd => Some(operand),
+                _ => None,
+            }
+        }
+        Expr::BinOp(binary) => {
+            let left = constant_integer_expression(&binary.left)?;
+            let right = constant_integer_expression(&binary.right)?;
+            match binary.op {
+                ast::Operator::Add => left.checked_add(right),
+                ast::Operator::Sub => left.checked_sub(right),
+                ast::Operator::Mult => left.checked_mul(right),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// What a parametrize case row's text carries after the call: such a row
 /// binds the decorator's values, which the test body may change in place
 /// before the call.
 pub(super) const PARAMETRIZE_ROW_MARKER: &str = " [parametrize ";
 
 /// One call row per parametrize case: each paired owner parameter binds the
-/// case's argvalue when it is a literal and stays unresolved otherwise.
+/// case's literal or pure integer constant argvalue and stays unresolved
+/// otherwise.
 fn parametrize_case_row(
     file: &std::path::Path,
     line: usize,
@@ -2717,7 +2766,7 @@ fn parametrize_case_row(
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(parameter.clone(), keys);
         }
-        if let Some(value) = literal_value(value) {
+        if let Some(value) = parametrize_input_value(value) {
             bindings.insert(
                 parameter.clone(),
                 Binding {
