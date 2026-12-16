@@ -620,7 +620,7 @@ pub(super) struct PythonTestRebinding {
     /// namespace writer, a module-scope `match`): no builtin name is trusted.
     pub(super) module_opaque: bool,
     /// Attribute names the test file assigns anywhere (`pricing.LIMIT = 5`),
-    /// or `*` when it names a dynamic namespace writer (`setattr`,
+    /// plus `*` when it names a dynamic namespace writer (`setattr`,
     /// `sys.modules`, ...); either can rewrite another module's constant at
     /// runtime.
     pub(super) attributes: Arc<Vec<String>>,
@@ -663,6 +663,18 @@ pub(super) struct PythonTestRebinding {
     /// by every test of the module.
     #[serde(default)]
     pub(super) outside_test_names: Option<Arc<Vec<String>>>,
+    /// Names the module rewrites by a route that is not a plain rebinding
+    /// statement: an assigned attribute (`mod.Stats = Other`), or, when the
+    /// module writes its namespace dynamically, any name the file spells in a
+    /// string (`globals()["Stats"] = ...`, `patch("m.Stats")`) or as a keyword
+    /// (`globals().update(Stats=...)`). Shared by every test of the module
+    /// (#19072).
+    #[serde(default)]
+    pub(super) rewritten_names: Arc<Vec<String>>,
+    /// The module binds names the walk cannot enumerate (a star import or a
+    /// module-scope `match`), so any imported name may have been replaced.
+    #[serde(default)]
+    pub(super) unenumerable_bindings: bool,
 }
 
 impl PythonTestRebinding {
@@ -676,6 +688,19 @@ impl PythonTestRebinding {
     /// Whether the test's module rebinds `name` after, or besides, importing it.
     pub(super) fn module_rebinds(&self, name: &str) -> bool {
         self.module_names.iter().any(|bound| bound == name)
+    }
+
+    /// Whether the test's module may replace what the imported class name
+    /// `name` builds after the import: a rebinding statement, an unenumerable
+    /// binding, or a write that names it (#19072).
+    pub(super) fn may_replace_class(&self, name: &str) -> bool {
+        self.unenumerable_bindings
+            || self.module_rebinds(name)
+            || self.rewritten_names.iter().any(|written| written == name)
+            || self
+                .foreign_attributes
+                .iter()
+                .any(|written| written == name)
     }
 
     /// Whether the test file may assign attribute `name` on another module,
@@ -727,6 +752,8 @@ pub(super) fn python_test_rebinding(
         module_constants: Arc::default(),
         foreign_attributes: Arc::default(),
         outside_test_names: None,
+        rewritten_names: Arc::default(),
+        unenumerable_bindings: false,
     }
 }
 
@@ -787,11 +814,11 @@ pub(super) fn with_module_rebinding(
         .filter(|name| counts.get(name.as_str()).is_some_and(|&count| count > 1))
         .chain(globals.iter())
         .collect();
-    let attributes = if dynamic {
-        vec!["*".to_string()]
-    } else {
-        assigned_attribute_names(statements)
-    };
+    let mut attributes = assigned_attribute_names(statements);
+    if dynamic {
+        // Keep the explicit assignments for rules that require a named write.
+        attributes.insert(0, "*".to_string());
+    }
     // Built once and shared: these are the same for every test of the module.
     let mut module_names: Vec<String> = rebound.iter().map(|name| (*name).clone()).collect();
     module_names.sort();
@@ -809,6 +836,17 @@ pub(super) fn with_module_rebinding(
     let attributes = Arc::new(attributes);
     let noncallable_literals = Arc::new(final_literal_names(statements, &globals, source));
     let module_constants = Arc::new(module_constants.to_vec());
+    let mut rewritten_names = assigned_attribute_names(statements);
+    // A module-scope walrus (`(Stats := Other)`, also inside an `if` test or
+    // a comprehension) rebinds the module name; the scan cannot place a
+    // walrus by scope, so any target counts and a local one only declines.
+    rewritten_names.extend(walrus_target_names(source).into_iter().map(str::to_string));
+    if dynamic {
+        rewritten_names.extend(names_spelled_as_data(source));
+    }
+    rewritten_names.sort();
+    rewritten_names.dedup();
+    let rewritten_names = Arc::new(rewritten_names);
     for test in tests {
         let rebinding = &mut test.constant_rebinding;
         rebinding.module_constants = Arc::clone(&module_constants);
@@ -818,6 +856,8 @@ pub(super) fn with_module_rebinding(
         rebinding.names.dedup();
         rebinding.module_names = Arc::clone(&module_names);
         rebinding.module_opaque = module.opaque || dynamic;
+        rebinding.unenumerable_bindings = module.opaque;
+        rebinding.rewritten_names = Arc::clone(&rewritten_names);
         rebinding.plain_test_module = plain_test_module;
         rebinding.module_bound = Arc::clone(&module_bound);
         rebinding.attributes = Arc::clone(&attributes);
@@ -1376,6 +1416,29 @@ fn function_scope_names(args: &ast::Arguments, body: &[Stmt]) -> Option<Vec<Stri
     Some(locals.names)
 }
 
+/// Whether a function or class body at any depth may bind `name` itself, so
+/// the name read there need not be the module's binding. A body whose
+/// bindings cannot be enumerated counts as binding it.
+pub(super) fn nested_scope_may_bind(statements: &[Stmt], name: &str) -> bool {
+    let mut binds = false;
+    visit_statements(statements, &mut |stmt| {
+        let names = match stmt {
+            Stmt::FunctionDef(function) => function_scope_names(&function.args, &function.body),
+            Stmt::AsyncFunctionDef(function) => {
+                function_scope_names(&function.args, &function.body)
+            }
+            Stmt::ClassDef(class) => {
+                let mut scope = ScopeBindings::default();
+                collect_scope_bindings(&class.body, &mut scope);
+                (!scope.opaque).then_some(scope.names)
+            }
+            _ => return,
+        };
+        binds |= names.is_none_or(|names| names.iter().any(|bound| bound == name));
+    });
+    binds
+}
+
 /// Whether `statements` (through compound statements) define a nested
 /// function or class.
 fn contains_nested_scope(statements: &[Stmt]) -> bool {
@@ -1464,7 +1527,8 @@ fn writes_namespace_dynamically(source: &str) -> bool {
                     .and_then(|previous| tokens.get(previous))
                     .is_some_and(|(previous, _)| matches!(previous, Tok::Def | Tok::Class)) => {}
             Tok::Name { name } => {
-                if DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
+                if (DYNAMIC_NAMESPACE_WRITERS.contains(&name.as_str())
+                    && !unpacked_attribute_copy(&tokens, index))
                     || (after_sys == 2 && name == "modules")
                 {
                     return true;
@@ -1505,6 +1569,57 @@ fn writes_namespace_dynamically(source: &str) -> bool {
     false
 }
 
+/// Whether the `__dict__` or `vars` name token at `index` is the whole
+/// operand of a `**` unpacking (`f(**ops.__dict__)`, `{**vars(ops)}`): the
+/// unpacking copies the attributes into a new mapping and writes nothing
+/// (#17645). The receiver is a dotted name chain, `vars` takes one plain name,
+/// and the operand must end at `)`, `,` or `}`; anything else still counts.
+fn unpacked_attribute_copy(
+    tokens: &[(Tok, rustpython_parser::text_size::TextRange)],
+    index: usize,
+) -> bool {
+    let token = |at: usize| tokens.get(at).map(|(token, _)| token);
+    let Some(Tok::Name { name }) = token(index) else {
+        return false;
+    };
+    let (start, end) = match name.as_str() {
+        "__dict__" => {
+            // Walk back over `<name>(.<name>)*.` to the operator.
+            let mut cursor = index;
+            let mut names = 0;
+            loop {
+                let Some(dot) = cursor.checked_sub(1) else {
+                    return false;
+                };
+                if !matches!(token(dot), Some(Tok::Dot)) {
+                    break;
+                }
+                let Some(receiver) = dot.checked_sub(1) else {
+                    return false;
+                };
+                if !matches!(token(receiver), Some(Tok::Name { .. })) {
+                    return false;
+                }
+                names += 1;
+                cursor = receiver;
+            }
+            if names == 0 {
+                return false;
+            }
+            (cursor, index + 1)
+        }
+        "vars" => match (token(index + 1), token(index + 2), token(index + 3)) {
+            (Some(Tok::Lpar), Some(Tok::Name { .. }), Some(Tok::Rpar)) => (index, index + 4),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    start
+        .checked_sub(1)
+        .is_some_and(|operator| matches!(token(operator), Some(Tok::DoubleStar)))
+        && matches!(token(end), Some(Tok::Rpar | Tok::Comma | Tok::Rbrace))
+}
+
 const DYNAMIC_NAMESPACE_WRITERS: [&str; 11] = [
     "exec",
     "eval",
@@ -1538,6 +1653,41 @@ pub(super) fn assigned_attributes(source: &str) -> Option<Vec<String>> {
 
 pub(super) fn assigned_attribute_names(statements: &[Stmt]) -> Vec<String> {
     assigned_attribute_targets(statements, &|attribute| Some(attribute.attr.to_string()))
+}
+
+/// Every word the source spells inside a string literal, and every name it
+/// spells as a keyword argument or assignment target: the names a dynamic
+/// namespace write can carry as data (`globals()["Stats"]`, `update(Stats=...)`).
+fn names_spelled_as_data(source: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for result in lex(source, Mode::Module) {
+        match result {
+            Ok((token, _)) => tokens.push(token),
+            Err(_) => {
+                return source
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+        }
+    }
+    let mut names = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        match token {
+            Tok::String { value, .. } => names.extend(
+                value
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .filter(|word| !word.is_empty())
+                    .map(str::to_string),
+            ),
+            Tok::Name { name } if matches!(tokens.get(index + 1), Some(Tok::Equal)) => {
+                names.push(name.to_string());
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 /// The names the module uses other than to import them or to construct them

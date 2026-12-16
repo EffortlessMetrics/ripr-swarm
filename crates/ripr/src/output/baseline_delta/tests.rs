@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 #[test]
 fn canonical_identity_divergence_matrix_is_pinned_for_gate_and_delta() {
     use super::canonical_identity_divergence as div;
@@ -1226,6 +1227,35 @@ fn baseline_delta_markdown_renders_document_complete_line_only_when_bounded() {
     let control =
         render(r#"{"analysis_complete": true, "outcome": {"kind": "complete_with_findings"}}"#);
     assert!(!control.contains("Document complete"), "{control}");
+}
+
+#[test]
+fn baseline_delta_markdown_discloses_in_tree_only_workspace_inputs() {
+    // #10166: a gate decision admitted on in-tree inputs only carries
+    // `workspace_inputs_compared` in its scope; the delta shows it in the human
+    // surface (the JSON propagates the scope verbatim). The same-machine route
+    // carries no such line.
+    let render = |extra: &str| {
+        let current = format!(
+            r#"{{"schema_version": "0.1", "decisions": [], "analysis_scope": {{"scope": "rust_workspace_complete", "run_status": "complete"{extra}}}}}"#
+        );
+        render_baseline_delta_markdown(&build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(r#"{"schema_version": "0.1", "entries": []}"#.to_string()),
+            current_gate_decision_json: Ok(current),
+        }))
+    };
+    let admitted = render(
+        r#", "workspace_inputs_compared": "in_tree_only", "workspace_inputs_note": "Cargo setup outside the checkout was not compared.""#,
+    );
+    assert!(
+        admitted.contains("Workspace inputs compared (propagated from the current run): `in_tree_only`. Cargo setup outside the checkout was not compared."),
+        "{admitted}"
+    );
+    let control = render("");
+    assert!(!control.contains("Workspace inputs compared"), "{control}");
 }
 
 #[test]

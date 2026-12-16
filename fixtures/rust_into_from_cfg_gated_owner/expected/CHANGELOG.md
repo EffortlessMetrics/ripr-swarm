@@ -69,3 +69,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_into_from_cfg_gated_owner (7)
+
+Reason:
+RIPR-SPEC-0122: without confirmed reach the hand-written test step checks existing tests first (#2379)
+
+Command:
+`cargo xtask goldens bless rust_into_from_cfg_gated_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_into_from_cfg_gated_owner (8)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless rust_into_from_cfg_gated_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`
