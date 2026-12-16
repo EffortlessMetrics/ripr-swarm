@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/sibling_effect_oracle.rs::an_unused_macro_definition_elsewhere_keeps_implicit_observer_credit",
+  "crates/ripr/tests/sibling_effect_oracle.rs::an_unindexed_macro_use_module_keeps_its_assertion_unadmitted",
+]
+code = [
+  "crates/ripr/src/analysis/classify/implicit_effect.rs",
+]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "domain"))]
 use super::*;
 use ripr_contract::domain::command_spec::{
     CancellationPolicy, CommandAuthorityBoundary, CommandCostClass, EnvironmentPolicy,

@@ -1,0 +1,11 @@
+diff --git a/src/settings.ts b/src/settings.ts
+index af7b408..e404c50 100644
+--- a/src/settings.ts
++++ b/src/settings.ts
+@@ -1,5 +1,5 @@
+ const defaults = { mode: "slow" };
+ 
+ export function settings(n: number) {
+-  return { retries: n };
++  return { ...defaults, retries: n };
+ }

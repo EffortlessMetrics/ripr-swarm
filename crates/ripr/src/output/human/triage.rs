@@ -347,13 +347,19 @@ fn reads_all_clear_for_case(check_case: NextActionCheckCase, output: &CheckOutpu
 /// agent format's `verify=complete` line prints) accepts it, and every
 /// finding, shown or not, reads as noticed by a test. Fail-closed: an
 /// incomplete or absent outcome, an unanalyzed or partial scope, untracked
-/// source left out of the diff, a withheld finding, or one finding of any
+/// source left out of the diff, changed files outside a nested root (#17537), a withheld finding, or one finding of any
 /// other class keeps the narrower "no gap selected" wording, so the all-clear
 /// sentence is never printed over something it does not cover.
 fn every_finding_reads_noticed(output: &CheckOutput) -> bool {
     output.verification().is_complete()
         && !output.findings.is_empty()
         && output.withheld_finding_ids().is_empty()
+        // #17537: changed files outside a nested root were left out, so the
+        // result is not an all-clear for the diff.
+        && !output
+            .outside_root_changes
+            .as_ref()
+            .is_some_and(|changes| changes.root_has_changes())
         && output
             .findings
             .iter()
@@ -409,6 +415,30 @@ fn top_gap_safe_action_line(digest_has_next_step: bool) -> &'static str {
     }
 }
 
+/// #18008: the leading `Start here` line for a run whose limitation is
+/// `unresolved_conflict_markers` while Git has a merge, rebase or cherry-pick
+/// in progress at the analysis root. It reuses the operation text the doctor
+/// advisory names; without both the limitation and a live operation (for
+/// example conflict markers in a `--diff` file) nothing is printed, so every
+/// other run keeps its `Start here` bytes.
+fn interrupted_operation_line(output: &CheckOutput) -> Option<String> {
+    let has_conflict_markers = output.analysis_outcome.as_ref().is_some_and(|outcome| {
+        outcome.limitations.iter().any(|limitation| {
+            limitation.kind
+                == crate::analysis_outcome::AnalysisLimitationKind::UnresolvedConflictMarkers
+        })
+    });
+    if !has_conflict_markers {
+        return None;
+    }
+    let step =
+        crate::analysis::git_operation_step(&output.root, Some(std::time::Duration::from_secs(5)))?;
+    Some(format!(
+        "  Interrupted: {} in progress; its conflict regions are not read as changes, so this run is incomplete. Finish it (`{}`) or abort it (`{}`), then rerun `ripr check`\n",
+        step.name, step.finish, step.abort
+    ))
+}
+
 pub(crate) fn render_human_triage(
     out: &mut String,
     triage: &HumanTriage<'_>,
@@ -418,6 +448,11 @@ pub(crate) fn render_human_triage(
     provenance: CheckDiffProvenance,
 ) {
     out.push_str("Start here:\n");
+    // #18008: a run stopped by unresolved conflict markers inside an
+    // in-progress merge/rebase leads with the operation's finish-or-abort step.
+    if let Some(line) = interrupted_operation_line(output) {
+        out.push_str(&line);
+    }
     // #8165: the default (bounded) human render speaks plain language only;
     // the `HumanTriageState` schema token stays in machine surfaces.
     // The canonical decision (#6304) selects the line family, so the decision
@@ -556,7 +591,7 @@ pub(crate) fn render_human_triage(
                         );
                     } else {
                         out.push_str(
-                            "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n",
+                            "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`\n",
                         );
                     }
                 }
@@ -633,11 +668,35 @@ pub(crate) fn render_human_triage(
             // only untracked files (intent-to-add) or a new edit can add scope.
             // #16956: an analysis root nested below the repository top level
             // cannot see edits elsewhere; "make a change" would be wrong.
-            if let Some(changes) = output.outside_root_changes.as_ref() {
+            if let Some(changes) = output
+                .outside_root_changes
+                .as_ref()
+                .filter(|changes| !changes.root_has_changes())
+            {
                 out.push_str(&format!(
                     "  Safe next action: this root has no changes, but {}; run `{}` to analyze them\n",
                     super::escape_terminal_display(&changes.summary()),
                     super::escape_terminal_display(&changes.command())
+                ));
+            } else if super::untracked_repair_in_start_here(output) {
+                // #17931: the untracked repair owns this line, but a deletion
+                // in the same run keeps its not-an-all-clear disclosure.
+                let deleted = output
+                    .base
+                    .as_deref()
+                    .and_then(|base| {
+                        crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref())
+                            .map(|deleted| {
+                                format!(
+                                    ". Also, against `{base}`, {}; this is not an all-clear for the deleted behavior or the tests it held; review them by hand",
+                                    super::escape_terminal_display(&deleted)
+                                )
+                            })
+                    })
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "  Safe next action: {}{deleted}\n",
+                    super::untracked_repair(output)
                 ));
             } else if let Some(base) = output.base.as_deref()
                 && let Some(deleted) =
@@ -1372,7 +1431,8 @@ pub(super) fn hidden_stub_route_findings<'a>(triage: &HumanTriage<'a>) -> Vec<&'
 /// route or recovery it omits that clause. Either way the reader is never
 /// pointed at a command that would refuse.
 fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool) -> String {
-    let shape = match finding.probe.family {
+    let formatter_step: String;
+    let shape: &str = match finding.probe.family {
         // The changed field sits in a value the owner does not return
         // directly (an `Err` payload, a wrapper), so it cannot be read off
         // the return value as `result.field`.
@@ -1403,6 +1463,29 @@ fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool)
         _ if stub_refusal == TestStubRefusal::OwnerGeneric.reason() => {
             "call the function with concrete types for its type parameters and an input on each side of the changed behavior, and assert the exact result each time"
         }
+        // #18827: the function's text leaves only through the formatter, and
+        // its `fmt::Result` says nothing about that text.
+        // #19004 review: a changed predicate keeps its input-pair advice.
+        _ if stub_refusal == TestStubRefusal::FormatterParameter.reason() => {
+            let inputs = match finding.probe.family {
+                ProbeFamily::Predicate => match predicate_test_shape(&finding.probe.expression) {
+                    PredicateTestShape::Ordering => {
+                        "an input just below, exactly on, and just above the changed limit"
+                    }
+                    PredicateTestShape::Equality => {
+                        "inputs whose compared values are equal and inputs whose compared values differ"
+                    }
+                    PredicateTestShape::Condition => {
+                        "an input that makes the changed condition true and one that makes it false"
+                    }
+                },
+                _ => "an input on each side of the changed behavior",
+            };
+            formatter_step = format!(
+                "write a small type in the test whose `Display::fmt` calls the function, format it with {inputs}, and assert the exact text each time"
+            );
+            &formatter_step
+        }
         // #14349: the input pair depends on the changed predicate's shape.
         // Only an ordering comparison has a limit to sit below, on and above.
         ProbeFamily::Predicate => match predicate_test_shape(&finding.probe.expression) {
@@ -1426,15 +1509,43 @@ fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool)
             "call the function with an input that reaches the changed line and assert the exact value it returns"
         }
     };
+    // #2379: when no test is confirmed to reach the change, the existing
+    // tests often already catch it (real mutation runs caught most such
+    // changes), so the step checks them first and makes the new test
+    // conditional, matching the Next step printed above it.
+    // The no-route close must stay conditional too: someone who finds a
+    // suitable existing test is not told to add another.
+    let (lead, add_then_rerun) = if reach_confirmed(finding) {
+        (
+            "Write this test by hand",
+            "add the test, then rerun `ripr check`",
+        )
+    } else {
+        (
+            "Check the existing tests first: ripr could not confirm that any test reaches this change, and tests often reach it through calls ripr does not trace. If none checks it, write this test by hand",
+            "if you add one, rerun `ripr check`",
+        )
+    };
     if no_route {
         format!(
-            "Write this test by hand: {shape}. ripr has no repair route for this kind of change yet, so there is no command to run; add the test, then rerun `ripr check`.\n"
+            "{lead}: {shape}. ripr has no repair route for this kind of change yet, so there is no command to run; {add_then_rerun}.\n"
         )
     } else {
         // The repair advisory above names its own next step; do not claim
         // that no route exists beside it.
-        format!("Write this test by hand: {shape}; then rerun `ripr check`.\n")
+        format!("{lead}: {shape}; then rerun `ripr check`.\n")
     }
+}
+
+/// Reach is `yes` and not callee-only: the same guard the SARIF message and
+/// the human Summary apply before saying the change is reached (#7003).
+fn reach_confirmed(finding: &Finding) -> bool {
+    finding.ripr.reach.state == crate::domain::StageState::Yes
+        && !finding
+            .ripr
+            .reach
+            .summary
+            .starts_with(crate::domain::CALLEE_ONLY_REACH_PREFIX)
 }
 
 /// The kind of input pair that tells a changed predicate's two outcomes apart.
@@ -2381,6 +2492,19 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
             "ripr found no Python test that reaches this code".to_string(),
             "check whether an existing test already runs it, and add one that calls it only if none does",
         )
+    } else if finding
+        .confidence_basis
+        .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+    {
+        let reason = repo_scope_no_repair_reason(finding)
+            .or_else(|| finding.missing.first().cloned())
+            .unwrap_or_else(|| {
+                crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language)
+            });
+        (
+            reason,
+            crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS,
+        )
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
         (scope_reason, "add or strengthen a test by hand")
@@ -2586,6 +2710,14 @@ fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
 /// level with the unknown classes, ahead of `exposed`.
 const STATIC_LIMITED_REPAIR_TIER: u8 = 5;
 
+/// #19531: `repair_rank` for a TypeScript weak finding whose related tests
+/// already hold a strong oracle the analyzer cannot tie to the changed line
+/// (`domain::is_untied_strong_oracle`). It takes the unrouted
+/// `weakly_exposed` tier whatever its route, and the `untied` key then puts it
+/// behind every other weak finding, while it still leads `no_static_path`,
+/// the unknown classes and `exposed`.
+const UNTIED_STRONG_ORACLE_REPAIR_TIER: u8 = 3;
+
 /// The `Start here` sort key, lowest first. Fields compare in declaration
 /// order (the derived `Ord`), so the order of the fields is the ranking
 /// (RIPR-SPEC-0122 "Start here" steps 1-6).
@@ -2605,6 +2737,9 @@ struct TriageRank<'a> {
     /// 0 for a non-exposed finding with a printable repair route, the shared
     /// static-limited tier, or the class rank.
     repair: u8,
+    /// #19531: 1 for a strong-but-untied TypeScript weak finding, so it
+    /// ranks behind the other gaps of its repair tier.
+    untied: u8,
     no_canonical_gap: u8,
     /// 1 unless a related test is linked by more than a name token (#14734).
     no_linked_oracle_test: u8,
@@ -2636,8 +2771,11 @@ fn triage_rank<'a>(
         ExposureClass::Exposed => 9,
     };
     let preview_rank = u8::from(is_preview_limited(finding));
+    let untied = crate::domain::is_untied_strong_oracle(finding);
     let repair_rank = if finding.class == ExposureClass::Exposed {
         class_rank
+    } else if untied {
+        UNTIED_STRONG_ORACLE_REPAIR_TIER
     } else if has_ranked_repair_route(finding) {
         0
     } else if !is_preview_limited(finding) && is_static_limited(finding) {
@@ -2672,6 +2810,7 @@ fn triage_rank<'a>(
         shadowed: shadowed_rank,
         preview: preview_rank,
         repair: repair_rank,
+        untied: u8::from(untied),
         no_canonical_gap: u8::from(finding.canonical_gap.is_none()),
         no_linked_oracle_test: u8::from(!has_linked_oracle_test(finding)),
         no_missing_evidence: u8::from(finding.missing.is_empty()),
