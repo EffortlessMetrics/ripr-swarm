@@ -151,6 +151,8 @@ pub(in crate::analysis) use witness::{
 mod conditional_body;
 use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
+
+mod constant_name;
 mod literal_payload;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
@@ -216,6 +218,12 @@ pub(in crate::analysis) struct ArmSelector {
     arithmetic: Option<ScrutineeArithmetic>,
     owner: String,
     method: bool,
+    /// #18029: the owner's impl type when the caller (the repo seam arm gate)
+    /// verifies receiver identity itself and so also admits the UFCS call
+    /// `Type::owner(&value, ..)` and a call-expression receiver
+    /// (`Type::new(..).owner(..)`) to the call reading. `None` reads only
+    /// `<path>.owner(..)`, as every other consumer needs.
+    method_forms: Option<String>,
     /// Whether every call of the owner runs the enclosing `match`: it is
     /// the first thing the body does, after `let` statements with no
     /// control flow. A match nested in another arm, an `if`, a loop, or
@@ -348,12 +356,16 @@ enum PatternHead {
     },
     /// A tuple/struct/unit variant. `irrefutable` is true when the payload
     /// (if any) is made only of `_`, `..` and plain bindings, so the
-    /// variant name alone decides selection. `literals` holds a refutable
-    /// tuple payload of literals and bindings (`Some(0)`), or an input's
-    /// all-literal payload, read by `literal_payload` (#17419).
+    /// variant name alone decides selection. `bare` is true for one name
+    /// with no path and no payload (`Zero`), the one variant shape a
+    /// constant pattern shares; `in_workspace` reads such a name as
+    /// unreadable when it may resolve to a constant (#18857). `literals`
+    /// holds a refutable tuple payload of literals and bindings (`Some(0)`),
+    /// or an input's all-literal payload, read by `literal_payload` (#17419).
     Variant {
         name: String,
         irrefutable: bool,
+        bare: bool,
         literals: Option<literal_payload::LiteralPayload>,
     },
     /// `_`: matches every input.
@@ -659,6 +671,7 @@ impl ArmSelector {
             arithmetic,
             owner: owner.name.clone(),
             method,
+            method_forms: None,
             reached,
             changed_from,
             result,
@@ -674,6 +687,18 @@ impl ArmSelector {
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
         })
+    }
+
+    /// #18029: also read the UFCS call `Type::owner(&value, ..)` and a
+    /// call-expression receiver (`Type::new(..).owner(..)`) of a method
+    /// owner whose impl type is `entry_type`. The caller must establish the
+    /// receiver's identity itself (`receivers_are_entry_type`); the reading
+    /// alone ties neither form to the type.
+    pub(in crate::analysis) fn with_method_call_forms(mut self, entry_type: &str) -> Self {
+        if self.method {
+            self.method_forms = Some(entry_type.to_string());
+        }
+        self
     }
 
     /// Reads the workspace around the owner and its related tests:
@@ -761,11 +786,21 @@ impl ArmSelector {
         let resolves = |name: &str| {
             macro_may_declare || owner_source.is_none_or(|source| may_name_constant(source, name))
         };
+        // #18857: a bare CamelCase name (`Zero =>`) is a constant pattern,
+        // compared by value, when a constant of that name is in scope.
+        let bare_resolves = |name: &str| {
+            constant_name::bare_name_may_be_constant(owner_source, name, macro_may_declare)
+        };
         let demote = |heads: &mut Vec<PatternHead>| {
             for head in heads.iter_mut() {
-                if let PatternHead::Binding(name) = head
-                    && resolves(name)
-                {
+                let constant = match head {
+                    PatternHead::Binding(name) => resolves(name),
+                    PatternHead::Variant {
+                        name, bare: true, ..
+                    } => bare_resolves(name),
+                    _ => false,
+                };
+                if constant {
                     *head = PatternHead::Opaque;
                 }
             }
@@ -842,6 +877,7 @@ impl ArmSelector {
             PatternHead::Variant {
                 name,
                 irrefutable,
+                bare: false,
                 literals: None,
             }
         } else {
@@ -975,7 +1011,7 @@ impl ArmSelector {
     /// input selects this arm.
     fn operand_selects(&self, operand: &str) -> bool {
         let operand = operand.trim();
-        owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+        owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
             .into_iter()
             .any(|call| {
                 call.span == (0, operand.len())
@@ -1098,7 +1134,7 @@ impl ArmSelector {
         };
         operands.iter().any(|operand| {
             let operand = operand.trim();
-            owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+            owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
                 .into_iter()
                 .filter(|call| call.span == (0, operand.len()))
                 .filter_map(|call| self.call_input(&call))
@@ -1178,7 +1214,7 @@ impl ArmSelector {
         };
         let Some(position) = operands.iter().find_map(|operand| {
             let operand = operand.trim();
-            owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+            owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
                 .into_iter()
                 .find(|call| call.span == (0, operand.len()))
                 .and_then(|call| self.call_input(&call))
@@ -1248,7 +1284,13 @@ impl ArmSelector {
                 .find('\n')
                 .map_or(test.body.len(), |offset| line_start + offset);
             let line = &test.body[line_start..line_end];
-            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+            let calls = owner_calls_in(
+                line,
+                &self.owner,
+                self.method,
+                &self.local_roots,
+                self.method_forms.as_deref(),
+            );
             let line_mentions = mentions
                 .iter()
                 .filter(|offset| (line_start..line_end).contains(*offset))
@@ -1291,7 +1333,13 @@ impl ArmSelector {
                     .find('\n')
                     .map_or(test.body.len(), |offset| line_start + offset);
                 let line = &test.body[line_start..line_end];
-                let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+                let calls = owner_calls_in(
+                    line,
+                    &self.owner,
+                    self.method,
+                    &self.local_roots,
+                    self.method_forms.as_deref(),
+                );
                 let line_mentions = mentions
                     .iter()
                     .filter(|offset| (line_start..line_end).contains(*offset))
@@ -1504,6 +1552,7 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
                 name,
                 irrefutable,
                 literals,
+                ..
             },
             PatternHead::Variant {
                 name: input_name,
@@ -1688,7 +1737,13 @@ fn pattern_head(alternative: &str) -> PatternHead {
             let literals = payload
                 .filter(|_| !irrefutable)
                 .and_then(|payload| literal_payload::pattern_literal_payload(alternative, payload));
-            variant_head(qualifier, name, irrefutable, literals)
+            variant_head(
+                qualifier,
+                name,
+                irrefutable,
+                qualifier.is_none() && payload.is_none(),
+                literals,
+            )
         }
         None => PatternHead::Opaque,
     }
@@ -1700,6 +1755,7 @@ fn variant_head(
     qualifier: Option<&str>,
     name: &str,
     irrefutable: bool,
+    bare: bool,
     literals: Option<literal_payload::LiteralPayload>,
 ) -> PatternHead {
     match qualifier {
@@ -1711,14 +1767,15 @@ fn variant_head(
         _ => PatternHead::Variant {
             name: name.to_string(),
             irrefutable,
+            bare,
             literals,
         },
     }
 }
 
 /// An integer range pattern with literal bounds (`1..=9`, `0..10`,
-/// `..=9`, `10..`). A char range, a path bound (`MIN..=MAX`) or a bare
-/// `..` is not one.
+/// `..=9`, `10..`, or byte bounds `b'a'..=b'z'`). A char range, a path
+/// bound (`MIN..=MAX`) or a bare `..` is not one.
 fn integer_range(alternative: &str) -> Option<PatternHead> {
     let text = alternative.trim();
     let (start, end, inclusive) = match text.split_once("..=") {
@@ -1731,13 +1788,13 @@ fn integer_range(alternative: &str) -> Option<PatternHead> {
     let (start, end) = (start.trim(), end.trim());
     let start = match start {
         "" => None,
-        start => Some(integer_value(start)?),
+        start => Some(integer_value(start).or_else(|| byte_literal_value(start))?),
     };
     let end = match end {
         "" if inclusive => return None,
         "" => None,
         end => {
-            let end = integer_value(end)?;
+            let end = integer_value(end).or_else(|| byte_literal_value(end))?;
             Some(if inclusive { end } else { end.checked_sub(1)? })
         }
     };
@@ -1856,14 +1913,7 @@ fn catch_all_binding(alternative: &str) -> Option<&str> {
 /// bring in any name. A glob of an enum's variants (`use Rule::*`) does
 /// not count: Rust variants are CamelCase.
 pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
-    use ra_ap_syntax::AstNode;
-    let masked = mask_comments_and_strings(source);
-    let declared = whole_word_offsets(&masked, name).into_iter().any(|offset| {
-        let before = masked[..offset].trim_end();
-        let before = before.strip_suffix("mut").map_or(before, str::trim_end);
-        before.ends_with("const") || before.ends_with("static")
-    });
-    if declared {
+    if declares_constant(source, name) {
         return true;
     }
     let may_rebind = flattened_use_paths(source).iter().any(|import| {
@@ -1878,9 +1928,23 @@ pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
             None => last == name,
         }
     });
-    if may_rebind {
-        return true;
-    }
+    may_rebind || parent_glob_may_rebind(source)
+}
+
+/// Whether the file declares a `const`/`static` item named `name`.
+fn declares_constant(source: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    whole_word_offsets(&masked, name).into_iter().any(|offset| {
+        let before = masked[..offset].trim_end();
+        let before = before.strip_suffix("mut").map_or(before, str::trim_end);
+        before.ends_with("const") || before.ends_with("static")
+    })
+}
+
+/// Whether a file-root `use super::*` may bring another file's items into
+/// scope (an unparsable file counts).
+fn parent_glob_may_rebind(source: &str) -> bool {
+    use ra_ap_syntax::AstNode;
     if !flattened_use_paths(source)
         .iter()
         .any(|import| import.path == "super::*")
@@ -2510,6 +2574,7 @@ fn input_head(input: &str) -> PatternHead {
             qualifier,
             name,
             true,
+            qualifier.is_none() && payload.is_none(),
             payload.and_then(|payload| literal_payload::input_literal_payload(input, payload)),
         ),
         None => PatternHead::Opaque,
@@ -2661,7 +2726,23 @@ fn literal_value(text: &str) -> Option<LiteralValue> {
     {
         return decoded_char_literal_inner(inner).map(|ch| LiteralValue::Char(ch.to_string()));
     }
-    integer_value(text).map(LiteralValue::Int)
+    integer_value(text)
+        .or_else(|| byte_literal_value(text))
+        .map(LiteralValue::Int)
+}
+
+/// A byte literal (`b'a'`, `b'\\'`) is a `u8`, so it is the integer with
+/// the same value: `b'a'` and `97` take the same inputs (#18957). Only an
+/// ASCII byte is read; `b'\xFF'` and anything else is not a byte literal
+/// here, so the judgment stays unknown.
+fn byte_literal_value(text: &str) -> Option<i128> {
+    let inner = text.trim().strip_prefix("b'")?.strip_suffix('\'')?;
+    // A byte literal has no unicode escape.
+    if inner.starts_with("\\u") {
+        return None;
+    }
+    let ch = decoded_char_literal_inner(inner)?;
+    ch.is_ascii().then(|| i128::from(u32::from(ch)))
 }
 
 /// The one scalar inside a `'…'` literal after the outer quotes are removed.
@@ -3396,6 +3477,7 @@ fn owner_calls_in<'a>(
     owner: &str,
     method: bool,
     local_roots: &[String],
+    method_forms: Option<&str>,
 ) -> Vec<OwnerCall<'a>> {
     let masked = mask_comments_and_strings(text);
     let mut calls = Vec::new();
@@ -3417,10 +3499,46 @@ fn owner_calls_in<'a>(
             .collect::<Vec<_>>();
         let prefix = masked[..offset].trim_end();
         if method {
+            if let Some(entry_type) = method_forms
+                && prefix.ends_with("::")
+            {
+                // UFCS: `Type::owner(&value, ..)` reads as `value.owner(..)`.
+                let start = path_start(&masked[..prefix.len()]);
+                let mut segments = masked[start..prefix.len() - 2]
+                    .split("::")
+                    .collect::<Vec<_>>();
+                let type_segment = segments.pop();
+                let rooted = segments
+                    .first()
+                    .is_none_or(|root| local_roots.iter().any(|local| local == root));
+                if type_segment == Some(entry_type)
+                    && rooted
+                    && let Some((first, rest)) = arguments.split_first()
+                    && let Some(receiver) = ufcs_receiver(first)
+                {
+                    calls.push(OwnerCall {
+                        span: (start, close + 1),
+                        receiver: Some(receiver),
+                        arguments: rest.to_vec(),
+                    });
+                }
+                continue;
+            }
             let Some(receiver_end) = prefix.strip_suffix('.').map(str::len) else {
                 continue;
             };
-            let receiver_start = path_start(&masked[..receiver_end]);
+            let mut receiver_start = path_start(&masked[..receiver_end]);
+            if method_forms.is_some()
+                && receiver_start == receiver_end
+                && masked[..receiver_end].ends_with(')')
+            {
+                // `Type::new(..).owner(..)`: the receiver is a constructor
+                // call. Its type is the caller's to establish.
+                let Some(open_paren) = matching_open_parenthesis(&masked, receiver_end - 1) else {
+                    continue;
+                };
+                receiver_start = path_start(&masked[..open_paren]);
+            }
             // Masking keeps byte length but not character boundaries inside
             // strings and comments, so the original text is sliced checked.
             let Some(receiver) = text.get(receiver_start..receiver_end).map(str::trim) else {
@@ -3457,6 +3575,32 @@ fn owner_calls_in<'a>(
         }
     }
     calls
+}
+
+/// The `(` matching the `)` at `close`, scanning back through `masked`.
+fn matching_open_parenthesis(masked: &str, close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, byte) in masked.as_bytes()[..=close].iter().enumerate().rev() {
+        match byte {
+            b')' => depth += 1,
+            b'(' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The receiver a UFCS call's first argument passes: a plain path or
+/// constructor call, optionally behind `&`/`&mut`. Anything else (a cast,
+/// a field, a method chain) is not read.
+fn ufcs_receiver(argument: &str) -> Option<&str> {
+    let argument = super::helper_transfer::strip_borrow_prefix(argument);
+    (!argument.is_empty()).then_some(argument)
 }
 
 /// Where the ASCII path (`a::B`) that ends `text` starts: just past the last

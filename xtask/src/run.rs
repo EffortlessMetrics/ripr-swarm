@@ -12,6 +12,12 @@ mod cargo_output;
 mod command_diagnostic;
 #[cfg(target_os = "linux")]
 pub(crate) mod nextest_list;
+#[cfg(any(target_os = "linux", test))]
+mod proc_stat;
+#[cfg(test)]
+use proc_stat::PROC_STAT_ESRCH;
+#[cfg(any(target_os = "linux", test))]
+use proc_stat::proc_stat_error_is_gone;
 #[cfg(all(test, target_os = "linux"))]
 mod test_session;
 pub(crate) use cargo_output::private_cargo_output_dir;
@@ -159,6 +165,64 @@ pub(crate) struct TimedOutput {
     pub(crate) stderr: String,
     pub(crate) duration: Duration,
     pub(crate) timed_out: bool,
+}
+
+/// Preserve the failing stage without requiring report callers to parse or
+/// publish an OS diagnostic (which can include arbitrary child output).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TimedCaptureErrorKind {
+    Launch(std::io::ErrorKind),
+    ProcessControl,
+    Capture,
+    Cleanup,
+}
+
+#[derive(Debug)]
+pub(crate) struct TimedCaptureError {
+    pub(crate) kind: TimedCaptureErrorKind,
+    message: String,
+}
+
+impl TimedCaptureError {
+    fn new(kind: TimedCaptureErrorKind, message: String) -> Self {
+        Self { kind, message }
+    }
+
+    pub(crate) fn into_message(self) -> String {
+        self.message
+    }
+}
+
+fn settle_timed_capture_streams(
+    stdout: Result<String, String>,
+    stderr: Result<String, String>,
+    tree_cleanup: Result<(), String>,
+    require_complete_output: bool,
+    error_context: &str,
+) -> Result<(String, String), TimedCaptureError> {
+    // Cleanup has already run. A descendant that remained can also make
+    // the drain fail, so typed callers must retain that observed cause.
+    if require_complete_output && let Err(cleanup) = &tree_cleanup {
+        return Err(TimedCaptureError::new(
+            TimedCaptureErrorKind::Cleanup,
+            format!(
+                "{error_context}: incomplete tree cleanup after primary exit: {cleanup}; stdout={stdout:?}; stderr={stderr:?}"
+            ),
+        ));
+    }
+    let stdout = stdout
+        .map_err(|message| TimedCaptureError::new(TimedCaptureErrorKind::Capture, message))?;
+    let stderr = stderr
+        .map_err(|message| TimedCaptureError::new(TimedCaptureErrorKind::Capture, message))?;
+    if let Err(cleanup) = tree_cleanup {
+        return Err(TimedCaptureError::new(
+            TimedCaptureErrorKind::Cleanup,
+            format!(
+                "{error_context}: incomplete tree cleanup after primary exit: {cleanup}; stdout={stdout}; stderr={stderr}"
+            ),
+        ));
+    }
+    Ok((stdout, stderr))
 }
 
 pub(crate) struct TimedBytesOutput {
@@ -588,6 +652,34 @@ pub(crate) fn capture_output_with_timeout(
     capture_output_with_deadline(program, args, envs, Some(timeout), error_context)
 }
 
+/// The same process owner and deadline, with typed failure stages and a
+/// required complete pipe drain. Existing string-error callers retain their
+/// historical diagnostic/truncated-output contract through the adapter below.
+pub(crate) fn capture_output_with_timeout_typed(
+    program: &str,
+    args: &[String],
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    error_context: &str,
+) -> Result<TimedOutput, TimedCaptureError> {
+    capture_output_sampled_owned(
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd: None,
+            envs,
+            error_context,
+        },
+        &mut CaptureDeadline::FromStart(&Some(timeout)),
+        CaptureMode::Platform {
+            sample_rss: false,
+            require_complete_output: true,
+        },
+        &[],
+    )
+    .map(|(output, _)| output)
+}
+
 /// `capture_output_with_timeout` in an explicit working directory that also
 /// samples the child's peak resident memory (Linux `VmHWM`, polled with the
 /// deadline loop, so the value is a lower bound). Other platforms report
@@ -602,13 +694,57 @@ pub(crate) fn capture_output_measured(
 ) -> Result<MeasuredOutput, String> {
     let deadline = Some(timeout);
     let (output, peak_rss_bytes) = capture_output_sampled(
-        program,
-        args,
-        cwd,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&deadline),
         true,
-        error_context,
+        &[],
+    )?;
+    Ok(MeasuredOutput {
+        output,
+        peak_rss_bytes,
+    })
+}
+
+/// `capture_output_measured` that also replays the child's progress lines on
+/// this process's stderr as they arrive, while still returning both captured
+/// streams complete.
+///
+/// A child terminated by an *outer* deadline never gets to return, so the
+/// captured diagnostic it would have printed is lost. A child that names its
+/// phase on stderr keeps that attribution only if the lines pass through live.
+/// Only lines beginning with one of `forwarded_prefixes` are replayed: the
+/// caller decides what may be duplicated into the parent's log, and
+/// test-harness rows must stay out of it.
+///
+/// Its only caller is the isolated policy facade, which exists on Windows.
+#[cfg(all(test, windows))]
+pub(crate) fn capture_output_measured_forwarding(
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    error_context: &str,
+    forwarded_prefixes: &[&str],
+) -> Result<MeasuredOutput, String> {
+    let deadline = Some(timeout);
+    let (output, peak_rss_bytes) = capture_output_sampled(
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
+        &mut CaptureDeadline::FromStart(&deadline),
+        true,
+        forwarded_prefixes,
     )?;
     Ok(MeasuredOutput {
         output,
@@ -700,8 +836,18 @@ pub(crate) fn capture_output_measured_after_readiness(
     error_context: &str,
 ) -> Result<(MeasuredOutput, Option<Duration>), String> {
     let mut deadline = CaptureDeadline::AfterReadiness(deadline);
-    let (output, peak_rss_bytes) =
-        capture_output_sampled(program, args, cwd, envs, &mut deadline, true, error_context)?;
+    let (output, peak_rss_bytes) = capture_output_sampled(
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
+        &mut deadline,
+        true,
+        &[],
+    )?;
     let elapsed_at_abort = match deadline {
         CaptureDeadline::AfterReadiness(phase) => phase.elapsed_at_abort,
         CaptureDeadline::FromStart(_) => None,
@@ -746,35 +892,45 @@ fn capture_output_with_deadline(
     error_context: &str,
 ) -> Result<TimedOutput, String> {
     capture_output_sampled(
-        program,
-        args,
-        None,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd: None,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&deadline),
         false,
-        error_context,
+        &[],
     )
     .map(|(output, _)| output)
 }
 
+/// Launch and diagnostic inputs shared by the sampled capture entry points.
+struct SampledCaptureRequest<'a> {
+    program: &'a str,
+    args: &'a [String],
+    cwd: Option<&'a Path>,
+    envs: &'a [(&'a str, &'a str)],
+    error_context: &'a str,
+}
+
 fn capture_output_sampled(
-    program: &str,
-    args: &[String],
-    cwd: Option<&Path>,
-    envs: &[(&str, &str)],
+    request: SampledCaptureRequest<'_>,
     deadline: &mut CaptureDeadline<'_>,
     sample_rss: bool,
-    error_context: &str,
+    forwarded_prefixes: &[&str],
 ) -> Result<(TimedOutput, Option<u64>), String> {
     capture_output_sampled_owned(
-        program,
-        args,
-        cwd,
-        envs,
+        request,
         deadline,
-        CaptureMode::Platform { sample_rss },
-        error_context,
+        CaptureMode::Platform {
+            sample_rss,
+            require_complete_output: false,
+        },
+        forwarded_prefixes,
     )
+    .map_err(TimedCaptureError::into_message)
 }
 
 /// The reexecuted test must call `enter_test_session` before launching work.
@@ -790,14 +946,18 @@ pub(crate) fn capture_isolated_test(
     error_context: &str,
 ) -> Result<MeasuredOutput, String> {
     let (output, peak_rss_bytes) = capture_output_sampled_owned(
-        program,
-        args,
-        cwd,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&Some(timeout)),
         CaptureMode::TestSession,
-        error_context,
-    )?;
+        &[],
+    )
+    .map_err(TimedCaptureError::into_message)?;
     Ok(MeasuredOutput {
         output,
         peak_rss_bytes,
@@ -808,25 +968,33 @@ pub(crate) fn capture_isolated_test(
 enum CaptureMode {
     Platform {
         sample_rss: bool,
+        require_complete_output: bool,
     },
     #[cfg(all(test, target_os = "linux"))]
     TestSession,
 }
 
 fn capture_output_sampled_owned(
-    program: &str,
-    args: &[String],
-    cwd: Option<&Path>,
-    envs: &[(&str, &str)],
+    request: SampledCaptureRequest<'_>,
     deadline: &mut CaptureDeadline<'_>,
     mode: CaptureMode,
-    error_context: &str,
-) -> Result<(TimedOutput, Option<u64>), String> {
+    forwarded_prefixes: &[&str],
+) -> Result<(TimedOutput, Option<u64>), TimedCaptureError> {
+    let SampledCaptureRequest {
+        program,
+        args,
+        cwd,
+        envs,
+        error_context,
+    } = request;
     let started = Instant::now();
-    let (sample_rss, isolated_test) = match mode {
-        CaptureMode::Platform { sample_rss } => (sample_rss, false),
+    let (sample_rss, isolated_test, require_complete_output) = match mode {
+        CaptureMode::Platform {
+            sample_rss,
+            require_complete_output,
+        } => (sample_rss, false, require_complete_output),
         #[cfg(all(test, target_os = "linux"))]
-        CaptureMode::TestSession => (true, true),
+        CaptureMode::TestSession => (true, true, false),
     };
     let mut command = Command::new(program);
     command.args(args);
@@ -845,18 +1013,26 @@ fn capture_output_sampled_owned(
     // timeout path below owns the whole tree instead of shelling out to
     // `taskkill /T /F`.
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = OwnedProcess::spawn(command)
-        .map_err(|err| format!("failed to run {error_context}: {err}"))?;
+    let mut child = OwnedProcess::spawn(command).map_err(|err| {
+        TimedCaptureError::new(
+            TimedCaptureErrorKind::Launch(err.kind()),
+            format!("failed to run {error_context}: {err}"),
+        )
+    })?;
     #[cfg(all(test, target_os = "linux"))]
     let mut session = isolated_test.then(|| test_session::TestSession::new(child.id()));
-    let stdout = child
-        .stdout_pipe()
-        .take()
-        .ok_or_else(|| format!("failed to capture stdout for {error_context}"))?;
-    let stderr = child
-        .stderr_pipe()
-        .take()
-        .ok_or_else(|| format!("failed to capture stderr for {error_context}"))?;
+    let stdout = child.stdout_pipe().take().ok_or_else(|| {
+        TimedCaptureError::new(
+            TimedCaptureErrorKind::Capture,
+            format!("failed to capture stdout for {error_context}"),
+        )
+    })?;
+    let stderr = child.stderr_pipe().take().ok_or_else(|| {
+        TimedCaptureError::new(
+            TimedCaptureErrorKind::Capture,
+            format!("failed to capture stderr for {error_context}"),
+        )
+    })?;
     let echo_latency_trace = envs
         .iter()
         .any(|(name, _)| *name == "RIPR_REPO_EXPOSURE_LATENCY_TRACE");
@@ -866,19 +1042,24 @@ fn capture_output_sampled_owned(
     let (stdout_handle, stdout_rx) = spawn_stream_reader_channel(stdout);
     let (stderr_handle, stderr_rx) = if echo_latency_trace {
         spawn_latency_stream_reader_channel(stderr)
-    } else {
+    } else if forwarded_prefixes.is_empty() {
         spawn_stream_reader_channel(stderr)
+    } else {
+        spawn_forwarding_stream_reader_channel(stderr, forwarded_prefixes)
     };
 
     #[cfg(all(test, target_os = "linux"))]
     let wait_outcome = if let Some(session) = session.as_mut() {
-        session.wait(&mut child, started, deadline, sample_rss, error_context)?
+        session.wait(&mut child, started, deadline, sample_rss, error_context)
     } else {
-        wait_for_child_sampled(&mut child, started, deadline, sample_rss, error_context)?
-    };
+        wait_for_child_sampled(&mut child, started, deadline, sample_rss, error_context)
+    }
+    .map_err(|message| TimedCaptureError::new(TimedCaptureErrorKind::ProcessControl, message))?;
     #[cfg(not(all(test, target_os = "linux")))]
     let wait_outcome =
-        wait_for_child_sampled(&mut child, started, deadline, sample_rss, error_context)?;
+        wait_for_child_sampled(&mut child, started, deadline, sample_rss, error_context).map_err(
+            |message| TimedCaptureError::new(TimedCaptureErrorKind::ProcessControl, message),
+        )?;
 
     let tree_cleanup = end_tree_after_normal_primary_exit(&mut child, wait_outcome.timed_out);
 
@@ -894,19 +1075,30 @@ fn capture_output_sampled_owned(
         POST_KILL_DRAIN_GRACE,
         "stdout",
         error_context,
-    )?;
+        require_complete_output,
+    );
+    if !require_complete_output && let Err(message) = &stdout {
+        // Preserve legacy callers' early stdout-error path and exact message.
+        return Err(TimedCaptureError::new(
+            TimedCaptureErrorKind::Capture,
+            message.clone(),
+        ));
+    }
     let stderr = drain_stream_reader_bounded(
         stderr_rx,
         stderr_handle,
         POST_KILL_DRAIN_GRACE,
         "stderr",
         error_context,
+        require_complete_output,
+    );
+    let (stdout, stderr) = settle_timed_capture_streams(
+        stdout,
+        stderr,
+        tree_cleanup,
+        require_complete_output,
+        error_context,
     )?;
-    if let Err(cleanup) = tree_cleanup {
-        return Err(format!(
-            "{error_context}: incomplete tree cleanup after primary exit: {cleanup}; stdout={stdout}; stderr={stderr}"
-        ));
-    }
 
     #[cfg(all(test, target_os = "linux"))]
     if let CaptureDeadline::AfterReadiness(phase) = &*deadline
@@ -917,9 +1109,12 @@ fn capture_output_sampled_owned(
                 .then_some("child exited before readiness was observed")
         })
     {
-        return Err(format!(
-            "{error_context}: {error}; reaped status={}, timed_out={}; stdout={stdout}; stderr={stderr}",
-            wait_outcome.status, wait_outcome.timed_out
+        return Err(TimedCaptureError::new(
+            TimedCaptureErrorKind::ProcessControl,
+            format!(
+                "{error_context}: {error}; reaped status={}, timed_out={}; stdout={stdout}; stderr={stderr}",
+                wait_outcome.status, wait_outcome.timed_out
+            ),
         ));
     }
 
@@ -1782,25 +1977,12 @@ fn classify_group_probe(success: bool, stderr: &str) -> GroupProbe {
     }
 }
 
-/// POSIX ESRCH ("No such process"). Reading `/proc/<pid>/stat` after the
-/// task has exited between `readdir` and the read fails with this code, not
-/// with `ErrorKind::NotFound` (ENOENT).
-#[cfg(any(target_os = "linux", test))]
-const PROC_STAT_ESRCH: i32 = 3;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(any(target_os = "linux", test))]
 enum ProcStatContribution {
     Live,
     Ignore,
     Incomplete,
-}
-
-/// A vanished `/proc/<pid>/stat` is gone. Permission and other failures stay
-/// unreadable so the scan remains fail-closed.
-#[cfg(any(target_os = "linux", test))]
-fn proc_stat_error_is_gone(err: &std::io::Error) -> bool {
-    err.kind() == std::io::ErrorKind::NotFound || err.raw_os_error() == Some(PROC_STAT_ESRCH)
 }
 
 /// One `/proc/<pid>/stat` outcome for a group scan. Matching live members
@@ -1973,6 +2155,22 @@ fn read_stream_with_latency_progress<T: Read>(stream: T) -> Result<String, Strin
 }
 
 fn read_latency_stream_limited<T: Read>(stream: T, limit: usize) -> Result<String, String> {
+    read_stream_forwarding_limited(stream, limit, LATENCY_PROGRESS_PREFIXES)
+}
+
+/// The latency protocol's own lines, replayed while the capture is still open.
+const LATENCY_PROGRESS_PREFIXES: &[&str] = &["ripr_repo_exposure_latency "];
+
+/// Read a stream line by line, replaying the lines whose prefix names live
+/// progress on this process's stderr, and return the whole stream.
+///
+/// The replay is a diagnostic copy: the returned text keeps every line, so a
+/// caller's captured output is unchanged whether or not anything matched.
+fn read_stream_forwarding_limited<T: Read, P: AsRef<str>>(
+    stream: T,
+    limit: usize,
+    forwarded_prefixes: &[P],
+) -> Result<String, String> {
     let mut reader = BufReader::new(stream);
     let mut out = String::new();
     let mut line = String::new();
@@ -1984,7 +2182,7 @@ fn read_latency_stream_limited<T: Read>(stream: T, limit: usize) -> Result<Strin
         if bytes == 0 {
             break;
         }
-        if line.starts_with("ripr_repo_exposure_latency ") {
+        if is_forwarded_progress_line(&line, forwarded_prefixes) {
             eprint!("{line}");
         }
         if out.len().saturating_add(line.len()) > limit {
@@ -1995,6 +2193,13 @@ fn read_latency_stream_limited<T: Read>(stream: T, limit: usize) -> Result<Strin
         out.push_str(&line);
     }
     Ok(out)
+}
+
+fn is_forwarded_progress_line<P: AsRef<str>>(line: &str, forwarded_prefixes: &[P]) -> bool {
+    forwarded_prefixes.iter().any(|prefix| {
+        let prefix: &str = prefix.as_ref();
+        line.starts_with(prefix)
+    })
 }
 
 /// Spawn a stream reader that delivers its result over a channel rather than
@@ -2050,6 +2255,29 @@ fn spawn_latency_stream_reader_channel<T: Read + Send + 'static>(
     (handle, rx)
 }
 
+/// Spawn a stream reader that replays the lines whose prefix names live
+/// progress and still hands the whole stream back over its channel. The
+/// prefixes are owned by the thread, so a caller passes the lines it wants to
+/// see while its child is still running.
+fn spawn_forwarding_stream_reader_channel<T: Read + Send + 'static>(
+    stream: T,
+    forwarded_prefixes: &[&str],
+) -> (
+    thread::JoinHandle<()>,
+    mpsc::Receiver<Result<String, String>>,
+) {
+    let forwarded: Vec<String> = forwarded_prefixes
+        .iter()
+        .map(|prefix| (*prefix).to_string())
+        .collect();
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let result = read_stream_forwarding_limited(stream, UNBUDGETED_OUTPUT_BYTES, &forwarded);
+        let _ = tx.send(result);
+    });
+    (handle, rx)
+}
+
 /// Drain a stream reader within a bounded grace period.
 ///
 /// Used after a process-group kill to guard against escaped descendants that
@@ -2058,7 +2286,7 @@ fn spawn_latency_stream_reader_channel<T: Read + Send + 'static>(
 /// process eventually exits or the OS reclaims the fd) and the function returns
 /// whatever was captured up to the kill, prefixed with a diagnostic message.
 /// The caller should check `timed_out` and propagate the diagnostic
-/// appropriately; it is not an error to abandon the drain.
+/// appropriately. Callers that require complete output reject abandonment.
 fn drain_stream_reader_bounded(
     rx: mpsc::Receiver<Result<String, String>>,
     // The handle is intentionally held until after recv_timeout so the thread
@@ -2068,9 +2296,14 @@ fn drain_stream_reader_bounded(
     grace: Duration,
     stream_name: &str,
     error_context: &str,
+    require_complete: bool,
 ) -> Result<String, String> {
     match rx.recv_timeout(grace) {
         Ok(result) => result,
+        Err(mpsc::RecvTimeoutError::Timeout) if require_complete => Err(format!(
+            "{stream_name} drain exceeded post-kill grace ({}s) for {error_context}; complete output is not established",
+            grace.as_secs()
+        )),
         Err(mpsc::RecvTimeoutError::Timeout) => {
             // A descendant escaped the process-group kill and still holds the
             // pipe open.  Return an empty string with a diagnostic; the caller
@@ -3194,6 +3427,45 @@ if [ "$RIPR_CAPTURE_WAIT" = yes ]; then wait; fi
         Ok(())
     }
 
+    /// #5044: the facade parent replays its child's phase lines while the child
+    /// runs, and must not replay the child's libtest rows — a duplicated
+    /// `test <name> ... ok` row would read as a second observation.
+    #[test]
+    fn forwarded_progress_reader_replays_only_the_named_prefixes() -> Result<(), String> {
+        const PREFIXES: &[&str] = &[
+            "policy facade phase: ",
+            "policy cargo child start: ",
+            "policy cargo child done after ",
+        ];
+        let stderr = "policy facade phase: check_file_policy\nrunning 1 test\ntest tests::policy_checker_facade_runs_current_repo_checks ... ok\npolicy cargo child start: test-valued covered_by build: cargo test --no-run\npolicy cargo child done after 312s: test-valued covered_by build: cargo test --no-run\n";
+        let captured =
+            super::read_stream_forwarding_limited(Cursor::new(stderr.as_bytes()), 4096, PREFIXES)?;
+        assert_eq!(
+            captured, stderr,
+            "forwarding must not change what is captured"
+        );
+        assert!(super::is_forwarded_progress_line(
+            "policy facade phase: check_file_policy\n",
+            PREFIXES
+        ));
+        assert!(super::is_forwarded_progress_line(
+            "policy cargo child done after 312s: test-valued covered_by build: cargo test --no-run\n",
+            PREFIXES
+        ));
+        assert!(!super::is_forwarded_progress_line(
+            "running 1 test\n",
+            PREFIXES
+        ));
+        assert!(!super::is_forwarded_progress_line(
+            &format!(
+                "test {} ... ok\n",
+                "tests::policy_checker_facade_runs_current_repo_checks"
+            ),
+            PREFIXES
+        ));
+        Ok(())
+    }
+
     #[test]
     fn terminate_after_timeout_returns_false_for_already_finished_child() -> Result<(), String> {
         let _cwd_guard = acquire_test_cwd_read_guard();
@@ -3802,7 +4074,8 @@ if [ "$RIPR_CAPTURE_WAIT" = yes ]; then wait; fi
         let (handle, rx) = spawn_stream_reader_channel(blocking);
 
         // The reader never unblocks, so returning at all proves the grace fired.
-        let result = drain_stream_reader_bounded(rx, handle, test_grace, "stdout", "test-context")?;
+        let result =
+            drain_stream_reader_bounded(rx, handle, test_grace, "stdout", "test-context", false)?;
 
         // The result must contain the diagnostic message indicating output was
         // truncated due to the escaped-descendant scenario.
@@ -3817,6 +4090,56 @@ if [ "$RIPR_CAPTURE_WAIT" = yes ]; then wait; fi
             ));
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn complete_capture_rejects_a_pipe_that_outlives_the_drain_grace() -> Result<(), String> {
+        let (blocking, _keeper) = BlockingRead::new();
+        let (handle, rx) = spawn_stream_reader_channel(blocking);
+        let result = drain_stream_reader_bounded(
+            rx,
+            handle,
+            Duration::from_millis(50),
+            "stdout",
+            "complete capture control",
+            true,
+        );
+        match result {
+            Err(error) if error.contains("complete output is not established") => Ok(()),
+            other => Err(format!(
+                "an unfinished reader must fail complete capture, got {other:?}"
+            )),
+        }
+    }
+
+    #[test]
+    fn typed_capture_retains_cleanup_failure_when_both_drains_also_fail() -> Result<(), String> {
+        let error = super::settle_timed_capture_streams(
+            Err("stdout drain failed".to_string()),
+            Err("stderr drain failed".to_string()),
+            Err("owned descendant remained live".to_string()),
+            true,
+            "mixed failure control",
+        )
+        .err()
+        .ok_or("mixed cleanup/capture failure was accepted")?;
+        assert_eq!(error.kind, super::TimedCaptureErrorKind::Cleanup);
+        assert!(error.message.contains("owned descendant remained live"));
+        assert!(error.message.contains("stdout drain failed"));
+        assert!(error.message.contains("stderr drain failed"));
+
+        let legacy = super::settle_timed_capture_streams(
+            Ok("version text".to_string()),
+            Err("stderr drain failed".to_string()),
+            Err("owned descendant remained live".to_string()),
+            false,
+            "legacy failure control",
+        )
+        .err()
+        .ok_or("legacy capture failure was accepted")?;
+        assert_eq!(legacy.kind, super::TimedCaptureErrorKind::Capture);
+        assert_eq!(legacy.into_message(), "stderr drain failed");
         Ok(())
     }
 }

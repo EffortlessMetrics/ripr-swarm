@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 /// #14682: a grouped row names the lines its members are on. Gaps show,
 /// runs collapse, and beyond three runs the span carries a line count.
 #[test]
@@ -296,13 +297,85 @@ fn hand_written_step_respects_the_stub_refusal() {
 
     let plain = hand_written_test_step(&finding, TestStubRefusal::ObserverRequired.reason(), true);
     assert!(plain.contains("exact result each time"), "{plain}");
+    let formatter =
+        hand_written_test_step(&finding, TestStubRefusal::FormatterParameter.reason(), true);
+    assert!(
+        formatter.contains("`Display::fmt`")
+            && formatter.contains("exact text")
+            && !formatter.contains("exact result"),
+        "{formatter}"
+    );
+    // #19004 review: a formatter owner keeps the predicate's input-pair
+    // advice; an ordering change needs the values around its limit.
+    finding.probe.expression = "n > 16".to_string();
+    let ordering =
+        hand_written_test_step(&finding, TestStubRefusal::FormatterParameter.reason(), true);
+    assert!(
+        ordering.contains("`Display::fmt`")
+            && ordering.contains("just below, exactly on, and just above the changed limit"),
+        "{ordering}"
+    );
+    finding.probe.expression = "kind == Kind::Long".to_string();
+    let equality =
+        hand_written_test_step(&finding, TestStubRefusal::FormatterParameter.reason(), true);
+    assert!(
+        equality.contains("compared values are equal") && !equality.contains("just below"),
+        "{equality}"
+    );
     let async_step = hand_written_test_step(&finding, TestStubRefusal::OwnerAsync.reason(), true);
     assert!(async_step.contains("await it"), "{async_step}");
+    finding.ripr.reach = StageEvidence::new(StageState::Yes, Confidence::High, "reaches test");
     let routed =
         hand_written_test_step(&finding, TestStubRefusal::ObserverRequired.reason(), false);
     assert!(
         routed.starts_with("Write this test by hand:") && !routed.contains("no repair route"),
         "{routed}"
+    );
+}
+
+/// #2379: without confirmed reach, the hand-written step checks the existing
+/// tests first and makes the new test conditional; confirmed reach (and only
+/// that, not callee-only reach) keeps the direct instruction.
+#[test]
+fn hand_written_step_checks_existing_tests_first_without_confirmed_reach() {
+    let mut finding = test_finding("hand-written-unconfirmed");
+    finding.probe.family = ProbeFamily::ReturnValue;
+    let reason = TestStubRefusal::ObserverRequired.reason();
+    for (state, summary) in [
+        (StageState::Unknown, "reach".to_string()),
+        (
+            StageState::Weak,
+            "No test is seen calling f; tests share only a name token".to_string(),
+        ),
+        (
+            StageState::No,
+            "No static test path found for the changed owner".to_string(),
+        ),
+        (
+            StageState::Yes,
+            format!("{}f", crate::domain::CALLEE_ONLY_REACH_PREFIX),
+        ),
+    ] {
+        finding.ripr.reach = StageEvidence::new(state.clone(), Confidence::Low, summary);
+        for no_route in [true, false] {
+            let step = hand_written_test_step(&finding, reason, no_route);
+            assert!(
+                step.starts_with("Check the existing tests first: ripr could not confirm")
+                    && step
+                        .contains("If none checks it, write this test by hand: call the function")
+                    && !step.contains("Write this test by hand")
+                    && !step.contains("add the test, then rerun"),
+                "{state:?} {no_route}: {step}"
+            );
+        }
+    }
+    finding.ripr.reach = StageEvidence::new(StageState::Yes, Confidence::High, "reaches test");
+    let confirmed = hand_written_test_step(&finding, reason, true);
+    assert!(
+        confirmed.starts_with("Write this test by hand: call the function")
+            && confirmed.contains("add the test, then rerun `ripr check`")
+            && !confirmed.contains("Check the existing tests first"),
+        "{confirmed}"
     );
 }
 
@@ -2728,4 +2801,69 @@ fn hidden_rows_name_the_old_line_of_removed_code() {
     assert!(!hidden.contains("(x2)"), "{rendered}");
     // A finding without an old line keeps the `path:line` row.
     assert!(hidden.contains("    - src/lib.rs:42 ("), "{rendered}");
+}
+
+fn untied_weak_finding(id: &str, file: &str) -> Finding {
+    let mut finding = finding_at(id, file, ExposureClass::WeaklyExposed);
+    finding.evidence.push(format!(
+        "{}boundary_unwitnessed",
+        crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+    ));
+    finding
+}
+
+/// #19531: a strong-but-untied weak finding is listed first (and sorts first
+/// by path) yet an unmarked weak gap leads `Start here` over it; it still
+/// leads `no_static_path`, a static unknown and `exposed`.
+#[test]
+fn start_here_ranks_untied_strong_oracle_behind_other_weak_gaps() {
+    let selected = |findings: Vec<Finding>| {
+        let output = test_output(findings);
+        let triage = select_human_triage(&output, &RiprConfig::default());
+        (
+            triage.selected.map(|finding| finding.id.clone()),
+            triage.state,
+        )
+    };
+    let untied = || untied_weak_finding("finding:untied", "src/a.rs");
+    assert!(
+        crate::domain::is_untied_strong_oracle(&untied()),
+        "fixture subject"
+    );
+
+    let (id, _) = selected(vec![
+        untied(),
+        finding_at("finding:weak", "src/b.rs", ExposureClass::WeaklyExposed),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:weak"));
+
+    let (id, _) = selected(vec![
+        finding_at("finding:unknown", "src/0.rs", ExposureClass::StaticUnknown),
+        untied(),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:untied"));
+
+    let (id, _) = selected(vec![
+        finding_at("finding:no-path", "src/0.rs", ExposureClass::NoStaticPath),
+        untied(),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:untied"));
+
+    let (id, state) = selected(vec![
+        finding_at("finding:exposed", "src/0.rs", ExposureClass::Exposed),
+        untied(),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:untied"));
+    assert_eq!(state, HumanTriageState::TopGap);
+
+    // Negative control: without the marker the same pair keeps path order.
+    let mut plain = untied();
+    plain
+        .evidence
+        .retain(|line| !line.starts_with(crate::domain::UNTIED_STRONG_ORACLE_PREFIX));
+    let (id, _) = selected(vec![
+        plain,
+        finding_at("finding:weak", "src/b.rs", ExposureClass::WeaklyExposed),
+    ]);
+    assert_eq!(id.as_deref(), Some("finding:untied"));
 }
