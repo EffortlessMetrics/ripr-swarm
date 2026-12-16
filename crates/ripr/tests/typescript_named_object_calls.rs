@@ -102,6 +102,16 @@ fn named_member_calls_preserve_the_registration_without_oracle_credit()
             .as_str()
             .is_some_and(|step| step.contains("test/registration.test.ts:3"))
     );
+    // #3922: the registration description renders the same normalized path,
+    // so the missing-evidence text does not depend on the host separator.
+    assert!(
+        f["missing"]
+            .as_array()
+            .is_some_and(|lines| lines.iter().any(|line| line
+                .as_str()
+                .is_some_and(|line| line.contains("test/registration.test.ts:2")))),
+        "{f}"
+    );
     assert_eq!(f["related_tests"].as_array().map(Vec::len), Some(0));
     // Sibling tests may reuse a local alias name; each callback still has
     // exactly one declaration in scope.
@@ -116,6 +126,34 @@ fn named_member_calls_preserve_the_registration_without_oracle_credit()
         .collect();
     names.sort_unstable();
     assert_eq!(names, ["first", "second"], "{f}");
+    Ok(())
+}
+
+#[test]
+fn named_object_registration_wins_over_unresolved_alias_gap()
+-> Result<(), Box<dyn std::error::Error>> {
+    let test = "import { subscribe } from '@/registration';\nfunction run(kind) { let setup;\n it(`fires ${kind}`, () => {\n    setup = require('project/internal').options.onFocus;\n    setup(jest.fn());\n });\n}\nrun('window');\n";
+    let f = finding("alias-gap-ladder", EXPORT, test)?;
+    assert_eq!(f["classification"], "static_unknown");
+    assert!(
+        f["stop_reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|r| r == "transitive_reach_unresolved"))
+    );
+    let step = f["recommended_next_step"].as_str().unwrap_or("");
+    assert!(
+        step.contains("named object member") && step.contains("test/registration.test.ts"),
+        "named-object registration must win over alias-gap advisory: {step}"
+    );
+    assert!(
+        f["evidence"]
+            .as_array()
+            .is_none_or(|lines| !lines.iter().any(|line| {
+                line.as_str()
+                    .is_some_and(|text| text.contains("typescript_path_alias_unresolved"))
+            })),
+        "alias gap must not override the named-object ladder: {f}"
+    );
     Ok(())
 }
 

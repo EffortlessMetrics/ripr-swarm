@@ -2335,17 +2335,21 @@ pub(crate) struct WorkspaceKeyContext<'a> {
 impl WorkspaceKeyContext<'_> {
     #[cfg(test)]
     pub(crate) fn cache_key(&self, files_content_hash: String) -> RepoSeamCacheKey {
-        self.cache_key_for_pass(
+        self.cache_key_and_portable_inputs_for_pass(
             files_content_hash,
             &super::workspace::ProviderPass::new(self.workspace_root),
         )
+        .0
     }
 
-    pub(crate) fn cache_key_for_pass(
+    /// The key plus the in-tree intermediates it computed on the way (#10166),
+    /// so the portable identity is folded from the very bytes the key hashed
+    /// and never re-walks the workspace.
+    pub(crate) fn cache_key_and_portable_inputs_for_pass(
         &self,
         files_content_hash: String,
         providers: &super::workspace::ProviderPass,
-    ) -> RepoSeamCacheKey {
+    ) -> (RepoSeamCacheKey, PortableKeyInputs) {
         let workspace_root_hash = hash_str(&self.workspace_root.to_string_lossy());
 
         // Encode the effective seam limit into the key so capped runs and
@@ -2356,6 +2360,7 @@ impl WorkspaceKeyContext<'_> {
         let seam_limit_key = seam_limit_key_for(repo_exposure_seam_limit());
 
         let mut workspace_manifests_hash = hash_workspace_manifests(self.workspace_root);
+        let manifests_identity = workspace_manifests_hash.clone();
         // An eligible provider changes the domain even on refusal: old entries
         // could pair a key and evidence from different verifications (#16445).
         for (provider, outcome) in [
@@ -2388,34 +2393,36 @@ impl WorkspaceKeyContext<'_> {
         // snapshot assertion can fail, so adding, deleting or (un)tracking
         // one must move the key. Existence and tracking are the inputs;
         // content is not.
+        let snapshots_identity =
+            super::rust_snapshot_files::SnapshotListing::read(self.workspace_root).identity();
         let workspace_manifests_hash = hash_str(&format!(
-            "{workspace_manifests_hash}:rust-snapshot-files:{}",
-            super::rust_snapshot_files::SnapshotListing::read(self.workspace_root).identity()
+            "{workspace_manifests_hash}:rust-snapshot-files:{snapshots_identity}"
         ));
         // #15040 (also before the Cargo identity): a workspace member outside
         // the root is read by classification (its crate name and the trait
         // names it declares) but is never walked by discovery, so the corpus
         // content hash does not see it. Fold what is read into the key. A
         // workspace with every member below the root keeps its key.
-        let workspace_manifests_hash =
-            match super::classify::out_of_root_member_identity(self.workspace_root) {
-                Some(identity) => hash_str(&format!(
-                    "{workspace_manifests_hash}:out-of-root-members:{identity}"
-                )),
-                None => workspace_manifests_hash,
-            };
+        let out_of_root_members = super::classify::out_of_root_member_identity(self.workspace_root);
+        let has_out_of_root_members = out_of_root_members.is_some();
+        let workspace_manifests_hash = match out_of_root_members {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:out-of-root-members:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
         // #16045 review: a symlinked crate root (`src -> real`,
         // `src/lib.rs -> ../real/lib.rs`) decides which files the repo
         // inventory lists, and the link can move with no manifest or Rust
         // file changing (discovery skips links). Fold where each built root
         // lands into the key. A workspace without linked roots keeps its key.
-        let workspace_manifests_hash =
-            match declared_root_identity(self.workspace_root, self.rust_config) {
-                Some(identity) => hash_str(&format!(
-                    "{workspace_manifests_hash}:linked-crate-roots:{identity}"
-                )),
-                None => workspace_manifests_hash,
-            };
+        let linked_roots_identity = declared_root_identity(self.workspace_root, self.rust_config);
+        let workspace_manifests_hash = match &linked_roots_identity {
+            Some(identity) => hash_str(&format!(
+                "{workspace_manifests_hash}:linked-crate-roots:{identity}"
+            )),
+            None => workspace_manifests_hash,
+        };
         // #17734: the bounded workspace listing answers negative questions
         // (no other manifest owns a binary's macros, no Cargo target compiles
         // a stray file, nothing else reaches an orphan) only while no symlink
@@ -2423,11 +2430,10 @@ impl WorkspaceKeyContext<'_> {
         // manifest or Rust file changing. Fold each link and where it lands
         // into the key. A workspace without symlinks keeps its key, and one
         // without a Cargo manifest is not walked: only the Rust path asks.
-        let workspace_manifests_hash = match (!workspace_manifest_dir_prefixes(self.workspace_root)
-            .is_empty())
-        .then(|| super::workspace::workspace_symlink_identity(self.workspace_root))
-        .flatten()
-        {
+        let symlinks_identity = (!workspace_manifest_dir_prefixes(self.workspace_root).is_empty())
+            .then(|| super::workspace::workspace_symlink_identity(self.workspace_root))
+            .flatten();
+        let workspace_manifests_hash = match &symlinks_identity {
             Some(identity) => hash_str(&format!(
                 "{workspace_manifests_hash}:workspace-symlinks:{identity}"
             )),
@@ -2453,7 +2459,15 @@ impl WorkspaceKeyContext<'_> {
                 .as_str(),
         );
 
-        RepoSeamCacheKey {
+        let portable_inputs = PortableKeyInputs {
+            manifests: manifests_identity,
+            snapshots: snapshots_identity,
+            linked_roots: linked_roots_identity,
+            symlinks: symlinks_identity,
+            lockfile: lockfile_hash.clone(),
+            has_out_of_root_members,
+        };
+        let key = RepoSeamCacheKey {
             schema_version: CACHE_SCHEMA_VERSION.to_string(),
             analyzer_version: crate::build_identity::cache_identity().to_string(),
             workspace_root_hash,
@@ -2466,7 +2480,8 @@ impl WorkspaceKeyContext<'_> {
             lockfile_hash,
             toolchain_hash,
             seam_limit_key,
-        }
+        };
+        (key, portable_inputs)
     }
 }
 
@@ -5210,6 +5225,99 @@ fn declared_root_identity(
     (!lines.is_empty()).then(|| hash_str(&lines.into_iter().collect::<Vec<_>>().join("\n")))
 }
 
+/// The in-tree values the cache key computes while it is built (#10166): the
+/// Cargo manifests and language markers, the `.snap` listing, linked crate
+/// roots, workspace symlinks, `Cargo.lock` and whether a workspace member lies
+/// outside the root. [`Self::fold`] turns them into the checkout-path
+/// independent workspace identity, so the producer pays no further workspace
+/// walk and the identity describes the same bytes as the key.
+pub(crate) struct PortableKeyInputs {
+    manifests: String,
+    snapshots: String,
+    linked_roots: Option<String>,
+    symlinks: Option<String>,
+    lockfile: String,
+    has_out_of_root_members: bool,
+}
+
+impl PortableKeyInputs {
+    /// Read the same values the key reads, for a caller with no key in hand
+    /// (the gate, which runs only on a machine-bound mismatch).
+    fn read(root: &Path, rust_config: &crate::config::RustLanguageConfig) -> Self {
+        Self {
+            manifests: hash_workspace_manifests(root),
+            snapshots: super::rust_snapshot_files::SnapshotListing::read(root).identity(),
+            linked_roots: declared_root_identity(root, rust_config),
+            symlinks: (!workspace_manifest_dir_prefixes(root).is_empty())
+                .then(|| super::workspace::workspace_symlink_identity(root))
+                .flatten(),
+            lockfile: hash_named_workspace_files(root, "Cargo.lock"),
+            has_out_of_root_members: super::classify::out_of_root_member_identity(root).is_some(),
+        }
+    }
+
+    /// The checkout-path independent workspace identity (#10166), disclosed
+    /// beside the machine-bound `workspace_manifests_hash` and never part of
+    /// any cache key.
+    ///
+    /// What is hashed is only what the tree holds: the values this struct
+    /// carries, the in-root `.cargo/config*` and `rust-toolchain*` bytes, and
+    /// one boolean, the value of
+    /// [`super::workspace::cargo_configuration_may_select_a_target`], which
+    /// decides the native-host default test features. That boolean is the only
+    /// machine-level fact folded in; computing it reads ancestor and Cargo-home
+    /// configuration and `CARGO_BUILD_TARGET`, but those bytes and values are
+    /// not hashed, so a producer and a gate that disagree on it never agree on
+    /// the identity while byte-identical trees at different paths otherwise do.
+    ///
+    /// `None` (the route stays closed) when the tree cannot be described by
+    /// itself: a member outside the root, a symlink that leaves the root or an
+    /// incomplete symlink listing, an unreadable in-root configuration file, or
+    /// a root whose Cargo inputs may come from a parent directory
+    /// ([`super::workspace::root_depends_on_ancestor_cargo_inputs`], which
+    /// consults the ancestor directories only to decide that withholding).
+    pub(crate) fn fold(&self, root: &Path) -> Option<String> {
+        self.fold_with(
+            root,
+            super::workspace::cargo_configuration_may_select_a_target(root),
+        )
+    }
+
+    fn fold_with(&self, root: &Path, may_select_a_target: bool) -> Option<String> {
+        if self.has_out_of_root_members
+            || super::workspace::root_depends_on_ancestor_cargo_inputs(root)
+        {
+            return None;
+        }
+        let symlinks = match self.symlinks.as_deref() {
+            None => "none",
+            Some(identity) if identity == "incomplete" || identity.contains("\0out\0") => {
+                return None;
+            }
+            Some(identity) => identity,
+        };
+        let configuration = super::workspace::in_root_configuration_identity(root)?;
+        Some(hash_str(&format!(
+            "portable-workspace-v2\nmay-select-a-target={may_select_a_target}\nmanifests={}\nlockfile={}\nsnapshots={}\nlinked-roots={}\nsymlinks={symlinks}\ncargo-configuration={configuration}",
+            self.manifests,
+            self.lockfile,
+            self.snapshots,
+            self.linked_roots.as_deref().unwrap_or_default(),
+        )))
+    }
+}
+
+/// The identity read standalone, walking the workspace itself: the gate side,
+/// which runs only after a machine-bound mismatch. The producer folds the
+/// same value from the inputs its cache key already computed, and the two are
+/// equal for the same tree (`producer_fold_equals_the_standalone_identity`).
+pub(crate) fn portable_workspace_identity(
+    root: &Path,
+    rust_config: &crate::config::RustLanguageConfig,
+) -> Option<String> {
+    PortableKeyInputs::read(root, rust_config).fold(root)
+}
+
 fn hash_named_workspace_files(root: &Path, file_name: &str) -> String {
     workspace_named_file_identity(root, file_name)
         .unwrap_or_else(|| hash_str("<no matching workspace files>"))
@@ -5586,6 +5694,9 @@ fn provider_cache_identity(
 
 #[cfg(test)]
 mod failure_merge_tests;
+
+#[cfg(test)]
+mod portable_workspace_identity_tests;
 
 #[cfg(test)]
 mod tests;

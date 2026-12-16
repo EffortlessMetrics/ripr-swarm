@@ -42,7 +42,8 @@ use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
     prefer_candidates_passing_changed_parameters, python_repair_placement, related_test_candidates,
-    related_tests_for_candidates, sort_related_candidates, verify_command_for_test,
+    related_tests_for_candidates, sort_related_candidates, unfollowed_method_caller,
+    verify_command_for_test,
 };
 use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
@@ -656,6 +657,11 @@ fn classify_change_for_owner_inner<'a>(
         old_guard,
         deleted_membership,
     } = site;
+    // An owner that calls itself, or that a function of its file calls back,
+    // runs the changed line with arguments no test spells. The rules that read test calls as every
+    // input see that on the owner's facts (#19548).
+    let run_again = super::owner_reentry::marked_if_run_again(owner, owners, owner_source);
+    let owner = run_again.as_ref().unwrap_or(owner);
     // Bare-variable annotation-only suppression at MODULE SCOPE only (#1289):
     // Python does not enforce type annotations at runtime at module scope, so a
     // module-scope annotated-variable change that touches ONLY the annotation
@@ -1275,7 +1281,12 @@ fn classify_change_for_owner_inner<'a>(
             cross_module_over_cap,
         )
         .or_else(|| opaque_decorated_caller_limit(owner, owners, all_tests, &related_candidates))
-        .or_else(|| caller_chain_cut_limit(owner, &related_candidates, caller_chain_cut))
+        .or_else(|| {
+            let method_caller = caller_chain_cut
+                .then(|| unfollowed_method_caller(owner, owners))
+                .flatten();
+            caller_chain_cut_limit(owner, &related_candidates, caller_chain_cut, method_caller)
+        })
         .or_else(|| {
             module_object_rebind_limit(
                 line_text,
