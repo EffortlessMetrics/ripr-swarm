@@ -24,3 +24,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_module_entry_beyond_call_bound (3)
+
+Reason:
+RIPR-SPEC-0002: JavaScript withheld-start reason names JavaScript (#17731)
+
+Command:
+`cargo xtask goldens bless typescript_module_entry_beyond_call_bound --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
