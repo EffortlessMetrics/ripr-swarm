@@ -2144,6 +2144,7 @@ fn unindexed_call_reaches_only_a_trait_reachable_owner() {
     sum.item.container = FunctionContainer::TraitImpl {
         trait_path: "iter::Sum<Size>".to_string(),
         self_ty: "Size".to_string(),
+        impl_generics: None,
     };
     let via_trait = index_with(vec![eb, sum], Vec::new());
     assert!(
