@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0001"
 tests = [
-  "crates/ripr/tests/unary_tail_return_pin.rs::a_deferred_operand_macro_text_or_call_after_divergence_is_not_reachable_unrevealed",
+  "crates/ripr/tests/return_value_contracts/unary_tail_return_pin.rs::a_deferred_operand_macro_text_or_call_after_divergence_is_not_reachable_unrevealed",
 ]
 
 [[extend]]

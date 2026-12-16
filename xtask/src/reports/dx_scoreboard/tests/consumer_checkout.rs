@@ -2,6 +2,89 @@
 
 use super::*;
 
+pub(super) fn consumer_cargo_environment(
+    workspace: &Path,
+    target_override: Option<PathBuf>,
+) -> Result<[(&'static str, String); 2], String> {
+    // Match fixture preparation: only the unset default is workspace-relative.
+    // An explicit relative target keeps the nested Cargo child's working directory.
+    let target = target_override.unwrap_or_else(|| workspace.join("target"));
+    let debug = crate::ripr_debug_binary_in(Some(target));
+    let private = crate::reports::fixtures::isolated_default_target_dir(&debug)?;
+    let dir = crate::path_to_utf8(&private, "scoreboard fixture target")?.to_owned();
+    Ok([
+        ("CARGO_TARGET_DIR", dir.clone()),
+        ("CARGO_BUILD_BUILD_DIR", dir),
+    ])
+}
+
+#[test]
+fn private_cargo_outputs_follow_unset_absolute_and_relative_targets() -> Result<(), String> {
+    let _cwd = crate::acquire_test_cwd_read_guard();
+    let cwd = std::env::current_dir().map_err(|err| err.to_string())?;
+    let workspace = cwd.join("scoreboard-workspace");
+    let absolute = cwd.join("scoreboard-absolute-target");
+    let relative = PathBuf::from("scoreboard-relative-target");
+    for (target_override, expected) in [
+        (None, workspace.join("target/fixture-variants/default")),
+        (
+            Some(absolute.clone()),
+            absolute.join("fixture-variants/default"),
+        ),
+        (
+            Some(relative.clone()),
+            cwd.join(&relative).join("fixture-variants/default"),
+        ),
+    ] {
+        let environment = consumer_cargo_environment(&workspace, target_override)?;
+        let expected = crate::path_to_utf8(&expected, "expected private target")?.to_owned();
+        assert_eq!(
+            environment,
+            [
+                ("CARGO_TARGET_DIR", expected.clone()),
+                ("CARGO_BUILD_BUILD_DIR", expected),
+            ]
+        );
+    }
+    Ok(())
+}
+
+// A configured build.target can leave an older native binary in the same private
+// target. Recreate the two layouts without compiling another product in this test.
+fn check_target_override_artifact(root: &Path) -> Result<(), String> {
+    let manifest = crate::repo_root()?.join("crates/ripr/Cargo.toml");
+    let target =
+        std::path::absolute(root.join("cargo-artifact-control")).map_err(|err| err.to_string())?;
+    let name = format!("ripr{}", std::env::consts::EXE_SUFFIX);
+    let host = target.join("debug").join(&name);
+    let configured = target.join("x86_64-unknown-linux-gnu/debug").join(&name);
+    for (file, bytes) in [(&host, "stale host"), (&configured, "configured target")] {
+        fs::create_dir_all(file.parent().ok_or("missing fixture directory")?)
+            .map_err(|err| err.to_string())?;
+        fs::write(file, bytes).map_err(|err| err.to_string())?;
+    }
+    let artifact = json!({
+        "reason": "compiler-artifact", "manifest_path": manifest,
+        "target": {"name": "ripr", "kind": ["bin"]}, "profile": {"test": false},
+        "executable": configured,
+    });
+    let selected = scoreboard_ripr_artifact(&artifact.to_string(), &manifest)?;
+    assert_eq!(
+        fs::read_to_string(selected).map_err(|err| err.to_string())?,
+        "configured target"
+    );
+    fs::remove_file(&configured).map_err(|err| err.to_string())?;
+    let expected = format!(
+        "expected one existing absolute executable for the workspace ripr bin, got {:?}",
+        [configured]
+    );
+    assert_eq!(
+        scoreboard_ripr_artifact(&artifact.to_string(), &manifest),
+        Err(expected)
+    );
+    Ok(())
+}
+
 #[test]
 fn measured_consumers_use_the_private_pin_and_preserve_the_cached_source() -> Result<(), String> {
     let _cwd = crate::acquire_test_cwd_read_guard();
@@ -13,6 +96,7 @@ fn measured_consumers_use_the_private_pin_and_preserve_the_cached_source() -> Re
         }
     }
     let fixture = Fixture(crate::tests::temp_dir("dx-measured-consumer-root"));
+    check_target_override_artifact(&fixture.0)?;
     let corpus = fixture.0.join("corpus");
     let source = corpus.join("fixture");
     fs::create_dir_all(source.join("src")).map_err(|err| err.to_string())?;
@@ -76,7 +160,8 @@ fn measured_consumers_use_the_private_pin_and_preserve_the_cached_source() -> Re
     // Exercise the proposed wrong-root command against the same real binary.
     // Its failure must be the malformed cached config, not a setup/timeout.
     let wrong_args = warm_check_args(&source.display().to_string(), &base);
-    let wrong_root = run_measured_check(&wrong_args, &fixture.0.join("wrong-root-cache"))?;
+    let wrong_root =
+        run_measured_check_with_binary(&binary, &wrong_args, &fixture.0.join("wrong-root-cache"))?;
     assert!(!wrong_root.output.timed_out, "wrong-root control timed out");
     assert!(
         wrong_root

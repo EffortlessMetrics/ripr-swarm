@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0120"
 tests = [
-  "crates/ripr/tests/rust_assertion_provider_macro_inventory.rs::provider_assertion_macro_inventory_matches_current_behavior",
+  "crates/ripr/tests/assertion_contracts/rust_assertion_provider_macro_inventory.rs::provider_assertion_macro_inventory_matches_current_behavior",
 ]
 fixtures = [
   "fixtures/rust_tolerance_ne_assertion_macro_limitation",
