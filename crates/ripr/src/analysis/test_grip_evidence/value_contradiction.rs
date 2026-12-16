@@ -488,6 +488,22 @@ impl PointerReturnChange {
     /// Refuse only a completed comparison that proves this call misses the
     /// change. Unknown folds and equivalent rewrites keep today's reading.
     pub(in crate::analysis) fn is_invisible_at_call(&self, call: &str) -> bool {
+        self.is_invisible_at_call_in(call, None)
+    }
+
+    /// [`Self::is_invisible_at_call`], with a plain-name argument read as the
+    /// integer literal its one immutable `let` binds in `test_body` (#17956,
+    /// see [`let_bound_argument`]), so a derived pin reads `owner(n)` under
+    /// `let n = 0;` as the bare call does.
+    pub(in crate::analysis) fn is_invisible_at_call_in_test(
+        &self,
+        call: &str,
+        test_body: &str,
+    ) -> bool {
+        self.is_invisible_at_call_in(call, Some(test_body))
+    }
+
+    fn is_invisible_at_call_in(&self, call: &str, test_body: Option<&str>) -> bool {
         let Some(baseline) = self.folded_baseline() else {
             return false;
         };
@@ -499,7 +515,12 @@ impl PointerReturnChange {
         };
         let environment = BTreeMap::new();
         let mut values = Vec::new();
-        for argument in super::split_top_level_commas(&inside) {
+        let arguments = super::split_top_level_commas(&inside);
+        let arguments = match test_body {
+            Some(body) => let_bound_argument::with_let_bound_literals(body, arguments),
+            None => arguments,
+        };
+        for argument in arguments {
             let Some(value) = fold_expression(&argument, &environment) else {
                 return false;
             };
