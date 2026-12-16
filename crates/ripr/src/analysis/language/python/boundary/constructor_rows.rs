@@ -34,7 +34,9 @@ use super::{
     candidate_call_rows, owner_call_names,
 };
 use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names, nested_blocks};
-use crate::analysis::language::python::module_constants::visit_exprs_in_statements;
+use crate::analysis::language::python::module_constants::{
+    visit_exprs_in_statements, visit_statements, walk_expr,
+};
 use crate::analysis::language::python::related_tests::python_text_hides_code;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::{OwnerKind, PythonParameter};
@@ -260,34 +262,173 @@ fn dataclass_inputs(
     {
         return None;
     }
+    // The line reader must see the same fields, in the same order, as the
+    // class body's annotated statements: `a: int; pad: int = 9` is two
+    // fields on one line (#18123 review). Each annotation must also be
+    // spelled with plain type names, so an imported alias of a pseudo-field
+    // marker cannot hide behind another name.
+    let fields = dataclass_fields(&module, class)?;
+    if fields.len() != parameters.len()
+        || fields
+            .iter()
+            .zip(&parameters)
+            .any(|((name, _), parameter)| *name != parameter.name)
+        || fields
+            .iter()
+            .any(|(_, annotation)| !plain_annotation(&module, annotation))
+    {
+        return None;
+    }
     // A pseudo-field marker under another name (`from typing import
     // ClassVar as CV`, `CV = ClassVar`) would be read as an initializer
     // parameter and shift positional binding (#18123 review).
-    if renames_field_marker(lines) {
+    if renames_field_marker(&module, lines) {
         return None;
     }
     Some((parameters, aliases))
 }
 
-/// Whether a top-level line imports from `typing`, `typing_extensions` or
-/// `dataclasses` under another name, or binds a module-level name to an
+/// The names and annotations of the annotated assignments at the top level
+/// of the sole top-level `class <class>` body, in order.
+fn dataclass_fields<'m>(module: &'m Mod, class: &str) -> Option<Vec<(String, &'m Expr)>> {
+    let definition = class_definition(module, class)?;
+    let mut fields = Vec::new();
+    for statement in &definition.body {
+        if let Stmt::AnnAssign(assign) = statement {
+            let Expr::Name(name) = assign.target.as_ref() else {
+                return None;
+            };
+            fields.push((name.id.to_string(), assign.annotation.as_ref()));
+        }
+    }
+    Some(fields)
+}
+
+/// Type names a dataclass field annotation may use: builtins and the
+/// `typing` generics that do not change how the field is initialized.
+const PLAIN_TYPE_NAMES: [&str; 22] = [
+    "int",
+    "str",
+    "float",
+    "bool",
+    "bytes",
+    "complex",
+    "list",
+    "dict",
+    "tuple",
+    "set",
+    "frozenset",
+    "object",
+    "Optional",
+    "Union",
+    "List",
+    "Dict",
+    "Tuple",
+    "Set",
+    "FrozenSet",
+    "Sequence",
+    "Mapping",
+    "Any",
+];
+
+/// Whether a field annotation uses only plain type names (subscripts, `|`,
+/// tuples and `None` around them), none of which the module rebinds other
+/// than by a plain `from typing import <name>`.
+fn plain_annotation(module: &Mod, annotation: &Expr) -> bool {
+    let mut plain = true;
+    walk_expr(annotation, &mut |node| match node {
+        Expr::Name(name) => {
+            let id = name.id.as_str();
+            if !PLAIN_TYPE_NAMES.contains(&id) || module_rebinds(module, id) {
+                plain = false;
+            }
+        }
+        Expr::Subscript(_) | Expr::Tuple(_) | Expr::BinOp(_) => {}
+        Expr::Constant(constant) if matches!(constant.value, ast::Constant::None) => {}
+        _ => plain = false,
+    });
+    plain
+}
+
+/// Whether any module statement outside function and class bodies binds
+/// `name` other than by `from typing import <name>` (no `as`).
+fn module_rebinds(module: &Mod, name: &str) -> bool {
+    fn any(block: &[Stmt], name: &str) -> bool {
+        block.iter().any(|statement| {
+            let typing_import = matches!(
+                statement,
+                Stmt::ImportFrom(import) if import.module.as_deref().is_some_and(|module| {
+                    matches!(module, "typing" | "typing_extensions")
+                }) && import.names.iter().all(|alias| alias.asname.is_none())
+            );
+            (statement_assigns(statement, name) && !typing_import)
+                || matches!(
+                    statement,
+                    Stmt::FunctionDef(function) if function.name.as_str() == name
+                )
+                || matches!(
+                    statement,
+                    Stmt::AsyncFunctionDef(function) if function.name.as_str() == name
+                )
+                || matches!(statement, Stmt::ClassDef(class) if class.name.as_str() == name)
+                || (!matches!(
+                    statement,
+                    Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+                ) && nested_blocks(statement)
+                    .into_iter()
+                    .any(|inner| any(inner, name)))
+        })
+    }
+    let Mod::Module(module) = module else {
+        return true;
+    };
+    any(&module.body, name)
+}
+
+/// Whether the module imports from `typing`, `typing_extensions` or
+/// `dataclasses` under another name, at any statement depth and over any
+/// number of lines (`from typing import (\n    ClassVar as CV,\n)`, #18123
+/// review).
+fn imports_marker_module_as(module: &Mod) -> bool {
+    let marker_module = |module: &str| {
+        ["typing", "typing_extensions", "dataclasses"]
+            .iter()
+            .any(|root| module == *root || module.starts_with(&format!("{root}.")))
+    };
+    let mut renamed = false;
+    if let Mod::Module(module) = module {
+        visit_statements(&module.body, &mut |statement| match statement {
+            Stmt::Import(import) => {
+                renamed |= import
+                    .names
+                    .iter()
+                    .any(|alias| alias.asname.is_some() && marker_module(&alias.name));
+            }
+            Stmt::ImportFrom(import) => {
+                renamed |= import
+                    .module
+                    .as_deref()
+                    .is_some_and(|module| marker_module(module))
+                    && import.names.iter().any(|alias| alias.asname.is_some());
+            }
+            _ => {}
+        });
+    }
+    renamed
+}
+
+/// Whether the module imports a dataclass pseudo-field marker module under
+/// another name, or a top-level line binds a module-level name to an
 /// expression that mentions a dataclass pseudo-field marker.
-fn renames_field_marker(lines: &[&str]) -> bool {
+fn renames_field_marker(module: &Mod, lines: &[&str]) -> bool {
+    if imports_marker_module_as(module) {
+        return true;
+    }
     lines.iter().any(|line| {
         if leading(line) != 0 {
             return false;
         }
         let trimmed = line.trim();
-        let typing_import = ["typing", "typing_extensions", "dataclasses"]
-            .iter()
-            .any(|module| {
-                trimmed.starts_with(&format!("from {module} "))
-                    || trimmed.starts_with(&format!("from {module}."))
-                    || trimmed.starts_with(&format!("import {module}"))
-            });
-        if typing_import {
-            return trimmed.split_whitespace().any(|word| word == "as");
-        }
         let assigns = trimmed.split_once('=').is_some_and(|(target, value)| {
             !value.starts_with('=')
                 && !target.ends_with(['!', '<', '>', '='])
@@ -341,7 +482,30 @@ fn method_stores(
     {
         return None;
     }
+    // A base class, metaclass or class decorator can supply attribute hooks
+    // or replace the class; an attribute hook in the class itself can
+    // change the value a store writes (`__setattr__` clamping `retries`,
+    // #18123 review).
+    let definition = class_definition(&module, class)?;
+    let plain_base = |base: &Expr| matches!(base, Expr::Name(name) if name.id.as_str() == "object");
+    if !definition.bases.iter().all(plain_base)
+        || !definition.keywords.is_empty()
+        || (owner.name == "__init__" && !definition.decorator_list.is_empty())
+        || ATTRIBUTE_HOOKS
+            .iter()
+            .any(|hook| defines_method(&module, class, hook))
+    {
+        return None;
+    }
     let body = method_body(&module, class, &owner.name)?.to_vec();
+    // A method call on the receiver (`self.normalize()`) can rewrite a field
+    // after its store, and a class-scope binding of an attribute the body
+    // reads or writes may be a property or descriptor that runs code: only
+    // attributes the class leaves unbound or binds to literals are read
+    // (#18123 review).
+    if receiver_runs_class_code(&module, class, &body) {
+        return None;
+    }
     // `alias = self; alias.retries = 0` or `helper(self)` can write the
     // receiver under another name, which the store list cannot see: only
     // `self.<attr>` uses are read (#18123 review).
@@ -353,8 +517,16 @@ fn method_stores(
     Some((body, stored))
 }
 
-/// The body of the sole `def <method>` in the sole top-level `class <class>`.
-fn method_body<'m>(module: &'m Mod, class: &str, method: &str) -> Option<&'m [Stmt]> {
+/// Methods that intercept attribute reads or writes on an instance.
+const ATTRIBUTE_HOOKS: [&str; 4] = [
+    "__setattr__",
+    "__getattribute__",
+    "__getattr__",
+    "__delattr__",
+];
+
+/// The sole top-level `class <class>` definition.
+fn class_definition<'m>(module: &'m Mod, class: &str) -> Option<&'m ast::StmtClassDef> {
     let Mod::Module(module) = module else {
         return None;
     };
@@ -362,9 +534,60 @@ fn method_body<'m>(module: &'m Mod, class: &str, method: &str) -> Option<&'m [St
         Stmt::ClassDef(definition) if definition.name.as_str() == class => Some(definition),
         _ => None,
     });
-    let (Some(definition), None) = (classes.next(), classes.next()) else {
-        return None;
-    };
+    match (classes.next(), classes.next()) {
+        (Some(definition), None) => Some(definition),
+        _ => None,
+    }
+}
+
+/// Whether the method body calls a method on `self`, or uses a `self.<attr>`
+/// that the class scope binds other than to a literal (a method, property
+/// or descriptor whose code may run on access).
+fn receiver_runs_class_code(module: &Mod, class: &str, body: &[Stmt]) -> bool {
+    let mut runs = false;
+    let mut attributes = BTreeSet::new();
+    visit_exprs_in_statements(body, &mut |expression| match expression {
+        Expr::Call(call) if self_attribute(&call.func).is_some() => runs = true,
+        _ => {
+            if let Some(attribute) = self_attribute(expression) {
+                attributes.insert(attribute.to_string());
+            }
+        }
+    });
+    runs || attributes
+        .iter()
+        .any(|attribute| !class_binds_only_literals(module, class, attribute))
+}
+
+/// Whether every class-scope binding of `name` in `class <class>` is a plain
+/// or annotated assignment of a literal constant (or a bare annotation).
+fn class_binds_only_literals(module: &Mod, class: &str, name: &str) -> bool {
+    !class_body_binds(module, class, |statement| {
+        let literal = |value: &Expr| matches!(value, Expr::Constant(_));
+        let plain = match statement {
+            Stmt::Assign(assign) => {
+                matches!(assign.targets.as_slice(), [Expr::Name(target)] if target.id.as_str() == name)
+                    && literal(&assign.value)
+            }
+            Stmt::AnnAssign(assign) => {
+                matches!(assign.target.as_ref(), Expr::Name(target) if target.id.as_str() == name)
+                    && assign.value.as_deref().is_none_or(literal)
+            }
+            _ => false,
+        };
+        let binds = match statement {
+            Stmt::FunctionDef(function) => function.name.as_str() == name,
+            Stmt::AsyncFunctionDef(function) => function.name.as_str() == name,
+            Stmt::ClassDef(definition) => definition.name.as_str() == name,
+            _ => statement_assigns(statement, name),
+        };
+        binds && !plain
+    })
+}
+
+/// The body of the sole `def <method>` in the sole top-level `class <class>`.
+fn method_body<'m>(module: &'m Mod, class: &str, method: &str) -> Option<&'m [Stmt]> {
+    let definition = class_definition(module, class)?;
     let mut methods = definition.body.iter().filter(|statement| {
         matches!(statement, Stmt::FunctionDef(function) if function.name.as_str() == method)
             || matches!(statement, Stmt::AsyncFunctionDef(function) if function.name.as_str() == method)
@@ -695,7 +918,11 @@ const PLAIN_CALLS: [&str; 12] = [
 fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
     let body = test.body_text.as_str();
     let bytes = body.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    // Python names may be non-ASCII (`fabriqué(0)`): every byte of a
+    // non-ASCII character counts as part of a name, so a call through such
+    // a name is scanned whole (#18123 review).
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
+    let shadowed = shadowed_names(test);
     let next_is_call = |end: usize| body[end..].trim_start().starts_with('(');
     // The class named without a call.
     for name in names {
@@ -764,6 +991,13 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
         if !names.iter().any(|name| name == ident)
             && !INERT_BUILTINS.contains(&ident)
             && !PLAIN_CALLS.contains(&ident)
+        {
+            return true;
+        }
+        // A builtin's name bound to something else (`from helpers import
+        // build as abs`) calls that instead (#18123 review).
+        if !names.iter().any(|name| name == ident)
+            && shadowed.as_ref().is_none_or(|bound| bound.contains(ident))
         {
             return true;
         }
@@ -843,6 +1077,43 @@ fn plain_dataclass_header(lines: &[&str], class: &str) -> Option<usize> {
     ) && lines[header].trim_end().ends_with(':')
         && !lines[header].contains('('))
     .then_some(header)
+}
+
+/// Names the test's file or body binds: import aliases, the test's
+/// parameters and body bindings, and every name the file spells outside its
+/// test functions (a module-level `abs = build` or `def abs(...)`). None
+/// when the body does not parse as one function or the file was not read.
+fn shadowed_names(test: &PythonTest) -> Option<BTreeSet<String>> {
+    let Ok(Mod::Module(module)) = parse_module_result(&test.file, &test.body_text) else {
+        return None;
+    };
+    let (arguments, statements) = match module.body.as_slice() {
+        [Stmt::FunctionDef(function)] => (function.args.as_ref(), &function.body),
+        [Stmt::AsyncFunctionDef(function)] => (function.args.as_ref(), &function.body),
+        _ => return None,
+    };
+    let mut bound: BTreeSet<String> = test
+        .imports
+        .iter()
+        .map(|import| import.alias.clone())
+        .collect();
+    for argument in arguments
+        .posonlyargs
+        .iter()
+        .chain(&arguments.args)
+        .chain(&arguments.kwonlyargs)
+    {
+        bound.insert(argument.def.arg.to_string());
+    }
+    bound_names(statements, &mut bound);
+    bound.extend(
+        test.constant_rebinding
+            .outside_test_names
+            .as_deref()?
+            .iter()
+            .cloned(),
+    );
+    Some(bound)
 }
 
 /// Whether the test's file may build the class outside its test functions:

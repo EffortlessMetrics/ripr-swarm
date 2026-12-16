@@ -3253,6 +3253,38 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let conditional_new = "class Config:\n    if True:\n        def __new__(cls, *args, **kwargs):\n            return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let field_unpacked = field_rebound.replace("    retries = 0\n", "    retries, other = 0, 1\n");
     assert_ne!(field_unpacked, field_rebound);
+    // #18123 review (a48180b4): two fields on one line, a pseudo-field
+    // marker module imported under another name across lines, an attribute
+    // hook or base class, and receiver code (a method call, a property) can
+    // each change the value the guard reads, so the rows abstain.
+    let raise = "            raise ValueError(\"retries must be non-negative\")\n";
+    let same_line_fields = format!(
+        "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    a: int; pad: int = 9\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    // Either the import check or the annotation check alone stops
+    // `CV[int]`; either the import check or the literal-binding check alone
+    // stops `f(default=3)`. Each case reads unmatched with both disabled.
+    // `receiver_call` is likewise stopped by the call check and by the
+    // binding check on `normalize`; `same_line_fields` only by the field
+    // cross-check.
+    let multiline_marker = format!(
+        "from dataclasses import dataclass\nfrom typing import (\n    ClassVar as CV,\n)\n\n\n@dataclass\nclass Config:\n    marker: CV[int] = 1\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let multiline_field = format!(
+        "from dataclasses import dataclass\nfrom dataclasses import (\n    field as f,\n)\n\n\n@dataclass\nclass Config:\n    retries: int = f(default=3)\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let setattr_hook = format!(
+        "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n    def __setattr__(self, name, value):\n        object.__setattr__(self, name, max(value, 0))\n"
+    );
+    let based = format!(
+        "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
+    let receiver_call = format!(
+        "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        self.normalize()\n        if self.retries <= 0:\n{raise}\n    def normalize(self):\n        self.retries = max(self.retries, 0)\n"
+    );
+    let receiver_property = format!(
+        "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        audit = self.audit\n        if self.retries <= 0:\n{raise}\n    @property\n    def audit(self):\n        self.retries = 0\n        return True\n"
+    );
     let conditional_redefinition = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        def __init__(self, retries=3):\n            self.retries = 0\n";
     for (owner, line) in [
         (with_new, 7),
@@ -3268,6 +3300,13 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (conditional_new, 8),
         (conditional_redefinition, 4),
         (field_unpacked.as_str(), 9),
+        (same_line_fields.as_str(), 10),
+        (multiline_marker.as_str(), 13),
+        (multiline_field.as_str(), 12),
+        (setattr_hook.as_str(), 4),
+        (based.as_str(), 8),
+        (receiver_call.as_str(), 5),
+        (receiver_property.as_str(), 5),
     ] {
         let finding = classify_finding_with_source(
             owner,
@@ -3287,6 +3326,26 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             "{owner}"
         );
     }
+    // Plain `typing` annotations keep the rows: the off-boundary tests still
+    // report the boundary input unmatched.
+    let optional = "from dataclasses import dataclass\nfrom typing import Optional\n\n\n@dataclass\nclass Config:\n    retries: Optional[int] = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let finding = classify_finding_with_source(
+        optional,
+        10,
+        old,
+        &test_module(imports, off_boundary),
+        false,
+        Some(optional),
+    )?;
+    assert_eq!(
+        reading(finding),
+        (
+            ExposureClass::WeaklyExposed,
+            Some("strong_oracle_observes_changed_sink_token".to_string()),
+            true,
+        ),
+        "Optional[int] field"
+    );
     // #18123 review: `Config()` takes the default that the later
     // `retries, other = 0, 1` rebinds (0, on the boundary), not the 3 the
     // field reader saw, so the rows abstain rather than report the boundary
@@ -3310,11 +3369,21 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // rows abstain rather than report the boundary input unmatched. Each
     // case reads unmatched without its check; the quoted `")"` case once
     // hid `key=` from a paren-matching reader (#18123 review).
+    // A factory under a non-ASCII name, or under a builtin's name, is a
+    // call the scanner must count too (#18123 review, a48180b4).
     let factory_imports = "import pytest\n\nfrom src.shop import Config, build";
-    for built in [
-        "cfg = next(map(build, [0]))",
-        "cfg = min([0], key=build)",
-        "cfg = sorted([\")\"], key=build)[0]",
+    let renamed_imports = |alias: &str| {
+        format!(
+            "import pytest\n\nfrom src.shop import Config\nfrom src.helpers import build as {alias}"
+        )
+    };
+    let (accented, builtin) = (renamed_imports("fabriqué"), renamed_imports("abs"));
+    for (factory_imports, built) in [
+        (factory_imports, "cfg = next(map(build, [0]))"),
+        (factory_imports, "cfg = min([0], key=build)"),
+        (factory_imports, "cfg = sorted([\")\"], key=build)[0]"),
+        (accented.as_str(), "cfg = fabriqué(0)"),
+        (builtin.as_str(), "cfg = abs(0)"),
     ] {
         let test = format!(
             "{off_boundary}\n\ndef test_built():\n    assert Config(retries=5).retries == 5\n    {built}\n    assert cfg.retries == 0\n"
