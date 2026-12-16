@@ -3139,29 +3139,56 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     }
     // #18123 review: the rows are not the input set when the body replaces
     // the constructed value before the guard, or when the test builds the
-    // class another way. Each test below goes red on the edit.
+    // class another way. Each test below goes red on the edit, so the rows
+    // must abstain and leave the reading the other rules give. Those rules
+    // read a field taken from the built object as a different sink, so that
+    // reading is weakly_exposed for most of them; each pinned pair is what
+    // the same case gives with the constructor rows disabled.
+    let reading = |finding: crate::domain::Finding| (finding.class, finding.alignment_reason);
+    let different_sink = (
+        ExposureClass::WeaklyExposed,
+        Some("strong_oracle_observes_different_sink".to_string()),
+    );
     let plain = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
-    let replaced: [(&str, usize, &str); 3] = [
+    let replaced: [(&str, usize, &str, bool); 3] = [
         (
             "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        self.retries = self.retries + 1\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
             10,
             "def test_bumped():\n    c = Config(retries=-1)\n    assert c.retries == 0\n",
+            true,
         ),
         (
             "class Config:\n    def __init__(self, retries=None):\n        if retries is None: retries = 0\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
             5,
             "def test_default():\n    c = Config(None)\n    assert c.retries == 0\n",
+            false,
         ),
         (
             "class Config:\n    def __init__(self, retries=3, extra=0):\n        retries, extra = extra, retries\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
             5,
             "def test_swapped():\n    c = Config(5, 0)\n    assert c.retries == 0\n",
+            false,
         ),
     ];
-    for (owner, line, test) in replaced {
+    for (owner, line, test, changed_sink) in replaced {
+        let expected = if changed_sink {
+            (
+                ExposureClass::Exposed,
+                Some("strong_oracle_observes_changed_sink_token".to_string()),
+            )
+        } else {
+            different_sink.clone()
+        };
         assert_eq!(
-            classify_with_owner_source(owner, line, old, &test_module(imports, test))?,
-            ExposureClass::Exposed,
+            reading(classify_finding_with_source(
+                owner,
+                line,
+                old,
+                &test_module(imports, test),
+                false,
+                Some(owner),
+            )?),
+            expected,
             "{owner}"
         );
     }
@@ -3175,8 +3202,15 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         "CFG = Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b():\n    assert CFG.retries == 0\n",
     ] {
         assert_eq!(
-            classify_with_owner_source(plain, 4, old, &test_module(imports, test))?,
-            ExposureClass::Exposed,
+            reading(classify_finding_with_source(
+                plain,
+                4,
+                old,
+                &test_module(imports, test),
+                false,
+                Some(plain),
+            )?),
+            different_sink,
             "{test}"
         );
     }
