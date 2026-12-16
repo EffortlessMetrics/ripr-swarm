@@ -3283,6 +3283,9 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let rebound_object = format!(
         "class Clamp:\n    def __setattr__(self, name, value):\n        super().__setattr__(name, max(value, 0))\n\n\nobject = Clamp\n\n\nclass Config(object):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
     );
+    // An ordinary `object` base abstains too: a conservative trade-off.
+    let plain_object = init.replace("class Config:", "class Config(object):");
+    assert_ne!(plain_object, init);
     let receiver_call = format!(
         "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        self.normalize()\n        if self.retries <= 0:\n{raise}\n    def normalize(self):\n        self.retries = max(self.retries, 0)\n"
     );
@@ -3310,6 +3313,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (setattr_hook.as_str(), 4),
         (based.as_str(), 8),
         (rebound_object.as_str(), 12),
+        (plain_object.as_str(), 4),
         (receiver_call.as_str(), 5),
         (receiver_property.as_str(), 5),
     ] {
