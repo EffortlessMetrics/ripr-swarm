@@ -1146,6 +1146,7 @@ pub(crate) fn capture_bytes_in_dir_with_timeout(
         ByteCaptureEnvironment::Inherited { envs, env_remove },
         (timeout, None),
         error_context,
+        None,
     )
 }
 
@@ -1171,6 +1172,7 @@ pub(crate) fn capture_bytes_in_dir_with_input_timeout(
         },
         (timeout, None),
         error_context,
+        None,
     )
 }
 
@@ -1201,6 +1203,7 @@ pub(crate) fn capture_bytes_in_dir_with_budget(
         },
         (budget.timeout, Some(budget)),
         error_context,
+        None,
     )
 }
 
@@ -1222,6 +1225,7 @@ pub(crate) fn capture_bytes_in_dir_with_env_budget(
         ByteCaptureEnvironment::Inherited { envs, env_remove },
         (budget.timeout, Some(budget)),
         error_context,
+        None,
     )
 }
 
@@ -1243,6 +1247,7 @@ pub(crate) fn capture_bytes_in_dir_with_input_env_budget(
         ByteCaptureEnvironment::Inherited { envs, env_remove },
         (budget.timeout, Some(budget)),
         error_context,
+        None,
     )
 }
 
@@ -1264,6 +1269,35 @@ pub(crate) fn capture_bytes_in_dir_with_input_clean_env_budget(
         ByteCaptureEnvironment::Cleared { envs },
         (budget.timeout, Some(budget)),
         error_context,
+        None,
+    )
+}
+
+/// `capture_bytes_in_dir_with_input_env_budget` for a JSON-RPC stdio
+/// session: stdin stays open until the child has written `responses` lines
+/// that carry a JSON-RPC `id`, then closes. A server that cancels running work
+/// on stdin EOF (`ripr mcp --stdio`, #18022) therefore answers a whole scripted
+/// batch. If the child never answers them all, the deadline kill closes stdout
+/// and stdin is closed then.
+pub(crate) fn capture_bytes_in_dir_with_input_env_budget_until_responses(
+    program: &Path,
+    args: &[String],
+    source: (&Path, &[u8]),
+    envs: (&[(&str, &str)], &[&str]),
+    budget: ByteCaptureBudget,
+    responses: usize,
+    error_context: &str,
+) -> Result<TimedBytesOutput, String> {
+    let (envs, env_remove) = envs;
+    let (cwd, input) = source;
+    capture_bytes_with_input(
+        program,
+        args,
+        (cwd, Some(input)),
+        ByteCaptureEnvironment::Inherited { envs, env_remove },
+        (budget.timeout, Some(budget)),
+        error_context,
+        Some(responses),
     )
 }
 
@@ -1284,6 +1318,7 @@ fn capture_bytes_with_input(
     environment: ByteCaptureEnvironment<'_>,
     deadline: (Duration, Option<ByteCaptureBudget>),
     error_context: &str,
+    hold_stdin_until_responses: Option<usize>,
 ) -> Result<TimedBytesOutput, String> {
     let (cwd, input) = source;
     let (timeout, budget) = deadline;
@@ -1322,6 +1357,19 @@ fn capture_bytes_with_input(
         .stderr_pipe()
         .take()
         .ok_or_else(|| format!("failed to capture stderr for {error_context}"))?;
+    // The release signal fires once the child has answered enough requests,
+    // or is dropped when stdout ends (exit or deadline kill).
+    let (stdout, stdin_release) = match hold_stdin_until_responses {
+        Some(responses) => {
+            let (release, released) = mpsc::channel();
+            (
+                Box::new(ResponseCountingReader::new(stdout, responses, release))
+                    as Box<dyn Read + Send>,
+                Some(released),
+            )
+        }
+        None => (Box::new(stdout) as Box<dyn Read + Send>, None),
+    };
     let (stdout_handle, stdout_rx) =
         spawn_byte_reader_channel(stdout, budget.map(|v| ("stdout", v.stdout_bytes)));
     let (stderr_handle, stderr_rx) =
@@ -1338,7 +1386,14 @@ fn capture_bytes_with_input(
         let _input_writer = thread::Builder::new()
             .name("bounded-process-stdin".to_string())
             .spawn(move || {
-                let result = stdin.write_all(&bytes);
+                let result = stdin.write_all(&bytes).and_then(|()| stdin.flush());
+                if result.is_ok()
+                    && let Some(released) = stdin_release
+                {
+                    // Either the answers arrived or stdout closed; both end
+                    // the hold.
+                    let _ = released.recv();
+                }
                 drop(stdin);
                 let _ = sender.send(result);
             })
@@ -2222,6 +2277,72 @@ fn spawn_stream_reader_channel<T: Read + Send + 'static>(
     (handle, rx)
 }
 
+/// Passes a child's stdout through unchanged while counting complete lines
+/// that parse as a JSON object with an `id` (JSON-RPC responses; server
+/// notifications carry none). Sends one release once `wanted` are seen.
+struct ResponseCountingReader<R> {
+    inner: R,
+    wanted: usize,
+    seen: usize,
+    line: Vec<u8>,
+    release: Option<mpsc::Sender<()>>,
+}
+
+impl<R> ResponseCountingReader<R> {
+    fn new(inner: R, wanted: usize, release: mpsc::Sender<()>) -> Self {
+        let mut reader = Self {
+            inner,
+            wanted,
+            seen: 0,
+            line: Vec::new(),
+            release: Some(release),
+        };
+        reader.release_if_done();
+        reader
+    }
+
+    fn release_if_done(&mut self) {
+        if self.seen >= self.wanted
+            && let Some(release) = self.release.take()
+        {
+            let _ = release.send(());
+        }
+    }
+
+    fn observe(&mut self, bytes: &[u8]) {
+        if self.release.is_none() {
+            return;
+        }
+        for byte in bytes {
+            if *byte == b'\n' {
+                let is_response = serde_json::from_slice::<serde_json::Value>(&self.line)
+                    .ok()
+                    .is_some_and(|value| value.get("id").is_some());
+                self.line.clear();
+                if is_response {
+                    self.seen += 1;
+                    self.release_if_done();
+                    if self.release.is_none() {
+                        return;
+                    }
+                }
+            } else {
+                self.line.push(*byte);
+            }
+        }
+    }
+}
+
+impl<R: Read> Read for ResponseCountingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        if let Some(bytes) = buf.get(..read) {
+            self.observe(bytes);
+        }
+        Ok(read)
+    }
+}
+
 fn spawn_byte_reader_channel<T: Read + Send + 'static>(
     stream: T,
     limit: Option<(&'static str, usize)>,
@@ -2402,6 +2523,42 @@ mod tests {
             assert_eq!(ordinary(None), super::Duration::from_millis(millis));
             assert_eq!(measured(None), super::Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn a_response_counting_reader_releases_after_the_wanted_responses() -> Result<(), String> {
+        let stream = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{}}\n",
+        );
+        // A notification carries no id, so it never counts toward the hold.
+        let (release, released) = super::mpsc::channel();
+        let mut reader =
+            super::ResponseCountingReader::new(Cursor::new(stream.as_bytes()), 3, release);
+        let mut out = Vec::new();
+        reader
+            .read_to_end(&mut out)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(out, stream.as_bytes());
+        assert!(released.try_recv().is_err());
+        drop(reader);
+        // Stdout closing drops the sender: the writer's wait ends.
+        assert!(released.recv().is_err());
+
+        let (release, released) = super::mpsc::channel();
+        let mut reader =
+            super::ResponseCountingReader::new(Cursor::new(stream.as_bytes()), 2, release);
+        reader
+            .read_to_end(&mut Vec::new())
+            .map_err(|error| error.to_string())?;
+        assert_eq!(released.try_recv(), Ok(()));
+
+        // Nothing to wait for releases at once.
+        let (release, released) = super::mpsc::channel();
+        let _reader = super::ResponseCountingReader::new(Cursor::new(&b""[..]), 0, release);
+        assert_eq!(released.try_recv(), Ok(()));
+        Ok(())
     }
 
     #[test]
