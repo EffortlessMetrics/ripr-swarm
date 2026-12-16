@@ -1469,3 +1469,89 @@ fn given_a_rebound_function_mid_chain_then_the_walk_stops_at_it() -> Result<(), 
     );
     Ok(())
 }
+
+#[test]
+fn given_functools_without_import_provenance_then_the_helper_is_not_followed() -> Result<(), String>
+{
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let body = "def helper(x):\n    return x > 0\n\n\n";
+    let tail = "\ndef make(x):\n    return helper(x)\n";
+    // No `import functools`: the receiver is an unbound or local name.
+    for head in [
+        "",
+        "class LocalDecorators:\n    def cache(self, fn):\n        return lambda *a, **k: True\n\n\nfunctools = LocalDecorators()\n\n\n",
+    ] {
+        let source = format!("{head}{body}@functools.cache{tail}");
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{head}"
+        );
+    }
+    // A bare name never imported from functools is not the stdlib decorator.
+    let bare = format!("{body}@cache{tail}");
+    assert!(helper_relations(&bare, tests, "helper")?.is_empty());
+    // Control: the same spelling with `import functools` is followed.
+    let control = format!("import functools\n\n\n{body}@functools.cache{tail}");
+    assert_eq!(helper_relations(&control, tests, "helper")?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn given_a_memoization_call_form_that_passes_a_callable_then_the_helper_is_not_followed()
+-> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let body = "def helper(x):\n    return x > 0\n\n\n";
+    let tail = "\ndef make(x):\n    return helper(x)\n";
+    let head = "from functools import cache, lru_cache\n\n\n";
+    for decorator in ["@cache(replace)", "@cache()", "@lru_cache(replace)"] {
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{decorator}"
+        );
+    }
+    for decorator in [
+        "@cache",
+        "@lru_cache",
+        "@lru_cache(maxsize=128)",
+        "@lru_cache(128)",
+        "@lru_cache(None)",
+    ] {
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert_eq!(
+            helper_relations(&source, tests, "helper")?.len(),
+            1,
+            "{decorator}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_nested_helper_behind_an_opaque_decorated_caller_then_no_limit_is_attributed()
+-> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let source = "from vendor import validator\n\n\ndef container():\n    def leaf(x):\n        return x > 0\n    return leaf\n\n\n@validator\ndef make(x):\n    return leaf(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    assert!(
+        owners
+            .iter()
+            .any(|owner| owner.name == "leaf" && owner.qualified_name == "container.leaf"),
+        "fixture must parse the nested owner"
+    );
+    let all_tests = extract_tests(Path::new("tests/test_version.py"), tests);
+    let finding = classify_change(
+        Path::new("src/version.py"),
+        6,
+        "        return x > 0",
+        &owners,
+        &all_tests,
+    );
+    assert!(
+        finding.is_none_or(
+            |finding| finding.static_limit_kind != Some(StaticLimitKind::DecoratorIndirection)
+        ),
+        "a nested owner matches callers only by bare name"
+    );
+    Ok(())
+}

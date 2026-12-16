@@ -1143,6 +1143,8 @@ fn receiver_is_rebound_from_non_stdlib_functools(imports: &[PythonImport], recei
 /// stdlib qualified spelling unless `functools` is rebound (`import wrappers
 /// as functools` or `from helpers import functools`). `import functools as
 /// ft` then `@ft.lru_cache` is the same binding unless `ft` is also rebound.
+/// Every qualified spelling requires an `import functools` (or `as`) that
+/// binds the receiver; the name alone is not provenance.
 /// Call arguments are already dropped by `expr_full_name`.
 pub(super) fn is_imported_functools_memoization_decorator(
     decorator: &str,
@@ -1155,9 +1157,8 @@ pub(super) fn is_imported_functools_memoization_decorator(
         if receiver_is_rebound_from_non_stdlib_functools(imports, receiver) {
             return false;
         }
-        if receiver == "functools" {
-            return true;
-        }
+        // Explicit import provenance only: a bare `functools` receiver with no
+        // `import functools` may be any local object.
         return imports.iter().any(|import| {
             import_binds_stdlib_functools_module(import) && import.alias == receiver
         });
@@ -2260,6 +2261,7 @@ pub(super) fn opaque_decorated_caller_limit(
         || owner.is_module_owner()
         || owner.owner_kind != Some(OwnerKind::Function)
         || !owner.class_path.is_empty()
+        || owner.qualified_name != owner.name
     {
         return None;
     }

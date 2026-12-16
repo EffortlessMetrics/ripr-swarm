@@ -546,6 +546,31 @@ fn text_without_ranges(
     String::from_utf8(bytes).unwrap_or_default()
 }
 
+/// Whether a memoization decorator's call form still returns the decorated
+/// function's own behavior. `functools.cache` takes no arguments, so any
+/// `@cache(...)` call passes its argument as the function and replaces it.
+/// `@lru_cache(x)` takes a positional `maxsize`: an integer literal or `None`
+/// is a size, anything else may be a callable that `lru_cache` treats as the
+/// function. Followable: bare `@cache` / `@lru_cache`, `@lru_cache(maxsize=..)`
+/// (keyword only), `@lru_cache(<int literal>)` and `@lru_cache(None)`. A
+/// starred argument, a `**` unpacking or a call-of-a-call callee fails closed.
+fn memoization_call_form_followable(decorator: &Expr, name: &str) -> bool {
+    let Expr::Call(call) = decorator else {
+        return true;
+    };
+    if name.rsplit('.').next() != Some("lru_cache") || matches!(call.func.as_ref(), Expr::Call(_)) {
+        return false;
+    }
+    call.keywords.iter().all(|keyword| keyword.arg.is_some())
+        && call.args.iter().all(|arg| {
+            matches!(
+                arg,
+                Expr::Constant(constant)
+                    if matches!(constant.value, Constant::Int(_) | Constant::None)
+            )
+        })
+}
+
 fn owner_from_function(
     context: PythonOwnerContext<'_>,
     name: &str,
@@ -576,6 +601,7 @@ fn owner_from_function(
         // leading name must be bound exactly once and no later segment
         // assigned as an attribute in the module.
         if super::static_limits::is_imported_functools_memoization_decorator(&name, context.imports)
+            && memoization_call_form_followable(decorator, &name)
             && super::forwarding_decorator::module_name_bound_once(&name, context.source)
         {
             return true;
