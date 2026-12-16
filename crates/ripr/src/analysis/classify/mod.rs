@@ -27,6 +27,7 @@ mod custom_eq;
 mod decision;
 mod diff_touched;
 mod discarded_owner_value;
+pub(in crate::analysis) use discarded_owner_value::body_is_admitted_assertions_or_discards;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
@@ -101,14 +102,15 @@ pub(in crate::analysis) use activation::{
     assigned_field_gap_is_placed, assigned_field_is_unread, assigned_field_of,
     assigned_field_read_confirms, assigned_field_seed_is_visible, assigned_field_weak_read_start,
     call_parameter_names, case_table_budget_exhausted, case_table_budget_reason,
-    chain_row_transfer_stop, changed_comparison_conjunct, comparison_operands,
-    computed_input_parameters, function_parameters as whole_signature_parameters,
-    guarded_boundary_row_reaches, literal_operand_value, local_boundary, macro_names_rebound,
-    owner_plain_written_value, owner_receiver_borrow, owner_writes_field_only_at_probe,
+    chain_row_transfer_stop, changed_comparison_conjunct, comparison_holds, comparison_operands,
+    comparison_threshold, computed_input_parameters,
+    function_parameters as whole_signature_parameters, guarded_boundary_row_reaches,
+    literal_operand_value, local_boundary, macro_names_rebound, owner_plain_written_value,
+    owner_receiver_borrow, owner_writes_field_only_at_probe, plain_integer,
     predicate_line_bool_guards, pushed_collection_compared_whole, pushed_literal_path,
     repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
     repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
-    signature_parameters, test_binds_owner_type,
+    returned_comparison_view, signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use activation::{
     mounts_path_module, owner_named_outside_related_tests, tests_may_reach_owner_unread,

@@ -65,12 +65,15 @@ class, related-test count or reach:
   exact assertion on `history` sees the pushed value also sees the push
   disappear.
 
-Some disagreement is correct. In `split_test_boundary_oracle` the predicate
-`input >= 10` reads `weakly_exposed` (no same-test boundary pairing,
-RIPR-SPEC-0186) while the `return_value` finding reads `exposed`. Those are
-different mutants with different evidence. This spec separates facts that
-belong to the line or the call, which must agree, from evidence that belongs
-to the family, which may differ.
+Some disagreement is correct. In `split_test_boundary_oracle_separating_pin`
+the predicate reads below `exposed` (no related test feeds the moved boundary
+value) while the `return_value` finding reads `exposed` (its whole-return pin
+asserts an intermediate input that separates the versions, RIPR-SPEC-0197).
+Those are different mutants with different evidence. The non-separating twin,
+`split_test_boundary_oracle`, reads below `exposed` on both findings (#19481):
+a pin on `gate(100)` under `> 10` to `>= 10` cannot see the move. This spec
+separates facts that belong to the line or the call, which must agree, from
+evidence that belongs to the family, which may differ.
 
 ## Behavior
 
@@ -150,8 +153,11 @@ rejected alternative. Any can be reversed later without touching the rest.
 - A side-effect and call-deletion case on one `push` call with an exact
   assertion on the pushed collection reads the same confirmation for both
   findings.
-- `split_test_boundary_oracle` still reads `weakly_exposed` for the predicate
-  and `exposed` for the return value (rule 5).
+- `split_test_boundary_oracle` reads `weakly_exposed` for both findings, each
+  naming its own family reason (`same_test_pairing_missing`,
+  `non_separating_return_pin`), and
+  `split_test_boundary_oracle_separating_pin` keeps the family difference:
+  predicate below `exposed`, returned comparison `exposed` (#19481).
 
 ## Non-Goals
 

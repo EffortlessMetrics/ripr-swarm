@@ -15422,10 +15422,15 @@ tests = [
   "crates/ripr/src/analysis/classify/boundary_pairing/tests.rs::newline_split_reassignment_voids_the_binding",
   "crates/ripr/src/analysis/classify/boundary_pairing/tests.rs::quoted_boundary_argument_on_a_let_bound_call_still_pairs",
   "crates/ripr/src/analysis/classify/boundary_pairing/tests.rs::string_interior_let_does_not_replace_a_real_binding",
-  "crates/ripr/src/analysis/classify/boundary_pairing/tests.rs::segment_mutation_detector_reads_assignments_and_borrows"
+  "crates/ripr/src/analysis/classify/boundary_pairing/tests.rs::segment_mutation_detector_reads_assignments_and_borrows",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_non_separating_whole_return_pin_withholds_the_split_boundary_return",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_separating_whole_return_pin_at_the_moved_boundary_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::an_unreadable_whole_return_pin_argument_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_bound_local_separating_observation_keeps_the_return_exposed"
 ]
 fixtures = [
   "fixtures/split_test_boundary_oracle",
+  "fixtures/split_test_boundary_oracle_separating_pin",
   "fixtures/strong_boundary_oracle",
   "fixtures/rust_wrapper_boolean_return_discarded",
   "fixtures/rust_wrapper_user_macro_guard",
@@ -15444,6 +15449,7 @@ code = [
   "crates/ripr/src/analysis/classify/helper_transfer.rs",
   "crates/ripr/src/analysis/classify/reveal.rs",
   "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/activation.rs",
   "crates/ripr/src/analysis/classifier/evidence.rs",
   "crates/ripr/src/analysis/classify/decision.rs"
 ]
@@ -15462,7 +15468,9 @@ outputs = [
   "fixtures/rust_wrapper_macro_bang_bidi_whitespace/expected/human.txt",
   "fixtures/rust_wrapper_unicode_macro_suffix/expected/human.txt",
   "fixtures/split_test_boundary_oracle/expected/check.json",
-  "fixtures/split_test_boundary_oracle/expected/human.txt"
+  "fixtures/split_test_boundary_oracle/expected/human.txt",
+  "fixtures/split_test_boundary_oracle_separating_pin/expected/check.json",
+  "fixtures/split_test_boundary_oracle_separating_pin/expected/human.txt"
 ]
 metrics = [
   "same_test_boundary_oracle_pairing",
@@ -16082,6 +16090,35 @@ id = "RIPR-SPEC-0197"
 name = "Owner-return pins through calls that name the owner"
 spec = "docs/specs/RIPR-SPEC-0197-owner-return-pins.md"
 tests = [
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_non_separating_whole_return_pin_withholds_the_split_boundary_return",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_separating_whole_return_pin_at_the_moved_boundary_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::an_unreadable_whole_return_pin_argument_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::an_underscored_literal_is_read_as_the_same_input",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_bound_local_separating_observation_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_reversed_operand_order_keeps_the_return_value_reading",
+  "crates/ripr/tests/returned_comparison_boundary.rs::an_operator_family_change_keeps_the_return_value_reading",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_message_operand_whole_return_pin_is_read",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_two_owner_call_or_assert_ne_assertion_is_not_a_whole_return_pin",
+  "crates/ripr/tests/returned_comparison_boundary.rs::an_explicit_return_whole_return_pin_withholds",
+  "crates/ripr/tests/returned_comparison_boundary.rs::every_related_test_pin_must_agree_before_withholding",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_further_unrelated_assertion_in_the_same_test_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_wrapper_pin_spelling_another_function_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_rebound_compared_parameter_keeps_the_return_value_reading",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::comparison_threshold_reads_only_a_plain_right_hand_integer",
+  "crates/ripr/src/analysis/classify/activation/tests.rs::plain_integer_and_comparison_holds_read_the_expected_values",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_failure_path_beside_a_non_separating_pin_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_zero_assertion_panic_test_among_related_tests_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_bracket_comma_argument_at_the_separating_input_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::string_and_comment_commas_and_non_ascii_arguments_keep_the_separating_input",
+  "crates/ripr/tests/returned_comparison_boundary.rs::comment_commas_do_not_withhold_the_return",
+  "crates/ripr/tests/returned_comparison_boundary.rs::an_unreadable_helper_assertion_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::an_extra_discarded_owner_call_still_withholds",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_non_discard_statement_beside_a_non_separating_pin_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_drop_path_discard_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::a_prefix_operator_discard_keeps_the_return_exposed",
+  "crates/ripr/tests/returned_comparison_boundary.rs::literal_value_discards_still_withhold",
+  "crates/ripr/src/analysis/classify/discarded_owner_value.rs::tests::inert_discards_accept_only_literal_values_and_direct_owner_calls",
+  "crates/ripr/src/analysis/syntax/fn_signature/tests.rs::direct_call_argument_lists_split_all_bracket_string_comment_and_unicode_forms",
   "crates/ripr/tests/member_reexport_owner_call.rs::the_owner_crate_spelling_is_noticed",
   "crates/ripr/tests/member_reexport_owner_call.rs::a_call_through_the_member_item_reexport_is_noticed",
   "crates/ripr/tests/member_reexport_owner_call.rs::a_bare_call_imported_from_the_member_reexport_is_noticed",
@@ -16680,6 +16717,8 @@ tests = [
   "crates/ripr/src/analysis/classify/owner_pin/tests/shared_target_context.rs::an_explicitly_declared_target_entry_is_a_recognized_root",
 ]
 fixtures = [
+  "fixtures/split_test_boundary_oracle",
+  "fixtures/split_test_boundary_oracle_separating_pin",
   "fixtures/err_tuple_payload_exact_pin",
   "fixtures/err_tuple_payload_call_control",
   "fixtures/guard_return_literal_parameter_tail_exact_pin",
@@ -16823,6 +16862,7 @@ fixtures = [
   "fixtures/undeclared_target_glob_public_call",
 ]
 code = [
+  "crates/ripr/src/analysis/classify/activation.rs",
   "crates/ripr/src/analysis/test_grip_evidence/boolean_boundary_pin.rs",
   "crates/ripr/src/analysis/test_grip_evidence.rs",
   "crates/ripr/src/analysis/classify/poll_helper.rs",
@@ -16844,8 +16884,10 @@ code = [
   "crates/ripr/src/analysis/classify/operand_pin/primitive_binding.rs",
   "crates/ripr/src/analysis/classify/operand_pin/primitive_binding/value_scope.rs",
   "crates/ripr/src/analysis/classify/reveal.rs",
+  "crates/ripr/src/analysis/classify/discarded_owner_value.rs",
   "crates/ripr/src/analysis/classifier/evidence.rs",
   "crates/ripr/src/analysis/syntax/ra.rs",
+  "crates/ripr/src/analysis/syntax/local_test_macros.rs",
   "crates/ripr/src/analysis/facts/model.rs",
   "crates/ripr/src/analysis/syntax/owner_pin.rs",
   "crates/ripr/src/analysis/classifier/finding.rs",
@@ -16855,6 +16897,10 @@ code = [
   "crates/ripr/src/analysis/facts/member_crates.rs",
 ]
 outputs = [
+  "fixtures/split_test_boundary_oracle/expected/check.json",
+  "fixtures/split_test_boundary_oracle/expected/human.txt",
+  "fixtures/split_test_boundary_oracle_separating_pin/expected/check.json",
+  "fixtures/split_test_boundary_oracle_separating_pin/expected/human.txt",
   "fixtures/evidence-promotion-honesty-corpus/reports/rust_field_assertion_identity_whole_shadow.json",
   "fixtures/evidence-promotion-honesty-corpus/reports/rust_field_assertion_identity_field_shadow.json",
   "fixtures/evidence-promotion-honesty-corpus/reports/rust_field_assertion_identity_field_positive.json",

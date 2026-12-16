@@ -1,0 +1,291 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/split_test_boundary_oracle_separating_pin/input",
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":1,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"conflicting_expressions":1,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:725051f4aab4fa9c87cd1c332b29183e859264407be717c0e47deee9074da501","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:predicate:e5c7633d",
+      "canonical_gap_id": "gap:rust:src/lib.rs:gate:predicate_boundary:predicate:input==102",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:gate:predicate_boundary:predicate:input==102",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "gate",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "input==102"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:predicate:e5c7633d",
+        "family": "predicate",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 2,
+        "expression": "input > 102"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach gate: boundary, far"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Related tests contain input values, but the equality-boundary check is missing"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: input > 102"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach gate: boundary, far", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Changed behavior appears to influence returned value: input > 102", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator missing: `input == 102`; related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: input > 102 (line 2)", "related test tests/split.rs:4 boundary uses no oracle", "related test tests/split.rs:10 far uses strong exact value oracle: assert_eq!(gate(101), false);", "source function argument value input = 101 at line 5", "source function argument value input = 103 at line 6", "source assertion argument value false at line 11", "source function argument value input = 101 at line 11", "missing discriminator input == 102: No related test call uses input equal to 102; observed input values: 101, 103; target 102 value: 102"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"input > 102","line":2}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: input > 102", "Related tests appear to reach gate: boundary, far", "Related tests contain input values, but the equality-boundary check is missing", "Strong oracle found: exact value or pattern assertion"],
+      "missing": ["Missing check value: input == 102"],
+      "assertion_texts": {
+        "5": "let _ = gate(101);",
+        "6": "let _ = gate(103);",
+        "11": "assert_eq!(gate(101), false);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "input = 101",
+            "context": "function_argument"
+          },
+          {
+            "line": 6,
+            "value": "input = 103",
+            "context": "function_argument"
+          },
+          {
+            "line": 11,
+            "value": "false",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 11,
+            "value": "input = 101",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "input == 102",
+            "reason": "No related test call uses input equal to 102; observed input values: 101, 103; target 102 value: 102",
+            "flow_sink": {"kind":"return_value","text":"input > 102","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "input = 101",
+          "context": "function_argument"
+        },
+        {
+          "line": 6,
+          "value": "input = 103",
+          "context": "function_argument"
+        },
+        {
+          "line": 11,
+          "value": "false",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 11,
+          "value": "input = 101",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "input == 102",
+          "reason": "No related test call uses input equal to 102; observed input values: 101, 103; target 102 value: 102",
+          "flow_sink": {"kind":"return_value","text":"input > 102","line":2}
+        }
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "boundary",
+          "file": "tests/split.rs",
+          "line": 4,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "no_assertion",
+          "why": "has no assertion"
+        },
+        {
+          "name": "far",
+          "file": "tests/split.rs",
+          "line": 10,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(gate(101), false);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "missing_input",
+          "why": "no test input reaches `input == 102`"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "suggested_next_action": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_lib.rs:return_value:c52bf0e8",
+      "canonical_gap_id": "gap:rust:src/lib.rs:gate:return_value:return_value:input>102",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:gate:return_value:return_value:input>102",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "gate",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "input>102"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
+      "probe": {
+        "id": "probe:src_lib.rs:return_value:c52bf0e8",
+        "family": "return_value",
+        "delta": "value",
+        "file": "./src/lib.rs",
+        "line": 2,
+        "expression": "input > 102"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach gate: boundary, far"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: input > 102"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach gate: boundary, far", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: input > 102", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: input > 102 (line 2)", "related test tests/split.rs:4 boundary uses no oracle", "related test tests/split.rs:10 far uses strong exact value oracle: assert_eq!(gate(101), false);", "source function argument value input = 101 at line 5", "source function argument value input = 103 at line 6", "source assertion argument value false at line 11", "source function argument value input = 101 at line 11"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"input > 102","line":2}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: input > 102", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach gate: boundary, far", "Strong oracle found: exact value or pattern assertion"],
+      "missing": [],
+      "assertion_texts": {
+        "5": "let _ = gate(101);",
+        "6": "let _ = gate(103);",
+        "11": "assert_eq!(gate(101), false);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "input = 101",
+            "context": "function_argument"
+          },
+          {
+            "line": 6,
+            "value": "input = 103",
+            "context": "function_argument"
+          },
+          {
+            "line": 11,
+            "value": "false",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 11,
+            "value": "input = 101",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "input = 101",
+          "context": "function_argument"
+        },
+        {
+          "line": 6,
+          "value": "input = 103",
+          "context": "function_argument"
+        },
+        {
+          "line": 11,
+          "value": "false",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 11,
+          "value": "input = 101",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "boundary",
+          "file": "tests/split.rs",
+          "line": 4,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "no_assertion",
+          "why": "has no assertion"
+        },
+        {
+          "name": "far",
+          "file": "tests/split.rs",
+          "line": 10,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(gate(101), false);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

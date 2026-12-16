@@ -3483,42 +3483,13 @@ fn observed_input_separates_threshold_move(
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
 ) -> bool {
-    fn parts(expression: &str) -> Option<(&'static str, String, i128)> {
-        for operator in [">=", "<=", "==", "!=", ">", "<"] {
-            if let Some((left, right)) = expression.split_once(operator) {
-                let (left, right) = (clean_operand(left), clean_operand(right));
-                if left.is_empty() {
-                    return None;
-                }
-                return Some((operator, left, plain_integer(&right)?));
-            }
-        }
-        None
-    }
-    fn plain_integer(text: &str) -> Option<i128> {
-        let digits = text.trim().replace('_', "");
-        let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
-        if unsigned.is_empty() || !unsigned.chars().all(|ch| ch.is_ascii_digit()) {
-            return None;
-        }
-        digits.parse().ok()
-    }
-    fn holds(operator: &str, value: i128, threshold: i128) -> bool {
-        match operator {
-            ">=" => value >= threshold,
-            "<=" => value <= threshold,
-            "==" => value == threshold,
-            "!=" => value != threshold,
-            ">" => value > threshold,
-            _ => value < threshold,
-        }
-    }
     let Some(before) = view.before.as_deref() else {
         return false;
     };
-    let (Some((old_op, old_left, old_threshold)), Some((new_op, new_left, new_threshold))) =
-        (parts(before), parts(&view.expression))
-    else {
+    let (Some((old_op, old_left, old_threshold)), Some((new_op, new_left, new_threshold))) = (
+        comparison_threshold(before),
+        comparison_threshold(&view.expression),
+    ) else {
         return false;
     };
     let parameters = function_parameters(owner);
@@ -3550,7 +3521,57 @@ fn observed_input_separates_threshold_move(
     .iter()
     .filter_map(|row| parameter_value(row, &new_left))
     .filter_map(|cell| plain_integer(&cell.value))
-    .any(|value| holds(old_op, value, old_threshold) != holds(new_op, value, new_threshold))
+    .any(|value| {
+        comparison_holds(old_op, value, old_threshold)
+            != comparison_holds(new_op, value, new_threshold)
+    })
+}
+
+/// A bare integer comparison as `(operator, parameter side, threshold)`, read
+/// with the parameter on the left: `x >= 10` gives `(">=", "x", 10)`. The
+/// threshold must be a plain decimal integer literal on the right, which is the
+/// shape `same_comparison_shape` and `returned_comparison_view` already require
+/// of two versions of one comparison. `None` for a compound, a non-integer
+/// right side (including a reversed `10 <= x`), or a missing operator.
+pub(in crate::analysis) fn comparison_threshold(
+    expression: &str,
+) -> Option<(&'static str, String, i128)> {
+    for operator in [">=", "<=", "==", "!=", ">", "<"] {
+        let Some((left, right)) = expression.split_once(operator) else {
+            continue;
+        };
+        let (left, right) = (clean_operand(left), clean_operand(right));
+        if left.is_empty() || right.is_empty() {
+            return None;
+        }
+        return Some((operator, left, plain_integer(&right)?));
+    }
+    None
+}
+
+/// A plain decimal integer literal, underscores ignored, an optional negative
+/// sign allowed; `None` for a suffixed (`101u32`), hexadecimal, parenthesised
+/// or computed text. Callers that must not lose a discriminating input treat
+/// `None` as unread and keep their existing reading.
+pub(in crate::analysis) fn plain_integer(text: &str) -> Option<i128> {
+    let digits = text.trim().replace('_', "");
+    let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
+    if unsigned.is_empty() || !unsigned.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The old/new comparison result for one input value.
+pub(in crate::analysis) fn comparison_holds(operator: &str, value: i128, threshold: i128) -> bool {
+    match operator {
+        ">=" => value >= threshold,
+        "<=" => value <= threshold,
+        "==" => value == threshold,
+        "!=" => value != threshold,
+        ">" => value > threshold,
+        _ => value < threshold,
+    }
 }
 
 #[allow(

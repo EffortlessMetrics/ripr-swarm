@@ -517,3 +517,198 @@ fn spells_owner_call(text: &str, owner: OwnerName<'_>) -> bool {
                 .is_some_and(|ch| ch.is_lowercase() || ch == '_')
     })
 }
+
+/// Whether the test body holds only its extracted assertions plus provably
+/// inert discarded values, with no other path that can fail or observe the
+/// owner's result.
+///
+/// Every statement must be either one of `test.assertions` (the caller has
+/// already admitted each assertion) or a statement whose value is discarded
+/// and whose expression cannot run user code: `let _ = <literal, tuple/array/
+/// paren over literals, or direct owner call with literal-only arguments>;`
+/// or the same expression as an expression statement. Paths and prefix
+/// operators are not inert (a user-defined `Drop`, `Not` or `Neg` can run code
+/// that calls the owner). Any other statement - an `if`, `panic!`,
+/// `.unwrap()`/`.expect()`, helper call or assertion macro not in the
+/// extracted set, binding local, path, prefix or operator expression, field,
+/// index, method call, block, closure, macro, nested item, tail expression -
+/// refuses, as does a body the parser cannot read cleanly. A zero-assertion
+/// test with only discarded calls such as `let _ = gate(10);` is inert and may
+/// agree vacuously.
+pub(in crate::analysis) fn body_is_admitted_assertions_or_discards(
+    test: &TestSummary,
+    owner_name: &str,
+) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(test.body.as_str()) else {
+        return false;
+    };
+    let Some(function) = parse.tree().syntax().children().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    let Some(block) = function.body() else {
+        return false;
+    };
+    if block.tail_expr().is_some() {
+        return false;
+    }
+    let Some(statements) = block.stmt_list() else {
+        return false;
+    };
+    let mut assertions: Vec<String> = test
+        .assertions
+        .iter()
+        .map(|assertion| compact_statement(&assertion.text))
+        .collect();
+    for statement in statements.statements() {
+        let compact = compact_statement(&statement.syntax().text().to_string());
+        if let Some(index) = assertions
+            .iter()
+            .position(|assertion| *assertion == compact)
+        {
+            assertions.remove(index);
+            continue;
+        }
+        if !statement_is_inert_discard(&statement, owner_name) {
+            return false;
+        }
+    }
+    assertions.is_empty()
+}
+
+/// Match statement text to extracted assertion text while ignoring layout
+/// whitespace. Whitespace inside string literals is collapsed too; that can
+/// only correlate an assertion statement with an extracted assertion fact
+/// (all of which the caller already admitted), and an unmatched statement or
+/// assertion still refuses, so it cannot admit a non-assertion statement.
+fn compact_statement(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_whitespace()).collect()
+}
+
+fn statement_is_inert_discard(statement: &ast::Stmt, owner_name: &str) -> bool {
+    match statement {
+        ast::Stmt::LetStmt(binding) => {
+            binding.let_else().is_none()
+                && matches!(binding.pat(), Some(ast::Pat::WildcardPat(_)))
+                && binding.initializer().is_some_and(|initializer| {
+                    discard_expression_is_inert(&initializer, owner_name)
+                })
+        }
+        ast::Stmt::ExprStmt(statement) => {
+            statement.semicolon_token().is_some()
+                && statement
+                    .expr()
+                    .is_some_and(|expression| discard_expression_is_inert(&expression, owner_name))
+        }
+        _ => false,
+    }
+}
+
+/// The only call admitted as a discarded value is a direct call to the owner
+/// under analysis with literal-only arguments; every other call can run
+/// arbitrary test-helper code and refuses.
+fn discard_expression_is_inert(expression: &ast::Expr, owner_name: &str) -> bool {
+    match expression {
+        ast::Expr::CallExpr(call) => {
+            call_direct_name(call).as_deref() == Some(owner_name)
+                && call.arg_list().is_some_and(|arguments| {
+                    arguments
+                        .args()
+                        .all(|argument| inert_value_expression(&argument))
+                })
+        }
+        _ => inert_value_expression(expression),
+    }
+}
+
+/// Literal values and tuples/arrays/parentheses over them, with no path,
+/// prefix operator or other expression that can run user code: dropping a
+/// value with a user-defined `Drop`, or applying a user-defined `Not`/`Neg`,
+/// can call the owner at a separating input and fail a test.
+fn inert_value_expression(expression: &ast::Expr) -> bool {
+    match expression {
+        ast::Expr::Literal(_) => true,
+        ast::Expr::ParenExpr(paren) => paren
+            .expr()
+            .is_some_and(|inner| inert_value_expression(&inner)),
+        ast::Expr::ArrayExpr(array) => {
+            array.semicolon_token().is_none()
+                && array
+                    .exprs()
+                    .all(|element| inert_value_expression(&element))
+        }
+        ast::Expr::TupleExpr(tuple) => tuple.fields().all(|field| inert_value_expression(&field)),
+        _ => false,
+    }
+}
+
+fn call_direct_name(call: &ast::CallExpr) -> Option<String> {
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    let segment = callee.path()?.segments().last()?;
+    segment
+        .name_ref()
+        .map(|name| name.text().trim_start_matches("r#").to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn statement_is_inert(source: &str, owner: &str) -> bool {
+        let parse = parse_clean_source_file_memoized(source).expect("snippet parses");
+        let function = parse
+            .tree()
+            .syntax()
+            .children()
+            .find_map(ast::Fn::cast)
+            .expect("function");
+        let body = function.body().expect("body");
+        let statement = body
+            .stmt_list()
+            .expect("statements")
+            .statements()
+            .next()
+            .expect("statement");
+        statement_is_inert_discard(&statement, owner)
+    }
+
+    #[test]
+    fn inert_discards_accept_only_literal_values_and_direct_owner_calls() {
+        for source in [
+            "fn t() { let _ = 5; }",
+            "fn t() { let _ = true; }",
+            "fn t() { let _ = 'x'; }",
+            "fn t() { let _ = \"text\"; }",
+            "fn t() { let _ = (); }",
+            "fn t() { let _ = []; }",
+            "fn t() { let _ = (1, 2); }",
+            "fn t() { let _ = [1, 2, 3]; }",
+            "fn t() { let _ = (1, (2, [3, 4])); }",
+            "fn t() { let _ = ((5)); }",
+            "fn t() { let _ = thr(10); }",
+            "fn t() { let _ = thr(10, [1, 2], (3, 4)); }",
+            "fn t() { thr(10); }",
+        ] {
+            assert!(statement_is_inert(source, "thr"), "{source}");
+        }
+        for source in [
+            "fn t() { let _ = Boom; }",
+            "fn t() { let _ = !Probe; }",
+            "fn t() { let _ = -1; }",
+            "fn t() { let _ = !true; }",
+            "fn t() { let _ = (1, Boom); }",
+            "fn t() { let _ = [1, Boom]; }",
+            "fn t() { let _ = (Boom); }",
+            "fn t() { let _ = thr(Boom); }",
+            "fn t() { let _ = other(10); }",
+            "fn t() { let _ = thr(10).to_string(); }",
+            "fn t() { let _ = { 1 }; }",
+            "fn t() { let _ = vec![1]; }",
+            "fn t() { let _ = [1; 2]; }",
+            "fn t() { Boom; }",
+        ] {
+            assert!(!statement_is_inert(source, "thr"), "{source}");
+        }
+    }
+}

@@ -7,9 +7,10 @@ use crate::analysis::classify::{
     TransitiveReachIndex, WrapperEntryPairing, activation_and_boundary_input,
     assertion_compares_hand_built_field, assertion_observes_collection_argument,
     assertion_observes_scope_end, assertion_out_parameter, assertion_pins_pushed_collection_count,
-    body_contains_owner_call, bool_field_assertion, call_parameter_names,
-    call_text_may_call_free_function, callee_is_unique, chain_entry_pin_admits,
-    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
+    body_contains_owner_call, body_is_admitted_assertions_or_discards, bool_field_assertion,
+    call_parameter_names, call_text_may_call_free_function, callee_is_unique,
+    chain_entry_pin_admits, chain_forwards_to_observed_hops,
+    chain_passes_effect_target_to_observed_hops, classify, comparison_holds, comparison_threshold,
     confidence_score, constructor_starts_empty, contains_as_whole_word,
     current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
     error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
@@ -18,9 +19,10 @@ use crate::analysis::classify::{
     infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
-    owner_touches_field_only_at, package_prefix, parameter_rebound, predicate_initialized_field,
-    propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
-    reach_evidence_with_diff, returned_array_construction_plain, reveal_outcome,
+    owner_touches_field_only_at, package_prefix, parameter_rebound, plain_integer,
+    predicate_initialized_field, propagation_evidence_with_witness,
+    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
+    returned_array_construction_plain, returned_comparison_view, reveal_outcome,
     same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
     unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
     wrapper_return_boundary_pinned,
@@ -2659,6 +2661,24 @@ impl ClassifiedProbeEvidence {
         } else {
             discriminate
         };
+        // #19481: a whole-return pin on a literal call whose result is the
+        // same under the old and new comparison does not discriminate a
+        // returned comparison. Fold the pinned call's literal arguments
+        // through the old and new comparison and refuse the pin when both
+        // agree. Withhold-only: an unreadable assertion keeps the pin, and a
+        // separating intermediate input keeps the credit.
+        let discriminate = if matches!(context.probe.family, ProbeFamily::ReturnValue)
+            && discriminate.state == StageState::Yes
+            && let Some(withhold) = returned_comparison_pin_withholds(
+                context.probe,
+                context.owner_fn,
+                &test_summaries,
+                &owner_return_pin_admits,
+            ) {
+            StageEvidence::new(StageState::Weak, Confidence::Medium, withhold)
+        } else {
+            discriminate
+        };
         // Tests kept only as suggested locations never run the owner, so
         // they neither activate the change nor observe it.
         let reach_ruled_out = reach.state == StageState::No
@@ -4655,6 +4675,89 @@ fn top_level_constant(source: &str, name: &str) -> Option<(String, String)> {
         }
     }
     (top_level == 1).then_some((value, declared_type?))
+}
+
+/// #19481: whether the whole-return pins asserted on a returned comparison all
+/// run their pinned input to the same boolean under the old and new
+/// comparison, so none of them distinguishes the change.
+///
+/// Withhold-only, and only over assertions this reader can evaluate in full.
+/// The shared returned-comparison shape owner (`returned_comparison_view`)
+/// first requires one top-level bare comparison on the same operand side and
+/// operator family, with an explicit `return`/`;` dropped; anything else keeps
+/// the reading. Then the returned comparison is demoted only when every
+/// assertion in every related test is an admitted owner-return pin, every such
+/// assertion names the owner directly, and every call's argument at the
+/// compared parameter's position is a plain decimal integer literal the old and
+/// new comparison agree on. A separating input keeps the credit, and so does
+/// anything this reader cannot read: a bound local (`let r = owner(..);`), a
+/// wrapper or chain entry pin that names another function, a non-literal or
+/// typed-suffix argument, a missing argument, a rebound compared parameter, a
+/// reversed or compound comparison, or an `if`-selected or computed return.
+fn returned_comparison_pin_withholds(
+    probe: &Probe,
+    owner: Option<&FunctionSummary>,
+    tests: &[&TestSummary],
+    pin_admits: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+) -> Option<String> {
+    let owner = owner?;
+    let view = returned_comparison_view(probe)?;
+    let before = view.before.as_deref()?;
+    let (old_operator, old_operand, old_threshold) = comparison_threshold(before)?;
+    let (new_operator, new_operand, new_threshold) = comparison_threshold(&view.expression)?;
+    if old_operand != new_operand {
+        return None;
+    }
+    let parameters = call_parameter_names(owner);
+    let compared_index = parameters.iter().position(|name| *name == new_operand)?;
+    if parameter_rebound(owner.body.as_str(), &new_operand) {
+        return None;
+    }
+    let mut evaluated_any = false;
+    for test in tests {
+        for assertion in &test.assertions {
+            // An assertion this path cannot admit, or an admitted pin whose
+            // call the reader cannot name, may separate the versions. It is
+            // withheld from the demotion, never treated as agreeing.
+            if !pin_admits(test, assertion) {
+                return None;
+            }
+            let Some(calls) = crate::analysis::syntax::fn_signature::direct_call_argument_lists(
+                &assertion.text,
+                &owner.name,
+            ) else {
+                return None;
+            };
+            if calls.is_empty() {
+                return None;
+            }
+            for call in calls {
+                let Some(argument) = call.get(compared_index) else {
+                    return None;
+                };
+                let Some(value) = plain_integer(argument) else {
+                    return None;
+                };
+                evaluated_any = true;
+                if comparison_holds(old_operator, value, old_threshold)
+                    != comparison_holds(new_operator, value, new_threshold)
+                {
+                    return None;
+                }
+            }
+        }
+        // Fail closed on anything in the related test body outside its
+        // admitted assertions that is not a provably inert discarded value:
+        // a panic/unwrap/expect/helper-assertion/if-panic path or any other
+        // non-discard statement may separate the versions.
+        if !body_is_admitted_assertions_or_discards(test, &owner.name) {
+            return None;
+        }
+    }
+    evaluated_any.then(|| {
+        "Discriminator unconfirmed: the asserted whole-return call returns the same value under the old and new comparison, so it does not distinguish the change (non_separating_return_pin)"
+            .to_string()
+    })
 }
 
 #[cfg(test)]

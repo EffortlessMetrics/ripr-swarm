@@ -35,6 +35,11 @@ oracle from `far` do not combine: no test both feeds a boundary input and
 holds a discriminating oracle on that call. The discriminate summary names
 `same_test_pairing_missing`.
 
+The returned comparison reads below `exposed` too: the asserted whole-return
+call `gate(100)` returns the same value under the old and new comparison, so
+the pin does not discriminate the change (`non_separating_return_pin`). A pin
+on a separating input, including an intermediate one, keeps its credit.
+
 The honesty corpus independently prohibits `exposed` even if a golden is
 changed.
 

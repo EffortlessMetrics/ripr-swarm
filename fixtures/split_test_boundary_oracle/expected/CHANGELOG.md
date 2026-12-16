@@ -508,3 +508,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — split_test_boundary_oracle (43)
+
+Reason:
+RIPR-SPEC-0186: #19481 withholds the whole-return pin on a non-separating input (gate(100) is true under both input>10 and input>=10), so return_value reads weakly_exposed via non_separating_return_pin beside the predicate same_test_pairing_missing
+
+Command:
+`cargo xtask goldens bless split_test_boundary_oracle --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

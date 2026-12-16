@@ -3495,6 +3495,56 @@ fn a_match_arm_is_diverted_by_an_earlier_arm_or_statement() {
     assert!(!arm(after_return, 6));
 }
 
+/// #19481: the shared threshold reader accepts one plain right-hand integer
+/// and fails closed on every spelling it cannot read exactly. Callers that
+/// must not lose a discriminating input keep their credit on `None`.
+#[test]
+fn comparison_threshold_reads_only_a_plain_right_hand_integer() {
+    let read =
+        |expression: &str| comparison_threshold(expression).map(|(op, left, t)| (op, left, t));
+    assert_eq!(
+        read("x > 100"),
+        Some((">", "x".to_string(), 100)),
+        "plain comparison"
+    );
+    assert_eq!(
+        read("x >= 1_00"),
+        Some((">=", "x".to_string(), 100)),
+        "underscores are ignored"
+    );
+    assert_eq!(
+        read("return x > 100;").map(|(op, _, t)| (op, t)),
+        Some((">", 100)),
+        "an explicit return keeps its comparison readable"
+    );
+    assert_eq!(read("101 < x"), None, "a reversed operand order bails");
+    assert_eq!(read("x > 101u32"), None, "a suffixed literal bails");
+    assert_eq!(read("x > 0x64"), None, "a hexadecimal literal bails");
+    assert_eq!(read("x > (101)"), None, "a parenthesised literal bails");
+    assert_eq!(read("x > n"), None, "a non-literal right side bails");
+    assert_eq!(
+        read("x > 101 && x < 900"),
+        None,
+        "a compound comparison bails"
+    );
+}
+
+#[test]
+fn plain_integer_and_comparison_holds_read_the_expected_values() {
+    assert_eq!(plain_integer("500"), Some(500));
+    assert_eq!(plain_integer("5_00"), Some(500));
+    assert_eq!(plain_integer("-1"), Some(-1));
+    for unreadable in ["", "101u32", "0x1f4", "(500)", "5 + 5", "n"] {
+        assert_eq!(plain_integer(unreadable), None, "{unreadable}");
+    }
+    assert!(comparison_holds(">=", 100, 100));
+    assert!(!comparison_holds(">", 100, 100));
+    assert!(comparison_holds("<=", 99, 100));
+    assert!(comparison_holds("==", 100, 100));
+    assert!(!comparison_holds("!=", 100, 100));
+    assert!(!comparison_holds("<", 100, 100));
+}
+
 /// #9116: an explicit `return` normalises only to a top-level comparison.
 #[test]
 fn explicit_return_normalises_only_a_top_level_comparison() {

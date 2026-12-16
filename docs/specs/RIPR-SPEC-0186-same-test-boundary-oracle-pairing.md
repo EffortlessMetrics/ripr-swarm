@@ -23,6 +23,7 @@ Linked issues:
 - #7042 item 4 (newline-split reassignment still voids)
 - #7042 items 1–3 (assertion-position liveness, whole-body comment mask,
   nested-block scope for voiding)
+- #19481 (the split's returned comparison is read on its own pin's input)
 
 Linked PRs:
 
@@ -162,6 +163,14 @@ numeric or boolean literal. The same per-test boundary row and result-forwarding
 chain are required. A projected or transformed operand, computed or named
 expectation, short-circuit owner tail, and discarded or recomputed helper result
 receive no new credit. Direct owner-return pin admission remains unchanged.
+
+The split's `return_value` twin is read on its own call (#19481). A returned
+comparison whose whole-return pin names a far input does not read `exposed`
+when that input returns the same value under the old and new comparison; a pin
+on an input that separates the versions keeps its credit, including an
+intermediate input that equals neither threshold (#9147, RIPR-SPEC-0197). The
+predicate pairing above is unchanged: one test that feeds the boundary input
+and holds an admitted exact oracle still pairs.
 
 A `let`-bound boundary name stays paired only while the binding still holds
 the call's result. A post-`let` reassignment (`got = true`), compound
@@ -355,6 +364,10 @@ boundary credit.
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`
 - `crates/ripr/src/analysis/classify/owner_pin/tests/helper_pins.rs::the_loan_maps_only_plain_parameters_and_lone_eager_calls`
 - `fixtures/split_test_boundary_oracle`
+- `fixtures/split_test_boundary_oracle_separating_pin`
+- `crates/ripr/tests/returned_comparison_boundary.rs` (the #19481 non-separating
+  withhold, the separating and unreadable keep controls, and the bound-local
+  keep control)
 - `fixtures/predicate_boundary_oracle_refused`
 - `fixtures/predicate_boundary_oracle_admitted`
 - `fixtures/predicate_pairing_reassigned_binding`

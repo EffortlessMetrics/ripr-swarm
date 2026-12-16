@@ -45,6 +45,8 @@ Linked issues:
   is on the eager path; rule 1)
 - #11810 (field assertions refuse a selected local literal macro export
   imported through `#[macro_use]`, preserving existing benign imports)
+- #19481 (a whole-return pin on a split boundary test must separate the old and
+  new comparison on its own call)
 
 Linked PRs:
 
@@ -3483,6 +3485,25 @@ files whose stored binding candidates rule out every trusted name.
 
 ## Required Evidence
 
+- A split boundary test whose only asserted whole-return pin runs a
+  non-separating input reads below `exposed` with `non_separating_return_pin`
+  (`fixtures/split_test_boundary_oracle`, #19481), and a pin on a separating
+  intermediate input keeps `exposed`
+  (`fixtures/split_test_boundary_oracle_separating_pin`, #9147).
+- `crates/ripr/tests/returned_comparison_boundary.rs` pins the withholding
+  case, the separating controls, and the keep directions: a bound local, a
+  wrapper pin spelling another function, a further assertion this reader
+  cannot admit as a whole-return pin, a failure path (`if`-panic, helper
+  assertion, non-discard statement) beside or instead of the pin, and
+  bracket/string/comment/non-ASCII argument text, a `Drop` path discard and a
+  prefix operator discard. Every related test must agree and contain only
+  admitted assertions or inert literal-only discards (or a direct owner call
+  with literal-only arguments) before the returned comparison is withheld.
+  `crates/ripr/src/analysis/classify/discarded_owner_value.rs` unit tests pin
+  the inert-discard predicate accepting literal containers and rejecting paths,
+  prefixes, nested paths and non-owner calls.
+  `crates/ripr/src/analysis/syntax/fn_signature/tests.rs` pins the syntax-tree
+  argument splitter over bracket, brace, string, comment and non-ASCII forms.
 - Rule 7 (#6482): in the RIPR-SPEC-0219 verdict corpus, `grid-arith-helper`
   and `grid-returns-helper` move from a false actionable gap
   (`weakly_exposed`) to `credited` (`exposed`). With RIPR-SPEC-0186's
@@ -4132,6 +4153,15 @@ assertions. This repair shares the existing callback without that larger migrati
 
 ## Test Mapping
 
+- Non-separating whole-return pins (#19481):
+  `crates/ripr/tests/returned_comparison_boundary.rs`,
+  `fixtures/split_test_boundary_oracle`,
+  `fixtures/split_test_boundary_oracle_separating_pin`. The verdict-corpus rows
+  `spec0186-ex03-discarded-boundary-result` and
+  `spec0226-gate-split-boundary-agreement` keep their reading instead: their
+  diffs reverse the operand side (`input >= 10` to `10 <= input`), a shape the
+  shared returned-comparison view does not fold, so the returned comparison
+  keeps its credit.
 - Tuple-struct owners and agreeing operands (#12808):
   `crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs`
   (agreeing operands withheld, distinguishing and unreadable operands kept,
@@ -4583,6 +4613,11 @@ Implementation: `substitute_owner_call`.
   operand-only pin, applied in `classifier/evidence.rs`.
 - `crates/ripr/src/analysis/classifier/evidence.rs`: establishes the pin
   once per probe and supplies the shared context-admission callback.
+  `returned_comparison_pin_withholds` (#19481) folds each admitted pin's
+  literal argument through the old and new comparison and withholds the
+  returned comparison when every related assertion is a directly named
+  admitted pin, every pinned input was read, and none separates; it only ever
+  demotes.
 - `crates/ripr/src/analysis/classifier/finding.rs` and `classify/decision.rs`:
   project the existing stage verdict into execution/binding guidance and
   missing evidence, without changing classification or confidence arithmetic.
@@ -5064,6 +5099,55 @@ identity is `infection_unknown`, never a fabricated missing-equality gap.
 Returned comparisons retain the same unresolved boundary reason as predicates.
 An admitted exact boundary input still supplies the discriminator. The adaptor
 element-run reader (`sequence_runs`) is unchanged.
+
+### A whole-return pin on a non-separating input (#19481)
+
+A split boundary test reads `infection` `yes` from a boundary call in one test
+(`let _ = gate(10);`) while the returned comparison's whole-return pin is
+admitted on a far call in another (`assert_eq!(gate(100), true);`). The two
+stages are then satisfied by two different calls, and the returned comparison
+read `exposed` on a `input > 10` to `input >= 10` move that no test can see,
+because the boundary lens only downgrades a returned comparison whose
+infection reading is `weak` (#9094). The pin has to separate the versions on
+its own call.
+
+When the changed and prior expression are one top-level bare comparison on the
+same operand side within one operator family, with an explicit `return` and
+`;` dropped, and the compared owner parameter is a plain name the body never
+rebinds, the classifier folds each admitted pin's argument at that parameter's
+position through the old and new comparison. Its call arguments are read from
+the clean syntax tree, including assertion macro arguments split by the parser's
+token tree, so commas inside brackets, braces, parentheses, strings, chars or
+comments and non-ASCII argument text never shift the compared argument. It
+withholds the returned comparison only when every assertion in every related
+test is an admitted whole-return pin, the pin names the owner call directly,
+every argument at that position is a plain decimal integer literal, and every
+one of those inputs returns the same value under both versions. The finding
+then reads below `exposed` and its discriminate summary names
+`non_separating_return_pin`. One pin whose input separates the versions keeps
+the credit, including an intermediate input that equals neither threshold
+(#9147).
+
+The rule only withholds. A pin on a bound local (`let r = owner(..);`), a
+wrapper, helper-chain entry or display pin that names another function, a
+non-literal or typed-suffix argument, a missing argument, a rebound compared
+parameter, a reversed operand order, a compound (`&&`/`||`) comparison, an
+operator-family change, a method call whose receiver is not resolved, an
+assertion or argument text the parser cannot read, and any other shape the
+shared returned-comparison view cannot read all keep their existing reading:
+an assertion or shape the rule cannot read is never treated as agreeing. A
+related test body must contain only its extracted admitted assertions and
+provably inert discarded values: literals, tuples/arrays/parentheses over
+literals, or a direct call to the owner under analysis with literal-only
+arguments (the split fixture's discarded boundary probes). Any other assertion
+(including a helper assertion), `panic!`/`if`-panic, `.unwrap()`/`.expect()`,
+binding local, path value, prefix (`!`/`-`) or operator expression, field,
+index, method call, block, closure, macro, nested item, or other non-discard or
+failure-capable statement keeps the credit. Paths and prefix operators are not
+inert because dropping a value with a user-defined `Drop`, or applying a
+user-defined `Not`/`Neg`, can run user code; a zero-assertion related test is
+treated as vacuous agreement only when every statement is one of those inert
+discards (for example `let _ = gate(10);`).
 
 ### A deleted early return that gives the remaining tail's value (#14936)
 

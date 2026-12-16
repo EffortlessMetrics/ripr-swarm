@@ -2213,6 +2213,7 @@ golden fixtures/shared_target_assertion_return/expected human-full.txt human.txt
 golden fixtures/snapshot_oracle/expected human.txt
 golden fixtures/source_role_harness_suppression/expected human.txt
 golden fixtures/split_test_boundary_oracle/expected human.txt
+golden fixtures/split_test_boundary_oracle_separating_pin/expected human.txt
 golden fixtures/strong_boundary_oracle/expected human.txt
 golden fixtures/strong_error_oracle/expected human-full.txt human.txt
 golden fixtures/struct_literal_untouched_field_builder/expected human-full.txt human.txt
