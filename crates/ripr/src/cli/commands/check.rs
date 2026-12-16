@@ -1545,6 +1545,20 @@ fn check_inner(
     {
         eprintln!("{}", terminal_safe(warning));
     }
+    // #17531: the walk may also climb past a closer project of a language
+    // this root does not analyze; name it and its `--root` spelling.
+    if candidate_tree.is_none()
+        && let Some(start) = implicit_invocation.as_deref()
+        && let Ok(analysis_root) = std::fs::canonicalize(&input.root)
+        && let Some(note) = closer_project::skipped_closer_project_note(
+            start,
+            &analysis_root,
+            config.languages().enabled(),
+            closer_project::analyzes_at,
+        )
+    {
+        eprintln!("{}", terminal_safe(note));
+    }
     apply_to_check_input(&mut input, &config, explicit);
     // Post-config-merge snapshot: mode may now come from ripr.toml.
     envelope_input = input.clone();
@@ -2982,6 +2996,9 @@ fn last_commit_fallback_notes(disclosures: Vec<String>) -> Vec<String> {
     notes.extend(disclosures);
     notes
 }
+
+#[path = "check_closer_project.rs"]
+mod closer_project;
 
 #[cfg(test)]
 #[path = "check_argv_refusal_tests.rs"]
