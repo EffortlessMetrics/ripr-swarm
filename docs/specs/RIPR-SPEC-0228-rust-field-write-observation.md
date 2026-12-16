@@ -186,6 +186,38 @@ found as a
 `binding.owner(..)` statement by method name only, so a twin cannot be shown
 fed when it is built any other way. For whole-field equality, an inline helper result or a local
 initialized from the result’s field must also be independent of the owner.
+Each owner-fed side's history starts at its last unconditional full rewrite of
+the compared field (#19220): `b.items.clear()`, `b.items = rhs`, `b = rhs` or
+`*b = rhs`, at the declaring block's brace depth, so a rewrite inside an `if`, loop
+or closure (or any nested block, even one that always runs) does not count, and
+a rewrite that reads the binding or another compared binding does not either.
+A `b.items = rhs` rewrite stays in the restarted history as its own text, so it
+restarts a match only against a side that writes the same text. An owner
+reassignment `b = rhs` (or `*b = rhs`) instead restarts the history as a new
+declaration `let b = rhs`, so it matches a side declared with the same `rhs`
+that was never reassigned;
+`truncate`, `mem::take`, aliases and rebinding `let` are not read as rewrites.
+A `clear()` or `b.items = rhs` erases only back to the
+declaration, and only when every statement it erases touched nothing but that
+field: a `b.items…` statement, or a bare owner call that is the whole
+statement (no chained call after it) and whose every workspace body names no
+`self` state but `self.items` (returning `self` for chaining is allowed). An
+owner that also sets a counter or scale, another method, or an owner whose body
+cannot be read keeps the full history. A `clear()` also needs the declaration
+to be a no-argument `Type::new()` / `Type::default()` whose every workspace body
+is a single struct literal setting the field to an empty std sequence
+(`Vec::new()`, `Vec::default()`, `vec![]`, `VecDeque::new()`,
+`VecDeque::default()`), closing at the body's end with the field at its top
+level; a seeded,
+delegating or derived constructor, or one that pushes after building the
+value, is not proof. Interior mutability and statics stay outside this reading,
+as for the rest of the twin rule. `b = rhs` replaces the whole owner
+and with it the declaration. A twin that clears and runs
+the owner again then matches one that only ran it, and the credit is withheld;
+histories that still differ after the rewrite keep it. The pair is refused
+when either the full histories or the restarted ones match, so a rewrite
+honoured on one side only (the other guarded by an `if`) never turns a refused
+pair into a credited one: the restart only withholds.
 Both operand orders use the same rule (#18413). A helper result
 wrapped in a struct-literal field initialiser (`Bag { items: make_bag(20).items }.items`)
 or a wrapper call (`Ok::<_, ()>(make_bag(20)).unwrap().items`) is the same
