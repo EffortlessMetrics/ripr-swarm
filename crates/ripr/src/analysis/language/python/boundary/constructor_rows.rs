@@ -19,10 +19,11 @@
 //!
 //! No rows means the caller keeps its existing reading. Rows are given only
 //! when every strong related test is read whole: a body that stores another
-//! `self` attribute or rebinds an input, a call the reader cannot bind, or a
-//! test that may build the class another way (a factory, a subclass, the
-//! class passed as a value, a `self.` factory method) gives no rows, so the
-//! gate never judges a partial view. So does a test that reads a value built
+//! `self` attribute or rebinds an input, a call the reader cannot bind, an
+//! argument it cannot evaluate (`Config(retries=int("-3"))`), or a test that
+//! may build the class another way (a factory, a subclass, the class passed
+//! as a value, a `self.` factory method) gives no rows, so the gate never
+//! judges a partial view. So does a test that reads a value built
 //! outside its body (a fixture parameter, a `self.<attr>` a setup hook
 //! builds, a module-level instance), or whose file names the class outside
 //! its test functions: that construction may sit on the boundary where the
@@ -39,14 +40,15 @@ use crate::analysis::language::python::{OwnerKind, PythonParameter};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::BTreeSet;
 
-/// Rows and unread inputs read from constructor calls, or None when the
-/// owner is not a constructor dunder this module models.
+/// Rows read from constructor calls, or None when the owner is not a
+/// constructor dunder this module models or any strong related test is not
+/// read whole.
 pub(super) fn constructor_call_rows(
     owner: &PythonOwner,
     owner_source: &str,
     constants: &[PythonModuleConstant],
     strong_candidates: &[&PythonRelatedCandidate<'_>],
-) -> Option<(Vec<CallRow>, bool)> {
+) -> Option<Vec<CallRow>> {
     if owner.owner_kind != Some(OwnerKind::Method) || owner.class_path.contains('.') {
         return None;
     }
@@ -67,24 +69,37 @@ pub(super) fn constructor_call_rows(
     stand_in.class_path = String::new();
     stand_in.parameters = parameters;
     let mut rows = Vec::new();
-    let mut unread = false;
     for candidate in strong_candidates {
         let (candidate_rows, candidate_gaps, candidate_unread) =
             candidate_call_rows(&stand_in, constants, candidate, false, 0);
-        // A call the rows cannot read, or a factory, subclass or passed class
-        // that may build another instance, leaves the input set open: the
-        // gate then keeps its reading without constructor rows (#18123
-        // review), rather than failing a test it cannot read to weak.
+        // A call the rows cannot read, an input name they cannot bind, or a
+        // factory, subclass or passed class that may build another instance,
+        // leaves the input set open: the gate then keeps its reading without
+        // constructor rows (#18123 review), rather than failing a test it
+        // cannot read to weak.
         let names = owner_call_names(&stand_in, candidate.test, false);
         if candidate_gaps
+            || candidate_unread
             || may_build_otherwise(candidate.test, &names)
             || reads_value_built_elsewhere(candidate.test, &names)
             || file_names_class_outside_tests(candidate.test, class)
         {
             return None;
         }
+        // An argument the rows cannot read as a literal (`int("-3")`, a
+        // computed expression) or a parameter whose default is not a literal
+        // leaves that input unbound, so the rows would report the boundary
+        // unmatched for a call that may sit on it (#19091 control).
+        if candidate_rows.iter().any(|row| {
+            stand_in.parameters.iter().any(|parameter| {
+                !row.bindings.contains_key(&parameter.name)
+                    && !row.elements.contains_key(&parameter.name)
+                    && !row.dict_keys.contains_key(&parameter.name)
+            })
+        }) {
+            return None;
+        }
         rows.extend(candidate_rows);
-        unread |= candidate_unread;
     }
     for row in &mut rows {
         for (parameter, attribute) in &aliases {
@@ -93,7 +108,7 @@ pub(super) fn constructor_call_rows(
             }
         }
     }
-    Some((rows, unread))
+    Some(rows)
 }
 
 /// A constructor's parameters, and the `(parameter, "self.<name>")` aliases
