@@ -1629,8 +1629,7 @@ fn baseline_without_a_numeric_actionable_count_projects_no_deltas() {
         );
     }
     let numeric = serde_json::json!({"gaps": {"total_actionable": 5}});
-    let compared =
-        build_pr_evidence_summary(None, Some(&ledger), None, None, Some(&numeric), None);
+    let compared = build_pr_evidence_summary(None, Some(&ledger), None, None, Some(&numeric), None);
     assert!(
         matches!(compared.gaps.new_actionable, NullableU64::Value(2)),
         "a numeric baseline still yields deltas"
