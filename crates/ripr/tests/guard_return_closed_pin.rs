@@ -279,6 +279,118 @@ fn a_pin_on_the_variant_neither_version_returns_is_not_exposed() -> Result<(), S
     Ok(())
 }
 
+const MONEY_PLUS_AFTER: &str = "#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Money(pub i64);
+pub fn plus(a: Money, b: Money) -> Money {
+    Money(a.0 + b.0)
+}";
+
+fn money_assert_eq_op_class(assertions: &str) -> Result<ExposureClass, String> {
+    money_class_with(MONEY_PLUS_AFTER, assertions)
+}
+
+fn money_class_with(after: &str, assertions: &str) -> Result<ExposureClass, String> {
+    let before = after.replace("a.0 + b.0", "a.0 * b.0");
+    let findings =
+        TempRepo::create(&lib(after, assertions), &fn_diff(&before, after))?.findings()?;
+    Ok(finding_on_line(&findings, 4, "a.0 + b.0")?.class.clone())
+}
+
+/// #19608 review: under `PartialEq<f64> for Money`, a float literal's `.0` is
+/// not a tuple projection, so `let r = plus(..); assert!(r == 5.0)` binds `r`
+/// to the owner call exactly as the inline `assert!(plus(..) == 5.0)` reads,
+/// and neither loses the credit the unprojected reading gives.
+#[test]
+fn a_bound_result_compared_with_a_float_literal_reads_like_the_inline_call() -> Result<(), String> {
+    let after = format!(
+        "{MONEY_PLUS_AFTER}
+impl PartialEq<f64> for Money {{
+    fn eq(&self, other: &f64) -> bool {{
+        self.0 as f64 == *other
+    }}
+}}"
+    );
+    let inline = money_class_with(&after, "assert!(plus(Money(2), Money(3)) == 5.0);")?;
+    let bound = money_class_with(
+        &after,
+        "let r = plus(Money(2), Money(3));\n        assert!(r == 5.0);",
+    )?;
+    assert_eq!(inline, ExposureClass::Exposed);
+    assert_eq!(bound, inline);
+    Ok(())
+}
+
+/// #19608: `assert!(owner(..).0 == v)` and its bound `r.0` form read exactly
+/// like their `assert_eq!` twins (RIPR-SPEC-0197): `2 + 3` is 5 and `2 * 3` is
+/// 6, so a pin on 5 tells the versions apart.
+#[test]
+fn an_assert_equality_on_a_tuple_projection_is_exposed_like_its_assert_eq_twin()
+-> Result<(), String> {
+    for (assertions, twin) in [
+        (
+            "assert!(plus(Money(2), Money(3)).0 == 5);",
+            "assert_eq!(plus(Money(2), Money(3)).0, 5);",
+        ),
+        (
+            "assert!(5 == plus(Money(2), Money(3)).0);",
+            "assert_eq!(5, plus(Money(2), Money(3)).0);",
+        ),
+        (
+            "assert!(plus(Money(2), Money(3)).0 == 5, \"sum\");",
+            "assert_eq!(plus(Money(2), Money(3)).0, 5, \"sum\");",
+        ),
+        (
+            "let r = plus(Money(2), Money(3));\n        assert!(r.0 == 5);",
+            "let r = plus(Money(2), Money(3));\n        assert_eq!(r.0, 5);",
+        ),
+    ] {
+        assert_eq!(
+            money_assert_eq_op_class(twin)?,
+            ExposureClass::Exposed,
+            "twin: {twin}"
+        );
+        assert_eq!(
+            money_assert_eq_op_class(assertions)?,
+            ExposureClass::Exposed,
+            "{assertions}"
+        );
+    }
+    Ok(())
+}
+
+/// Every refusal the `assert_eq!` twin has holds for the equality spelling:
+/// operands both versions agree on (`2 + 2` and `2 * 2` are 4), a value
+/// neither version returns, a runtime-computed operand, a bound result that is
+/// reassigned or not the owner's, and a shadowing local owner. `!=`, `&&`,
+/// `||` and a second owner call in the condition are not a lone top-level
+/// `==` and stay below `exposed`.
+#[test]
+fn an_assert_equality_on_a_tuple_projection_keeps_every_twin_refusal() -> Result<(), String> {
+    for assertions in [
+        "assert!(plus(Money(2), Money(2)).0 == 4);",
+        "assert!(plus(Money(2), Money(3)).0 == 7);",
+        "assert!(plus(Money(2), Money(3)).0 == std::env::args().count() as i64);",
+        "let r = plus(Money(2), Money(2));\n        assert!(r.0 == 4);",
+        "let r = plus(Money(2), Money(3));\n        assert!(r.0 == 7);",
+        "assert!(7 == plus(Money(2), Money(3)).0);",
+        "assert!((plus(Money(2), Money(3))).0 == 7);",
+        "let mut r = plus(Money(2), Money(3));\n        r = Money(5);\n        assert!(r.0 == 5);",
+        "let r = Money(5);\n        assert!(r.0 == 5);",
+        "assert!(plus(Money(2), Money(3)).0 != 6);",
+        "assert!(plus(Money(2), Money(3)).0 == 5 && true);",
+        "assert!(plus(Money(2), Money(3)).0 == 5 || false);",
+        "assert!(plus(Money(2), Money(3)).0 == plus(Money(1), Money(4)).0);",
+        "fn plus(a: Money, b: Money) -> Money { Money(a.0 * b.0) }\n        assert!(plus(Money(2), Money(3)).0 == 5);",
+    ] {
+        assert_ne!(
+            money_assert_eq_op_class(assertions)?,
+            ExposureClass::Exposed,
+            "{assertions}"
+        );
+    }
+    Ok(())
+}
+
 fn one_line_shipping_findings(before: &str, assertions: &str) -> Result<Vec<Finding>, String> {
     let after = "pub fn shipping(weight: u32) -> u32 {
     if weight > 25 { 18 } else { 5 }
