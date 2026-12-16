@@ -1,8 +1,10 @@
 //! A guarded-arm reading says every observed input leaves the changed line
-//! unexecuted. Its rows come from owner calls only, so a strong test that
-//! reaches the owner through a same-module caller (#19203) makes that claim
-//! unestablished: the reading is refused and the earlier verdict stands. A
-//! caller test with only a weak assertion, or no caller test at all, keeps the
+//! unexecuted. Its rows come from owner calls only. A strong test that calls a
+//! pure same-module forwarder of the owner (#19203, `parse(s)` returning
+//! `to_int(s)`) passes the owner its own input, so that call is read as an
+//! owner row: an input that enters the changed arm refuses the reading, one
+//! that does not keeps it. A caller that is not a pure forwarder, a caller
+//! test with only a weak assertion, or no caller test at all keeps the
 //! reading and its "add a test input" advice.
 #![cfg(feature = "lang-python")]
 
@@ -173,9 +175,71 @@ fn cross_module_strong_caller_test_keeps_the_unentered_reading() -> Result<(), S
     }
     let out = run(&root)?;
     let _ = fs::remove_dir_all(&root);
-    if is_exposed(&out) {
+    if is_exposed(&out) || !out.contains("TABLE.get(tier, 1)") {
         return Err(format!(
             "a cross-module caller whose input misses the default must not credit the edit:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+/// The forwarder's input decides, not its presence: `parse("4")` forwards
+/// "4", which leaves the changed arm unentered like the direct row.
+#[test]
+fn strong_forwarder_test_missing_the_arm_keeps_the_unentered_reading() -> Result<(), String> {
+    let test = format!("{DIRECT_TEST}\n\ndef test_parse_four():\n    assert parse(\"4\") == 4\n");
+    let out = check("fwd-miss", GUARD_SOURCE, GUARD_DIFF, &test)?;
+    if is_exposed(&out) || !out.contains(UNENTERED_ADVICE) {
+        return Err(format!(
+            "a forwarded input that misses the arm must keep the reading:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+/// A caller that replaces its input is not a forwarder: `parse("x")` runs
+/// `to_int("y")`, which misses the arm, so the reading stands.
+#[test]
+fn caller_that_replaces_its_input_keeps_the_unentered_reading() -> Result<(), String> {
+    let source = GUARD_SOURCE.replace("return to_int(s)\n", "return to_int(\"y\")\n");
+    let test = format!("{DIRECT_TEST}\n\ndef test_parse_bad():\n    assert parse(\"x\") == 4\n");
+    let out = check("replaced", &source, GUARD_DIFF, &test)?;
+    if is_exposed(&out) || !out.contains(UNENTERED_ADVICE) {
+        return Err(format!(
+            "a caller that replaces its input must keep the reading:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+/// A caller with its own guard is not a forwarder: `parse("x")` returns
+/// before it calls the owner.
+#[test]
+fn caller_with_its_own_guard_keeps_the_unentered_reading() -> Result<(), String> {
+    let source = GUARD_SOURCE.replace(
+        "return to_int(s)\n",
+        "if s == \"x\":\n        return 0\n    return to_int(s)\n",
+    );
+    let test = format!("{DIRECT_TEST}\n\ndef test_parse_bad():\n    assert parse(\"x\") == 0\n");
+    let out = check("guarded", &source, GUARD_DIFF, &test)?;
+    if is_exposed(&out) || !out.contains(UNENTERED_ADVICE) {
+        return Err(format!(
+            "a caller with its own guard must keep the reading:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+/// A forwarder imported under another name is still read through its alias.
+#[test]
+fn aliased_forwarder_entering_the_arm_refuses_the_unentered_reading() -> Result<(), String> {
+    let test = format!(
+        "from app import parse as p\n{DIRECT_TEST}\n\ndef test_parse_bad():\n    assert p(\"x\") == -2\n"
+    );
+    let out = check("alias", GUARD_SOURCE, GUARD_DIFF, &test)?;
+    if out.contains(UNENTERED_ADVICE) {
+        return Err(format!(
+            "an aliased forwarder call entering the arm must refuse the reading:\n{out}"
         ));
     }
     Ok(())

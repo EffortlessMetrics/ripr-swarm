@@ -32,6 +32,7 @@ fn unittest_literal_path_dots_cannot_name_another_module() {
                 &[PythonRelatedCandidate {
                     test,
                     relation: PythonRelationKind::SyntacticCall,
+                    forwarder: None,
                 }],
                 false,
             ),
@@ -149,18 +150,22 @@ fn repair_placement_uses_first_runnable_oracle_relation() -> Result<(), String> 
         PythonRelatedCandidate {
             test: &dotted[0],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
         PythonRelatedCandidate {
             test: &later[0],
             relation: PythonRelationKind::SameStem,
+            forwarder: None,
         },
         PythonRelatedCandidate {
             test: &plain[0],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
         PythonRelatedCandidate {
             test: &later[0],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
     ];
     let placement = python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, false)
@@ -192,6 +197,7 @@ fn repair_placement_quotes_the_verify_command_for_windows_hosts() -> Result<(), 
     let candidates = [PythonRelatedCandidate {
         test: &tests[0],
         relation: PythonRelationKind::SyntacticCall,
+        forwarder: None,
     }];
     let placement = python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, true)
         .ok_or("spaced pytest relation must retain a repair route")?;
@@ -220,6 +226,7 @@ fn repair_placement_withholds_windows_expandable_paths() {
     let candidates = [PythonRelatedCandidate {
         test: &tests[0],
         relation: PythonRelationKind::SyntacticCall,
+        forwarder: None,
     }];
     assert_eq!(
         python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, true),
@@ -244,6 +251,7 @@ fn repair_placement_distinguishes_same_file_method_names() -> Result<(), String>
         .map(|test| PythonRelatedCandidate {
             test,
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         })
         .collect();
     let placement = python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, false)

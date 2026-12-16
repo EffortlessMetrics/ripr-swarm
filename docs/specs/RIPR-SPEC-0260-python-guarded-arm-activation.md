@@ -203,30 +203,38 @@ covered and still reads `exposed` (#9429, third shape).
 ## Callers outside the row set (#19203)
 
 Every reading above draws its rows from owner calls in related tests. A test
-that reaches the owner only through a caller (`parse(s)` returning
-`to_int(s)`, the bounded `helper_owner_call` scan of #4568 and #12955) is not
-a related test, so its input is not a row and may be the very input the
-reading tells the user to add. When such a test's selected assertion is
-strong, "every observed input leaves the changed line unexecuted" is not
-established: the reading is refused and the existing verdict stands, like a
-strong owner call no row binds. A caller test with a weaker assertion could
-not notice the edit either, so it leaves the reading in place. A chained
-receiver reading is about what the assertion reads, not which inputs run, and
-is unaffected.
+that reaches the owner only through a caller (the bounded `helper_owner_call`
+scan of #4568 and #12955) is not a related test, so its input is not a row and
+may be the very input the reading tells the user to add.
 
-The caller's inputs are not translated into rows, so a strong caller test
-whose input also misses the arm still refuses the reading. That keeps the
-earlier verdict rather than a repair instruction that may ask for an input the
-suite already has: a wrong actionable signal costs more than a missed
-advisory.
+When the caller is a pure forwarder, its calls are read as owner rows. A pure
+forwarder is an undecorated top-level function in the owner's module whose
+one-line header has no defaults, `*args`, `**kwargs` or `/` and `*` markers,
+whose body is the single statement `return owner(p1, .., pn)`, and whose
+parameters `p1 .. pn` are the owner's first parameters by name (any owner
+parameter after them has a default). Its result is the owner's result for the
+same arguments, so `assert parse("x") == -2` observes `to_int("x")` exactly.
+The reading is then evaluated over the owner rows and the forwarded rows
+together: a forwarded input that enters the changed arm refuses it, and one
+that misses the arm (`parse("4")`) leaves it in place. A forwarder imported
+under an alias is read through the alias.
 
-Only a caller test that can run and whose strong assertion calls the caller
-itself counts. A test with a recognized execution control (a skip, a `skipif`
-or an empty table) may never run, so its input is not observed. An exact
-assertion about another function in the same test (`assert len("abc") == 3`
-beside `assert parse("x") is not None`) says nothing about the caller's
-inputs. A result bound first and compared later, or a method caller, is not
-matched, so such a test also leaves the reading in place.
+Any other caller is not read and leaves the reading in place, as before this
+rule: a caller that replaces or transforms its input (`return to_int("y")`,
+`to_int(s.lower())`), one with its own guard, one in another module (ungraded
+reach), or one reached through further hops. Its test's input says nothing
+certain about the owner's input, and refusing the reading for it credited
+changed arms no observed input enters (review of #19443). The cost is advice
+that can ask for an input such a caller test already supplies, a missed
+advisory rather than a wrong credit.
+
+Only a forwarder test that can run and whose strong assertion calls the
+forwarder itself counts. A test with a recognized execution control (a skip, a
+`skipif` or an empty table) may never run, so its input is not observed. An
+exact assertion about another function in the same test (`assert len("abc") ==
+3` beside `assert parse("x") is not None`) says nothing about the forwarder's
+inputs. A chained receiver reading is about what the assertion reads, not
+which inputs run, and is unaffected.
 
 ## Literal match alternative edits (#15691)
 

@@ -2212,7 +2212,16 @@ fn candidate_call_rows(
             .map(|call| (assertion.line, call))
     }));
     let mut candidate_rows = 0usize;
-    for name in owner_call_names(owner, candidate.test, method_call) {
+    let names = match candidate.forwarder {
+        // A pure forwarder returns `owner(<its own parameters>)`, so its
+        // arguments bind the owner's parameters as they stand (#19203).
+        Some(forwarder) if !method_call => {
+            super::caller_rows::forwarder_call_names(forwarder, candidate.test)
+        }
+        Some(_) => Vec::new(),
+        None => owner_call_names(owner, candidate.test, method_call),
+    };
+    for name in names {
         for (first_line, text) in &sources {
             for (offset, arglist) in call_arglists_with_offsets(text, &name, method_call) {
                 // A name's value is only read from the test body itself, at
