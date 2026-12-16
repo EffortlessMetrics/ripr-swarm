@@ -786,16 +786,21 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.import_time_called =
             owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
     }
-    let value_tables = super::module_callees::module_value_tables(&module.body);
+    let value_tables: std::collections::HashMap<String, Vec<String>> =
+        super::module_callees::module_value_tables(&module.body)
+            .into_iter()
+            .collect();
     for owner in snapshot
         .owners
         .iter_mut()
         .filter(|owner| !owner.value_refs.is_empty())
     {
-        let held: Vec<String> = value_tables
+        let held: Vec<String> = owner
+            .value_refs
             .iter()
-            .filter(|(table, _)| owner.value_refs.contains(table))
-            .flat_map(|(_, names)| names.iter().cloned())
+            .filter_map(|name| value_tables.get(name))
+            .flatten()
+            .cloned()
             .collect();
         owner.value_refs.extend(held);
         owner.value_refs.sort();

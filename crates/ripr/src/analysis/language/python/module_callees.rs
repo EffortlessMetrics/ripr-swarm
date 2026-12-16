@@ -558,8 +558,12 @@ fn try_statements(
 /// A function that loads the table reaches what it holds only by a lookup
 /// ripr does not trace (#18171).
 pub(super) fn module_value_tables(body: &[Stmt]) -> Vec<(String, Vec<String>)> {
-    let mut bindings: Vec<String> = Vec::new();
-    own_scope_bindings(body, &mut |name| bindings.push(name.to_string()));
+    // One count per bound name, so the once-bound check is linear in the
+    // module's statements (a constants-heavy module has thousands).
+    let mut bindings: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    own_scope_bindings(body, &mut |name| {
+        *bindings.entry(name.to_string()).or_default() += 1
+    });
     let mut tables: Vec<(String, Vec<String>)> = Vec::new();
     for stmt in body {
         let (name, value) = match stmt {
@@ -573,7 +577,7 @@ pub(super) fn module_value_tables(body: &[Stmt]) -> Vec<(String, Vec<String>)> {
             },
             _ => continue,
         };
-        if bindings.iter().filter(|bound| **bound == name).count() != 1 {
+        if bindings.get(&name).copied() != Some(1) {
             continue;
         }
         let mut state = ValueRefs::default();
