@@ -141,8 +141,13 @@ pub(super) fn python_band_reading(
     let unread = if only_default_bands
         && !old_line.is_some_and(|old_line| {
             sub_tolerance_literal_edit(old_line, new_line)
-                || narrowest_default
-                    .is_some_and(|band| literal_edit_within(old_line, new_line, band))
+                || narrowest_default.is_some_and(|band| {
+                    literal_edit_within(old_line, new_line, band)
+                        // A scaled product leaves a non-zero expected
+                        // value's band (#19429); around zero the other
+                        // factor may be zero, so that stays unread.
+                        && !(band > 1e-12 && factor_literal_edit(old_line, new_line))
+                })
         }) {
         PythonBandReading::NotBanded
     } else {
@@ -585,6 +590,85 @@ fn literal_edit_within(old_line: &str, new_line: &str, band: f64) -> bool {
     old.len() == new.len()
         && changed.peek().is_some()
         && changed.all(|(before, after)| (before - after).abs() <= band)
+}
+
+/// Whether the edit only replaces one numeric literal that is a factor or
+/// divisor of a returned pure product (#19429): `return int(text) * 2` to
+/// `* 3`. Both lines are `return <expr>` where the expression is `*` and `/`
+/// (and unary minus) down to each changed literal, every other operand is
+/// unchanged, and each changed literal is non-zero and moves by more than
+/// [`SUB_TOLERANCE_LITERAL`] of itself. Such an edit scales the whole result
+/// by that ratio, far outside a default band of `1e-6` relative, so the
+/// expected-value band of [`literal_edit_within`] does not apply to it. A
+/// sum beside the product (`x * 2 + 1`), a literal under a sum inside a
+/// factor (`(x + 1) * k`) and a literal in a call argument are not this
+/// shape.
+fn factor_literal_edit(old_line: &str, new_line: &str) -> bool {
+    let read = |line: &str| {
+        let text = line.trim().strip_prefix("return ")?.to_string();
+        let expr = parse_expression(&text)?;
+        Some((text, expr))
+    };
+    let (Some((old_text, old)), Some((new_text, new))) = (read(old_line), read(new_line)) else {
+        return false;
+    };
+    let mut changed = 0usize;
+    // Exactly one literal: two changed factors can cancel (`x * 2 / 2` to
+    // `x * 3 / 3`) and leave the result where it was.
+    factor_edit_walk(&old, &new, &old_text, &new_text, &mut changed) && changed == 1
+}
+
+/// Parallel walk for [`factor_literal_edit`]: false as soon as the two
+/// expressions differ anywhere other than a scaled numeric factor.
+fn factor_edit_walk(
+    old: &Expr,
+    new: &Expr,
+    old_text: &str,
+    new_text: &str,
+    changed: &mut usize,
+) -> bool {
+    if expression_text(old, old_text)
+        .zip(expression_text(new, new_text))
+        .is_some_and(|(before, after)| before == after)
+    {
+        return true;
+    }
+    match (old, new) {
+        (Expr::BinOp(before), Expr::BinOp(after))
+            if before.op == after.op
+                && matches!(before.op, ast::Operator::Mult | ast::Operator::Div) =>
+        {
+            factor_edit_walk(&before.left, &after.left, old_text, new_text, changed)
+                && factor_edit_walk(&before.right, &after.right, old_text, new_text, changed)
+        }
+        (Expr::UnaryOp(before), Expr::UnaryOp(after))
+            if before.op == after.op && matches!(before.op, ast::UnaryOp::USub) =>
+        {
+            factor_edit_walk(&before.operand, &after.operand, old_text, new_text, changed)
+        }
+        (Expr::Constant(_), Expr::Constant(_)) => {
+            let empty = BTreeMap::new();
+            let (Some(before), Some(after)) = (evaluate(old, &empty), evaluate(new, &empty)) else {
+                return false;
+            };
+            *changed += 1;
+            before != 0.0
+                && after != 0.0
+                && (before - after).abs() > SUB_TOLERANCE_LITERAL * before.abs().max(after.abs())
+        }
+        _ => false,
+    }
+}
+
+/// The source of `expr` inside `text`, without whitespace. `text` is what
+/// [`parse_expression`] parsed, which it wraps as `_ = (\n{text}\n)`.
+fn expression_text(expr: &Expr, text: &str) -> Option<String> {
+    const WRAP: usize = "_ = (\n".len();
+    let range = expr.range();
+    let slice = text.get(
+        range.start().to_usize().checked_sub(WRAP)?..range.end().to_usize().checked_sub(WRAP)?,
+    )?;
+    Some(slice.split_whitespace().collect())
 }
 
 /// The decimal numeric literals of a line, in order (`1`, `2.5`, `.5`,
