@@ -218,7 +218,31 @@ The same all-rows-excluded rule covers two more branch shapes, in
   does not read the table for it. The same holds when the test's file spells
   the table's own name outside its test functions (a fixture the test
   requests, a helper it calls), or when that code cannot be read for names
-  (an f-string field holding a quote). An alias of the table, its name in a
+  (an f-string field holding a quote). Setup here means code the runner
+  executes around the test without the test body naming it; a function with
+  an assertion-like name (`check_label`) or an ordinary method of a test
+  class runs only when a test calls it, so its presence alone leaves the
+  rule in place (#19567). A fixture the test requests by parameter (a
+  parameter a parametrize mark fills directly is not one; an `indirect=`
+  one is), a decorator on the test other than `pytest.mark.parametrize`,
+  and a module whose `def` or `class` headers can run code do run before
+  the test's lines, so the rule does not read the table for such a test.
+  A `pytest_*` hook defined or assigned on a test class runs at collection,
+  and a helper the test's file binds outside its test functions (a `def`, a
+  `class`, or an assignment whose value is not a plain literal) can reach the
+  table through another module when the test mentions it (`self.empty()`,
+  `map(_wipe, rows)`, a module list of hooks), so either also leaves the
+  table unread. So does a function the file defines that is named anywhere
+  outside a function body (`pytest_generate_tests = check_gen`,
+  `ids=check_ids`, a module list of hooks), since the runner can call it
+  without the test naming it. Such helpers are read at module and class
+  level and inside their `if`, `try`, `with`, loop and `match` blocks, `for`
+  targets included. A parametrized test can receive a helper as a row, so a
+  test whose rows are not read, or whose rows name such a helper, is not read
+  either. A helper the test does not mention, even one that calls the owner,
+  leaves the rule in place. A helper reached by a name built at run time
+  (`getattr(self, f"_prep_{k}")`), a test-file fixture applied only by an
+  ini `usefixtures` option, an alias of the table, its name in a
   string (`getattr(m, "TABLE")`), a helper imported from another module and
   an earlier test that changes the table are not seen (#19200).
 

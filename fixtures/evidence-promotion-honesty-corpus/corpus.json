@@ -1177,6 +1177,20 @@
       ]
     },
     {
+      "id": "python_membership_computed_operand",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_membership_computed_operand",
+      "vector": "literal_collection_member_added_on_computed_operand_without_an_evaluating_row_does_not_promote",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"},
+        {"type": "expected_finding_owner", "owner": "python:ordinals/convert.py::ordinal"}
+      ]
+    },
+    {
       "id": "typescript_jest_only_literal_timeout_push_argument_length",
       "language": "typescript",
       "tier": "pure",
@@ -7647,6 +7661,37 @@
       "tier": "pure",
       "source_fixture": "fixtures/python_unreached_get_default",
       "vector": "every_observed_key_is_held_by_the_literal_table_so_the_changed_get_default_is_not_exposed",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "must_disclose_scope"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "py_unreached_get_default_unused_helper_no_exposed_credit",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_unreached_get_default_unused_helper",
+      "vector": "a_helper_no_test_calls_is_not_setup_so_the_unreached_get_default_is_still_not_exposed",
       "probe_family": "return_value",
       "assertions": [
         {
