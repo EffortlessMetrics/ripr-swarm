@@ -146,10 +146,12 @@ fn conditional_registration_named(
     TypeScriptNamedLimitation {
         name: "typescript_conditional_registration",
         sample_source: format!("{}:{}", normalized_path(file), line),
-        why_not_actionable: format!(
+        // #17986: a file the `node --test` script leaves out has its own text.
+        why_not_actionable: super::node_test_selection::why_not_actionable(file, condition)
+            .unwrap_or_else(|| format!(
             "the recognized test file `{}` registers a test under the unevaluated condition or loop `{condition}` (e.g. a platform or environment guard, or a loop over data static analysis cannot enumerate); static analysis cannot tell whether, or how many times, that registration runs, so the test is indexed for reach but its assertions earn no credit",
             normalized_path(file),
-        ),
+        )),
         repair_route: "analysis/typescript-conditional-registration",
     }
 }
@@ -210,6 +212,15 @@ pub(crate) fn owner_extraction_partial_limitation(
         ),
         repair_route: "analysis/typescript-owner-extraction-shapes",
     }
+}
+
+/// The recovery line for a changed line inside an owner shape the extractor
+/// does not index (#17565). No static finding exists for that line, so the
+/// action the user can take now is to run the tests that cover it.
+pub(crate) fn owner_extraction_partial_recovery(shape: &str) -> String {
+    format!(
+        "ripr cannot trace into this {shape}, so the changed line has no static finding. Run the tests that cover it to check the change."
+    )
 }
 
 /// Collect `typescript_relative_import_unresolved` limitations from tests
@@ -339,15 +350,8 @@ fn relative_import_resolves_to_workspace_file(workspace_root: &Path, base: &Path
         && let Some((stem, ext)) = name.rsplit_once('.')
         && !stem.is_empty()
     {
-        let rewrite_targets: &[&str] = match ext {
-            "js" => &["ts", "tsx"],
-            "jsx" => &["tsx"],
-            "mjs" => &["mts"],
-            "cjs" => &["cts"],
-            _ => &[],
-        };
         let parent = base.parent().unwrap_or(Path::new(""));
-        for target in rewrite_targets {
+        for target in typescript_rewrite_targets(ext) {
             candidates.push(parent.join(format!("{stem}.{target}")));
         }
     }
@@ -485,6 +489,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
     owner_was_credited: impl Fn(&TypeScriptTest) -> bool,
     alias_map: Option<&TsAliasMap>,
     alias_unavailable: Option<&TsAliasMapLoadGap>,
+    workspace_root: Option<&Path>,
 ) -> Option<TsAliasGapDisclosure> {
     for test in all_tests {
         if owner_was_credited(test) {
@@ -494,6 +499,12 @@ pub(crate) fn alias_gap_for_unresolved_import(
         for import in &test.imports_in_file {
             // Only non-relative specifiers are candidates for alias gap.
             if is_relative_specifier(&import.source) {
+                continue;
+            }
+            // Runner imports are never workspace path aliases to a production owner
+            // (#16971; token coincidence such as `describe` from `vitest` vs a method
+            // named `describe` is not owner-plausible).
+            if super::admission::is_runner_module_source(&import.source) {
                 continue;
             }
             // Name-matched: the imported symbol must match the owner's name.
@@ -556,6 +567,21 @@ pub(crate) fn alias_gap_for_unresolved_import(
                     None => alias_map.and_then(|map| map.workspace_package_dir_for(&import.source)),
                 }
             };
+            // A tsconfig/import map that resolves the specifier to a concrete workspace
+            // module (including a same-named decoy) is not an unresolved alias gap.
+            if package_dir.is_none() {
+                match super::related_tests::import_source_resolution(
+                    &test.file,
+                    &import.source,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ) {
+                    super::related_tests::ImportSourceResolution::OwnerModule
+                    | super::related_tests::ImportSourceResolution::OtherModule => continue,
+                    super::related_tests::ImportSourceResolution::Unresolved => {}
+                }
+            }
             let tsconfig_map = nested_map.or_else(|| alias_map.filter(|map| map.has_tsconfig()));
             let (cause_text, recovery_hint) = match (tsconfig_map, alias_unavailable) {
                 _ if nested_unavailable => (
@@ -648,12 +674,12 @@ impl TsAliasGapDisclosure {
         )
     }
 
-    /// No-reach next step: the typed recovery first, then the ordinary
-    /// add-a-test route for the case where the import is not the owner.
-    pub(crate) fn no_static_path_recommendation(&self) -> String {
+    /// Preview advisory when the unresolved import caps the verdict at
+    /// `static_unknown` (#16971).
+    pub(crate) fn static_unknown_recommendation(&self) -> String {
         format!(
-            "TypeScript preview advisory: test `{}` imports `{}` through `{}`, which ripr did not resolve; {}. If that import does not target the changed owner, add a test that calls the owner and asserts the changed behavior with `toBe` / `toEqual`.",
-            self.test_name, self.imported, self.specifier, self.recovery_hint
+            "TypeScript preview advisory: test `{}` imports `{}` through non-relative specifier `{}`, which ripr did not resolve because {}; {}. That evidence cannot show whether a related test reaches the changed owner, so check by hand. No repair packet is emitted.",
+            self.test_name, self.imported, self.specifier, self.cause, self.recovery_hint
         )
     }
 }

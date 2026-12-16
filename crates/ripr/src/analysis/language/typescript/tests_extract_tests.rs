@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Focused extraction tests for active Jest/Vitest declaration forms.
 
 use super::*;
@@ -658,7 +659,7 @@ test.only("discount boundary", () => {
         params: Vec::new(),
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -2357,10 +2358,66 @@ fn every_dynamic_load_callee_records_its_literal_specifier() {
     ] {
         assert_eq!(specifiers_of(load), ["../src/a".to_string()], "{load}");
     }
-    // Controls: a non-literal argument and a callee outside the list record
-    // nothing.
-    for load in ["require(name)", "jest.requireMock('../src/a')"] {
-        assert!(specifiers_of(load).is_empty(), "{load}");
+    // A load whose whole argument is not one plain literal may name any
+    // module, so it records the fail-closed `*` entry (#13750); a literal
+    // with import attributes keeps its specifier.
+    for load in [
+        "require(name)",
+        "await import(`../src/${name}`)",
+        "require('../src/' + name)",
+        "require()",
+    ] {
+        assert_eq!(
+            specifiers_of(load),
+            [super::tests_extract::NON_LITERAL_LOAD.to_string()],
+            "{load}"
+        );
+    }
+    assert_eq!(
+        specifiers_of("await import('../src/a', { with: { type: 'json' } })"),
+        ["../src/a".to_string()]
+    );
+    // Control: a callee outside the list records nothing.
+    assert!(specifiers_of("jest.requireMock('../src/a')").is_empty());
+}
+
+/// #13750 / #18624 review: an inline Node `createRequire` load is recorded
+/// only when the callee is the imported factory and the base is the current
+/// module. A parameter, block, loop-header or `case` binding of the same name
+/// shadows the import.
+#[test]
+fn inline_node_loader_records_only_the_imported_factory_binding() {
+    let file = Path::new("tests/utils.test.ts");
+    let specifiers_of = |invoke: &str| -> Vec<String> {
+        let source = format!(
+            "import {{ createRequire as load }} from 'node:module';\nimport {{ it, expect }} from 'vitest';\n{invoke}\nit('loads', () => {{\n  expect(1).toBe(1);\n}});\n"
+        );
+        let tests = extract_tests(file, &source);
+        assert_eq!(tests.len(), 1, "{invoke}: {tests:?}");
+        tests
+            .iter()
+            .flat_map(|test| test.dynamic_load_specifiers_in_file.iter().cloned())
+            .collect()
+    };
+    for invoke in [
+        "load(import.meta.url)('../src/a');",
+        "describe('setup', () => { load(import.meta.url)('../src/a'); });",
+        "beforeEach(() => load(import.meta.url)('../src/a'));",
+        "for (const other of [1]) { load(import.meta.url)('../src/a'); }",
+    ] {
+        assert_eq!(specifiers_of(invoke), ["../src/a".to_string()], "{invoke}");
+    }
+    for invoke in [
+        "((load) => load(import.meta.url)('../src/a'))(localFactory);",
+        "{ const load = localFactory; load(import.meta.url)('../src/a'); }",
+        "for (const load of [localFactory]) { load(import.meta.url)('../src/a'); }",
+        "for (const load in { localFactory }) { load(import.meta.url)('../src/a'); }",
+        "for (let load = localFactory; load; load = null) { load(import.meta.url)('../src/a'); }",
+        "switch (mode) { case 1: const load = localFactory; case 2: load(import.meta.url)('../src/a'); }",
+        "const path = '../src/a'; load(import.meta.url)(path);",
+        "load('/some/other/file.js')('../src/a');",
+    ] {
+        assert!(specifiers_of(invoke).is_empty(), "{invoke}");
     }
 }
 

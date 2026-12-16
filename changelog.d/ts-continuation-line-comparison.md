@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a `param <op> number` comparison edit that sits alone on a continuation line (`return ready &&` above, `a > 60;` changed, also after `||`, `?`, `(`, `[` or `,`) now reads `weakly_exposed` and names the boundary input when every tested call passes a value the old and new comparison treat alike. It read `exposed` before, while the same edit on one line read `weakly_exposed` (#19444).

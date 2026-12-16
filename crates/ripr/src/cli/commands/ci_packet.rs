@@ -55,6 +55,12 @@ use std::process::{Command, Stdio};
 use super::non_empty_string_arg;
 use crate::output::json::CHECK_FINDINGS_BYTES_ENV;
 
+#[path = "ci_packet/sarif_upload.rs"]
+mod sarif_upload;
+
+/// The diff SARIF the workflow uploads to code scanning on a pull request.
+const DIFF_SARIF: &str = "target/ripr/reports/ripr-findings.sarif";
+
 const COMMAND: &str = "reports ci-packet";
 
 const REPORTS: &str = "target/ripr/reports";
@@ -232,12 +238,26 @@ impl CiSettings {
         let event = if event_path.is_empty() {
             Ok(Value::Null)
         } else {
-            fs::read(&event_path)
-                .map_err(|err| format!("cannot read GITHUB_EVENT_PATH {event_path}: {err}; run inside a GitHub Actions pull_request job, or unset GITHUB_EVENT_PATH"))
-                .and_then(|bytes| {
-                    serde_json::from_slice::<Value>(&bytes)
-                        .map_err(|err| format!("GITHUB_EVENT_PATH {event_path} is not JSON: {err}; point GITHUB_EVENT_PATH at the event payload file GitHub Actions provides"))
-                })
+            match crate::bounded_input::read_repository_file_bytes(&event_path) {
+                Ok(bytes) => serde_json::from_slice(&bytes).map_err(|err| {
+                    format!("GITHUB_EVENT_PATH {event_path} is not JSON: {err}; point GITHUB_EVENT_PATH at the event payload file GitHub Actions provides")
+                }),
+                Err(err) => {
+                    let message = format!(
+                        "cannot read GITHUB_EVENT_PATH {event_path}: {err}; run inside a GitHub Actions pull_request job, or unset GITHUB_EVENT_PATH"
+                    );
+                    // The byte reader refuses a non-file or oversize input before
+                    // any packet step. Ordinary I/O and JSON errors still belong
+                    // to the advisory label capture, which can be skipped.
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::InvalidData
+                    ) {
+                        return Err(message);
+                    }
+                    Err(message)
+                }
+            }
         };
         let mut settings = Self::from_event(event.as_ref().unwrap_or(&Value::Null));
         if let Err(err) = event {
@@ -494,6 +514,41 @@ impl PacketRun {
 
     /// `ripr ARGS > OUT`: the file is truncated before the command runs, as
     /// the shell redirect did.
+    /// #17422: code scanning posts each uploaded result on a changed line as
+    /// a review comment, so the uploaded diff SARIF keeps judged findings
+    /// only, and of those only the ones that name a gap (#18963), and states
+    /// how many it left out (`sarif_upload`). A recorded run wrote no file
+    /// and has nothing to rewrite.
+    fn keep_judged_findings_for_upload(&self) -> StageResult {
+        if self.recorded.is_some() {
+            return Ok(());
+        }
+        let path = self.path(DIFF_SARIF);
+        let text = fs::read_to_string(&path).map_err(|err| {
+            format!("cannot read {DIFF_SARIF}: {err}; rerun the step so `ripr check --format sarif` writes it")
+        })?;
+        let (judged, omitted) = sarif_upload::judged_only(&text)
+            .map_err(|err| format!("{err}; {DIFF_SARIF} was left as written"))?;
+        crate::output::file_write::write(&path, judged.as_bytes()).map_err(|err| {
+            format!(
+                "cannot write {DIFF_SARIF}: {err}; check you can write to that path, then rerun"
+            )
+        })?;
+        if omitted.unjudged > 0 {
+            println!(
+                "Left {} finding(s) ripr could not judge out of the uploaded SARIF, so code scanning does not comment on them; they stay in target/ripr/pr/check.json and the ripr-reports artifact.",
+                omitted.unjudged
+            );
+        }
+        if omitted.exposed > 0 {
+            println!(
+                "Left {} finding(s) that tests appear to notice out of the uploaded SARIF, so code scanning comments only where there is a gap; they stay in target/ripr/pr/check.json and the ripr-reports artifact.",
+                omitted.exposed
+            );
+        }
+        Ok(())
+    }
+
     fn ripr_to(&self, args: &[String], out: &str) -> StageResult {
         self.ripr_to_env(args, out, &[])
     }
@@ -724,8 +779,9 @@ impl PacketRun {
                         "--format",
                         "sarif",
                     ]),
-                    "target/ripr/reports/ripr-findings.sarif",
-                )
+                    DIFF_SARIF,
+                )?;
+                run.keep_judged_findings_for_upload()
             },
         );
 

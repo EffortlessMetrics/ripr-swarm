@@ -1,0 +1,24 @@
+# Registers the partial `toEqual` expected-literal reading (#17983) under RIPR-SPEC-0250.
+[[extend]]
+id = "RIPR-SPEC-0250"
+tests = [
+  "crates/ripr/tests/typescript_equal_partial_expected.rs::a_matcher_on_the_changed_field_does_not_pin_it",
+  "crates/ripr/tests/typescript_equal_partial_expected.rs::a_matcher_inside_an_array_expected_does_not_pin_the_changed_field",
+  "crates/ripr/tests/typescript_equal_partial_expected.rs::an_expected_that_spreads_the_value_under_test_does_not_pin_it",
+  "crates/ripr/tests/typescript_equal_partial_expected.rs::a_literal_on_the_changed_field_still_pins_it",
+  "crates/ripr/tests/typescript_equal_partial_expected.rs::a_spread_of_an_unrelated_object_keeps_the_exact_reading",
+]
+fixtures = [
+  "fixtures/typescript_equal_matcher_on_changed_field",
+  "fixtures/typescript_equal_matcher_on_other_field_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/equal_partial_expected.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_equal_matcher_on_changed_field",
+  "fixtures/typescript_equal_matcher_on_other_field_control",
+]
