@@ -1,0 +1,29 @@
+# A receiver built by the self type's own constructor fn is read through the
+# both-versions fold at the value the constructor stores (#18865).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::a_constructed_receiver_at_which_both_predicates_agree_does_not_expose_the_edit",
+  "crates/ripr/tests/invisible_change.rs::a_constructed_receiver_at_which_the_predicates_differ_keeps_the_credit",
+  "crates/ripr/tests/invisible_change.rs::a_constructor_the_reading_does_not_follow_keeps_its_reading",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::a_constructed_receiver_at_which_both_versions_agree_is_invisible",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::a_constructed_receiver_at_which_the_versions_differ_is_not_invisible",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::a_receiver_the_constructors_do_not_establish_keeps_its_reading",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::a_constructor_the_fold_cannot_read_is_not_established_or_leaves_the_call_unread",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::a_self_type_the_file_does_not_pin_establishes_no_constructors",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::only_the_fields_the_fold_reads_are_supplied",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::bindings_ahead_of_the_tail_are_folded_in_order",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::an_undeclared_binding_is_held_to_the_narrowest_declared_width",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::an_integer_owner_is_read_at_a_constructed_receiver",
+]
+fixtures = [
+  "fixtures/invisible_change_constructed_receiver_agreeing_predicates",
+  "fixtures/invisible_change_constructed_receiver_separating_input",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/invisible_change_constructed_receiver_agreeing_predicates",
+  "fixtures/invisible_change_constructed_receiver_separating_input",
+]

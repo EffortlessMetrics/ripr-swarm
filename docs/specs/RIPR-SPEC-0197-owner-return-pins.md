@@ -4907,6 +4907,48 @@ test scope that rebinds the name calls something other than the owner. Like
 the record-literal reading, this one only downgrades: a receiver at which the
 versions differ is left unread and grants nothing.
 
+#### A receiver built by the type's own constructor fn (#18865)
+
+`self.0 == 0` changed to `self.0 == 2` under
+`assert_eq!(ByteSize::b(0).is_zero(), false)` read `exposed`, although `b`
+stores `n + 1`, the receiver holds `1`, and both versions return `false`
+there. The #19009 reading left a constructor call unread: the stored value is
+not in the assertion.
+
+A receiver spelled `Type::name(literal, ..)` is now read when the owner's own
+file establishes `name` as a constructor of the owner's self type, and the
+receiver's fields are that constructor's tail folded at the call's arguments.
+Established means all of:
+
+- the self type is one tuple `struct` in the file, without generics, with no
+  attribute on a field, and no enum, union, type alias or second struct of
+  the name anywhere in the file;
+- every inherent `impl` block of the type sits in the struct's own scope,
+  without generics or attributes, and the owner is among their fns;
+- `name` is an associated fn of those blocks with no receiver, generics,
+  attributes or `async`, plainly named parameters, and no other fn of the
+  blocks shares its name;
+- its tail is `Self(..)` or `Type(..)` with one argument per field, and every
+  statement ahead of the tail is a plain `let name = value;` (no pattern,
+  `mut`, `ref` or `else`), with a declared type only when it is a primitive
+  integer type;
+- the file rebinds no primitive integer type name.
+
+Each binding is folded in order and its name then stands for that value. A
+binding the fold does not read removes its name, so a later expression that
+uses it is unread rather than read at an outer value. A binding without a
+declared type is held to the narrowest width any parameter or field declares,
+since its inferred type is not read. Each field is folded at its declared
+integer type; a field of another type is left out, and an owner that reads it
+stays unread.
+
+A helper call, an early `return`, any other statement, a `cfg`-gated
+constructor, a generic constructor, a qualified call (`crate::Type::name(..)`),
+a generic call (`Type::name::<u8>(..)`), a non-literal argument or a free fn
+returning the type keeps today's reading. Like the literal-receiver readings,
+this one only downgrades: a constructed receiver at which the versions differ
+is left unread and grants nothing.
+
 ### A partly changed struct literal confirms only through its changed fields (#10916)
 
 A probe on a returned struct literal (`Request { url: self.url, timeout_ms:

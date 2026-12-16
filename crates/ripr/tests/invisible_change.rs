@@ -693,6 +693,83 @@ fn a_tuple_receiver_the_assertion_does_not_spell_keeps_its_reading() -> Result<(
     Ok(())
 }
 
+// #18865: a receiver built by the self type's own constructor fn.
+
+const BUILT: &str = "pub struct ByteSize(pub u64);\n\nimpl ByteSize {\n    pub fn b(n: u64) -> ByteSize {\n        let n = n + 1;\n        ByteSize(n)\n    }\n\n    pub fn is_zero(&self) -> bool {\n        self.0 == 2\n    }\n}\n";
+const BUILT_LINE: usize = 10;
+const BUILT_OLD: &str = "        self.0 == 0";
+
+fn built_test(body: &str) -> String {
+    format!("use invisible::ByteSize;\n\n#[test]\nfn pinned() {{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_constructed_receiver_at_which_both_predicates_agree_does_not_expose_the_edit()
+-> Result<(), String> {
+    // `b(0)` stores 1: `1 == 0` and `1 == 2` are both false. `b(4)` stores 5.
+    for body in [
+        "    assert_eq!(ByteSize::b(0).is_zero(), false);",
+        "    assert!(!ByteSize::b(4).is_zero());",
+    ] {
+        let findings = findings_at(BUILT, BUILT_LINE, BUILT_OLD, &built_test(body))?;
+        let finding = return_value(&findings)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+        assert!(reads_same_value(finding), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_constructed_receiver_at_which_the_predicates_differ_keeps_the_credit() -> Result<(), String> {
+    // Control: `b(1)` stores 2, where the changed owner is true and the
+    // baseline false.
+    let findings = findings_at(
+        BUILT,
+        BUILT_LINE,
+        BUILT_OLD,
+        &built_test("    assert_eq!(ByteSize::b(1).is_zero(), true);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(!reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_constructor_the_reading_does_not_follow_keeps_its_reading() -> Result<(), String> {
+    // Controls: the stored value comes through a helper, a rebound binding or
+    // an early return, or the type is declared a second time in the file.
+    let body = built_test("    assert_eq!(ByteSize::b(0).is_zero(), false);");
+    for (name, lib) in [
+        (
+            "helper",
+            BUILT.replace("let n = n + 1;", "let n = shift(n);")
+                + "\nfn shift(n: u64) -> u64 {\n    n + 1\n}\n",
+        ),
+        (
+            "rebound",
+            BUILT.replace("let n = n + 1;", "let mut n = n; n += 1;"),
+        ),
+        (
+            "early return",
+            BUILT.replace(
+                "let n = n + 1;",
+                "if n > 9 { return ByteSize(0); } let n = n + 1;",
+            ),
+        ),
+        (
+            "second declaration",
+            BUILT.to_string()
+                + "\npub mod other {\n    pub enum ByteSize {\n        Zero,\n    }\n}\n",
+        ),
+    ] {
+        let findings = findings_at(&lib, BUILT_LINE, BUILT_OLD, &body)?;
+        let finding = return_value(&findings)?;
+        assert!(!reads_same_value(finding), "{name}: {finding:?}");
+    }
+    Ok(())
+}
+
 const LARGEST: &str = "pub fn largest<T: PartialOrd>(a: T, b: T) -> T {\n    if a > b { b } else { a }\n}\n\npub fn tail() {}\n";
 const LARGEST_OLD: &str = "    if a > b { a } else { b }";
 

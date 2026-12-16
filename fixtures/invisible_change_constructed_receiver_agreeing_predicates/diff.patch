@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 5f4d623..7305cff 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,6 +7,6 @@ impl ByteSize {
+     }
+ 
+     pub fn is_zero(&self) -> bool {
+-        self.0 == 0
++        self.0 == 2
+     }
+ }
