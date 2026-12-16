@@ -70,6 +70,12 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- After a save, the `ripr: spots deferred` tooltip and Show Status say how
+  many findings the actionable profile hides, and name the
+  `ripr.diagnosticProfile` setting. Before this, the count appeared only after
+  Refresh Full Analysis
+  ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
 - After a save, the status bar no longer turns yellow `ripr: limited`. Saves
   always defer the spot inventory to stay fast, so that warning was the normal
   state. The status now reads `ripr: spots deferred` in the default colour,
