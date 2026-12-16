@@ -52,12 +52,13 @@ parent.
 ### A new file is not picked up
 
 ```text
-run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`
+untracked: 1 file not analyzed (src/new.rs)
+Safe next action: run `git add -N <paths>` for the new files, then `ripr check --worktree` to include them and any staged or unstaged tracked edits, or pass `--diff PATH`
 ```
 
 Untracked files are not part of any Git diff, so `ripr` cannot see them. The
 `untracked:` line names the files. Run `git add -N <path>` (intent to add) or
-`git add <path>`, then run `ripr check` again. A new Rust file must also be
+`git add <path>`, then run `ripr check --worktree`. A new Rust file must also be
 declared (for example `mod new_module;`) from a module its crate compiles;
 until then `ripr` reports it as not analyzed because no `mod`, `#[path]` or
 `include!` reaches it.

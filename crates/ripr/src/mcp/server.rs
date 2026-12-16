@@ -264,6 +264,10 @@ impl McpServer {
                 Ok(snapshot) => {
                     session.last_failure = None;
                     session.last_failure_base = None;
+                    session.previous_good = session
+                        .last_good
+                        .as_deref()
+                        .map(workspace::SnapshotDigest::of);
                     session.last_good = Some(Arc::new(snapshot));
                 }
                 Err(failure) => {

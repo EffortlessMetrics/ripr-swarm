@@ -105,6 +105,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ),
     ("python_boundary_float_coercion", Direct, 1),
     ("python_boundary_gap", NoStrongOracle, 1),
+    ("python_boundary_setup_side_unrelated_control", Direct, 1),
     ("python_broad_boolean_assertion", NoStrongOracle, 1),
     ("python_caplog_alias_in_literal", FamilySelection, 1),
     ("python_class_attr_text_unobserved", Direct, 1),
@@ -300,6 +301,8 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_strip_side_no_exposed_credit", Direct, 1),
+    ("python_swallowed_assert", FamilySelection, 2),
+    ("python_swallowed_assert", NoStrongOracle, 1),
     ("python_test_placement_verify", NoStrongOracle, 2),
     ("python_truthiness_swap_no_exposed_credit", Direct, 1),
     (

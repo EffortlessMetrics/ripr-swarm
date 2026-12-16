@@ -102,7 +102,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `37`: each test also records the value helpers its own class defines as
 /// methods and its body calls as `self.<name>(...)` (#18924); `36` entries
 /// lack them, so such a helper never relates the test.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "37";
+/// `38`: a test's value helpers leave out one it calls only in an uninvoked
+/// `lambda`, a helper's text blanks its unconsumed generators and methods
+/// called on literals, and an `async def` test records its class's helpers
+/// (#19530); `37` entries differ on each.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "38";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

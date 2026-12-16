@@ -125,6 +125,9 @@ pub(in crate::analysis) struct AssertionRefusalNote {
     /// Whether the refusal is a limit of ripr's own reading rather than a
     /// shape that can keep the assertion from running (RIPR-SPEC-0240).
     pub(in crate::analysis) is_analyzer_limit: bool,
+    /// Whether the test itself holds a statement that fails whatever the
+    /// owner returns (#19186): a test defect, not a placement problem.
+    pub(in crate::analysis) is_always_failing: bool,
 }
 
 /// #9871: reach for a changed constant whose same-file readers are called by
@@ -1380,6 +1383,15 @@ impl ClassifiedProbeEvidence {
                 context.workspace_complete,
                 &proximity_reach.effect_methods,
             )
+            .or_else(|| {
+                EffectStateCarrier::unbounded_receiver_effect(
+                    context.probe,
+                    owner,
+                    context.index,
+                    context.workspace_complete,
+                    &proximity_reach.effect_methods,
+                )
+            })
         });
         let package_defeats_by_file = FileDefeatMemo::default();
         // The run-level graph is lazy and shared with reach-limit disclosure
@@ -2968,6 +2980,7 @@ impl ClassifiedProbeEvidence {
                             reason: refusal.describe(),
                             calls_owner,
                             is_analyzer_limit: is_limit(&refusal, test),
+                            is_always_failing: refusal.is_always_failing_statement(),
                         };
                         if note.calls_owner && credits(*reason) {
                             crediting_owner_refusals.push(note.is_analyzer_limit);

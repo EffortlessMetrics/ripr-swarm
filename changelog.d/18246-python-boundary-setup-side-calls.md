@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- Python: a boundary change whose test file calls the owner outside the test functions (module scope, `setUp`, a fixture, a helper) or whose related test requests a `conftest.py` fixture that calls it no longer gets a repair card asking for a boundary test; that call may already sit on the boundary. The finding stays `weakly_exposed` and its reason names that code (#18246).
