@@ -347,13 +347,19 @@ fn reads_all_clear_for_case(check_case: NextActionCheckCase, output: &CheckOutpu
 /// agent format's `verify=complete` line prints) accepts it, and every
 /// finding, shown or not, reads as noticed by a test. Fail-closed: an
 /// incomplete or absent outcome, an unanalyzed or partial scope, untracked
-/// source left out of the diff, a withheld finding, or one finding of any
+/// source left out of the diff, changed files outside a nested root (#17537), a withheld finding, or one finding of any
 /// other class keeps the narrower "no gap selected" wording, so the all-clear
 /// sentence is never printed over something it does not cover.
 fn every_finding_reads_noticed(output: &CheckOutput) -> bool {
     output.verification().is_complete()
         && !output.findings.is_empty()
         && output.withheld_finding_ids().is_empty()
+        // #17537: changed files outside a nested root were left out, so the
+        // result is not an all-clear for the diff.
+        && !output
+            .outside_root_changes
+            .as_ref()
+            .is_some_and(|changes| changes.root_has_changes())
         && output
             .findings
             .iter()
@@ -662,11 +668,35 @@ pub(crate) fn render_human_triage(
             // only untracked files (intent-to-add) or a new edit can add scope.
             // #16956: an analysis root nested below the repository top level
             // cannot see edits elsewhere; "make a change" would be wrong.
-            if let Some(changes) = output.outside_root_changes.as_ref() {
+            if let Some(changes) = output
+                .outside_root_changes
+                .as_ref()
+                .filter(|changes| !changes.root_has_changes())
+            {
                 out.push_str(&format!(
                     "  Safe next action: this root has no changes, but {}; run `{}` to analyze them\n",
                     super::escape_terminal_display(&changes.summary()),
                     super::escape_terminal_display(&changes.command())
+                ));
+            } else if super::untracked_repair_in_start_here(output) {
+                // #17931: the untracked repair owns this line, but a deletion
+                // in the same run keeps its not-an-all-clear disclosure.
+                let deleted = output
+                    .base
+                    .as_deref()
+                    .and_then(|base| {
+                        crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref())
+                            .map(|deleted| {
+                                format!(
+                                    ". Also, against `{base}`, {}; this is not an all-clear for the deleted behavior or the tests it held; review them by hand",
+                                    super::escape_terminal_display(&deleted)
+                                )
+                            })
+                    })
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "  Safe next action: {}{deleted}\n",
+                    super::untracked_repair(output)
                 ));
             } else if let Some(base) = output.base.as_deref()
                 && let Some(deleted) =

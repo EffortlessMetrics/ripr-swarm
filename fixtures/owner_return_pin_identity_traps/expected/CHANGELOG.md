@@ -670,10 +670,10 @@ Updated:
 ## Pending — owner_return_pin_identity_traps (56)
 
 Reason:
-RIPR-SPEC-0186: an owner-named call that does not settle on the associated owner (bare rival call, ambiguous sibling impl, <T as Tr>:: path) no longer lists its arguments as owner input (#19638); classes unchanged
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless owner_return_pin_identity_traps --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`

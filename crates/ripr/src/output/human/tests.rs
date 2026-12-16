@@ -3995,8 +3995,8 @@ fn empty_live_output(no_scope_provided: bool) -> CheckOutput {
 }
 
 /// #5358: a committed-history run that left untracked files out names
-/// their count and the exact repair in the header, beside `head:`. The
-/// line is absent when nothing was left out, and on a working-tree read.
+/// their count and the exact repair beside `head:`. A working-tree read
+/// gives a rerun that keeps its existing working-tree mode.
 #[test]
 fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     let mut output = empty_live_output(false);
@@ -4009,7 +4009,7 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     let rendered = render(&output);
     assert!(
         rendered.contains(
-            "head: HEAD 1a2b3c4\nuntracked: 2 files not analyzed (tests/new.rs, src/new.rs); run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n"
+            "head: HEAD 1a2b3c4\nuntracked: 2 files not analyzed (tests/new.rs, src/new.rs); run `git add -N <paths>` for the new files, then `ripr check --worktree`"
         ),
         "{rendered}"
     );
@@ -4034,10 +4034,8 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     let mut worktree = empty_live_output(false);
     worktree.untracked_working_tree_source_paths = vec!["tests/new.rs".to_string()];
     assert!(
-        !render(&worktree)
-            .lines()
-            .any(|line| line.starts_with("untracked:")),
-        "a working-tree read carries its own disclosure"
+        render(&worktree).contains("untracked: 1 file not analyzed (tests/new.rs); run `git add -N <paths>` for the new files, then re-run `ripr check`"),
+        "an explicit working-tree read needs the staging remedy"
     );
 }
 
@@ -4067,14 +4065,12 @@ fn empty_working_tree_read_describes_the_working_tree_and_names_untracked_files(
     );
     assert!(
         rendered.contains(
-            "Safe next action: the working tree has no changed tracked files against `main`; make a change, or `git add -N <path>` a new file, and re-run"
+            "Safe next action: run `git add -N <paths>` for the new files, then re-run `ripr check`"
         ),
         "{rendered}"
     );
     assert!(
-        rendered.contains(
-            "Note: Untracked files (src/new.rs) are not in the working-tree diff, which covers tracked files only"
-        ),
+        rendered.contains("untracked: 1 file not analyzed (src/new.rs)"),
         "{rendered}"
     );
     assert!(!rendered.contains("main...HEAD"), "{rendered}");
@@ -10897,4 +10893,35 @@ fn untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it() {
         plain.contains("Why no path: no related test was found that reaches this change"),
         "{plain}"
     );
+}
+
+/// #17440: an explicit `--base` whose range is empty puts the untracked
+/// repair under Start here, once, and leaves the header line as a plain
+/// disclosure (the `no_scope_provided` case is covered above).
+#[test]
+fn explicit_empty_range_puts_the_untracked_repair_under_start_here_once() -> Result<(), String> {
+    let mut output = empty_range_output(
+        Some("main"),
+        crate::analysis_outcome::AnalysisOutcomeKind::NoScope,
+        0,
+    )?;
+    output.unanalyzed_working_tree = true;
+    output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("untracked: 1 file not analyzed (src/new.rs)\n"),
+        "the header must not carry the repair here:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "Safe next action: run `git add -N <paths>` for the new files, then `ripr check --worktree`"
+        ),
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered.matches("git add -N <paths>").count(),
+        1,
+        "{rendered}"
+    );
+    Ok(())
 }

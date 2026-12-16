@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_public_method_helper_reach (5)
+
+Reason:
+RIPR-SPEC-0122: Summary wording 'N only through a test link ripr could not confirm, so no test is known to notice it' (PR 18377) applied to newer fixture
+
+Command:
+`cargo xtask goldens bless python_public_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`

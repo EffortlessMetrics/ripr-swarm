@@ -663,16 +663,19 @@ pub(crate) fn capture_output_with_timeout_typed(
     error_context: &str,
 ) -> Result<TimedOutput, TimedCaptureError> {
     capture_output_sampled_owned(
-        program,
-        args,
-        None,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd: None,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&Some(timeout)),
         CaptureMode::Platform {
             sample_rss: false,
             require_complete_output: true,
         },
-        error_context,
+        &[],
     )
     .map(|(output, _)| output)
 }
@@ -691,13 +694,57 @@ pub(crate) fn capture_output_measured(
 ) -> Result<MeasuredOutput, String> {
     let deadline = Some(timeout);
     let (output, peak_rss_bytes) = capture_output_sampled(
-        program,
-        args,
-        cwd,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&deadline),
         true,
-        error_context,
+        &[],
+    )?;
+    Ok(MeasuredOutput {
+        output,
+        peak_rss_bytes,
+    })
+}
+
+/// `capture_output_measured` that also replays the child's progress lines on
+/// this process's stderr as they arrive, while still returning both captured
+/// streams complete.
+///
+/// A child terminated by an *outer* deadline never gets to return, so the
+/// captured diagnostic it would have printed is lost. A child that names its
+/// phase on stderr keeps that attribution only if the lines pass through live.
+/// Only lines beginning with one of `forwarded_prefixes` are replayed: the
+/// caller decides what may be duplicated into the parent's log, and
+/// test-harness rows must stay out of it.
+///
+/// Its only caller is the isolated policy facade, which exists on Windows.
+#[cfg(all(test, windows))]
+pub(crate) fn capture_output_measured_forwarding(
+    program: &str,
+    args: &[String],
+    cwd: Option<&Path>,
+    envs: &[(&str, &str)],
+    timeout: Duration,
+    error_context: &str,
+    forwarded_prefixes: &[&str],
+) -> Result<MeasuredOutput, String> {
+    let deadline = Some(timeout);
+    let (output, peak_rss_bytes) = capture_output_sampled(
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
+        &mut CaptureDeadline::FromStart(&deadline),
+        true,
+        forwarded_prefixes,
     )?;
     Ok(MeasuredOutput {
         output,
@@ -789,8 +836,18 @@ pub(crate) fn capture_output_measured_after_readiness(
     error_context: &str,
 ) -> Result<(MeasuredOutput, Option<Duration>), String> {
     let mut deadline = CaptureDeadline::AfterReadiness(deadline);
-    let (output, peak_rss_bytes) =
-        capture_output_sampled(program, args, cwd, envs, &mut deadline, true, error_context)?;
+    let (output, peak_rss_bytes) = capture_output_sampled(
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
+        &mut deadline,
+        true,
+        &[],
+    )?;
     let elapsed_at_abort = match deadline {
         CaptureDeadline::AfterReadiness(phase) => phase.elapsed_at_abort,
         CaptureDeadline::FromStart(_) => None,
@@ -835,37 +892,43 @@ fn capture_output_with_deadline(
     error_context: &str,
 ) -> Result<TimedOutput, String> {
     capture_output_sampled(
-        program,
-        args,
-        None,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd: None,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&deadline),
         false,
-        error_context,
+        &[],
     )
     .map(|(output, _)| output)
 }
 
+/// Launch and diagnostic inputs shared by the sampled capture entry points.
+struct SampledCaptureRequest<'a> {
+    program: &'a str,
+    args: &'a [String],
+    cwd: Option<&'a Path>,
+    envs: &'a [(&'a str, &'a str)],
+    error_context: &'a str,
+}
+
 fn capture_output_sampled(
-    program: &str,
-    args: &[String],
-    cwd: Option<&Path>,
-    envs: &[(&str, &str)],
+    request: SampledCaptureRequest<'_>,
     deadline: &mut CaptureDeadline<'_>,
     sample_rss: bool,
-    error_context: &str,
+    forwarded_prefixes: &[&str],
 ) -> Result<(TimedOutput, Option<u64>), String> {
     capture_output_sampled_owned(
-        program,
-        args,
-        cwd,
-        envs,
+        request,
         deadline,
         CaptureMode::Platform {
             sample_rss,
             require_complete_output: false,
         },
-        error_context,
+        forwarded_prefixes,
     )
     .map_err(TimedCaptureError::into_message)
 }
@@ -883,13 +946,16 @@ pub(crate) fn capture_isolated_test(
     error_context: &str,
 ) -> Result<MeasuredOutput, String> {
     let (output, peak_rss_bytes) = capture_output_sampled_owned(
-        program,
-        args,
-        cwd,
-        envs,
+        SampledCaptureRequest {
+            program,
+            args,
+            cwd,
+            envs,
+            error_context,
+        },
         &mut CaptureDeadline::FromStart(&Some(timeout)),
         CaptureMode::TestSession,
-        error_context,
+        &[],
     )
     .map_err(TimedCaptureError::into_message)?;
     Ok(MeasuredOutput {
@@ -909,14 +975,18 @@ enum CaptureMode {
 }
 
 fn capture_output_sampled_owned(
-    program: &str,
-    args: &[String],
-    cwd: Option<&Path>,
-    envs: &[(&str, &str)],
+    request: SampledCaptureRequest<'_>,
     deadline: &mut CaptureDeadline<'_>,
     mode: CaptureMode,
-    error_context: &str,
+    forwarded_prefixes: &[&str],
 ) -> Result<(TimedOutput, Option<u64>), TimedCaptureError> {
+    let SampledCaptureRequest {
+        program,
+        args,
+        cwd,
+        envs,
+        error_context,
+    } = request;
     let started = Instant::now();
     let (sample_rss, isolated_test, require_complete_output) = match mode {
         CaptureMode::Platform {
@@ -972,8 +1042,10 @@ fn capture_output_sampled_owned(
     let (stdout_handle, stdout_rx) = spawn_stream_reader_channel(stdout);
     let (stderr_handle, stderr_rx) = if echo_latency_trace {
         spawn_latency_stream_reader_channel(stderr)
-    } else {
+    } else if forwarded_prefixes.is_empty() {
         spawn_stream_reader_channel(stderr)
+    } else {
+        spawn_forwarding_stream_reader_channel(stderr, forwarded_prefixes)
     };
 
     #[cfg(all(test, target_os = "linux"))]
@@ -2083,6 +2155,22 @@ fn read_stream_with_latency_progress<T: Read>(stream: T) -> Result<String, Strin
 }
 
 fn read_latency_stream_limited<T: Read>(stream: T, limit: usize) -> Result<String, String> {
+    read_stream_forwarding_limited(stream, limit, LATENCY_PROGRESS_PREFIXES)
+}
+
+/// The latency protocol's own lines, replayed while the capture is still open.
+const LATENCY_PROGRESS_PREFIXES: &[&str] = &["ripr_repo_exposure_latency "];
+
+/// Read a stream line by line, replaying the lines whose prefix names live
+/// progress on this process's stderr, and return the whole stream.
+///
+/// The replay is a diagnostic copy: the returned text keeps every line, so a
+/// caller's captured output is unchanged whether or not anything matched.
+fn read_stream_forwarding_limited<T: Read, P: AsRef<str>>(
+    stream: T,
+    limit: usize,
+    forwarded_prefixes: &[P],
+) -> Result<String, String> {
     let mut reader = BufReader::new(stream);
     let mut out = String::new();
     let mut line = String::new();
@@ -2094,7 +2182,7 @@ fn read_latency_stream_limited<T: Read>(stream: T, limit: usize) -> Result<Strin
         if bytes == 0 {
             break;
         }
-        if line.starts_with("ripr_repo_exposure_latency ") {
+        if is_forwarded_progress_line(&line, forwarded_prefixes) {
             eprint!("{line}");
         }
         if out.len().saturating_add(line.len()) > limit {
@@ -2105,6 +2193,13 @@ fn read_latency_stream_limited<T: Read>(stream: T, limit: usize) -> Result<Strin
         out.push_str(&line);
     }
     Ok(out)
+}
+
+fn is_forwarded_progress_line<P: AsRef<str>>(line: &str, forwarded_prefixes: &[P]) -> bool {
+    forwarded_prefixes.iter().any(|prefix| {
+        let prefix: &str = prefix.as_ref();
+        line.starts_with(prefix)
+    })
 }
 
 /// Spawn a stream reader that delivers its result over a channel rather than
@@ -2155,6 +2250,29 @@ fn spawn_latency_stream_reader_channel<T: Read + Send + 'static>(
     let (tx, rx) = mpsc::channel();
     let handle = thread::spawn(move || {
         let result = read_stream_with_latency_progress(stream);
+        let _ = tx.send(result);
+    });
+    (handle, rx)
+}
+
+/// Spawn a stream reader that replays the lines whose prefix names live
+/// progress and still hands the whole stream back over its channel. The
+/// prefixes are owned by the thread, so a caller passes the lines it wants to
+/// see while its child is still running.
+fn spawn_forwarding_stream_reader_channel<T: Read + Send + 'static>(
+    stream: T,
+    forwarded_prefixes: &[&str],
+) -> (
+    thread::JoinHandle<()>,
+    mpsc::Receiver<Result<String, String>>,
+) {
+    let forwarded: Vec<String> = forwarded_prefixes
+        .iter()
+        .map(|prefix| (*prefix).to_string())
+        .collect();
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let result = read_stream_forwarding_limited(stream, UNBUDGETED_OUTPUT_BYTES, &forwarded);
         let _ = tx.send(result);
     });
     (handle, rx)
@@ -3306,6 +3424,45 @@ if [ "$RIPR_CAPTURE_WAIT" = yes ]; then wait; fi
         let stderr = "first\nripr_repo_exposure_latency phase=evidence_for_seams status=start duration_ms=0\nlast\n";
         let captured = read_stream_with_latency_progress(Cursor::new(stderr.as_bytes()))?;
         assert_eq!(captured, stderr);
+        Ok(())
+    }
+
+    /// #5044: the facade parent replays its child's phase lines while the child
+    /// runs, and must not replay the child's libtest rows — a duplicated
+    /// `test <name> ... ok` row would read as a second observation.
+    #[test]
+    fn forwarded_progress_reader_replays_only_the_named_prefixes() -> Result<(), String> {
+        const PREFIXES: &[&str] = &[
+            "policy facade phase: ",
+            "policy cargo child start: ",
+            "policy cargo child done after ",
+        ];
+        let stderr = "policy facade phase: check_file_policy\nrunning 1 test\ntest tests::policy_checker_facade_runs_current_repo_checks ... ok\npolicy cargo child start: test-valued covered_by build: cargo test --no-run\npolicy cargo child done after 312s: test-valued covered_by build: cargo test --no-run\n";
+        let captured =
+            super::read_stream_forwarding_limited(Cursor::new(stderr.as_bytes()), 4096, PREFIXES)?;
+        assert_eq!(
+            captured, stderr,
+            "forwarding must not change what is captured"
+        );
+        assert!(super::is_forwarded_progress_line(
+            "policy facade phase: check_file_policy\n",
+            PREFIXES
+        ));
+        assert!(super::is_forwarded_progress_line(
+            "policy cargo child done after 312s: test-valued covered_by build: cargo test --no-run\n",
+            PREFIXES
+        ));
+        assert!(!super::is_forwarded_progress_line(
+            "running 1 test\n",
+            PREFIXES
+        ));
+        assert!(!super::is_forwarded_progress_line(
+            &format!(
+                "test {} ... ok\n",
+                "tests::policy_checker_facade_runs_current_repo_checks"
+            ),
+            PREFIXES
+        ));
         Ok(())
     }
 

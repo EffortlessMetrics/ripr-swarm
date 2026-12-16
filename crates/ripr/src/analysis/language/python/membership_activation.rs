@@ -383,6 +383,12 @@ fn member_gap(
     }
     let altered = altered_members(&old.members, &new.members)?;
     let rebinding = subject_rebinding(owner, owner_source, new.lines.0 - 1, subject)?;
+    // An owner that runs again inside a test call can test an altered member
+    // no test spells (#19548): unlike an unread test call, which the reason
+    // below names, that leaves nothing to ask a test for.
+    if owner.term_facts.runs_beyond_test_calls() {
+        return None;
+    }
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
         strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
