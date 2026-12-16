@@ -24,3 +24,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_tuple_pattern_receiver_other_element_not_owner (3)
+
+Reason:
+RIPR-SPEC-0108: refresh the next-step wording after #17609 (#17397)
+
+Command:
+`cargo xtask goldens bless rust_tuple_pattern_receiver_other_element_not_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`
