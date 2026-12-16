@@ -3671,8 +3671,14 @@ the masker.
     refuses the module, and a `{ provide: X, ... }` entry refuses `X`, because
     `useValue`, `useClass` and `useFactory` hand back another object. The
     receiver then passes the ordinary scope-receiver rebinding and replacement
-    checks. A module and receiver declared inside the test body are not read
-    yet and keep their current reading.
+    checks. Body form (2026-12-16): a test callback whose own top-level
+    statements declare the module the same way and then `const name =
+    <module>.get(X)` (or `await <module>.resolve(X)`) makes `name` a receiver
+    of `X` under the same rules, when the body writes `name` exactly once (its
+    declaration); a reassignment or a nested redeclaration of `name` refuses
+    it. Extraction records those names on the test (file-fact schema 21), so
+    the relation readers do not reparse the body. A callback passed by
+    reference is not read.
 
 ### Loop-count witness among module siblings (#18313)
 
