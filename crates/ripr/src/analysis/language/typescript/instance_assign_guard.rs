@@ -25,7 +25,8 @@
 //!   so any method may be replaced;
 //! - `Object.assign` read without a call (`const put = Object.assign`) may be
 //!   called under another name, so any method may be replaced;
-//! - an argument list longer than the scan bound replaces any method.
+//! - an argument list holding a comment marker (`//`, `/*`) or longer than
+//!   the scan bound replaces any method, because its split is not trusted.
 
 use super::classifier::balanced_close_offset;
 use super::prototype_write_guard::PrototypeWrites;
@@ -76,6 +77,14 @@ pub(crate) fn instance_assign_writes(source: &str) -> PrototypeWrites {
             continue;
         };
         if target.trim_start().starts_with(['{', '[']) {
+            continue;
+        }
+        // The argument split tracks quotes but not comments, so an
+        // apostrophe in a comment can merge a variable source into a literal
+        // one. A call holding a comment marker names no member it can trust.
+        let call_text = &args[..end];
+        if call_text.contains("/*") || call_text.contains("//") {
+            writes.dynamic = true;
             continue;
         }
         for source_argument in sources {
