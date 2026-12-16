@@ -37,7 +37,7 @@ pub(super) fn string_method_call(
     if !is_plain_ascii(&text) {
         return None;
     }
-    let mut arguments = Vec::new();
+    let mut arguments = Vec::with_capacity(call.arguments.len());
     for argument in &call.arguments {
         arguments.push(evaluate(argument.as_expression()?, env, depth)?);
     }
@@ -68,17 +68,22 @@ pub(super) fn string_method_call(
     Some(Val::Str(folded))
 }
 
-/// `text.slice(start, end)` for integer bounds: a negative bound counts from
-/// the end, both are clamped to the text, and an empty range is `""`. The
-/// text is plain ASCII, so a byte is a UTF-16 unit.
+/// `text.slice(start, end)` for integer bounds of magnitude at most 1e9: a
+/// negative bound counts from the end, both are clamped to the text, and an
+/// empty range is `""`. Only plain ASCII text is sliced, where a byte is a
+/// UTF-16 unit; any other text is `None`.
 pub(super) fn slice(text: &str, start: f64, end: Option<f64>) -> Option<String> {
+    if !is_plain_ascii(text) {
+        return None;
+    }
     let length = text.len();
+    let signed_length = i64::try_from(length).ok()?;
     let index = |bound: f64| -> Option<usize> {
         if !bound.is_finite() || bound.fract() != 0.0 || bound.abs() > 1e9 {
             return None;
         }
         let bound = bound as i64;
-        let length = i64::try_from(length).ok()?;
+        let length = signed_length;
         let at = if bound < 0 {
             (length + bound).max(0)
         } else {

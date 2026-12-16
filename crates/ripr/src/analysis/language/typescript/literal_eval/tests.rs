@@ -281,4 +281,6 @@ fn slice_follows_javascript_bounds() {
         Some("ab".to_string())
     );
     assert_eq!(string_methods::slice("abc", 0.5, None), None);
+    assert_eq!(string_methods::slice("abc", 0.0, Some(1e10)), None);
+    assert_eq!(string_methods::slice("caf\u{e9}", 0.0, Some(2.0)), None);
 }

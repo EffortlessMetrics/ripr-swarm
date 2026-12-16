@@ -2268,7 +2268,8 @@ string (#12296),
 a literal-bound string of printable ASCII characters (#17985),
 `replace(a, b)` / `replaceAll(a, b)` with two printable-ASCII string
 arguments (a non-empty pattern, a replacement without `$`) and
-`slice(start)` / `slice(start, end)` with integer bounds on such a string
+`slice(start)` / `slice(start, end)` with integer bounds of magnitude at
+most 1e9 on such a string
 (#19680) and
 `Math.min` / `max` / `abs` / `floor` / `ceil` / `trunc`. Anything else
 (a free identifier, another call, a non-literal argument, mixed-type
