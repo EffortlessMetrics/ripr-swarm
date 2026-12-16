@@ -453,7 +453,7 @@ fn evaluate_guard(guard: &str, inputs: &ExactInputs) -> Option<bool> {
 /// are honored so a literal `(` stays content. Input whose outer parens
 /// do not balance around the whole expression, or whose quotes never
 /// close, is returned unchanged so the evaluators refuse it fail-closed.
-fn strip_outer_parens(text: &str) -> &str {
+pub(super) fn strip_outer_parens(text: &str) -> &str {
     let mut text = text.trim();
     loop {
         if !text.starts_with('(') || !text.ends_with(')') {

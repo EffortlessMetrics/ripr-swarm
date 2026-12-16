@@ -1,0 +1,18 @@
+# The asserted collection must be one the test lends mutably (#18861).
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/direct_collection_binding.rs::an_assertion_on_the_lent_collection_is_credited",
+  "crates/ripr/tests/direct_collection_binding.rs::a_same_named_local_the_test_never_lends_is_not_credited",
+]
+fixtures = [
+  "fixtures/direct_collection_lent_local",
+  "fixtures/direct_collection_unlent_same_name_local",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/direct_collection_lent_local",
+  "fixtures/direct_collection_unlent_same_name_local",
+]

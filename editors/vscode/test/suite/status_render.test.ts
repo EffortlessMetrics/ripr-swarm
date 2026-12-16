@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { RiprClientController, RiprClientRuntime, statusForRunStatus } from '../../src/client';
 import { RiprConfig } from '../../src/config';
 import {
+  canProjectFirstUsefulAction,
   shouldShowMainStatusBar,
   statusBarColors,
   statusText,
@@ -58,6 +59,15 @@ suite('Passive stale status presentation (#5319)', () => {
     assert.strictEqual(text, '$(circle-outline) ripr: unsaved changes');
     assert.ok(!text.includes('$(warning)'), text);
     assert.strictEqual(statusBarColors('stale'), undefined);
+  });
+
+  test('after-save deferred spot inventory is disclosed without warning styling (#17414)', () => {
+    const text = statusText('analysisDeferred');
+    assert.strictEqual(text, '$(history) ripr: spots deferred');
+    assert.ok(!text.includes('$(warning)'), text);
+    assert.ok(!text.includes('$(check)'), 'deferred must not read as the healthy completed state');
+    assert.strictEqual(statusBarColors('analysisDeferred'), undefined);
+    assert.strictEqual(canProjectFirstUsefulAction('analysisDeferred'), false);
   });
 
   test('filtered findings keep a persistent distinct status', () => {
@@ -150,6 +160,7 @@ const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   analysisReady: true,
   analysisFiltered: true,
   analysisLimited: true,
+  analysisDeferred: true,
   languageNotEnabled: true,
   gapActionable: true,
   gapNoAction: true,

@@ -264,6 +264,12 @@ purpose. The route is decided by pilot's one local predicate
 start also uses. It mirrors the two conjuncts of `repair_start_command_for`
 (the repair-packet flip and `recommended_test_is_repair_edit_target`), and
 a unit test pins `has_repair_route(e) == repair_start_command_for(e, ".").is_some()`.
+The predicate also reads the agent-result policy the repair start enforces
+(#18941): when the loaded configuration turns the seam's class or file off for
+agent results (`AgentBriefPolicy::omission_reason_for_class`, the same call
+`ripr agent repair` makes), the seam has no route, reads `configured_off`, and
+the terminal and Markdown name the `[severity.seams]` setting instead of the
+generic no-start text.
 
 The reason is a user-facing one: on crates whose tests live in `mod tests;`
 files (`src/tests.rs`) or doctests, the top-ranked gap had no route while a
@@ -561,6 +567,14 @@ unless stated. Output lists `file:line` in final order. "today" is main
   `pilot_json_rows_state_repair_eligibility_and_the_failing_gate`,
   `pilot_json_top_row_without_a_route_reads_ineligible_beside_a_null_command`
   and `repair_ineligibility_reason_tokens_are_pinned`.
+- Added by #18941, `crates/ripr/src/output/pilot/tests.rs`:
+  `pilot_json_row_reads_configured_off_beside_a_null_command`,
+  `pilot_ranking_prefers_a_seam_whose_class_is_not_configured_off`,
+  `pilot_human_surfaces_name_the_setting_for_a_configured_off_top_gap`
+  and `pilot_surfaces_rank_with_the_context_configuration`; and, through the
+  built binary, `crates/ripr/tests/pilot_configured_off_start.rs`:
+  `pilot_offers_no_repair_start_for_a_class_the_configuration_turns_off` and
+  `pilot_offers_no_repair_start_for_a_file_an_override_turns_off`.
 - Planned: one unit test per remaining example (4 to 9, 13 to 16, 18, 21
   to 26). Example 13 fails under per-class rounds.
 

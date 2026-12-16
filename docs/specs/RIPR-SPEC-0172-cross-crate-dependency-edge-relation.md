@@ -185,15 +185,68 @@ share one rule in `analysis/classify/call_identity.rs`:
   not related to the owner through that call. A qualified call beside it, the
   owner passed as a value, or a formatting or method entry of a helper chain
   keeps the test's relation. The initializer is not read, so a `const` that
-  aliases the owner itself is withheld as well; an item inside a nested
-  block stays unsettled as above;
+  aliases the owner itself is withheld as well. Such an item inside a
+  nested block settles the bare calls the same way when every unqualified
+  mention of the name in the test sits in a block whose innermost item of
+  that name is such a value item, with no macro there that may emit the
+  name, no `cfg` on the item and no glob in a nearer block; an item of an
+  `impl` or `trait` in the block does not count. Anything else stays
+  unsettled as above;
 - scopes record every name without its raw prefix: `use crate::b::r#render;`
   binds `render`, as do a raw rename, a raw path segment and a raw item or
-  module name (#14087). A call spelled `r#render(..)` in the test body is
-  still not read and stays unsettled;
+  module name (#14087). A call spelled `r#render(..)`, or through a raw path
+  segment (`crate::r#a::render(..)`), reads as the plain spelling;
+- an item-position macro invocation (an item, or a statement in a test body)
+  in a scope the bare name can see may emit a `fn` or a `use` of that name,
+  so a bare call of it no longer names the owner by the name-only admission
+  (#14087 shape C). The expansion is not read; the scan records the names a
+  same-file `macro_rules!` definition (and any local macro it invokes) and
+  the invocation's input declare or import: a name after `fn`, `const`,
+  `static`, `struct`, `enum`, `union`, `trait`, `type`, `mod` or `as`, any
+  name in a `use` item, and a name handed over as a sole argument
+  (`def!(render)`). Items inside a definition's generated `fn` body are
+  local to that body and bind nothing at the invocation. A `*` in a macro's `use` item, an `include!`, and a macro
+  that is not defined in the file and has no input (its fixed expansion is
+  unseen) may bind any name, except in a scope that itself declares the
+  name: a macro cannot also emit it there (a duplicate definition does not
+  compile), so such a scope is not unsettled by a macro. A std expression
+  macro (`assert_eq!`, `vec!`, ..) not redefined in the file, a call used as
+  an expression, and a macro that never spells the name bind nothing here.
+  The residual of this syntax scan is a non-local macro with non-empty input
+  defined in another file (`#[macro_use]`, an imported or third-party macro)
+  that emits an item the invocation does not spell (`paste!`), and a macro
+  reached only through a glob of another module. A macro invocation read by
+  its input like any other unseen macro (`proptest!`, `thread_local!`) binds
+  only a name its input declares after an item keyword, in a `use`, or hands
+  over as a sole argument, and an empty input binds any name; an attribute
+  macro (`#[rstest]`) is an attribute, not an invocation, and this scan does
+  not read it. A `#[test]` declared inside `proptest!` is not read by this
+  scan: the existing macro-generated-test handling already reads a call in it
+  `static_unknown`, unchanged. The reading follows the scopes a bare name
+  sees (the body, the first module, then each module a `use super::*;`
+  reaches). It covers the families that credit a test by a bare call of the
+  owner's name: the unsettled name-only admission of a bare call (boundary
+  and related-test credit for an owner with no same-named rival) and the
+  same-name-rival resolution, where a macro-bound name resolves to no single
+  definition. Path-qualified calls, method calls and the other
+  `NameScope::block_binds` consumers (framework recognition, helper
+  transfer, crate-name rebinding) are unchanged: the macro reading is a
+  separate predicate (`macro_may_bind`), so an unrelated `include!` or
+  `use x::*` in a macro cannot unsettle them;
 - a test whose every call of the name settles on another definition is not
   related to the owner through any signal (direct call, file, module or
   name affinity), so it supplies neither reach nor confirming tokens;
+- same-name rivals are also counted without the raw prefix (#7021): a
+  sibling `fn r#render` is a rival of the changed owner `render` in the
+  rival count, the related-test candidate index and the helper-transfer
+  uniqueness check. A test whose `use` imports that sibling is not credited
+  with a call of the owner, and a test importing the owner keeps it. These
+  further places that count or refuse on a same-named function read it the
+  same way (#19605): a raw sibling in the test file's own module, beside a
+  renaming import, in a masked-cast pointer pin, in a returned binding, and
+  in a tuple-match arm read directly or through a derived value withholds
+  credit as a plain sibling does. A sibling a `macro_rules!` body defines and
+  the method rival check are not covered;
 - the owner-return pin resolves the asserted call operand itself; another
   call in the same test that names the owner lends it nothing;
 - a call settles on the owner only when its path matches the owner and
@@ -472,6 +525,7 @@ path names its owner (fail-closed, a missed credit rather than a false one). Fix
 - `crates/ripr/tests/custom_lib_path_module_identity.rs::a_reexport_is_found_in_the_module_read_from_the_declared_root`
 - `crates/ripr/tests/custom_lib_path_module_identity.rs::a_nested_root_keeps_a_module_named_like_another_target`
 - `crates/ripr/tests/custom_lib_path_module_identity.rs::a_binary_beside_a_custom_root_leaves_its_modules_unplaced`
+- `crates/ripr/tests/relative_root_custom_lib_path.rs::the_class_does_not_depend_on_how_the_root_is_spelled` (#18935: a relative root with two or more leading `..` reads the same custom root as the absolute spelling)
 
 ## A library root outside `src/` (#14495, #15909)
 

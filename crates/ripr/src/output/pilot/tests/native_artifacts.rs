@@ -19,6 +19,7 @@ fn pilot_followups_preserve_native_default_artifacts() {
             pilot_summary_md: out.join("pilot-summary.md"),
         };
         let context = PilotSummaryContext {
+            config: None,
             root,
             timeout_ms: 1,
             ..pilot_context(&artifacts)

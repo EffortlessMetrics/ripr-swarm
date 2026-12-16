@@ -300,7 +300,7 @@ cargo xtask check-doc-artifacts
 cargo xtask check-doc-index
 cargo xtask check-doc-roles
 cargo xtask check-droid-review-config
-cargo xtask check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>
+cargo xtask check-evidence-promotion-honesty [--producer-schemas | --pinned-external [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>]
 cargo xtask check-executable-files
 cargo xtask check-file-policy
 cargo xtask check-covered-by
@@ -542,9 +542,13 @@ prepared in the environment, `precommit` prints `goldens check: INCOMPLETE
 to close the gap, and hosted CI still owns those fixtures. The step is not part
 of the hosted collect-all policy run, which has its own goldens job.
 
-Start `cargo xtask check-fast`, `ci-fast`, `precommit` and `shape` at the
-RIPR workspace root. A call from a member or documentation directory reports
-the resolved root and exits before formatting or writing gate reports.
+Run `cargo xtask shape`, `fix-pr`, `check-fast`, `ci-fast`, `precommit`,
+`check-pr` and `ci-full` from the RIPR workspace root. From a member or
+documentation directory, the command prints the current directory and the
+required root. Change to that root and rerun the command. The check also
+rejects a different Cargo workspace missing the expected RIPR members.
+These refusals precede formatting, allowlist edits, gate reports and
+`check-pr` scratch files.
 
 The strict `check-fast` receipt consumer requires all six unconditional `Ran`
 receipts (`fmt --check`, static-language, command-catalog, generated,
