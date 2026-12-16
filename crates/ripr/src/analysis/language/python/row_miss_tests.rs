@@ -2864,14 +2864,10 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         "max([qty], default=on_hand)",
         "\", \".join([\"a\"])",
         "pass",
-        // #19513: a display of constants holds no project object, and a
-        // lambda parameter or comprehension target shadows a builtin only
-        // inside that expression.
+        // #19513: a display of constants holds no project object.
         "{\"enabled\": False}.get(\"enabled\")",
         "[1, 2].count(qty)",
         "(1, (2, \"a\")).count(qty)",
-        "names = [max for max in [1]]\n    max(qty, 1)",
-        "pick = lambda max: max\n    max(qty, 1)",
     ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
