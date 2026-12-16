@@ -432,6 +432,9 @@ const WIDEN_EDIT: (&str, &str) = ("byte * 9", "byte * 8");
 
 const WIDEN_PIN: &str = "assert_eq!(widen(2), 18);";
 
+/// A named shape: its items, the exact pin and the edit.
+type Shape<'a> = (&'a str, &'a [&'a str], &'a str, (&'a str, &'a str));
+
 /// #18859: the pin that reads `exposed` when it runs is not read when it
 /// cannot run. Real `cargo test`, per shape: the running pin passes on the
 /// base and fails on the edit; every other placement passes on both.
@@ -440,7 +443,7 @@ fn a_pin_that_never_runs_is_not_a_discriminator_in_any_shape() -> Result<(), Str
     let pair_items = [PAIR, SPLIT];
     let table_items = [TABLES, BYTE2HEX];
     let widen_items = [WIDEN];
-    let shapes: [(&str, &[&str], &str, (&str, &str)); 3] = [
+    let shapes: [Shape<'_>; 3] = [
         ("struct field", &pair_items, PAIR_PIN, SPLIT_EDIT),
         ("table parameter", &table_items, LOWER_PIN, TABLE_EDIT),
         ("whole binding", &widen_items, WIDEN_PIN, WIDEN_EDIT),
