@@ -147,6 +147,9 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
+        || finding
+            .confidence_basis
+            .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
         || ((matches!(
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
@@ -246,6 +249,18 @@ fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
 /// reason in the same words. `None` when no hint applies or the digest's own
 /// `Analyzer limit` line already states the reason.
 pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
+    if finding.class == ExposureClass::StaticUnknown
+        && finding.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::TypescriptWorkspaceDiscoveryTruncated)
+    {
+        let reach = &finding.ripr.reach;
+        let reason = if reach.state == StageState::Unknown && !reach.summary.is_empty() {
+            reach.summary.as_str()
+        } else {
+            "TypeScript workspace discovery stopped at its scan limit before it finished looking for tests"
+        };
+        return Some(format!("Why {}: {reason}", finding.class.plain_label()));
+    }
     let refused_macro = refused_assertion_macro(finding);
     // #11519: an owner reached without a placeable call prints an `Analyzer
     // limit` line and a Next step that already say why ripr could not
@@ -268,7 +283,13 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
             label == "Analyzer limit" && restates_digest_fact(hint, value)
         })
     };
-    unresolved_fixture_hint(finding)
+    finding
+        .confidence_basis
+        .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+        .then(|| {
+            crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language)
+        })
+        .or_else(|| unresolved_fixture_hint(finding))
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
             untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())

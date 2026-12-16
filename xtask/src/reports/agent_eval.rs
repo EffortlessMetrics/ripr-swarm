@@ -505,11 +505,21 @@ fn route_cli_agent_loop(ripr: &Path, workspace: &Workspace) -> Result<Vec<Step>,
         let output = capture(ripr, &args, &workspace.root, None, &[])?;
         let name = args.first().cloned().unwrap_or_default();
         steps.push(raw_step(&format!("{label}:{name}"), &output, workspace));
-        for next in printed_next_commands(&output.stdout) {
-            queue.push(("detail".to_string(), next));
+        if follows_printed_next(&name, &output.stdout) {
+            for next in printed_next_commands(&output.stdout) {
+                queue.push(("detail".to_string(), next));
+            }
         }
     }
     Ok(steps)
+}
+
+/// Whether the loop reads on from a DETAIL step. The `init --agents` block
+/// follows an explain's `next=ripr context ...` only under an `open=`
+/// terminal: after `done=` or `stop=` ripr offers no test-side work, so the
+/// packet is not fetched. Any other step's `next=` is followed as printed.
+fn follows_printed_next(step: &str, stdout: &str) -> bool {
+    step != "explain" || stdout.lines().any(|line| line.starts_with("open="))
 }
 
 /// The DETAIL commands the `init --agents` loop follows after `find`: every
@@ -1699,6 +1709,27 @@ mod tests {
                 strings(&["context", "--at", "probe:a"]),
             ]
         );
+    }
+
+    #[test]
+    fn the_loop_reads_past_an_explain_only_under_an_open_terminal() {
+        let open =
+            "#ripr explain agent x\nopen=a test-side gap remains\nnext=ripr context --at probe:a\n";
+        assert!(follows_printed_next("explain", open));
+        for closed in [
+            "stop=no test-side gap is offered",
+            "done=a related test appears to notice",
+        ] {
+            let report =
+                format!("#ripr explain agent x\n{closed}\nnext=ripr context --at probe:a\n");
+            assert!(!follows_printed_next("explain", &report), "{closed}");
+        }
+        // `open=` counts only as a line start, and other steps are unaffected.
+        assert!(!follows_printed_next(
+            "explain",
+            "stop=x|note open=y\nnext=ripr context\n"
+        ));
+        assert!(follows_printed_next("agent", "stop=x\nnext=ripr context\n"));
     }
 
     #[test]

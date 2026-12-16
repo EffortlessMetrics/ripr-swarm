@@ -1,9 +1,12 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the numeric-literal arithmetic gate (#16973): a changed literal
 //! inside arithmetic over the owner's parameters is discriminated only by an
 //! input the two expressions evaluate differently.
 
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
+use rustpython_parser::ast::Mod;
+use rustpython_parser::{Mode, parse};
 
 /// Classifies `line` of `old_source` changed to `new_line`, with the
 /// new-side source the diff path passes, against one test file.
@@ -269,6 +272,166 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
     tests.extend(extract_tests(
         Path::new("tests/test_twice.py"),
         "from src.lib import twice\n\n\ndef test_twice():\n    assert twice(137) == 10\n",
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // A source-module caller the caller walk leaves unfollowed (#18927): it
+    // sits past the walk's caller bound, and its test passes the separating
+    // input.
+    let wide = related_tests::MAX_HELPER_CALLERS + 1;
+    let mut source = String::from("def months(days):\n    return round(days / 30.5)\n");
+    for index in 0..wide {
+        source.push_str(&format!("\n\ndef c{index:03}(d):\n    return months(d)\n"));
+    }
+    let last = wide - 1;
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("tests/test_wide.py"),
+        &format!(
+            "from src.lib import c{last:03}\n\n\ndef test_wide():\n    assert c{last:03}(137) == 5\n"
+        ),
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // A source-module caller six calls up, tested from another file (#18927).
+    let mut source = String::from("def months(days):\n    return round(days / 30.5)\n");
+    let mut callee = "months".to_string();
+    for hop in 1..=6 {
+        source.push_str(&format!("\n\ndef f{hop}(d):\n    return {callee}(d)\n"));
+        callee = format!("f{hop}");
+    }
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("tests/test_deep.py"),
+        "from src.lib import f6\n\n\ndef test_deep():\n    assert f6(137) == 5\n",
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // The same six-call test under an unconditional skip passes no input, so
+    // it is not another path and the missing input is named (Devin review of
+    // #19080); a `skipif` may run and keeps the verdict.
+    for (mark, class) in [
+        (
+            "@pytest.mark.skip(reason='slow')",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "@pytest.mark.skipif(FLAG, reason='slow')",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let mut tests = extract_tests(
+            Path::new("tests/test_lib.py"),
+            "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n    assert months(61) == 2\n",
+        );
+        tests.extend(extract_tests(
+            Path::new("tests/test_deep.py"),
+            &format!(
+                "import pytest\nfrom src.lib import f6\n\nFLAG = True\n\n\n{mark}\ndef test_deep():\n    assert f6(137) == 5\n"
+            ),
+        ));
+        let finding = classify_change_with_source(
+            Path::new("src/lib.py"),
+            2,
+            "    return round(days / 30.4)",
+            Some("    return round(days / 30.5)"),
+            &owners,
+            &tests,
+            Some(&new_source),
+        )
+        .ok_or_else(|| "a literal change should classify".to_string())?;
+        assert_eq!(finding.class, class, "{mark}");
+    }
+
+    // A function on the way up is defined twice, so the walk stops at it
+    // (review of #19080). Both definitions call on, the far test still
+    // reaches the owner with the separating input, and the verdict is kept.
+    let mut source = String::from("def months(days):\n    return round(days / 30.5)\n");
+    let mut callee = "months".to_string();
+    for hop in 1..=4 {
+        source.push_str(&format!("\n\ndef f{hop}(d):\n    return {callee}(d)\n"));
+        callee = format!("f{hop}");
+    }
+    source.push_str("\n\ndef f1(d):\n    return months(d)\n");
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n    assert months(61) == 2\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("tests/test_deep.py"),
+        "from src.lib import f4\n\n\ndef test_deep():\n    assert f4(137) == 5\n",
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // More functions of other modules call the owner than the walk follows,
+    // and a test of one passes the separating input.
+    let new_source = MONTHS.replacen("30.5", "30.4", 1);
+    let mut owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    for index in 0..=related_tests::MAX_CROSS_MODULE_CALLERS {
+        owners.extend(extract_owners(
+            Path::new(&format!("app{index}/app.py")),
+            "from src.lib import months\n\n\ndef checkout(d):\n    return months(d)\n",
+        ));
+    }
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("app0/tests/test_app.py"),
+        "from app0.app import checkout\n\n\ndef test_checkout():\n    assert checkout(137) == 5\n",
     ));
     let finding = classify_change_with_source(
         Path::new("src/lib.py"),
@@ -561,4 +724,142 @@ fn a_literal_change_every_call_evaluates_alike_emits_no_probe() -> Result<(), St
         assert!(finding.is_some(), "{source}");
     }
     Ok(())
+}
+
+/// The names a file spells outside the bodies of the functions `select`
+/// picks, read the way the production paths read them (#17318). None when
+/// the file does not parse or does not lex.
+fn names_outside_source(source: &str, select: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<names-outside>") else {
+        return None;
+    };
+    super::constant_arithmetic::names_outside(source, &module.body, select)
+}
+
+/// The same read, with the refusal of a file that does not lex named.
+fn names_outside_read(source: &str, select: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+    names_outside_source(source, select).ok_or_else(|| "the file should lex".to_string())
+}
+
+#[test]
+fn names_outside_a_test_file_keeps_the_code_that_runs_at_import() -> Result<(), String> {
+    let source = "\
+import os
+from sys import argv
+
+CONST = os.environ
+
+@decorator
+def test_one(value: int = 3) -> str:
+    helper = value + 1
+
+    def inner():
+        return helper
+
+    return f\"{inner()}\"
+
+def helper():
+    return 1
+
+class C:
+    def test_two(self):
+        return 2
+
+    def other(self):
+        return 3
+";
+    let names = names_outside_read(source, |name| name.starts_with("test"))?;
+    // The imports, the two selected bodies and the selected names are
+    // skipped; the decorators, the parameters, the annotations, the class
+    // body and the module code are read.
+    assert_eq!(
+        names,
+        vec![
+            "C",
+            "CONST",
+            "decorator",
+            "environ",
+            "helper",
+            "int",
+            "os",
+            "other",
+            "self",
+            "str",
+            "value",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn names_outside_an_import_before_a_selected_body_is_still_skipped() -> Result<(), String> {
+    let source = "\
+import os
+
+def test_one():
+    return os.environ
+";
+    let names = names_outside_read(source, |name| name.starts_with("test"))?;
+    assert_eq!(names, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn names_outside_an_owner_module_skips_every_function_body() -> Result<(), String> {
+    let source = "\
+import os
+
+def helper():
+    return 1
+
+X = os.environ
+";
+    let names = names_outside_read(source, |_| true)?;
+    assert_eq!(names, vec!["X", "environ", "os"]);
+    Ok(())
+}
+
+#[test]
+fn names_outside_reads_an_f_string_replacement_field() -> Result<(), String> {
+    let source = "X = f\"{os.environ}\"\n";
+    let names = names_outside_read(source, |_| true)?;
+    assert_eq!(names, vec!["X", "environ", "os"]);
+    Ok(())
+}
+
+#[test]
+fn names_outside_is_uncertain_when_an_f_string_quotes_its_field() {
+    let source = "X = f'\"{os.environ}\"'\n";
+    assert!(names_outside_source(source, |_| true).is_none());
+}
+
+/// A test file with `functions` selected test bodies, each one a skipped
+/// range and a definition range.
+fn generated_large_python_test_file(functions: usize) -> String {
+    let mut text = String::new();
+    for index in 0..functions {
+        text.push_str(&format!(
+            "def test_{index}():\n    assert {index} == {index}\n"
+        ));
+    }
+    text
+}
+
+#[test]
+fn names_outside_stays_linear_on_a_large_test_file() {
+    // The walk rescanned every skipped and definition range for every
+    // token, so the cost grew with the square of the number of selected
+    // functions (#17318). Compare 1,000 with 2,000 functions on the same
+    // runner instead of bounding seconds, so runner speed cancels out.
+    crate::testing::scale::Retry::Paired.assert_growth_within(
+        "constant arithmetic names outside",
+        1_000,
+        2_000,
+        3,
+        |functions| {
+            let source = generated_large_python_test_file(functions);
+            let names = names_outside_read(&source, |name| name.starts_with("test"));
+            assert_eq!(names, Ok(Vec::<String>::new()));
+        },
+    );
 }

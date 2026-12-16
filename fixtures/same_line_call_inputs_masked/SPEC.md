@@ -18,7 +18,7 @@ cargo xtask fixtures same_line_call_inputs_masked
 
 ## Then
 
-The predicate must remain below `exposed`, retain the real boundary input, and name no missing boundary input. Unsupported observer association remains unconfirmed.
+The predicate must remain below `exposed`, retain the real boundary input, and name no missing boundary input. Unsupported observer association remains unconfirmed. The arithmetic row's `band(9) * 0` related-test oracle reads weak with miss `observation_unconfirmed` (#17872); the finding classification remains `weakly_exposed`.
 
 ## Must Not
 

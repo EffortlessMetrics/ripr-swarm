@@ -329,11 +329,32 @@ pub(crate) fn lookup_python_gap_start(
     }
 }
 
+/// The validator's bare decline token in plain words for a start refusal
+/// (#19533). `is not agent-packet eligible: not_repairable` says nothing a
+/// reader can act on, so this refusal names what is absent instead; any detail
+/// the owner appended is kept. Every other reason passes through unchanged:
+/// the `is not agent-packet eligible: <reason>` sentence is the wording the
+/// check surfaces and the scripted journeys already carry for a named reason,
+/// and the shared validator keeps its wire tokens for the gap ledger and
+/// editor surfaces.
+pub(crate) fn plain_not_ready_reason(reason: &str) -> String {
+    const BARE: &str = "is not agent-packet eligible: not_repairable";
+    match reason.strip_prefix(BARE) {
+        Some(tail) if tail.is_empty() || tail.starts_with(' ') || tail.starts_with('.') => {
+            format!("ripr has no bounded repair route and verify command for this gap{tail}")
+        }
+        _ => reason.to_string(),
+    }
+}
+
 /// The refusal reason for a Python gap the shared readiness owner declined
 /// (#13790). The decision is already made; this only names why when the
 /// record says the finding has no repair card and the finding's Missing check
 /// says the changed predicate holds several comparisons, and adds the
-/// by-hand test shape. Every other refusal keeps the owner's reason as is.
+/// by-hand test shape. A finding whose boundary input the producer could not
+/// place (#10985; since #14345 every several-comparison predicate) gets the
+/// conditional inspect-and-run step instead. Every other refusal keeps the
+/// owner's reason as is.
 fn python_not_ready_reason(finding: &Finding, record: &GapRecord, reason: String) -> String {
     let no_card = record.static_limit_kind.as_deref()
         == Some(
@@ -341,6 +362,18 @@ fn python_not_ready_reason(finding: &Finding, record: &GapRecord, reason: String
         );
     if !no_card || !finding.activation.missing_discriminators.is_empty() {
         return reason;
+    }
+    let unplaced = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
+    if finding.confidence_basis.contains(&unplaced) {
+        return format!(
+            "{reason} ({}). By hand: {}.",
+            finding
+                .missing
+                .first()
+                .cloned()
+                .unwrap_or_else(|| unplaced.summary(finding.language)),
+            crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
+        );
     }
     match crate::output::human::multi_comparison_predicate(&finding.missing) {
         Some(predicate) => format!(

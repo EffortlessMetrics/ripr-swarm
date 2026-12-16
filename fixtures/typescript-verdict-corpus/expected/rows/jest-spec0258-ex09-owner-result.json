@@ -1,0 +1,22 @@
+{
+  "case_id": "jest-spec0258-ex09-owner-result",
+  "subject_id": "authored-ts-jest-snapshot-effect",
+  "origin": "authored",
+  "anchor": "src/outbox.ts:5",
+  "behavior_family": "side_effect",
+  "test_shape": "jest_expect_tomatchsnapshot_owner_result",
+  "hard_case": false,
+  "truth": "discriminated",
+  "ideal_verdict": "credited",
+  "observed_verdict": "credited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "exposed"
+  ],
+  "outcome": "ideal",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}
