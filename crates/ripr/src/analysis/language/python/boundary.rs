@@ -426,12 +426,12 @@ fn boundary_evidence_from_test_calls(
     let StrongOwnerCallRows {
         mut rows,
         mut gaps,
-        mut unread_inputs,
+        unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus);
     // A constructor dunder is reached by building its class (#17850).
     if rows.is_empty()
         && let Some(source) = owner_source
-        && let Some((built, built_unread)) = constructor_rows::constructor_call_rows(
+        && let Some(built) = constructor_rows::constructor_call_rows(
             owner,
             source,
             &constants,
@@ -441,7 +441,6 @@ fn boundary_evidence_from_test_calls(
     {
         rows = built;
         gaps = false;
-        unread_inputs = built_unread;
     }
     // A call the runner makes outside the related test bodies (module scope,
     // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
