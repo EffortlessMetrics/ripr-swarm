@@ -1791,7 +1791,7 @@ fn a_const_reading_comparison_credits_only_a_call_it_evaluates_as_separating() -
 
 #[test]
 fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
-    // The literal spelling keeps its reading: only a proven agreement is
+    // The literal spelling keeps its reading: only an established agreement is
     // refused, an unread argument is not.
     let source =
         "pub fn owner(attempt: u32) -> u64 {\n    (100 * 2u64.pow(attempt)).min(5_000)\n}\n";
