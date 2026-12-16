@@ -59,8 +59,13 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
                 .map(|assertion| {
                     (assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
                         && assertion.text.contains(owner.name.as_str()))
-                    .then(|| truthiness_call_on(&assertion.text, &owner.name))
+                    .then(|| truthiness_read(&assertion.text, &owner.name))
                     .flatten()
+                    // A unittest form counts only when its class visibly
+                    // keeps unittest's own assert (#17880): a replaced
+                    // `assertTrue` may pass on any value.
+                    .filter(|(_, _, unittest)| !unittest || assertion.stock_unittest_receiver)
+                    .map(|(call, expected, _)| (call, expected))
                 })
                 .collect();
             if reads.iter().all(Option::is_none) {
@@ -123,7 +128,14 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
 /// not owner(..)` / `self.assertFalse(owner(..))` expect `False`, and an
 /// `is True` / `is False` identity (or `self.assertIs(owner(..), False)`)
 /// expects its literal. The callee must be the bare owner name.
+#[cfg(test)]
 pub(super) fn truthiness_call_on(assertion_text: &str, owner_name: &str) -> Option<(String, bool)> {
+    truthiness_read(assertion_text, owner_name).map(|(call, expected, _)| (call, expected))
+}
+
+/// [`truthiness_call_on`], also saying whether the form is a unittest
+/// `self.assert*` call.
+fn truthiness_read(assertion_text: &str, owner_name: &str) -> Option<(String, bool, bool)> {
     let text = assertion_text.trim();
     let Ok(Mod::Module(module)) = parse(text, Mode::Module, "<assertion>") else {
         return None;
@@ -131,9 +143,15 @@ pub(super) fn truthiness_call_on(assertion_text: &str, owner_name: &str) -> Opti
     let [statement] = module.body.as_slice() else {
         return None;
     };
-    let (inner, expected) = match statement {
-        Stmt::Assert(assert) => assert_truthiness(assert.test.as_ref())?,
-        Stmt::Expr(expression) => unittest_truthiness(expression.value.as_ref())?,
+    let (inner, expected, unittest) = match statement {
+        Stmt::Assert(assert) => {
+            let (inner, expected) = assert_truthiness(assert.test.as_ref())?;
+            (inner, expected, false)
+        }
+        Stmt::Expr(expression) => {
+            let (inner, expected) = unittest_truthiness(expression.value.as_ref())?;
+            (inner, expected, true)
+        }
         _ => return None,
     };
     let Expr::Call(call) = inner else {
@@ -147,7 +165,7 @@ pub(super) fn truthiness_call_on(assertion_text: &str, owner_name: &str) -> Opti
     }
     let range = ast::Ranged::range(inner);
     let call_text = text.get(usize::from(range.start())..usize::from(range.end()))?;
-    Some((call_text.to_string(), expected))
+    Some((call_text.to_string(), expected, unittest))
 }
 
 fn assert_truthiness(test: &Expr) -> Option<(&Expr, bool)> {

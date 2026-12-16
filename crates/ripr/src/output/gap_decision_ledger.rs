@@ -2908,7 +2908,11 @@ fn gap_record_from_python_no_repair_card_finding(
         crate::output::human::uncredited_boundary_test(&string_array_at(finding, &["evidence"]))
             .filter(|_| repo_reason.is_none())
             .map(|test| crate::output::human::uncredited_boundary_reason_and_step(&test));
-    let mut manual_step = "add or strengthen a test by hand";
+    let mut manual_step = if unplaced_operand {
+        crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
+    } else {
+        "add or strengthen a test by hand"
+    };
     let reason = if let Some(repo_reason) = repo_reason.as_deref() {
         repo_reason.to_string()
     } else if let Some((reason, step)) = uncredited {
@@ -2929,11 +2933,6 @@ fn gap_record_from_python_no_repair_card_finding(
         "static evidence names no concrete missing check".to_string()
     } else {
         "its test placement or related-test evidence is incomplete".to_string()
-    };
-    let manual_step = if unplaced_operand {
-        crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
-    } else {
-        "add or strengthen a test by hand"
     };
     let detail = format!(
         "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`"

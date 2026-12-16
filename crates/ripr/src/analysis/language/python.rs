@@ -1068,6 +1068,12 @@ struct PythonAssertion {
     /// other owner; `owner_exact.rs` re-reads it as an exact pin per finding
     /// whose owner is `f` (#9814).
     owner_exact_callee: Option<String>,
+    /// Set for `self.assertTrue/assertFalse/assertIs(..)` whose class visibly
+    /// keeps unittest's own methods (`oracles/stock_receivers.rs`). A class
+    /// that may have its asserts replaced leaves it false, so the #17344
+    /// on-boundary read never trusts such a call (#17880).
+    #[serde(default)]
+    stock_unittest_receiver: bool,
 }
 
 /// The call under a candidate numpy.testing or assertpy equality helper
