@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- `ripr check --format agent` now prints `owner=NAME` after every finding row's `stages=` line, including gap rows and limited rows that name a missing check. Before, only limited rows without a concrete discriminator named the function the changed line belongs to, so an agent reading only the find output could not tell which function to test. A run of rows on the same owner prints it once (#19717).

@@ -257,6 +257,7 @@ fn render_report(
 
     let mut tests: Vec<TestRef> = Vec::new();
     let budget = gap_line_budget(rows.len());
+    let mut last_owner: Option<String> = None;
     for finding in rows.iter().take(budget) {
         let test_ref = finding
             .headline_related_test()
@@ -264,6 +265,7 @@ fn render_report(
         out.push_str(&gap_line(&output.root, finding, test_ref, true));
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        push_owner_row(&mut out, finding, &mut last_owner);
         // #17795: the producer's suggested test and verify command, the
         // manual route human output prints for the same finding.
         if let Some(line) = place_line(finding, &output.root) {
@@ -868,12 +870,14 @@ fn render_open_limited(
         "open=a static limit leaves reach unconfirmed, but a related test asserts too weakly to notice the change; not a confirmed gap, and tests may still help\n",
     );
     let mut tests: Vec<TestRef> = Vec::new();
+    let mut last_owner: Option<String> = None;
     for finding in open.iter().take(MIN_GAP_LINES) {
         let test_ref = triage::weak_assertion_row(finding)
             .map(|test| intern_test(&mut tests, &output.root, test));
         out.push_str(&gap_line(&output.root, finding, test_ref, false));
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        push_owner_row(&mut out, finding, &mut last_owner);
     }
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
@@ -970,14 +974,7 @@ fn render_limited_records(
         out.push_str(&row);
         out.push('\n');
         push_stage_rows(&mut out, finding);
-        if !with_missing
-            && let Some(line) = owner_line(finding)
-            && last_owner.as_deref() != Some(line.as_str())
-        {
-            out.push_str(&line);
-            out.push('\n');
-            last_owner = Some(line);
-        }
+        push_owner_row(&mut out, finding, &mut last_owner);
         // #17795: the producer's suggested test and verify command, the
         // manual route human output prints for the same finding.
         if let Some(line) = place_line(finding, &output.root) {
@@ -1052,6 +1049,19 @@ fn unreferenced_owner_hint(finding: &Finding) -> Option<String> {
 /// finding record so the record always carries its stage states (`stages=…`)
 /// without a consumer parsing the JSON document. Pure projection of the same
 /// `evidence_stage_rows` the check JSON emits.
+/// `owner=NAME` after a find row's `stages=` line (#19717): the function the
+/// changed line belongs to, so an agent reading only the find output knows
+/// which function to test. A run of rows on one owner prints it once.
+fn push_owner_row(out: &mut String, finding: &Finding, last_owner: &mut Option<String>) {
+    if let Some(line) = owner_line(finding)
+        && last_owner.as_deref() != Some(line.as_str())
+    {
+        out.push_str(&line);
+        out.push('\n');
+        *last_owner = Some(line);
+    }
+}
+
 fn push_stage_rows(out: &mut String, finding: &Finding) {
     out.push_str(&crate::output::stage_rows::stage_rows_agent_line(
         &crate::output::stage_rows::evidence_stage_rows(finding),

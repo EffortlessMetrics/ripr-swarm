@@ -3331,3 +3331,28 @@ fn agent_incomplete_run_names_the_triage_selected_explain_route() -> Result<(), 
     }
     Ok(())
 }
+
+/// #19717: gap rows name their owner too, after the `stages=` row, once per
+/// run of rows on one owner.
+#[test]
+fn gap_rows_print_owner_once_per_run() {
+    let mut findings = Vec::new();
+    for (id, line, owner) in [
+        ("probe:g1", 1, "src/lib.rs::levy"),
+        ("probe:g2", 2, "src/lib.rs::levy"),
+        ("probe:g3", 3, "src/lib.rs::fee"),
+    ] {
+        let mut gap = weak_gap(id, line);
+        gap.probe.owner = Some(crate::domain::SymbolId(owner.to_string()));
+        findings.push(gap);
+    }
+    let text = rendered(&output(findings));
+    assert_eq!(text.matches("\nowner=levy\n").count(), 1, "{text}");
+    assert_eq!(text.matches("\nowner=fee\n").count(), 1, "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let levy = lines.iter().position(|line| *line == "owner=levy");
+    assert!(
+        levy.is_some_and(|at| at > 0 && lines[at - 1].starts_with("stages=")),
+        "{text}"
+    );
+}
