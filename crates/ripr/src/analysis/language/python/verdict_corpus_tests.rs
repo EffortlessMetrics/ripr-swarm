@@ -3239,11 +3239,30 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // fails without the assignment check.
     let assigned_init = "from dataclasses import dataclass\n\n\ndef _custom_init(self, n):\n    self.retries = n\n    self.__post_init__()\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n    __init__: object = _custom_init\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let rebound_init = "def _other(self, n):\n    self.retries = n\n\n\nclass Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    __init__ = _other\n";
+    // #18123 review (ef7a994c): a class default read before the store, the
+    // receiver written under another name, a field rebound after a method,
+    // a pseudo-field marker imported under another name, and a class-level
+    // conditional `__init__`/`__new__` each leave the rows unsure of the
+    // value the guard reads, so they abstain.
+    let default_before_store = "class Config:\n    retries = 0\n\n    def __init__(self, retries=3):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n        self.retries = retries\n";
+    let init_alias = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        alias = self\n        alias.retries = 0\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let post_init_alias = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        alias = self\n        alias.retries = 0\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let field_rebound = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    retries = 0\n";
+    let marker_alias = "from dataclasses import dataclass\nfrom typing import ClassVar as CV\n\n\n@dataclass\nclass Config:\n    marker: CV[int] = 1\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let conditional_init = "def _other(self, n):\n    self.retries = n\n\n\nclass Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        __init__ = _other\n";
+    let conditional_new = "class Config:\n    if True:\n        def __new__(cls, *args, **kwargs):\n            return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     for (owner, line) in [
         (with_new, 7),
         (own_init, 13),
         (assigned_init, 15),
         (rebound_init, 8),
+        (default_before_store, 5),
+        (init_alias, 6),
+        (post_init_alias, 11),
+        (field_rebound, 9),
+        (marker_alias, 11),
+        (conditional_init, 8),
+        (conditional_new, 8),
     ] {
         let finding = classify_finding_with_source(
             owner,
@@ -3262,6 +3281,26 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             ),
             "{owner}"
         );
+    }
+    // #18123 review (ef7a994c): a builtin that calls a function it is given
+    // can run an imported factory that is never in callee position, so the
+    // rows abstain rather than report the boundary input unmatched. The
+    // `map` case is the one that fails without that check; other checks also
+    // stop rows for the `key=` case.
+    let factory_imports = "import pytest\n\nfrom src.shop import Config, build";
+    for built in ["cfg = next(map(build, [0]))", "cfg = min([0], key=build)"] {
+        let test = format!(
+            "{off_boundary}\n\ndef test_built():\n    assert Config(retries=5).retries == 5\n    {built}\n    assert cfg.retries == 0\n"
+        );
+        let finding = classify_finding_with_source(
+            init,
+            4,
+            old,
+            &test_module(factory_imports, &test),
+            false,
+            Some(init),
+        )?;
+        assert!(!reading(finding).2, "{built}");
     }
     // #18123 review: a method call on a non-ASCII receiver reads the whole
     // name as the receiver (it used to slice inside `é` and panic), the same

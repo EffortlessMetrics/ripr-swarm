@@ -33,7 +33,8 @@ use super::{
     CallRow, PythonModuleConstant, PythonOwner, PythonRelatedCandidate, PythonTest,
     candidate_call_rows, owner_call_names,
 };
-use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names};
+use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names, nested_blocks};
+use crate::analysis::language::python::module_constants::visit_exprs_in_statements;
 use crate::analysis::language::python::related_tests::python_text_hides_code;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::{OwnerKind, PythonParameter};
@@ -129,16 +130,33 @@ fn init_inputs(owner: &PythonOwner, owner_source: &str, class: &str) -> Option<C
         return None;
     }
     let mut aliases = Vec::new();
+    // Only a store in the body's leading run of `self.p = p` stores (after an
+    // optional docstring) runs before every read of `self.p`; a guard that
+    // reads `self.p` before its store reads a class default instead
+    // (#18123 review).
+    let plain_store_of = |statement: &Stmt| -> Option<String> {
+        let Stmt::Assign(assign) = statement else {
+            return None;
+        };
+        let [target] = assign.targets.as_slice() else {
+            return None;
+        };
+        let attribute = self_attribute(target)?;
+        matches!(assign.value.as_ref(), Expr::Name(value) if value.id.as_str() == attribute)
+            .then(|| attribute.to_string())
+    };
+    let docstring = usize::from(matches!(
+        body.first(),
+        Some(Stmt::Expr(expression)) if matches!(
+            expression.value.as_ref(),
+            Expr::Constant(constant) if matches!(constant.value, ast::Constant::Str(_))
+        )
+    ));
+    let leading: Vec<String> = body[docstring..].iter().map_while(plain_store_of).collect();
     for parameter in &parameters {
         let name = parameter.name.as_str();
         let attribute = format!("self.{name}");
-        let plain_store = body.iter().any(|statement| {
-            let Stmt::Assign(assign) = statement else {
-                return false;
-            };
-            matches!(assign.targets.as_slice(), [target] if self_attribute(target) == Some(name))
-                && matches!(assign.value.as_ref(), Expr::Name(value) if value.id.as_str() == name)
-        });
+        let plain_store = leading.iter().any(|stored| stored == name);
         if plain_store && stored.iter().filter(|target| **target == attribute).count() == 1 {
             aliases.push((name.to_string(), attribute));
         }
@@ -251,7 +269,61 @@ fn dataclass_inputs(
             positional_only: false,
         });
     }
-    (!parameters.is_empty()).then_some((parameters, aliases))
+    if parameters.is_empty() {
+        return None;
+    }
+    // A field rebound later in the class body (`retries = 0` after a method,
+    // or inside a class-level `if`) changes the default the field reader
+    // took (#18123 review): each field must be bound exactly once.
+    let module = parse_module_result(&owner.file, owner_source).ok()?;
+    if parameters
+        .iter()
+        .any(|parameter| class_scope_bindings(&module, class, &parameter.name) != 1)
+    {
+        return None;
+    }
+    // A pseudo-field marker under another name (`from typing import
+    // ClassVar as CV`, `CV = ClassVar`) would be read as an initializer
+    // parameter and shift positional binding (#18123 review).
+    if renames_field_marker(lines) {
+        return None;
+    }
+    Some((parameters, aliases))
+}
+
+/// Whether a top-level line imports from `typing`, `typing_extensions` or
+/// `dataclasses` under another name, or binds a module-level name to an
+/// expression that mentions a dataclass pseudo-field marker.
+fn renames_field_marker(lines: &[&str]) -> bool {
+    lines.iter().any(|line| {
+        if leading(line) != 0 {
+            return false;
+        }
+        let trimmed = line.trim();
+        let typing_import = ["typing", "typing_extensions", "dataclasses"]
+            .iter()
+            .any(|module| {
+                trimmed.starts_with(&format!("from {module} "))
+                    || trimmed.starts_with(&format!("from {module}."))
+                    || trimmed.starts_with(&format!("import {module}"))
+            });
+        if typing_import {
+            return trimmed.split_whitespace().any(|word| word == "as");
+        }
+        let assigns = trimmed.split_once('=').is_some_and(|(target, value)| {
+            !value.starts_with('=')
+                && !target.ends_with(['!', '<', '>', '='])
+                && target
+                    .trim()
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || ch == '_')
+                && !target.trim().is_empty()
+        });
+        assigns
+            && ["InitVar", "ClassVar", "KW_ONLY", "field", "Field"]
+                .iter()
+                .any(|marker| trimmed.contains(marker))
+    })
 }
 
 /// The parsed body of the owner method and every target it stores. None
@@ -289,6 +361,12 @@ fn method_stores(
         return None;
     }
     let body = method_body(&module, class, &owner.name)?.to_vec();
+    // `alias = self; alias.retries = 0` or `helper(self)` can write the
+    // receiver under another name, which the store list cannot see: only
+    // `self.<attr>` uses are read (#18123 review).
+    if self_escapes(&body) {
+        return None;
+    }
     let mut stored = Vec::new();
     collect_stores(&body, &mut stored)?;
     Some((body, stored))
@@ -333,17 +411,78 @@ fn assigns_method(module: &Mod, class: &str, method: &str) -> bool {
 }
 
 /// Whether a statement of any top-level `class <class>` body satisfies
-/// `binds`. Fails closed (`true`) on a module that is not a plain module.
+/// `binds`, including statements inside class-level compound statements
+/// (`if`, `try`, `with`, `for`, `while`, `match`), which run in the class
+/// scope (#18123 review). Nested `def`/`class` bodies are their own scopes
+/// and are not searched. Fails closed (`true`) on a module that is not a
+/// plain module.
 fn class_body_binds(module: &Mod, class: &str, binds: impl Fn(&Stmt) -> bool) -> bool {
     let Mod::Module(module) = module else {
         return true;
     };
     module.body.iter().any(|statement| match statement {
         Stmt::ClassDef(definition) if definition.name.as_str() == class => {
-            definition.body.iter().any(&binds)
+            class_scope_any(&definition.body, &binds)
         }
         _ => false,
     })
+}
+
+/// Whether any statement of a class-scope block, or of a compound statement
+/// in it, satisfies `binds`.
+fn class_scope_any(block: &[Stmt], binds: &impl Fn(&Stmt) -> bool) -> bool {
+    block.iter().any(|statement| {
+        binds(statement)
+            || (!matches!(
+                statement,
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+            ) && nested_blocks(statement)
+                .into_iter()
+                .any(|inner| class_scope_any(inner, binds)))
+    })
+}
+
+/// How many class-scope statements of `class <class>` bind `name` (by
+/// assignment, `def` or `class`). Counts every top-level class of that name.
+fn class_scope_bindings(module: &Mod, class: &str, name: &str) -> usize {
+    fn count(block: &[Stmt], name: &str) -> usize {
+        block
+            .iter()
+            .map(|statement| {
+                let own = match statement {
+                    Stmt::FunctionDef(function) => usize::from(function.name.as_str() == name),
+                    Stmt::AsyncFunctionDef(function) => usize::from(function.name.as_str() == name),
+                    Stmt::ClassDef(definition) => usize::from(definition.name.as_str() == name),
+                    _ => usize::from(statement_assigns(statement, name)),
+                };
+                let inner = if matches!(
+                    statement,
+                    Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+                ) {
+                    0
+                } else {
+                    nested_blocks(statement)
+                        .into_iter()
+                        .map(|block| count(block, name))
+                        .sum()
+                };
+                own + inner
+            })
+            .sum()
+    }
+    let Mod::Module(module) = module else {
+        return usize::MAX;
+    };
+    module
+        .body
+        .iter()
+        .map(|statement| match statement {
+            Stmt::ClassDef(definition) if definition.name.as_str() == class => {
+                count(&definition.body, name)
+            }
+            _ => 0,
+        })
+        .sum()
 }
 
 /// Whether `statement` assigns `name` as a plain name target.
@@ -355,6 +494,22 @@ fn statement_assigns(statement: &Stmt, name: &str) -> bool {
         Stmt::AugAssign(assign) => is_name(&assign.target),
         _ => false,
     }
+}
+
+/// Whether `self` appears in `body` other than as the receiver of an
+/// attribute (`self.x`): bound to another name, passed to a call, returned.
+fn self_escapes(body: &[Stmt]) -> bool {
+    let mut names = 0usize;
+    let mut receivers = 0usize;
+    visit_exprs_in_statements(body, &mut |expression| match expression {
+        Expr::Name(name) if name.id.as_str() == "self" => names += 1,
+        Expr::Attribute(attribute) if matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self") =>
+        {
+            receivers += 1;
+        }
+        _ => {}
+    });
+    names != receivers
 }
 
 /// `attr` for a `self.attr` expression.
@@ -497,6 +652,35 @@ fn target_stores(target: &Expr, stored: &mut Vec<String>) -> Option<()> {
     Some(())
 }
 
+/// Builtins whose arguments include a function they call.
+const CALLBACK_BUILTINS: [&str; 3] = ["map", "filter", "iter"];
+
+/// Builtins that call a `key=` function when given one.
+const KEY_BUILTINS: [&str; 3] = ["sorted", "min", "max"];
+
+/// The text of the call whose name ends at `end`, from its `(` to the
+/// matching `)`, or the rest of `body` when the parentheses do not close.
+fn call_text(body: &str, end: usize) -> &str {
+    let rest = &body[end..];
+    let Some(open) = rest.find('(') else {
+        return rest;
+    };
+    let mut depth = 0usize;
+    for (offset, ch) in rest[open..].char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return &rest[open..open + offset + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    &rest[open..]
+}
+
 /// Names a test may call without building the class another way.
 const PLAIN_CALLS: [&str; 12] = [
     "and", "or", "not", "in", "is", "if", "elif", "while", "assert", "return", "await", "print",
@@ -579,6 +763,14 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
         if !names.iter().any(|name| name == ident)
             && !INERT_BUILTINS.contains(&ident)
             && !PLAIN_CALLS.contains(&ident)
+        {
+            return true;
+        }
+        // A builtin that calls a function it is given (`map(build, xs)`,
+        // `sorted(xs, key=build)`) can run a factory that is never in callee
+        // position (#18123 review).
+        if CALLBACK_BUILTINS.contains(&ident)
+            || (KEY_BUILTINS.contains(&ident) && call_text(body, index).contains("key"))
         {
             return true;
         }
