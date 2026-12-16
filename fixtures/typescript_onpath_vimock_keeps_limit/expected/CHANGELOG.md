@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_onpath_vimock_keeps_limit (3)
+
+Reason:
+RIPR-SPEC-0243: adopt main's mocked_module recovery and safe-next-action wording after the main merge (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_onpath_vimock_keeps_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
