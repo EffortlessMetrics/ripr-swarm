@@ -1298,7 +1298,7 @@ fn credited_related_tests<'a>(
     let constant_name_refusal = (seam_kind == SeamKind::ReturnValue
         && owner_reach
             .as_ref()
-            .is_some_and(|(_, reach)| !reach.name_walk_is_blind())
+            .is_some_and(|(owner, reach)| !reach.name_walk_is_blind(owner))
         && !related.iter().any(|(test, reason)| {
             reason.establishes_reach(true) && super::classify::invokes_opaque_macro(&test.body)
         }))

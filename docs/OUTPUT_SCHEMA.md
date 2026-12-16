@@ -4776,7 +4776,7 @@ rows in Evidence-block order (`reach`, `infect`, `propagate`, `observe`,
   `discriminator_not_established`→`discriminate`. The finding-, adapter-,
   oracle- and activation-level caps (`preview_stages_not_modeled`,
   `syntax_first_no_type_resolution`, `oracle_below_strong`,
-  `boundary_input_not_matched`) claim no row. Rust findings carry no
+  `boundary_input_not_matched`, `boundary_input_not_established`) claim no row. Rust findings carry no
   `confidence_basis`, so no row carries `basis`.
 - No row carries test or assertion references. No producer records which
   assertion established a stage, and the general `related_tests` role is
@@ -4805,6 +4805,7 @@ Rust's. `confidence_basis` is a non-empty list
 of `{code, summary}` objects naming why the score is capped (codes:
 `preview_stages_not_modeled`, `syntax_first_no_type_resolution`,
 `infection_not_established`, `propagation_not_established`, `no_related_test`, `heuristic_related_test_only`, `oracle_below_strong`, `boundary_input_not_matched`,
+`boundary_input_not_established` (the related call could already reach a computed or unbound operand’s boundary),
 `observation_not_confirmed`, `discriminator_not_established`), and
 `confidence_why_capped` is the one-line English form. Both are omitted for Rust
 findings and when empty. The same fields appear on `ripr context` packets and
@@ -4887,6 +4888,7 @@ fixtures/ts_static_limit and fixtures/typescript_mocked_module_limit).
 - `wrapper_error_binding_unresolved` -- (additive, #3700) A wrapper error conversion (`callee(..).map_err(..)`) takes its error-variant identity from the converted callee, and ripr cannot establish that the boxed conversion preserves that variant. The wrapper-specific producer attaches this discriminator and structured detail to `weakly_exposed` findings. A `reachable_unrevealed` finding with a `no_assertion` consumer may retain secondary wrapper-binding missing text while omitting both optional fields. The seam stays below `exposed`; this is a named limitation, not a coverage or repair claim.
 
 - `python_transitive_reach_unresolved` -- (RIPR-SPEC-0201, additive) A Python test constructs or calls into the owner's class, and a bounded same-class `self.` / `cls.` path may reach the changed method, but the preview adapter does not fully trace that path. Classification stays `no_static_path`; this is a named limitation, not a related-test or coverage claim. The same kind is attached, with classification `static_unknown`, to a changed top-level function whose chain of bare-name callers goes further than the caller walk follows (twelve calls deep, 64 callers) when no test relates to the function or to a followed caller (#18927).
+  It is also attached, with `static_unknown`, to a changed method with no related test that another method of its module calls through an attribute of a typed receiver, since ripr does not follow a method's callers; the evidence names that method (#19633).
 
 - `rust_assertion_context_unresolved` -- (RIPR-SPEC-0240, additive) Every related `assert_eq!` ripr refused was refused for a limit of its own reading (an unparsed or unplaced file, an unidentified test, a feature `cfg`, a binding that only may rebind the macro). The `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
 - `rust_log_capture_unresolved` -- (#7133, additive) A changed `log::` record is checked by a related test that installs a capturing logger before calling the owner and asserts exactly on the captured store, against a string literal that carries the record's static template text. `tracing::` events and count or status assertions (`lines.len()`) keep their gap. ripr does not resolve the logger or the format template, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
@@ -6234,7 +6236,9 @@ not compare parent-directory Cargo configuration, Cargo home, `PATH`,
 `CARGO_*`/`RUSTUP_*` values, the toolchain label or `cargo metadata` provider
 metadata (the dependency information Cargo reports for this machine), and it also binds whether Cargo configuration may select a build
 target. Line endings are compared as bytes (a CRLF checkout refuses). It is
-absent (route closed) for a workspace member outside the root, a link leaving
+absent (route closed) for a workspace member outside the root, an in-root
+manifest or Cargo configuration naming a path outside the root or Cargo
+configuration using `include` (#19616), a link leaving
 the root, a root nested under a parent `[workspace]` or parent `Cargo.lock` or naming
 another workspace through `package.workspace`, an unreadable in-root Cargo
 configuration, and for older ledgers. Admission through it adds
@@ -22030,7 +22034,9 @@ top-level `source_subject`:
   checkout path), `lockfile_hash`, `toolchain_hash` and `analyzer_version`.
   A top-level `portable_workspace_identity` string (#10166) sits beside them
   when the tree can be described without machine-bound inputs; it is absent for
-  a workspace member outside the root, a link leaving the root, a root nested
+  a workspace member outside the root, an in-root manifest or Cargo configuration
+  naming a path outside the root or using `include` (#19616), a link leaving the
+  root, a root nested
   under a parent `[workspace]` or `Cargo.lock`, a root `Cargo.toml` that is
   missing, unparseable or sets `package.workspace` elsewhere, and an unreadable
   in-root Cargo configuration. A gate recomputes them to admit baseline

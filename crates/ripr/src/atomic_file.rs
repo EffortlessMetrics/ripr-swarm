@@ -186,7 +186,7 @@ pub(crate) fn ensure_relative_output_contained(path: &Path) -> Result<(), String
     ensure_relative_output_contained_in(&cwd, path)
 }
 
-fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Result<(), String> {
     if path.is_absolute() {
         return Ok(());
     }

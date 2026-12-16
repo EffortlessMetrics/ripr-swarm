@@ -301,6 +301,8 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_strip_side_no_exposed_credit", Direct, 1),
+    ("python_swallowed_assert", FamilySelection, 2),
+    ("python_swallowed_assert", NoStrongOracle, 1),
     ("python_test_placement_verify", NoStrongOracle, 2),
     ("python_truthiness_swap_no_exposed_credit", Direct, 1),
     (

@@ -285,3 +285,14 @@ Command:
 
 Updated:
 - `expected/github.txt`
+
+## Pending — compile_time_marker_test_no_observation (24)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless compile_time_marker_test_no_observation --reason "..."`
+
+Updated:
+- `expected/human.txt`
