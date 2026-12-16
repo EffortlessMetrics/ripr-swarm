@@ -602,7 +602,7 @@ fn owner_from_function(
         // `cache`, so a method or nested def stays opaque.
         if context.class_context.is_none()
             && !context.nested_in_function
-            && super::static_limits::is_imported_functools_memoization_decorator(
+            && super::static_limits::has_explicit_functools_memoization_provenance(
                 &name,
                 context.imports,
             )

@@ -1143,9 +1143,9 @@ fn receiver_is_rebound_from_non_stdlib_functools(imports: &[PythonImport], recei
 /// stdlib qualified spelling unless `functools` is rebound (`import wrappers
 /// as functools` or `from helpers import functools`). `import functools as
 /// ft` then `@ft.lru_cache` is the same binding unless `ft` is also rebound.
-/// Every qualified spelling requires an `import functools` (or `as`) that
-/// binds the receiver; the name alone is not provenance.
-/// Call arguments are already dropped by `expr_full_name`.
+/// Call arguments are already dropped by `expr_full_name`. Credit that
+/// follows a decorated function into the helpers it calls needs the stricter
+/// [`has_explicit_functools_memoization_provenance`].
 pub(super) fn is_imported_functools_memoization_decorator(
     decorator: &str,
     imports: &[PythonImport],
@@ -1157,8 +1157,9 @@ pub(super) fn is_imported_functools_memoization_decorator(
         if receiver_is_rebound_from_non_stdlib_functools(imports, receiver) {
             return false;
         }
-        // Explicit import provenance only: a bare `functools` receiver with no
-        // `import functools` may be any local object.
+        if receiver == "functools" {
+            return true;
+        }
         return imports.iter().any(|import| {
             import_binds_stdlib_functools_module(import) && import.alias == receiver
         });
@@ -1174,12 +1175,32 @@ pub(super) fn is_imported_functools_memoization_decorator(
     from_functools && !competing_alias
 }
 
+/// [`is_imported_functools_memoization_decorator`] plus explicit import
+/// provenance for a qualified spelling: an `import functools` (or `as`) must
+/// bind the receiver, since a bare `functools` name with no import may be any
+/// local object. Used where a memoization decorator grants helper reach
+/// (#19076); the owner's own decorator limit keeps the lenient reading.
+pub(super) fn has_explicit_functools_memoization_provenance(
+    decorator: &str,
+    imports: &[PythonImport],
+) -> bool {
+    if !is_imported_functools_memoization_decorator(decorator, imports) {
+        return false;
+    }
+    match decorator.rsplit_once('.') {
+        Some((receiver, _)) => imports.iter().any(|import| {
+            import_binds_stdlib_functools_module(import) && import.alias == receiver
+        }),
+        None => true,
+    }
+}
+
 /// The canonical `functools` member a decorator spelling resolves to: the
 /// attribute of a `functools` module receiver, or the imported member a bare
 /// alias binds (`from functools import cache as lru_cache` is `cache`). A bare
 /// alias bound to more than one member resolves to none. Callers keying on the
 /// member must still require
-/// `is_imported_functools_memoization_decorator` for the provenance.
+/// `has_explicit_functools_memoization_provenance` for the provenance.
 pub(super) fn functools_memoization_member<'a>(
     decorator: &'a str,
     imports: &'a [PythonImport],
