@@ -277,7 +277,7 @@ Updated:
 ## Pending — typescript_module_value_unused (24)
 
 Reason:
-RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+RIPR-SPEC-0243 #18431: collect reads the exported const stop, so the test calling collect relates as a closure entry and reads static_unknown; the unused import still links nothing
 
 Command:
 `cargo xtask goldens bless typescript_module_value_unused --reason "..."`

@@ -947,10 +947,10 @@ Updated:
 ## Pending — typescript_strict_actionability (50)
 
 Reason:
-RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless typescript_strict_actionability --reason "..."`
 
 Updated:
-- `expected/check.json`
+- `expected/human.txt`

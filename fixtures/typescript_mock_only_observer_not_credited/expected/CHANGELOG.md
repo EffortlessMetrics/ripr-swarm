@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_mock_only_observer_not_credited (2)
+
+Reason:
+RIPR-SPEC-0122: static-limited TypeScript findings give a user-facing next step instead of repair-packet wording (#18709)
+
+Command:
+`cargo xtask goldens bless typescript_mock_only_observer_not_credited --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

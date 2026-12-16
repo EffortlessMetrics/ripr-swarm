@@ -15,10 +15,10 @@ use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
 use super::literal_patch::{literal_patch_calls, without_calls};
 use super::related_tests::{
-    HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, PythonRelatedCandidate, PythonRelationKind,
-    body_calls_owner, body_exercises_dunder_protocol, dunder_method_class,
-    import_source_module_matches_owner, is_python_identifier_char,
-    line_prefix_looks_like_comment_or_string, test_imports_owner_module,
+    HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
+    MAX_HELPER_CALLERS, PythonRelatedCandidate, PythonRelationKind, body_calls_owner,
+    body_exercises_dunder_protocol, dunder_method_class, import_source_module_matches_owner,
+    is_python_identifier_char, line_prefix_looks_like_comment_or_string, test_imports_owner_module,
     test_may_reach_owner_class, test_references_owner_class,
 };
 use super::sink_alignment::CreditedAssertion;
@@ -2237,6 +2237,54 @@ pub(super) fn cross_module_reach_limit(
         ),
         missing: format!(
             "Static limit `missing_import_graph`: related tests reach `{}` only through functions of other modules that import it ({shown}); the Python preview adapter does not evaluate values across the module boundary, so it does not grade this edit as a gap.",
+            owner.name
+        ),
+    })
+}
+
+/// A changed helper whose caller walk stopped at a bound with a caller left
+/// unfollowed, while no test relates to the helper or to any caller the walk
+/// did follow (#18927). A test may call the unfollowed caller, so the edit is
+/// read as unresolved: never `no_static_path`, and never credited with reach.
+///
+/// `chain_cut` is [`helper_caller_chain_cut`] for the owner, computed by the
+/// caller only when no test relates to it. `method_caller` is
+/// `unfollowed_method_caller` for the owner, read only when `chain_cut` holds.
+///
+/// [`helper_caller_chain_cut`]: super::related_tests::helper_caller_chain_cut
+pub(super) fn caller_chain_cut_limit(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    chain_cut: bool,
+    method_caller: Option<&str>,
+) -> Option<PythonStaticLimit> {
+    if !related_candidates.is_empty() || !chain_cut {
+        return None;
+    }
+    // #19633: a method is on a path to the owner through a typed receiver's
+    // attribute. The parse shows that path and ripr does not walk a method's
+    // callers, so this is no bound and names the method.
+    if let Some(method) = method_caller {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+            evidence: format!(
+                "static_limit python_transitive_reach_unresolved: a path to `{}` through an attribute of a typed receiver runs through the method `{method}`, and ripr does not follow the callers of a method",
+                owner.name
+            ),
+            missing: format!(
+                "Static limit `python_transitive_reach_unresolved`: ripr related no test to `{}` or to any caller it followed, but a path to it through an attribute of a typed receiver runs through the method `{method}`, and ripr does not follow the callers of a method; a test may reach it through `{method}`, so ripr does not read this edit as having no test path.",
+                owner.name
+            ),
+        });
+    }
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+        evidence: format!(
+            "static_limit python_transitive_reach_unresolved: the callers of `{}` go further than ripr follows ({MAX_HELPER_CALLER_DEPTH} calls deep, {MAX_HELPER_CALLERS} callers)",
+            owner.name
+        ),
+        missing: format!(
+            "Static limit `python_transitive_reach_unresolved`: ripr related no test to `{}` or to any caller it followed, but its chain of callers goes further than ripr follows ({MAX_HELPER_CALLER_DEPTH} calls deep, {MAX_HELPER_CALLERS} callers); a test may reach it through a caller past that bound, so ripr does not read this edit as having no test path.",
             owner.name
         ),
     })

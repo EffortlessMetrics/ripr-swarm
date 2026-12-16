@@ -110,3 +110,33 @@ fn a_rewrite_of_the_whole_body_is_not_conditional() {
         "Some(ms) => u64::try_from(ms).unwrap_or(1),",
     ));
 }
+
+#[test]
+fn a_rewrite_that_keeps_the_old_value_in_a_skippable_place_is_conditional() {
+    // #19182: a run through the kept branch, fallback or operand returns
+    // the old value on both versions.
+    for (current, before) in [
+        ("Kind::A => if strict { 7 } else { 21 },", "Kind::A => 7,"),
+        ("Kind::A => if strict { 21 } else { 7 },", "Kind::A => 7,"),
+        ("Kind::A => fallback.unwrap_or(7),", "Kind::A => 7,"),
+        (
+            "Kind::A => match wide { true => cap + 1, false => 9 },",
+            "Kind::A => cap + 1,",
+        ),
+        ("Kind::A => strict && ready,", "Kind::A => ready,"),
+    ] {
+        assert!(arm_body_change_is_conditional(current, before), "{current}");
+    }
+    // The old value kept where every run evaluates it, or only as part of
+    // another literal, leaves the rewrite credited.
+    for (current, before) in [
+        ("Kind::A => 7 + cap,", "Kind::A => 7,"),
+        ("Kind::A => if strict { 70 } else { 21 },", "Kind::A => 7,"),
+        ("Kind::A => helper(7),", "Kind::A => 7,"),
+    ] {
+        assert!(
+            !arm_body_change_is_conditional(current, before),
+            "{current}"
+        );
+    }
+}

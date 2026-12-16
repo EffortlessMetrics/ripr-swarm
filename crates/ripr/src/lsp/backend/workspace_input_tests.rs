@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::config::{PYTHON_EXCLUDED_DIRS, PYTHON_VENDOR_DIR};
 use std::collections::BTreeSet;
@@ -526,6 +527,27 @@ fn root_relative_components_follow_explicit_host_case_rule() {
     assert_eq!(
         root_relative_components_on(root, Path::new("/Work/Repo/src/Lib.rs"), false),
         Some(vec!["src".to_string(), "Lib.rs".to_string()])
+    );
+}
+
+/// #19173: a `..` with nothing to pop climbs above a relative root; it must
+/// not read as below the root and feed watched-input relevance.
+#[test]
+fn root_relative_components_refuse_an_unpoppable_parent_step() {
+    for root in ["", ".."] {
+        assert_eq!(
+            root_relative_components_on(Path::new(root), Path::new("../../x/y"), false),
+            None,
+            "root {root:?}"
+        );
+    }
+    assert_eq!(
+        root_relative_components_on(Path::new(".."), Path::new("../x/../y"), false),
+        Some(vec!["y".to_string()])
+    );
+    assert_eq!(
+        root_relative_components_on(Path::new(".."), Path::new("../x/y"), false),
+        Some(vec!["x".to_string(), "y".to_string()])
     );
 }
 

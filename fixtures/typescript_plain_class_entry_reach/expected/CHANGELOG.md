@@ -71,7 +71,19 @@ Updated:
 ## Pending — typescript_plain_class_entry_reach (7)
 
 Reason:
-RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+RIPR-SPEC-0099/#16971: unresolved name-matched alias gap reads static_unknown for off-path describe owner
+
+Command:
+`cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — typescript_plain_class_entry_reach (8)
+
+Reason:
+RIPR-SPEC-0099/#16971: exclude test-framework imports from alias-gap name match
 
 Command:
 `cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
