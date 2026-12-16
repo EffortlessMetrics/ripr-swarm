@@ -1,0 +1,24 @@
+{
+  "id": "python_local_receiver_field_literal_exposed_stays_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_local_receiver_field_literal_exposed",
+  "vector": "local_receiver_result_field_compared_with_literal",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

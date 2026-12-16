@@ -23,6 +23,7 @@ mod panic_outcome;
 mod reach_limit;
 mod related_tests;
 pub(crate) mod shared_grips;
+mod smoke_owner_result;
 mod snapshot_owner_binding;
 pub(crate) mod summary;
 mod whole_value_field_pin;
@@ -33,6 +34,8 @@ pub(crate) use oracle_summary_reading::plain_strongest_oracle_reading;
 use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREFIX};
 mod value_contradiction;
 mod whole_body_match;
+
+pub(in crate::analysis) use value_contradiction::fold_integer_payload;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
@@ -45,9 +48,9 @@ use value_contradiction::{
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverDiscriminants,
     change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
-    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
-    range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
-    skipped_branch_change, tuple_branch_reached,
+    change_is_invisible_with_module_constants, every_owner_call_separates, fold_owner_body_at,
+    owner_change_visibility, range_change_visibility, reached_tail_pin_operands,
+    return_seam_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -58,6 +61,8 @@ use related_tests::{
     required_discriminator_text, sort_related_tests_for_seam, strip_comments_and_strings,
     test_assertion_mentions_any_target_token,
 };
+
+pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
 
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
@@ -1226,6 +1231,7 @@ fn credited_related_tests<'a>(
     related: &[(&'a TestSummary, RelationReason)],
     refuse_other_function_oracle: bool,
     seam_kind: SeamKind,
+    seam_expression: &str,
     claims_pin: Option<&claims_payload_pin::ClaimsPayloadPin<'_>>,
 ) -> Vec<std::borrow::Cow<'a, TestSummary>> {
     let owner_reach = refuse_other_function_oracle
@@ -1277,6 +1283,29 @@ fn credited_related_tests<'a>(
             })
         })
     };
+    // #19151: the repo reading of the #18943 rule. A test related only by
+    // proximity (or assertion affinity, which for a function owner is a name
+    // match, not a call) whose assertion shares nothing but a crate-constant
+    // name with the changed return expression does not show it observes the
+    // owner's result while another related test reaches the owner by a call.
+    // Opaque macros keep the established allowance, as in `ripr check`, and
+    // so does a test with a named call path to the owner (it calls the owner
+    // or an indexed helper that reaches it, the #18943 review's allowance).
+    // An owner the name walk cannot follow (`From::from` run by `.into()`,
+    // `Default::default`, a macro body naming it) is left alone: dropping
+    // the oracle of a test that does run it would publish a seam with no
+    // oracle, where `ripr check` only weakens the same assertion.
+    let constant_name_refusal = (seam_kind == SeamKind::ReturnValue
+        && owner_reach
+            .as_ref()
+            .is_some_and(|(owner, reach)| !reach.name_walk_is_blind(owner))
+        && !related.iter().any(|(test, reason)| {
+            reason.establishes_reach(true) && super::classify::invokes_opaque_macro(&test.body)
+        }))
+    // The parameter names are the ones `ripr check` reads, so a signature
+    // wrapped over several lines exempts them the same way.
+    .then(|| owner_fn.map(super::classifier::owner_parameter_names))
+    .flatten();
     related
         .iter()
         .map(|(test, reason)| {
@@ -1306,6 +1335,33 @@ fn credited_related_tests<'a>(
                     view.to_mut().assertions.retain(|_| {
                         position += 1;
                         !pins[position - 1]
+                    });
+                }
+            }
+            if let Some(parameters) = &constant_name_refusal
+                && (reason.is_proximity_only()
+                    || *reason == RelationReason::AssertionTargetAffinity)
+                && !super::classify::invokes_opaque_macro(&test.body)
+                && !owner_reach
+                    .as_ref()
+                    .is_some_and(|(_, reach)| reach.test_calls_owner_reaching(test))
+            {
+                let keep: Vec<bool> = view
+                    .assertions
+                    .iter()
+                    .map(|oracle| {
+                        !super::classify::assertion_shares_only_constant_names(
+                            seam_expression,
+                            &oracle.text,
+                            parameters,
+                        )
+                    })
+                    .collect();
+                if keep.contains(&false) {
+                    let mut position = 0;
+                    view.to_mut().assertions.retain(|_| {
+                        position += 1;
+                        keep[position - 1]
                     });
                 }
             }
@@ -1413,6 +1469,14 @@ fn evidence_for_seam_with_context<'a>(
         &mut activate,
         &mut missing_discriminators,
     );
+    weaken_seam_in_unentered_if(
+        seam,
+        &related,
+        owner_fn,
+        context,
+        &mut activate,
+        &mut missing_discriminators,
+    );
     let pin_syntax = context.pin_syntax();
     let refuse = refuses_other_function_oracle(
         seam,
@@ -1431,6 +1495,7 @@ fn evidence_for_seam_with_context<'a>(
         &related_reasons,
         refuse,
         seam.kind(),
+        seam.expression(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
@@ -3176,6 +3241,14 @@ pub(crate) fn compact_evidence_for_seam(
         &mut activate,
         &mut missing_discriminators,
     );
+    weaken_seam_in_unentered_if(
+        seam,
+        &every_related,
+        owner_fn,
+        context,
+        &mut activate,
+        &mut missing_discriminators,
+    );
     if activate.state == StageState::Yes {
         // #11870: the weak-read start is asked over every test that runs the
         // owner, not the rank-limited slice.
@@ -3213,6 +3286,7 @@ pub(crate) fn compact_evidence_for_seam(
         &limited_reasons,
         refuse,
         seam.kind(),
+        seam.expression(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
@@ -3905,6 +3979,60 @@ fn weaken_seam_in_unselected_arm(
     );
 }
 
+/// #18636: the `if` twin of [`weaken_seam_in_unselected_arm`]. A seam on a
+/// line inside an `if` block runs only when the owner's condition selects
+/// that block, so it takes the block's entry reading instead of the owner
+/// call's activation. When every related test that names the owner passes,
+/// in every call, a literal that leaves the block unentered
+/// ([`super::classify::repo_seam_enclosing_if_unentered`]), activation reads
+/// unknown, with no missing value named: a value read from a call that skips
+/// the block is no repair for this seam. Any input the reading cannot
+/// resolve, or one call that enters the block, keeps the activation as it
+/// was. Both the full and compact paths call this after the enclosing-arm
+/// reading, so the pairing guard's [`BeforeArmActivation`] snapshot covers
+/// both downgrades.
+fn weaken_seam_in_unentered_if(
+    seam: &RepoSeam,
+    related: &[&TestSummary],
+    owner_fn: Option<&FunctionSummary>,
+    context: &CompactGripContext<'_>,
+    activate: &mut StageEvidence,
+    missing: &mut Vec<MissingDiscriminatorFact>,
+) {
+    if activate.state != StageState::Yes {
+        return;
+    }
+    let Some(owner) = owner_fn else {
+        return;
+    };
+    let Some(unentered) = super::classify::repo_seam_enclosing_if_unentered(
+        seam.file(),
+        seam.display_line(),
+        owner,
+        related,
+        context.index,
+    ) else {
+        return;
+    };
+    missing.clear();
+    *activate = StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        format!(
+            "{ENCLOSING_IF_UNENTERED_REASON_PREFIX} `{}` of `{}`: no related test input is read as entering it; observed `{}` values: {}",
+            unentered.block,
+            owner.name,
+            unentered.parameter,
+            unentered
+                .inputs
+                .iter()
+                .map(|input| format!("`{input}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    );
+}
+
 /// Activation as it stood before the enclosing-arm downgrade, which the
 /// same-test boundary pairing guard reads. The full and compact paths share
 /// this one rule (#16907).
@@ -3943,6 +4071,10 @@ impl BeforeArmActivation {
 /// Opens the activation reason of a seam inside a `match` arm that no
 /// related test input is read as selecting (#15401).
 pub(crate) const ENCLOSING_ARM_UNREAD_REASON_PREFIX: &str = "Seam sits inside a match arm";
+
+/// Opens the activation reason of a seam inside an `if` block that every
+/// related test's owner call input leaves unentered (#18636).
+pub(crate) const ENCLOSING_IF_UNENTERED_REASON_PREFIX: &str = "Seam sits inside an if branch";
 
 /// Opens the activation reason of a `match_arm` seam whose related tests
 /// call the owner with no input read as selecting the arm (#15359).
@@ -5706,6 +5838,8 @@ fn oracles_match_sink(
                         | OracleKind::WholeObjectEquality
                         | OracleKind::Snapshot
                         | OracleKind::RelationalCheck
+                ) || smoke_owner_result::smoke_reads_owner_result(
+                    seam, oracle, owner_fn, test, index,
                 ) || (seam.kind() == SeamKind::ReturnValue
                     && matches!(oracle.kind, OracleKind::ExactErrorVariant)
                     && exact_err_return_matches_error_pin(seam, &oracle.text))
@@ -6112,7 +6246,7 @@ fn effective_oracle_strength(
             evaluated,
         } => (
             OracleStrength::Weak,
-            Some(contradiction_summary(&expected, evaluated)),
+            Some(contradiction_summary(&expected, &evaluated)),
         ),
         _ if boolean_pin.is_some_and(|pin| pin.admits(test, oracle, index, pin_syntax)) => {
             (OracleStrength::Strong, None)
@@ -6287,7 +6421,16 @@ fn oracle_discriminates_seam_in_test(
                 );
         return direct_read
             || assertion_observes_collection_argument(
-                receiver, owner, index, test, oracle, pin_syntax,
+                receiver,
+                owner,
+                index,
+                test,
+                oracle,
+                pin_syntax,
+                Some(&crate::analysis::classify::VectorPushComparison::inventory(
+                    seam.display_line(),
+                    count_reads,
+                )),
             )
             || (count_reads
                 && assertion_pins_pushed_collection_count(
@@ -6443,7 +6586,8 @@ fn owner_value_is_masked(
     boolean_tail: bool,
     index: &RustIndex,
 ) -> bool {
-    let Some(owner) = owner.filter(|owner| boolean_tail || pure_if_chain_condition(seam, owner))
+    let Some(owner) =
+        owner.filter(|owner| boolean_tail || pure_if_chain_condition(seam, owner, index))
     else {
         return false;
     };
@@ -6466,21 +6610,21 @@ fn owner_value_is_masked(
 
 /// #17066: `seam` is a predicate of `owner`, a `bool` function whose whole
 /// body is one `if` / `else if` / `else` chain, every branch a statement-free
-/// block, and no call, method call, macro or assignment anywhere in the
-/// chain (`if qty > 10 { true } else { false }`,
+/// block, and no call, method call, macro, assignment or `let` anywhere in
+/// the chain (`if qty > 10 { true } else { false }`,
 /// `if qty > 10 { qty % 2 == 0 } else { false }`). The changed condition then
 /// only selects which side-effect-free branch value is returned, so the
 /// returned value is the one place a test can observe it, as for the
 /// unconditional boolean tail the boundary pin reads.
 ///
-/// Read from the owner's own syntax only; any statement, call or macro, a
-/// missing `else`, a `mut` anywhere in the parameter list (`&mut self`,
+/// Read from the owner's own syntax only; any statement, call, macro or `let`,
+/// a missing `else`, a `mut` anywhere in the parameter list (`&mut self`,
 /// `x: &mut T`: a channel besides the returned value), a seam that is not one
 /// of the chain's conditions, or, outside the changed condition, any
 /// expression that may panic ([`panic_free_chain_expr`]) answers `false`, and
 /// the seam keeps its existing oracle admission. The gate only lets the
 /// masked reading lower credit; it never raises it.
-fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
+fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary, index: &RustIndex) -> bool {
     use ra_ap_syntax::{AstNode, ast, ast::HasName};
     if seam.kind() != SeamKind::PredicateBoundary
         || owner.file != seam.file()
@@ -6540,6 +6684,19 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
     if effectful {
         return false;
     }
+    // #17711 review: a `let` binds a name inside the chain, and that binding
+    // can shadow a parameter or a module `const` the panic walk reads by
+    // name (`if let Some(LIMIT) = WRAP { LIMIT / 2 > 1 }`, a nested block's
+    // `{ let LIMIT = Loud; LIMIT == 1 }`). A block-local item (`const`,
+    // `static`, `use`, `fn`, ...) shadows the same way (#17757 review). The
+    // walk resolves no bindings, so a chain that holds any of them is refused.
+    if branch.syntax().descendants().any(|node| {
+        ast::LetExpr::can_cast(node.kind())
+            || ast::LetStmt::can_cast(node.kind())
+            || ast::Item::can_cast(node.kind())
+    }) {
+        return false;
+    }
     let value_block = |block: Option<ast::BlockExpr>| {
         block
             .and_then(|block| block.stmt_list())
@@ -6582,6 +6739,22 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
             .flatten()
         })
         .collect::<Vec<_>>();
+    // #17711: a file `const` / `static` of a primitive type is as typed as
+    // such a parameter, unless a parameter of the same name shadows it.
+    let param_names = params
+        .syntax()
+        .descendants()
+        .filter_map(ast::Name::cast)
+        .map(|name| name.text().to_string())
+        .collect::<Vec<_>>();
+    let mut primitive_params = primitive_params;
+    if let Some(facts) = index.files().get(&owner.file) {
+        primitive_params.extend(
+            primitive_file_constants(facts.data().source.as_ref(), &item)
+                .into_iter()
+                .filter(|name| !param_names.contains(name)),
+        );
+    }
     // #17066 review: a branch value or later condition that can panic
     // (`T[i]`, `100 / (q - 10)`, `q - 11`) is a second channel: the mutant
     // that selects it turns a masked test red. Outside the changed
@@ -6598,6 +6771,187 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary) -> bool {
                 .any(|ancestor| &ancestor == changed.syntax())
         })
         .all(|expr| panic_free_chain_expr(&expr, &primitive_params))
+}
+
+/// #17711: the names the module that holds `owner` (an item parsed from the
+/// owner's own text) declares exactly once, as one of its own items, as a
+/// non-`mut` `const` or `static` of a [`primitive_type`]. Items of a nested
+/// `mod`, an `impl` or a function body are out of the owner's scope and do
+/// not count.
+///
+/// Fail-closed, giving no name: a file that does not parse cleanly; an owner
+/// that is not found exactly once or sits inside a function; a module with
+/// an item-position macro call (`k!();`, `include!(..)`), or with an item
+/// carrying an attribute that could emit items (an attribute macro or a
+/// derive other than the standard ones), since those items are not in the
+/// syntax; a glob `use` other than `use super::*;` in an inline module. A
+/// name a named `use` binds is dropped.
+fn primitive_file_constants(source: &str, owner: &ra_ap_syntax::ast::Fn) -> Vec<String> {
+    use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasAttrs, ast::HasName};
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(source) else {
+        return Vec::new();
+    };
+    let tree = parse.tree();
+    let owner_text = owner.syntax().text().to_string();
+    let owner_text = owner_text.as_str();
+    let mut found = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|item| {
+            // The owner's stored text starts at its `fn` keyword.
+            let range = item.syntax().text_range();
+            let start = item
+                .fn_token()
+                .map_or(range.start(), |token| token.text_range().start());
+            source
+                .get(usize::from(start)..usize::from(range.end()))
+                .is_some_and(|text| text == owner_text)
+        });
+    let (Some(found), None) = (found.next(), found.next()) else {
+        return Vec::new();
+    };
+    // The module container: the file, or the item list of the inline `mod`
+    // that holds the owner (directly, or through the `impl` it is a method of).
+    let mut container: Option<SyntaxNode> = None;
+    for ancestor in found.syntax().ancestors().skip(1) {
+        if ast::SourceFile::can_cast(ancestor.kind())
+            || (ast::ItemList::can_cast(ancestor.kind())
+                && ancestor
+                    .parent()
+                    .is_some_and(|parent| ast::Module::can_cast(parent.kind())))
+        {
+            container = Some(ancestor);
+            break;
+        }
+        if ast::Fn::can_cast(ancestor.kind()) || ast::BlockExpr::can_cast(ancestor.kind()) {
+            return Vec::new();
+        }
+    }
+    let Some(container) = container else {
+        return Vec::new();
+    };
+    let items = container
+        .children()
+        .filter_map(ast::Item::cast)
+        .collect::<Vec<_>>();
+    const PLAIN_ATTRIBUTES: [&str; 14] = [
+        "doc",
+        "allow",
+        "warn",
+        "deny",
+        "forbid",
+        "expect",
+        "cfg",
+        "inline",
+        "must_use",
+        "repr",
+        "non_exhaustive",
+        "test",
+        "deprecated",
+        "derive",
+    ];
+    const STANDARD_DERIVES: [&str; 9] = [
+        "Debug",
+        "Clone",
+        "Copy",
+        "PartialEq",
+        "Eq",
+        "PartialOrd",
+        "Ord",
+        "Hash",
+        "Default",
+    ];
+    let expands = |item: &ast::Item| {
+        matches!(item, ast::Item::MacroCall(_))
+            || item.attrs().any(|attr| {
+                // `#[cfg(test)]` names `cfg`: the text up to its arguments.
+                let text = attr.syntax().text().to_string();
+                let path = text
+                    .trim_start_matches("#!")
+                    .trim_start_matches('#')
+                    .trim_start()
+                    .trim_start_matches('[')
+                    .split(['(', ']', '='])
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                if !PLAIN_ATTRIBUTES.contains(&path.as_str()) {
+                    return true;
+                }
+                path == "derive"
+                    && attr
+                        .syntax()
+                        .descendants()
+                        .find_map(ast::TokenTree::cast)
+                        .is_none_or(|arguments| {
+                            arguments
+                                .syntax()
+                                .text()
+                                .to_string()
+                                .trim_matches(|ch| ch == '(' || ch == ')')
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|name| !name.is_empty())
+                                .any(|name| !STANDARD_DERIVES.contains(&name))
+                        })
+            })
+    };
+    if items.iter().any(expands) {
+        return Vec::new();
+    }
+    let uses = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .collect::<Vec<_>>();
+    if uses.iter().any(|leaf| {
+        leaf.star_token().is_some() && !crate::analysis::classify::same_file_super_glob(leaf)
+    }) {
+        return Vec::new();
+    }
+    let imported = |name: &str| {
+        uses.iter().any(|leaf| {
+            leaf.use_tree_list().is_none()
+                && match leaf.rename() {
+                    Some(rename) => rename.name().is_some_and(|bound| bound.text() == name),
+                    None => leaf
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|bound| bound.text() == name),
+                }
+        })
+    };
+    let declared = items
+        .iter()
+        .filter_map(|item| match item {
+            ast::Item::Const(constant) => constant.name().map(|name| {
+                (
+                    name.text().to_string(),
+                    constant.ty().is_some_and(|ty| primitive_type(&ty)),
+                )
+            }),
+            ast::Item::Static(global) => global.name().map(|name| {
+                (
+                    name.text().to_string(),
+                    global.mut_token().is_none()
+                        && global.ty().is_some_and(|ty| primitive_type(&ty)),
+                )
+            }),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    declared
+        .iter()
+        .filter(|(name, primitive)| {
+            *primitive
+                && declared.iter().filter(|(other, _)| other == name).count() == 1
+                && !imported(name)
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Whether `ty` is a primitive scalar or string slice (`u32`, `bool`,

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
@@ -36,7 +37,7 @@ fn withheld_static_limit_keeps_the_run_limited() -> Result<(), String> {
     Ok(())
 }
 
-fn policy_finding() -> Finding {
+pub(super) fn policy_finding() -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),
@@ -825,7 +826,8 @@ fn withheld_preview_findings_publish_one_passive_hint_per_file() -> Result<(), S
                 ))
             || !marker.message.starts_with("preview: 2 preview ")
             || !marker.message.contains(name)
-            || !marker.message.contains("diagnosticProfile: full")
+            || !marker.message.contains("set diagnosticProfile to full")
+            || !marker.message.contains("`ripr.diagnosticProfile`")
             || !marker.message.contains("ripr check")
         {
             return Err(format!("{file}: marker shape wrong: {marker:?}"));
@@ -1372,7 +1374,8 @@ fn withheld_static_gap_findings_publish_one_passive_hint_per_file() -> Result<()
             .message
             .starts_with("ripr: 2 changed-behavior finding(s)")
         || !marker.message.contains("no static test path found")
-        || !marker.message.contains("diagnosticProfile: full")
+        || !marker.message.contains("set diagnosticProfile to full")
+        || !marker.message.contains("`ripr.diagnosticProfile`")
         || !marker.message.contains("ripr check")
         || marker.message.contains("preview")
     {
@@ -2400,6 +2403,44 @@ fn seam_not_enabled_outcome_names_the_enable_route() -> Result<(), String> {
     if !recovery.contains("session setting") || !recovery.contains("ripr.seamDiagnostics") {
         return Err(format!(
             "session seam override recovery must name the session route: {recovery}"
+        ));
+    }
+    Ok(())
+}
+
+/// #17602: `exposed = "off"` publishes no diagnostic for an exposed finding
+/// under the full profile; a diagnostic without a severity would read as an
+/// error in editor clients. The default severity still publishes it.
+#[test]
+fn full_profile_omits_an_exposed_finding_configured_off() -> Result<(), String> {
+    let mut finding = policy_finding();
+    finding.class = ExposureClass::Exposed;
+    let publish = |severity: &SeverityConfig| {
+        finding_diagnostics_by_uri_with_profile(
+            Path::new("/workspace"),
+            std::slice::from_ref(&finding),
+            severity,
+            true,
+            FindingDiagnosticProjection::new(
+                LspDiagnosticProfile::Full,
+                &PositionEncodingKind::UTF16,
+                &crate::analysis::diagnostic_origin::RustDiagnosticOrigins::default(),
+            ),
+        )
+    };
+    let default = publish(&SeverityConfig::default())?;
+    let published = default.values().flatten().count();
+    if published != 1 {
+        return Err(format!(
+            "control: default severity published {published} diagnostics"
+        ));
+    }
+    let mut off = SeverityConfig::default();
+    off.findings.exposed = crate::config::ConfigSeverity::Off;
+    let grouped = publish(&off)?;
+    if grouped.values().flatten().count() != 0 {
+        return Err(format!(
+            "exposed configured off still published: {grouped:?}"
         ));
     }
     Ok(())

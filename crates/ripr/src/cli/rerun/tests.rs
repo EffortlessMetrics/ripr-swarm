@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::{
     RerunSelector, ResolvedRerunScope, TargetedRerunCache, TargetedRerunGraphProvenance,
     TargetedRerunInputFingerprint, TargetedRerunMissingDiscriminator, TargetedRerunMovement,
