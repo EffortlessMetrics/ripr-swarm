@@ -3920,6 +3920,20 @@ fn repair_route_lookup(
     // seam to bind, whatever its gap, test node and verify command say; name
     // that terminal state instead of the misleading "no seam binds" refusal.
     if let Some(language) = non_rust_language(Path::new(&gap.file)) {
+        if finding.language == Some(crate::domain::LanguageId::Python)
+            && (finding
+                .confidence_basis
+                .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+                || finding.class == crate::domain::ExposureClass::NoStaticPath)
+            && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
+        {
+            // An unplaced test input is a test-side limit, not production.
+            return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                language: language.to_string(),
+                reason,
+                production_side_limit: false,
+            });
+        }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoSeamInventory {
             language: language.to_string(),
             file: gap.file.clone(),
@@ -4474,9 +4488,16 @@ pub(crate) fn non_rust_repair_guidance(
             "{head}\nAdd the test by hand: {check} names the test and its verify command."
         );
     }
+    let manual = if gap_bound.contains(&"Python") {
+        format!(
+            "Otherwise, follow the finding's safe next action in {check}. Run the focused test when one is named."
+        )
+    } else {
+        format!("Otherwise, add the test by hand: {check} names the test and its verify command.")
+    };
     let gap_bound = gap_bound.join(" and ");
     format!(
-        "{head}\n{gap_bound} preview gaps start with the `ripr agent repair --gap-id ...` command that {check} prints when one is ready.\nOtherwise, add the test by hand: {check} names the test and its verify command."
+        "{head}\n{gap_bound} preview gaps start with the `ripr agent repair --gap-id ...` command that {check} prints when one is ready.\n{manual}"
     )
 }
 
@@ -4524,8 +4545,12 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     };
     let verified_route = if matches!(language, "TypeScript" | "JavaScript") {
         // The check-findings artifact kind makes the manual TypeScript-family
-        // route verifiable by gap id (#9103, RIPR-SPEC-0310).
-        "; to verify the repair by gap id, save `ripr check --base <base> --format check-findings-json` before and after the edit, then run `ripr agent verify --before <before> --after <after> --gap-id <canonical gap printed by check> --json`, which reports the gap closed only when it reads exposed in the after snapshot"
+        // route verifiable by gap id (#9103, RIPR-SPEC-0310). The route names
+        // each rule `agent verify` enforces on it (#18825): both files inside
+        // the root, the gap id as the saved file spells it (the check screen
+        // prints no `Gap ID` line for these findings; the id shows there only
+        // inside a printed gap-bound start), and a complete analysis.
+        "; to verify the repair by gap id, save `ripr check --base <base> --format check-findings-json` to a file inside this root before and after the edit (`agent verify` refuses a path outside the root), then run `ripr agent verify --before <before> --after <after> --gap-id <the finding's canonical_gap_id in the saved file> --json`, which reports the gap closed only when it reads exposed in the after snapshot. That verify refuses a saved file that records an incomplete analysis (its `analysis_outcome.analysis_complete` is not true); this route then ends at the hand-written test and the project's own test run"
     } else {
         ""
     };
@@ -4534,8 +4559,19 @@ fn render_no_seam_inventory_reason(language: &str, file: &str, plain: bool) -> S
     } else {
         ("seam inventory", "seam", "discriminator")
     };
+    // The identity-only command has no finding or test placement. The check
+    // screen has already explained unresolved operands and absent paths.
+    let manual = if language == "Python" && !plain {
+        format!(
+            "Follow the finding's safe next action in `ripr check`. If it names a missing {missing}, add it by hand. If it prints a verify command, run it."
+        )
+    } else {
+        format!(
+            "The gap, test node and verify command that `ripr check` prints are the manual route: add the missing {missing} to that test by hand and run the printed verify command{verified_route}"
+        )
+    };
     format!(
-        "the {inventory} behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so {subject} has no {start_noun} to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing {missing} to that test by hand and run the printed verify command{verified_route}"
+        "the {inventory} behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so {subject} has no {start_noun} to start a repair from; this is a terminal state of the delegated loop, not a stale id. {manual}"
     )
 }
 

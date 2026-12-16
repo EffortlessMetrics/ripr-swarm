@@ -222,6 +222,19 @@ pub(crate) fn resolve_test_stub(
             let mut resolution =
                 resolve_at_location(root, config, file, *line, kind.as_deref(), &mut seam_index)?;
             resolution = reuse_classified_at_entry(root, config, file, kind.as_deref(), resolution);
+            // #14377: the same capped before phase reads an `--at` stub's
+            // seam, so its repair start is kept only when the seam is inside
+            // the workspace seam cap. A seam the uncapped walk cannot place,
+            // or a walk that fails, establishes no route either; the stub
+            // itself stands (RIPR-SPEC-0287).
+            if resolution.next_repair.is_some()
+                && !analysis::locate_seam_file_at_with_config(root, config, &resolution.seam_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|location| location.within_inventory_limit)
+            {
+                resolution.next_repair = None;
+            }
             Ok(resolution)
         }
     }
@@ -1645,6 +1658,25 @@ fn resolve_at(
             )
             .map(|candidate| candidate.seam())
             .collect::<Vec<_>>();
+        // A one-line compound condition also has a seam for the whole
+        // condition, starting where its first operand starts (#16996). It
+        // encloses that operand's seam, so it is not another disjoint choice:
+        // the line still holds one seam per operand, and naming the whole
+        // condition would let a choice skip the operand the change touched.
+        // Drop only such same-origin enclosing seams; a nested seam that
+        // starts elsewhere keeps its existing treatment.
+        let tied = tied
+            .iter()
+            .copied()
+            .filter(|outer| {
+                !tied.iter().any(|inner| {
+                    inner.id() != outer.id()
+                        && inner.byte_offset() == outer.byte_offset()
+                        && inner.expression().len() < outer.expression().len()
+                        && seam_spans_nest(outer, inner)
+                })
+            })
+            .collect::<Vec<_>>();
         let disjoint = tied.iter().enumerate().any(|(index, a)| {
             tied[index + 1..]
                 .iter()
@@ -1961,15 +1993,27 @@ pub(crate) fn write_test_stub(
     stub: &RustTestStub,
 ) -> Result<PathBuf, String> {
     let relative = stub.placement.file();
-    let path = root.join(relative);
     // A committed `tests -> /elsewhere` link must not redirect the write or
-    // the directory creation below (#11477 item 4); checked before either.
-    crate::atomic_file::ensure_path_within_root(root, &path, "test stub")?;
+    // the directory creation (#11477 item 4), and neither may a directory
+    // swapped for a link after that check (#6688): the parent is opened once
+    // inside the root and every later step goes through that handle.
+    let create_parents = matches!(stub.placement, TestStubPlacement::NewIntegrationFile { .. });
+    let target =
+        crate::atomic_file::ContainedFile::open(root, relative, create_parents, "test stub")?;
+    let read_current = || {
+        target.read_to_string().map_err(|error| {
+            format!(
+                "failed to read {}: {error}; check that the file still exists and is readable, then rerun",
+                target.display()
+            )
+        })
+    };
+    let failed_write =
+        |error: std::io::Error| format!("failed to write test stub {}: {error}", target.display());
     match &stub.placement {
         TestStubPlacement::ExistingInlineModule { offset, .. }
         | TestStubPlacement::NewInlineModule { offset, .. } => {
-            let current = std::fs::read_to_string(&path)
-                .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
+            let current = read_current()?;
             if current != resolution.source {
                 return Err(format!(
                     "{} changed after the stub was computed; rerun `ripr agent stub`",
@@ -1984,11 +2028,10 @@ pub(crate) fn write_test_stub(
             })?;
             let text = match_line_endings(&stub.text, &current);
             let updated = format!("{head}{text}{tail}");
-            crate::atomic_file::write(&path, updated.as_bytes(), "test stub")?;
+            target.replace(updated.as_bytes()).map_err(failed_write)?;
         }
         TestStubPlacement::ExistingIntegrationFile { .. } => {
-            let current = std::fs::read_to_string(&path)
-                .map_err(|error| format!("failed to read {}: {error}; check that the file still exists and is readable, then rerun", relative.display()))?;
+            let current = read_current()?;
             let separator = if current.ends_with('\n') || current.is_empty() {
                 ""
             } else if is_predominantly_crlf(&current) {
@@ -1998,24 +2041,17 @@ pub(crate) fn write_test_stub(
             };
             let text = match_line_endings(&stub.text, &current);
             let updated = format!("{current}{separator}{text}");
-            crate::atomic_file::write(&path, updated.as_bytes(), "test stub")?;
+            target.replace(updated.as_bytes()).map_err(failed_write)?;
         }
         TestStubPlacement::NewIntegrationFile { .. } => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
+            target
+                .create_new(stub.text.as_bytes())
+                .map_err(|error| {
                     format!(
-                        "failed to create {}: {error}; check permissions on that path, then rerun",
-                        parent.display()
+                        "failed to create {}: {error}; if the file now exists, rerun `ripr agent stub` to append to it",
+                        relative.display()
                     )
                 })?;
-            }
-            crate::atomic_file::create_new(&path, stub.text.as_bytes()).map_err(|error| {
-                let error = match error {
-                    crate::atomic_file::CreateNewError::Staging(error)
-                    | crate::atomic_file::CreateNewError::Link(error) => error,
-                };
-                format!("failed to create {}: {error}", relative.display())
-            })?;
         }
     }
     Ok(relative.to_path_buf())

@@ -53,6 +53,17 @@ fn finding_with_files(
     family: &str,
     extra_files: &[(&str, &str)],
 ) -> Result<Value, String> {
+    finding_with_files_in(Mode::Draft, source, diff, expression, family, extra_files)
+}
+
+fn finding_with_files_in(
+    mode: Mode,
+    source: &str,
+    diff: &str,
+    expression: &str,
+    family: &str,
+    extra_files: &[(&str, &str)],
+) -> Result<Value, String> {
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-sibling-effect-{}-{}",
         std::process::id(),
@@ -81,7 +92,7 @@ fn finding_with_files(
     let report = check_workspace(CheckInput {
         root: scratch.0.clone(),
         diff_file: Some(patch),
-        mode: Mode::Draft,
+        mode,
         format: OutputFormat::Json,
         include_unchanged_tests: true,
         ..CheckInput::default()
@@ -325,6 +336,100 @@ impl_cleanup!(super::Counter);
             .ok_or("missing observer")?;
         assert_eq!(observer["miss"].is_null(), discrimination == "yes", "{row}");
     }
+    Ok(())
+}
+
+/// #9407: a `macro_rules!` definition in an unrelated module, made visible by
+/// `#[macro_use] mod`, no longer withholds implicit-observer credit, because
+/// it expands only where it is invoked and every invocation is checked. An
+/// invocation of it anywhere, nested in an allowlisted macro's arguments, or
+/// a definition that shadows an allowlisted macro still refuses.
+#[test]
+fn an_unused_macro_definition_elsewhere_keeps_implicit_observer_credit() -> Result<(), String> {
+    let expression = "self.sink.set(1)";
+    let twice = "macro_rules! twice { ($e:expr) => { $e; $e } }\n";
+    for (module, classification) in [
+        (twice.to_string(), "exposed"),
+        // Logical negation of a parenthesised operand is not a macro call.
+        (
+            "fn f() { assert!(!(1 > 2)); let _ = format!(\"{}\", !(true)); }\n".to_string(),
+            "exposed",
+        ),
+        // A struct-field `:` is not a path separator.
+        (
+            "fn f() { assert_eq!(V { xs: vec![1] }, V { xs: vec![1] }); }\n".to_string(),
+            "exposed",
+        ),
+        (
+            format!("{twice}fn f() {{ twice!(1); }}\n"),
+            "weakly_exposed",
+        ),
+        (
+            format!("{twice}fn f() {{ assert!(twice!(true)); }}\n"),
+            "weakly_exposed",
+        ),
+        (
+            "macro_rules! vec { ($($t:tt)*) => { Vec::<u8>::new() } }\n".to_string(),
+            "weakly_exposed",
+        ),
+    ] {
+        let files = [
+            ("src/lib.rs", "#[macro_use]\nmod macros;\nmod sensors;\n"),
+            ("src/macros.rs", module.as_str()),
+        ];
+        let row = finding_with_files(
+            ITERATOR_OBSERVER,
+            &changed_effect(ITERATOR_OBSERVER, expression),
+            expression,
+            "call_deletion",
+            &files,
+        )?;
+        assert_eq!(row["classification"], classification, "{module}: {row}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unindexed_macro_use_module_keeps_its_assertion_unadmitted() -> Result<(), String> {
+    // Instant mode indexes the changed file and its module parents, not an
+    // unchanged `#[macro_use]` child, whose definitions could shadow
+    // `assert_eq!` unseen. Gap admission refuses the assertion there, so the
+    // #9407 surface admission cannot credit it (CodeRabbit on #19491).
+    let expression = "self.sink.set(1)";
+    let diff = changed_effect(ITERATOR_OBSERVER, expression);
+    let shadow = "macro_rules! twice { ($e:expr) => { $e; $e } }\n";
+    let root = ("src/lib.rs", "#[macro_use]\nmod macros;\nmod sensors;\n");
+    let files = [root, ("src/macros.rs", shadow)];
+    let instant = finding_with_files_in(
+        Mode::Instant,
+        ITERATOR_OBSERVER,
+        &diff,
+        expression,
+        "call_deletion",
+        &files,
+    )?;
+    assert_eq!(instant["classification"], "static_unknown", "{instant}");
+    assert_eq!(
+        instant["related_tests"][1]["miss"], "assertion_admission_unproven",
+        "{instant}"
+    );
+    let draft = finding_with_files(
+        ITERATOR_OBSERVER,
+        &diff,
+        expression,
+        "call_deletion",
+        &files,
+    )?;
+    assert_eq!(draft["classification"], "exposed", "{draft}");
+    let plain = finding_with_files_in(
+        Mode::Instant,
+        ITERATOR_OBSERVER,
+        &diff,
+        expression,
+        "call_deletion",
+        &[("src/lib.rs", "mod sensors;\n")],
+    )?;
+    assert_eq!(plain["classification"], "exposed", "{plain}");
     Ok(())
 }
 

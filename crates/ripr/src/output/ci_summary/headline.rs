@@ -71,7 +71,9 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
             .filter(|command| command.starts_with("ripr agent repair "))
             .filter(|command| is_plain_command(command))
         {
-            lines.push(format!("- Next step: {}", code_span(command)));
+            // #17620: the public `ripr repair` spelling `ripr check` prints.
+            let command = crate::output::evidence_record::displayed_repair_start(command);
+            lines.push(format!("- Next step: {}", code_span(&command)));
         }
     }
     let notes = digest.notes();
@@ -82,6 +84,8 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
     if digest.preview_unlisted {
         lines.extend(preview_lines(check));
     }
+    // Unchanged-code context comes last: it is not about this change (#17806).
+    lines.extend(digest.context_note());
     lines
 }
 
