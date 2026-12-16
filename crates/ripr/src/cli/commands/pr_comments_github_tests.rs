@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::{
     is_request_file, parse_pr_comments_existing_options, parse_pr_comments_requests_options,
     pr_comments_existing, pr_comments_requests, validate_out_dir, validate_out_file,
