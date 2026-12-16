@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Pins for the `try` statement entry rule (#17965).
 //!
 //! Each shape has a row that must stop crediting `exposed` (no observed input

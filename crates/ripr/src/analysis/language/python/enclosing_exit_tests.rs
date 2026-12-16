@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Pins for early exits that precede an enclosing block (#17965).
 //!
 //! `if n >= 90: return "A"` above `if n >= 50: return "C"` keeps every input
