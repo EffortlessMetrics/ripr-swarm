@@ -2242,6 +2242,16 @@ pub(super) fn cross_module_reach_limit(
     })
 }
 
+/// Whether `limit` is the caller-walk `python_transitive_reach_unresolved`
+/// limit from [`caller_chain_cut_limit`]: a caller ripr did not follow may
+/// lead a test to the owner, so its reach stage must read `unknown`, never
+/// `no` (#19639). That function is the only producer of this kind as a
+/// `PythonStaticLimit`; the same-class RIPR-SPEC-0201 route sets the kind on
+/// the finding after classification and is not read here.
+pub(super) fn is_caller_chain_cut_limit(limit: &PythonStaticLimit) -> bool {
+    matches!(limit.kind, StaticLimitKind::PythonTransitiveReachUnresolved)
+}
+
 /// A changed helper whose caller walk stopped at a bound with a caller left
 /// unfollowed, while no test relates to the helper or to any caller the walk
 /// did follow (#18927). A test may call the unfollowed caller, so the edit is
