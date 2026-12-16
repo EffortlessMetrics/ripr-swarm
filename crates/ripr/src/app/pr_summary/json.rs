@@ -193,9 +193,24 @@ fn derive_gaps(gap_ledger_value: Option<&Value>, baseline_value: Option<&Value>)
     // Delta fields require a baseline. Honest-baseline rule: never fake zeros.
     let (new_actionable, resolved, regressed, gap_delta_note) = if baseline_value.is_some() {
         // When baseline is present compute simple deltas.
-        let before_actionable = value_path(baseline_value, &["gaps", "total_actionable"])
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+        // #19723: a baseline whose actionable count is absent or not a
+        // number is not zero either; it would report every current gap as
+        // new.
+        let Some(before_actionable) =
+            value_path(baseline_value, &["gaps", "total_actionable"]).and_then(Value::as_u64)
+        else {
+            return GapCounts {
+                total_actionable,
+                total_static_limitation,
+                new_actionable: NullableU64::Null,
+                resolved: NullableU64::Null,
+                regressed: NullableU64::Null,
+                gap_delta_note: Some(
+                    "baseline has no actionable count; pass a --baseline written from a readable gap ledger for delta counts"
+                        .to_string(),
+                ),
+            };
+        };
         // #16512: an unavailable current count (no ledger, or one refused for
         // its schema version) is not zero; it would report every baseline gap
         // as resolved.
