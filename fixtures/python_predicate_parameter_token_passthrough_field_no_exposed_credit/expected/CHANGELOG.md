@@ -38,3 +38,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_predicate_parameter_token_passthrough_field_no_exposed_credit (4)
+
+Reason:
+RIPR-SPEC-0108: constructor rows abstain when __init__ passes self to a call (ValueError.__init__(self, ...)); reading returns to main's weakly_exposed without the unmatched cap
+
+Command:
+`cargo xtask goldens bless python_predicate_parameter_token_passthrough_field_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

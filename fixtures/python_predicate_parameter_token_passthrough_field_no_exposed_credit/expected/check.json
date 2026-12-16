@@ -30,9 +30,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_err.py:python_preview:0368cf8c",
         "family": "predicate",
@@ -53,75 +53,24 @@
         {"stage":"reach","state":"yes","confidence":"low"},
         {"stage":"infect","state":"yes","confidence":"low"},
         {"stage":"propagate","state":"weak","confidence":"low"},
-        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `__init__`", "infection yes: Changed Python predicate can alter branch selection: `if pos >= len(doc) and doc:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if pos >= len(doc) and doc: (line 3)", "related test tests/test_err.py:4 test_fields uses strong exact value oracle: assert str(e) == \"bad (at column 2)\"", "source function argument value doc = \"v=1\" at line 6", "source function argument value msg = \"bad\" at line 6", "source function argument value pos = 1 at line 6", "source function argument value self.doc = \"v=1\" at line 6", "source function argument value self.pos = 1 at line 6"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `__init__`", "infection yes: Changed Python predicate can alter branch selection: `if pos >= len(doc) and doc:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if pos >= len(doc) and doc: (line 3)", "related test tests/test_err.py:4 test_fields uses strong exact value oracle: assert str(e) == \"bad (at column 2)\""],
       "flow_sinks": [
         {"kind":"unknown","text":"if pos >= len(doc) and doc:","line":3}
       ],
       "evidence": ["owner: DecodeError.__init__", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_err.py", "suggested_test_name: test_fields", "suggested_test_node_id: tests/test_err.py::test_fields", "suggested_verify_command: python -m pytest tests/test_err.py::test_fields", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_fields)", "test_verify_command: python -m pytest tests/test_err.py::test_fields (test_fields)", "related_test_relation: constructor_call (test_fields)", "test_oracle: exact_value strong (test_fields)"],
       "missing": ["A strong Python oracle reaches `__init__`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
-        "6": "e = DecodeError(\"bad\", doc, 1)"
       },
       "activation": {
         "observed_values": [
-          {
-            "line": 6,
-            "value": "doc = \"v=1\"",
-            "context": "function_argument"
-          },
-          {
-            "line": 6,
-            "value": "msg = \"bad\"",
-            "context": "function_argument"
-          },
-          {
-            "line": 6,
-            "value": "pos = 1",
-            "context": "function_argument"
-          },
-          {
-            "line": 6,
-            "value": "self.doc = \"v=1\"",
-            "context": "function_argument"
-          },
-          {
-            "line": 6,
-            "value": "self.pos = 1",
-            "context": "function_argument"
-          }
         ],
         "missing_discriminators": [
         ]
       },
       "observed_values": [
-        {
-          "line": 6,
-          "value": "doc = \"v=1\"",
-          "context": "function_argument"
-        },
-        {
-          "line": 6,
-          "value": "msg = \"bad\"",
-          "context": "function_argument"
-        },
-        {
-          "line": 6,
-          "value": "pos = 1",
-          "context": "function_argument"
-        },
-        {
-          "line": 6,
-          "value": "self.doc = \"v=1\"",
-          "context": "function_argument"
-        },
-        {
-          "line": 6,
-          "value": "self.pos = 1",
-          "context": "function_argument"
-        }
       ],
       "missing_discriminators": [
       ],
