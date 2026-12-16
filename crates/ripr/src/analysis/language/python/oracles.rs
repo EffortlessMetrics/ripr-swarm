@@ -1,4 +1,5 @@
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
+use super::suppress_binding::SuppressSpelling;
 use super::{
     KnownEqualityLibrary, PythonAssertion, PythonKnownEqualityHelper, PythonOracleShape,
     expr_full_name,
@@ -86,16 +87,26 @@ fn collect_assertions(
             Stmt::With(with_stmt) => {
                 let after = &statements[index + 1..];
                 collect_with_item_assertions(&with_stmt.items, &with_stmt.body, after, source, out);
-                let first = out.len();
-                collect_assertions(&with_stmt.body, source, loops, almost_receiver, out);
-                forget_known_equality_helpers(&mut out[first..]);
+                collect_with_body_assertions(
+                    &with_stmt.items,
+                    &with_stmt.body,
+                    source,
+                    loops,
+                    almost_receiver,
+                    out,
+                );
             }
             Stmt::AsyncWith(with_stmt) => {
                 let after = &statements[index + 1..];
                 collect_with_item_assertions(&with_stmt.items, &with_stmt.body, after, source, out);
-                let first = out.len();
-                collect_assertions(&with_stmt.body, source, loops, almost_receiver, out);
-                forget_known_equality_helpers(&mut out[first..]);
+                collect_with_body_assertions(
+                    &with_stmt.items,
+                    &with_stmt.body,
+                    source,
+                    loops,
+                    almost_receiver,
+                    out,
+                );
             }
             Stmt::Try(try_stmt) => {
                 let first = out.len();
@@ -331,14 +342,173 @@ fn collect_try_body_assertions(
         // Retain assertion-like evidence without claiming either a gap or a
         // discriminator. Reuse the opaque-oracle path, also used for replaced
         // unittest oracles; do not let later specialized reads restore credit.
-        for assertion in &mut out[first..] {
-            assertion.oracle_kind = OracleKind::Unknown;
-            assertion.oracle_strength = OracleStrength::Unknown;
-            assertion.oracle_shape = PythonOracleShape::UnknownCustomHelper;
-            assertion.bare_bool_call = None;
-            assertion.known_equality_helper = None;
-            assertion.owner_exact_callee = None;
+        make_assertions_unknown(&mut out[first..]);
+    }
+}
+
+fn make_assertions_unknown(assertions: &mut [PythonAssertion]) {
+    for assertion in assertions {
+        assertion.oracle_kind = OracleKind::Unknown;
+        assertion.oracle_strength = OracleStrength::Unknown;
+        assertion.oracle_shape = PythonOracleShape::UnknownCustomHelper;
+        assertion.bare_bool_call = None;
+        assertion.known_equality_helper = None;
+        assertion.owner_exact_callee = None;
+    }
+}
+
+/// What a `with` body's assertions are worth, from the items' context managers
+/// (#17971). Ordered weakest first so the strictest item decides.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WithBodyCredit {
+    /// `suppress(AssertionError)`, `raises(AssertionError)` or a base class: a
+    /// failing assertion is swallowed or required, so the body observes nothing.
+    Swallowed,
+    /// The caught type is not a bounded name: neither a gap nor a discriminator.
+    Unknown,
+    /// `raises(OtherError)`: statements after the first one that can raise
+    /// never run, so only that prefix is read.
+    UntilFirstRaise,
+    /// Any other context manager does not swallow an assertion failure.
+    Full,
+}
+
+fn with_item_credit(item: &ast::WithItem, source: &SourceText<'_>) -> WithBodyCredit {
+    let Expr::Call(call) = &item.context_expr else {
+        // `cm = suppress(AssertionError)` then `with cm:` swallows too.
+        return match expr_full_name(&item.context_expr)
+            .map(|name| source.suppress_bindings().resolve(&name))
+        {
+            Some(SuppressSpelling::Suppress | SuppressSpelling::Unresolved) => {
+                WithBodyCredit::Unknown
+            }
+            _ => WithBodyCredit::Full,
+        };
+    };
+    let Some(name) = expr_full_name(call.func.as_ref()) else {
+        return WithBodyCredit::Full;
+    };
+    // The binding decides, not the spelling: `nullcontext as suppress` lets a
+    // failure out, and `suppress as quiet` swallows it (#17971 review).
+    let is_suppress = match source.suppress_bindings().resolve(&name) {
+        SuppressSpelling::Suppress => true,
+        SuppressSpelling::Unresolved => return WithBodyCredit::Unknown,
+        SuppressSpelling::NotSuppress => false,
+    };
+    let is_raises = name == "pytest.raises"
+        || name == "raises"
+        || is_unittest_receiver(&name, "assertRaises")
+        || is_unittest_receiver(&name, "assertRaisesRegex");
+    if !is_suppress && !is_raises {
+        return WithBodyCredit::Full;
+    }
+    let kinds: Vec<&Expr> = if is_suppress {
+        call.args.iter().collect()
+    } else {
+        call.args
+            .first()
+            .or_else(|| keyword_value(call, "expected_exception"))
+            .into_iter()
+            .collect()
+    };
+    if (kinds.is_empty() && is_raises) || kinds.iter().any(|kind| matches!(kind, Expr::Starred(_)))
+    {
+        return WithBodyCredit::Unknown;
+    }
+    if is_suppress && kinds.is_empty() {
+        return WithBodyCredit::Full;
+    }
+    // A suppressed or expected raise leaves the block, so nothing after the
+    // first statement that can raise runs (#17971).
+    let mut credit = WithBodyCredit::UntilFirstRaise;
+    for kind in kinds {
+        match handler_types::catches(kind, source) {
+            Some(true) => return WithBodyCredit::Swallowed,
+            Some(false) => {}
+            None => credit = credit.min(WithBodyCredit::Unknown),
         }
+    }
+    credit
+}
+
+/// A statement that cannot raise: `pass`, or binding a literal to plain names.
+/// A subscript or attribute target (`d[5] = 1`) and a name value (`x = y`) can
+/// raise, so neither counts.
+fn statement_cannot_raise(stmt: &Stmt) -> bool {
+    let literal = |value: &Expr| matches!(value, Expr::Constant(_));
+    match stmt {
+        Stmt::Pass(_) => true,
+        Stmt::Assign(assign) => {
+            assign
+                .targets
+                .iter()
+                .all(|target| matches!(target, Expr::Name(_)))
+                && literal(assign.value.as_ref())
+        }
+        Stmt::AnnAssign(assign) => {
+            matches!(assign.target.as_ref(), Expr::Name(_))
+                && assign.value.as_deref().is_some_and(literal)
+        }
+        _ => false,
+    }
+}
+
+/// A statement whose body runs further statements. When one of these is the
+/// first that can raise, which of its nested statements run before the raise
+/// is unknown, so none of its assertions are read.
+fn statement_is_compound(stmt: &Stmt) -> bool {
+    matches!(
+        stmt,
+        Stmt::If(_)
+            | Stmt::For(_)
+            | Stmt::AsyncFor(_)
+            | Stmt::While(_)
+            | Stmt::Try(_)
+            | Stmt::TryStar(_)
+            | Stmt::With(_)
+            | Stmt::AsyncWith(_)
+            | Stmt::Match(_)
+            | Stmt::FunctionDef(_)
+            | Stmt::AsyncFunctionDef(_)
+            | Stmt::ClassDef(_)
+    )
+}
+
+fn collect_with_body_assertions(
+    items: &[ast::WithItem],
+    body: &[Stmt],
+    source: &SourceText<'_>,
+    loops: &[String],
+    almost_receiver: Option<&str>,
+    out: &mut Vec<PythonAssertion>,
+) {
+    let credit = items
+        .iter()
+        .map(|item| with_item_credit(item, source))
+        .min()
+        .unwrap_or(WithBodyCredit::Full);
+    let body = match credit {
+        WithBodyCredit::Swallowed => return,
+        WithBodyCredit::UntilFirstRaise => {
+            let end = body
+                .iter()
+                .position(|stmt| !statement_cannot_raise(stmt))
+                .map_or(body.len(), |at| {
+                    if statement_is_compound(&body[at]) {
+                        at
+                    } else {
+                        at + 1
+                    }
+                });
+            &body[..end]
+        }
+        WithBodyCredit::Unknown | WithBodyCredit::Full => body,
+    };
+    let first = out.len();
+    collect_assertions(body, source, loops, almost_receiver, out);
+    forget_known_equality_helpers(&mut out[first..]);
+    if credit == WithBodyCredit::Unknown {
+        make_assertions_unknown(&mut out[first..]);
     }
 }
 

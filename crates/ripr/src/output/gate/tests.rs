@@ -511,6 +511,32 @@ fn gate_gap_ledger_that_is_not_a_ledger_names_accepted_sources() -> Result<(), S
 }
 
 #[test]
+fn gate_rejects_a_future_gap_ledger_schema_before_reading_records() -> Result<(), String> {
+    let dir = temp_dir("gate-gap-ledger-schema")?;
+    let ledger = write_temp_json(
+        &dir,
+        "gap-decision-ledger.json",
+        r#"{"schema_version":"0.2","kind":"gap_decision_ledger","records":[{"gap_id":"gap:future"}]}"#,
+    )?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::VisibleOnly)?;
+    input.pr_guidance = None;
+    input.gap_ledger = Some(ledger);
+
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.status, "config_error");
+    let error = report
+        .config_errors
+        .iter()
+        .find(|error| error.contains("gap decision ledger input"))
+        .ok_or("missing gap-ledger schema config error")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+    assert!(error.contains("0.2"), "{error}");
+    assert!(error.contains("supports `0.1`"), "{error}");
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn gate_calibrated_mode_requires_explicit_baseline() -> Result<(), String> {
     let (_fixture_input, input) = fixture_input(GateMode::CalibratedGate)?;
     let report = build_gate_decision_report(&input)?;
@@ -1317,7 +1343,7 @@ fn gate_admits_consumable_document_with_known_refusal_status() -> Result<(), Str
         &dir,
         "gap-ledger.json",
         r#"{
-          "schema_version": "0.2",
+          "schema_version": "0.1",
           "kind": "gap_decision_ledger",
           "status": "no_records",
           "records": [],
@@ -1348,7 +1374,7 @@ fn gate_gap_ledger_refuses_generic_non_consumable_record() -> Result<(), String>
         &dir,
         "gap-ledger.json",
         r#"{
-          "schema_version": "0.2",
+          "schema_version": "0.1",
           "kind": "gap_decision_ledger",
           "status": "advisory",
           "records": [],
@@ -6717,6 +6743,7 @@ fn e2e_real_ledger_at(root: &Path, config: &crate::config::RiprConfig) -> Result
     )?
     .with_rust_inventory(
         report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
         &report.analyzed_production_files,
     );
     let mut bytes = Vec::new();
@@ -6918,6 +6945,326 @@ fn e2e_ledger_coverage_requires_matching_non_rust_analysis_inputs() -> Result<()
         assert_eq!(scope_of(&root, &stripped)?["scope"], "gap_ledger_artifact");
     }
     ignore_remove_dir_all(root);
+    Ok(())
+}
+
+const PORTABLE_PACKAGE: &str = "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+/// Test trees live under the checkout (`.cargo/config.toml` points `TMPDIR`
+/// into `target`), whose own workspace manifest and lockfile are ancestors. A
+/// self-contained tree declares its own `[workspace]` (Cargo stops its search
+/// for a workspace root there) and carries its own `Cargo.lock`; otherwise the
+/// portable identity is withheld and the route could not be exercised.
+const PORTABLE_MANIFEST: &str =
+    "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n";
+const PORTABLE_CARGO_CONFIG: &str = "[build]\njobs = 1\n";
+const PORTABLE_TOOLCHAIN: &str = "[toolchain]\nchannel = \"stable\"\n";
+
+fn portable_write_tree(root: &Path) -> Result<(), String> {
+    e2e_write_project(root, "pub fn unrelated() {}\n")?;
+    for (path, text) in [
+        ("Cargo.toml", PORTABLE_MANIFEST),
+        ("Cargo.lock", "# lock\n"),
+        (".cargo/config.toml", PORTABLE_CARGO_CONFIG),
+        ("rust-toolchain.toml", PORTABLE_TOOLCHAIN),
+    ] {
+        let full = root.join(path);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+        fs::write(full, text).map_err(|err| err.to_string())?;
+    }
+    portable_assert_self_contained(root)
+}
+
+/// The fixture owns the Cargo inputs the portable identity would otherwise
+/// refuse to describe: its own `Cargo.lock` and its own `[workspace]` table.
+fn portable_assert_self_contained(root: &Path) -> Result<(), String> {
+    if !root.join("Cargo.lock").is_file() {
+        return Err("the fixture carries its own Cargo.lock".to_string());
+    }
+    let manifest = fs::read_to_string(root.join("Cargo.toml")).map_err(|err| err.to_string())?;
+    let table = manifest
+        .parse::<toml::Table>()
+        .map_err(|err| err.to_string())?;
+    if !table.contains_key("workspace") {
+        return Err("the fixture declares its own [workspace]".to_string());
+    }
+    Ok(())
+}
+
+fn portable_copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    fs::create_dir_all(to).map_err(|err| err.to_string())?;
+    for entry in fs::read_dir(from).map_err(|err| err.to_string())? {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let target = to.join(entry.file_name());
+        if entry.file_type().map_err(|err| err.to_string())?.is_dir() {
+            portable_copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target).map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// The gate decision (JSON, Markdown) for `ledger` read at `root`.
+fn portable_gate_at(root: &Path, ledger: &str) -> Result<(Value, String), String> {
+    fs::write(root.join("ledger.json"), ledger).map_err(|err| err.to_string())?;
+    let input = GateEvaluateInput {
+        root: root.to_path_buf(),
+        repo_exposure: None,
+        pr_guidance: None,
+        gap_ledger: Some(PathBuf::from("ledger.json")),
+        sarif_policy: None,
+        labels_json: None,
+        labels: Vec::new(),
+        agent_verify: None,
+        agent_receipt: None,
+        recommendation_calibration: None,
+        mutation_calibration: None,
+        baseline: None,
+        mode: GateMode::Acknowledgeable,
+        acknowledgement_labels: Vec::new(),
+        exception_policy: None,
+        acknowledgements: None,
+    };
+    let report = build_gate_decision_report(&input)?;
+    let json = serde_json::from_str(&render_gate_decision_json(&report)?)
+        .map_err(|err| err.to_string())?;
+    Ok((json, render_gate_decision_markdown(&report)))
+}
+
+/// #10166: a ledger made in checkout A earns the workspace scope in a
+/// byte-identical copy at path B on in-tree inputs, and says that machine-level
+/// Cargo setup was not compared. The same-path gate carries no such disclosure.
+/// Every in-tree difference, an older ledger and an out-of-root member refuse.
+#[test]
+fn e2e_ledger_coverage_crosses_checkout_paths_only_on_matching_in_tree_inputs() -> Result<(), String>
+{
+    let a = temp_dir("gate-portable-a-10166")?;
+    let b = temp_dir("gate-portable-b-10166")?;
+    portable_write_tree(&a)?;
+    portable_copy_tree(&a, &b)?;
+    let config = crate::config::load_for_root(&a).map_err(|err| err.to_string())?;
+    let ledger = e2e_real_ledger_at(&a, &config)?;
+    let captured: Value = serde_json::from_str(&ledger).map_err(|err| err.to_string())?;
+    assert!(
+        captured["analysis_coverage"]["corpus"]["portable_workspace_identity"]
+            .as_str()
+            .is_some_and(|identity| !identity.is_empty()),
+        "{captured}"
+    );
+    // The fixture really crosses the machine-bound identity.
+    let machine_bound = |root: &Path| {
+        crate::analysis::workspace_cache_key_at_with_config(root, &config)
+            .map(|key| key.workspace_manifests_hash)
+    };
+    assert_ne!(machine_bound(&a)?, machine_bound(&b)?);
+
+    // Same path: today's route, no portable disclosure.
+    let (same, same_markdown) = portable_gate_at(&a, &ledger)?;
+    assert_eq!(same["analysis_scope"]["scope"], "rust_workspace_complete");
+    assert!(
+        same["analysis_scope"]
+            .get("workspace_inputs_compared")
+            .is_none()
+    );
+    assert!(!same_markdown.contains("Workspace inputs compared"));
+
+    // Another path: admitted on in-tree inputs, disclosed in both outputs.
+    let (other, markdown) = portable_gate_at(&b, &ledger)?;
+    let scope = &other["analysis_scope"];
+    assert_eq!(scope["scope"], "rust_workspace_complete", "{other}");
+    assert_eq!(scope["workspace_inputs_compared"], "in_tree_only");
+    let note = scope["workspace_inputs_note"].as_str().ok_or("note")?;
+    assert!(note.contains("outside the checkout"), "{note}");
+    assert!(scope.get("coverage_refused").is_none());
+    assert!(
+        markdown.contains("## Workspace inputs compared"),
+        "{markdown}"
+    );
+    assert!(markdown.contains(note), "{markdown}");
+
+    let refused_in_b = |ledger: &str, class: &str, why: &str| -> Result<(), String> {
+        let (gate, _) = portable_gate_at(&b, ledger)?;
+        let scope = &gate["analysis_scope"];
+        assert_eq!(scope["scope"], "gap_ledger_artifact", "{why}: {gate}");
+        assert!(
+            scope["coverage_refused"]
+                .as_array()
+                .is_some_and(|classes| classes.contains(&json!(class))),
+            "{why}: {scope}"
+        );
+        assert!(scope.get("workspace_inputs_compared").is_none(), "{why}");
+        Ok(())
+    };
+    // Each in-tree difference at B refuses, then restoring B admits again.
+    for (name, path, changed, original, class) in [
+        (
+            "in-root cargo config",
+            ".cargo/config.toml",
+            "[build]\njobs = 2\n",
+            PORTABLE_CARGO_CONFIG,
+            "workspace_manifests",
+        ),
+        (
+            "Cargo.toml",
+            "Cargo.toml",
+            "[package]\nname = \"q\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+            PORTABLE_MANIFEST,
+            "workspace_manifests",
+        ),
+        (
+            "Cargo.lock",
+            "Cargo.lock",
+            "# changed\n",
+            "# lock\n",
+            "lockfile",
+        ),
+        (
+            "rust-toolchain.toml",
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"beta\"\n",
+            PORTABLE_TOOLCHAIN,
+            "workspace_manifests",
+        ),
+        (
+            "source file",
+            "src/lib.rs",
+            "pub fn unrelated() { let _ = 1; }\n",
+            "pub fn unrelated() {}\n",
+            "content",
+        ),
+    ] {
+        fs::write(b.join(path), changed).map_err(|err| err.to_string())?;
+        refused_in_b(&ledger, class, name)?;
+        fs::write(b.join(path), original).map_err(|err| err.to_string())?;
+        let (restored, _) = portable_gate_at(&b, &ledger)?;
+        assert_eq!(
+            restored["analysis_scope"]["scope"], "rust_workspace_complete",
+            "{name} restored"
+        );
+    }
+
+    // An older ledger (no portable identity) and a tampered one stay refused.
+    let mut older = captured.clone();
+    if let Some(corpus) = older["analysis_coverage"]["corpus"].as_object_mut() {
+        corpus.remove("portable_workspace_identity");
+    }
+    let older = serde_json::to_string(&older).map_err(|err| err.to_string())?;
+    refused_in_b(&older, "workspace_manifests", "older ledger")?;
+    let mut other_tree = captured.clone();
+    other_tree["analysis_coverage"]["corpus"]["portable_workspace_identity"] = json!("different");
+    let other_tree = serde_json::to_string(&other_tree).map_err(|err| err.to_string())?;
+    refused_in_b(&other_tree, "workspace_manifests", "different identity")?;
+
+    // The machine-bound classes are the only ones the portable route may
+    // excuse: a ledger from another config stays refused.
+    let mut other_config = captured.clone();
+    other_config["analysis_coverage"]["corpus"]["analysis_inputs"]["config_hash"] =
+        json!("different");
+    let other_config = serde_json::to_string(&other_config).map_err(|err| err.to_string())?;
+    refused_in_b(&other_config, "config", "other config")?;
+
+    // `toolchain` may differ beside `workspace_manifests` (another path with
+    // another environment label) and is then excused with the same disclosure.
+    let mut other_toolchain = captured.clone();
+    other_toolchain["analysis_coverage"]["corpus"]["analysis_inputs"]["toolchain_hash"] =
+        json!("different");
+    let other_toolchain = serde_json::to_string(&other_toolchain).map_err(|err| err.to_string())?;
+    let (both, _) = portable_gate_at(&b, &other_toolchain)?;
+    assert_eq!(
+        both["analysis_scope"]["scope"], "rust_workspace_complete",
+        "{both}"
+    );
+    assert_eq!(
+        both["analysis_scope"]["workspace_inputs_compared"],
+        "in_tree_only"
+    );
+    // A `toolchain` difference ALONE (same path, so the machine-bound
+    // manifests identity matches) is never admitted: nothing but a real change
+    // of environment explains it.
+    let (alone, _) = portable_gate_at(&a, &other_toolchain)?;
+    assert_eq!(
+        alone["analysis_scope"]["scope"], "gap_ledger_artifact",
+        "{alone}"
+    );
+    assert_eq!(
+        alone["analysis_scope"]["coverage_refused"],
+        json!(["toolchain"]),
+        "{alone}"
+    );
+    assert!(
+        alone["analysis_scope"]
+            .get("workspace_inputs_compared")
+            .is_none()
+    );
+
+    // The marker is the gate's own finding: a ledger that plants it in its
+    // analysis coverage, gated on the same path with everything matching,
+    // carries no portable-route disclosure.
+    let mut planted = captured.clone();
+    planted["analysis_coverage"]["accepted_on_in_tree_inputs"] = json!(true);
+    let planted = serde_json::to_string(&planted).map_err(|err| err.to_string())?;
+    let (marked, marked_markdown) = portable_gate_at(&a, &planted)?;
+    assert_eq!(
+        marked["analysis_scope"]["scope"], "rust_workspace_complete",
+        "{marked}"
+    );
+    assert!(
+        marked["analysis_scope"]
+            .get("workspace_inputs_compared")
+            .is_none(),
+        "{marked}"
+    );
+    assert!(!marked_markdown.contains("Workspace inputs compared"));
+
+    ignore_remove_dir_all(a);
+    ignore_remove_dir_all(b);
+    Ok(())
+}
+
+/// #10166: a workspace member outside the checkout makes the tree depend on
+/// files the identity cannot describe root-relatively, so the ledger carries no
+/// portable identity and another path stays refused.
+#[test]
+fn e2e_ledger_coverage_with_out_of_root_member_stays_path_bound() -> Result<(), String> {
+    let a = temp_dir("gate-portable-outside-a-10166")?;
+    let b = temp_dir("gate-portable-outside-b-10166")?;
+    portable_write_tree(&a)?;
+    fs::write(
+        a.join("Cargo.toml"),
+        format!("{PORTABLE_PACKAGE}\n[workspace]\nmembers = [\".\", \"../outside-member\"]\n"),
+    )
+    .map_err(|err| err.to_string())?;
+    portable_copy_tree(&a, &b)?;
+    let config = crate::config::load_for_root(&a).map_err(|err| err.to_string())?;
+    let ledger = e2e_real_ledger_at(&a, &config)?;
+    let captured: Value = serde_json::from_str(&ledger).map_err(|err| err.to_string())?;
+    assert_eq!(
+        captured["analysis_coverage"]["scope"], "rust_workspace",
+        "the producer still discloses coverage: {captured}"
+    );
+    assert!(
+        captured["analysis_coverage"]["corpus"]
+            .get("portable_workspace_identity")
+            .is_none(),
+        "{captured}"
+    );
+    let (same, _) = portable_gate_at(&a, &ledger)?;
+    assert_eq!(same["analysis_scope"]["scope"], "rust_workspace_complete");
+    let (other, _) = portable_gate_at(&b, &ledger)?;
+    assert_eq!(
+        other["analysis_scope"]["scope"], "gap_ledger_artifact",
+        "{other}"
+    );
+    assert!(
+        other["analysis_scope"]["coverage_refused"]
+            .as_array()
+            .is_some_and(|classes| classes.contains(&json!("workspace_manifests"))),
+        "{other}"
+    );
+    ignore_remove_dir_all(a);
+    ignore_remove_dir_all(b);
     Ok(())
 }
 
@@ -7871,4 +8218,105 @@ fn unavailable_package_remains_suppressed_with_its_source_gap_id() {
     assert!(candidate.suppressed);
     assert!(candidate.route_facts.verify_command.is_none());
     assert!(!candidate.gap_ledger_gate_candidate);
+}
+
+/// #10166 review: a root nested under a parent workspace reads the parent's
+/// manifest and lockfile, which the portable identity cannot describe, so the
+/// ledger carries no portable identity and another path stays refused. The same
+/// tree declaring its own `[workspace]` (and carrying its own lockfile) is
+/// self-contained and crosses paths.
+#[test]
+fn e2e_ledger_coverage_of_a_root_nested_in_a_parent_workspace_stays_path_bound()
+-> Result<(), String> {
+    let parent_a = temp_dir("gate-portable-nested-a-10166")?;
+    let parent_b = temp_dir("gate-portable-nested-b-10166")?;
+    for parent in [&parent_a, &parent_b] {
+        fs::write(
+            parent.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"inner\"]\n",
+        )
+        .map_err(|err| err.to_string())?;
+    }
+    let (a, b) = (parent_a.join("inner"), parent_b.join("inner"));
+    portable_write_tree(&a)?;
+    // A member of the parent workspace: no `[workspace]` table of its own.
+    fs::write(a.join("Cargo.toml"), PORTABLE_PACKAGE).map_err(|err| err.to_string())?;
+    portable_copy_tree(&a, &b)?;
+    let config = crate::config::load_for_root(&a).map_err(|err| err.to_string())?;
+    let ledger = e2e_real_ledger_at(&a, &config)?;
+    let captured: Value = serde_json::from_str(&ledger).map_err(|err| err.to_string())?;
+    assert!(
+        captured["analysis_coverage"]["corpus"]
+            .get("portable_workspace_identity")
+            .is_none(),
+        "{captured}"
+    );
+    let (same, _) = portable_gate_at(&a, &ledger)?;
+    assert_eq!(same["analysis_scope"]["scope"], "rust_workspace_complete");
+    let (other, _) = portable_gate_at(&b, &ledger)?;
+    assert_eq!(
+        other["analysis_scope"]["scope"], "gap_ledger_artifact",
+        "{other}"
+    );
+    ignore_remove_dir_all(parent_a);
+    ignore_remove_dir_all(parent_b);
+    Ok(())
+}
+
+/// #10166 review: the writer emits the portable identity the analysis captured
+/// beside the corpus key; a lockfile or in-root Cargo configuration edit
+/// between analysis and write does not make the artifact describe the newer
+/// tree.
+#[test]
+fn e2e_repo_exposure_writes_the_portable_identity_captured_with_the_corpus_key()
+-> Result<(), String> {
+    let root = temp_dir("gate-portable-captured-10166")?;
+    portable_write_tree(&root)?;
+    let config = crate::config::load_for_root(&root).map_err(|err| err.to_string())?;
+    let report = crate::analysis::inventory_classified_seams_report_at_with_config(&root, &config)?;
+    let captured = report
+        .portable_workspace_identity
+        .clone()
+        .ok_or("a self-contained tree captures an identity")?;
+    // The tree moves after the analysis, before the artifact is written.
+    fs::write(root.join("Cargo.lock"), "# moved after the analysis\n")
+        .map_err(|err| err.to_string())?;
+    // An in-root Cargo configuration edit is not re-read by the writer either.
+    fs::create_dir_all(root.join(".cargo")).map_err(|err| err.to_string())?;
+    fs::write(
+        root.join(".cargo").join("config.toml"),
+        "[env]\nMOVED_AFTER_ANALYSIS = \"1\"\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let moved =
+        crate::analysis::seam_cache::portable_workspace_identity(&root, &config.languages().rust)
+            .ok_or("the moved tree still has an identity")?;
+    assert_ne!(captured, moved);
+    let context = crate::agent::artifact::RepoExposureArtifactContext::for_repo_exposure(
+        root.clone(),
+        "draft".to_string(),
+        None,
+        &config,
+    )?
+    .with_rust_inventory(
+        report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
+        &report.analyzed_production_files,
+    );
+    let mut bytes = Vec::new();
+    crate::output::repo_exposure::write_repo_exposure_json_with_context(
+        &report.classified,
+        report.limit_info.as_ref(),
+        None,
+        None,
+        None,
+        &report.evidence_limitations,
+        crate::analysis::owner_opt_out::RepoOwnerOptOuts::default(),
+        &context,
+        &mut bytes,
+    )?;
+    let written: Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    assert_eq!(written["portable_workspace_identity"], json!(captured));
+    ignore_remove_dir_all(root);
+    Ok(())
 }

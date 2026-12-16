@@ -26,7 +26,7 @@ impl Site {
     pub(super) fn description(&self, owner: &str) -> String {
         format!(
             "The test registration at {}:{} references `{}.{}` at line {}. The export initializes this property with `{owner}`. The runtime member and assertion are unresolved.",
-            self.file.display(),
+            super::paths::normalized_path(&self.file),
             self.registration,
             self.object,
             self.key,

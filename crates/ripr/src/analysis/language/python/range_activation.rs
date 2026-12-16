@@ -3,7 +3,7 @@
 use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::boundary::{
-    CallRow, resolve_operand, strong_owner_call_rows_with_gaps, unrebound_constants,
+    CallRow, resolve_operand, strong_owner_call_rows_as_written, unrebound_constants,
 };
 use super::guard_activation::name_rebound_in_owner;
 use super::module_constants::mentions_identifier;
@@ -26,7 +26,7 @@ pub(super) fn changed_range_limit(
         return None;
     }
     let constants = unrebound_constants(owner, candidates);
-    let (rows, gaps) = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
+    let (rows, gaps) = strong_owner_call_rows_as_written(owner, &constants, candidates, focus);
     let witnessed = !gaps
         && !source.is_empty()
         && builtin_names_intact(owner, source, &["range"])

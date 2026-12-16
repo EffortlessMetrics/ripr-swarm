@@ -6,6 +6,7 @@
 //! A test may also borrow the `assert_eq!` or `assert!` of one test-local check
 //! helper it calls eagerly (#6482, #7788); see [`local_helper_assertions`].
 
+mod always_failing;
 mod fallible_check;
 mod literal_json;
 mod scan_memo;
@@ -198,6 +199,11 @@ pub(crate) enum AssertionContextRefusal {
     GuardedReturn(String),
     /// The test uses a macro name some workspace file may rebind.
     MacroBinding(String),
+    /// A top-level statement of the test body fails whatever the owner
+    /// returns (`assert_eq!(1, 2)`, `panic!()`, `None.unwrap()`): the test
+    /// fails on the old source and the changed one, so a pin beside it
+    /// discriminates nothing (#19186). Names that statement.
+    AlwaysFailingStatement(String),
     /// The indexed body no longer matches the parsed source.
     StaleSource,
 }
@@ -5056,11 +5062,21 @@ fn owner_pin_assertions_with_matches(
         } else {
             item_context_refusal(function.syntax(), default_features)
         };
+        // #19186: every other refusal names a limit of the reading or a shape
+        // that can keep the assertion from running; this one is read last so
+        // it never replaces them. An outcome-settling attribute above already
+        // names `#[should_panic]`, so an expected-panic test never reaches it.
+        let refusal = refusal.or_else(|| {
+            if !is_test_function(&function) {
+                return None;
+            }
+            always_failing::always_failing_statement(&body, &[])
+                .map(AssertionContextRefusal::AlwaysFailingStatement)
+        });
         // #10389: a function refused only for a nested comparison macro keeps
         // its per-assertion verdicts, so a caller that trusts those macros
         // still sees a dead context the function-level scan reported first.
-        let comparison_clean =
-            matches!(refusal, Some(AssertionContextRefusal::MacroOperandExit(_)))
+        let comparison_clean = matches!(refusal, Some(AssertionContextRefusal::MacroOperandExit(_)))
                 && has_escape_among(
                     body.syntax(),
                     trusted,
@@ -5075,7 +5091,14 @@ fn owner_pin_assertions_with_matches(
                     runs_body_unchanged(&attr, function.syntax())
                         || default_enabled_gate(&attr, default_features)
                 })
-                && item_context_refusal(function.syntax(), default_features).is_none();
+                && item_context_refusal(function.syntax(), default_features).is_none()
+                // #19186: the nested-macro refusal above kept the
+                // always-failing reading from running. A caller that trusts
+                // the comparison macros must not credit a test that fails on
+                // every run, so such a test keeps the strict refusal.
+                && !(is_test_function(&function)
+                    && always_failing::always_failing_statement(&body, COMPARISON_NESTED_MACROS)
+                        .is_some());
         if let (Some(refusal), false) = (&refusal, comparison_clean) {
             // Only test functions are queried (`#[test]`, `#[tokio::test]`);
             // a refused helper still counts toward duplicate detection. A
@@ -6135,13 +6158,37 @@ fn item_attributes_preserve_source_items(
     item: &SyntaxNode,
     default_features: Option<&BTreeSet<String>>,
 ) -> bool {
+    item_attributes_preserve_with(
+        item,
+        default_features,
+        crate::analysis::facts::cfg_predicates::attribute_preserves_source_items,
+    )
+}
+
+fn item_attributes_preserve_with(
+    item: &SyntaxNode,
+    default_features: Option<&BTreeSet<String>>,
+    preserves: fn(&str) -> bool,
+) -> bool {
     item.ancestors().all(|node| {
         node.children().filter_map(ast::Attr::cast).all(|attr| {
-            crate::analysis::facts::cfg_predicates::attribute_preserves_source_items(
-                &attr.syntax().text().to_string(),
-            ) || default_enabled_gate(&attr, default_features)
+            preserves(&attr.syntax().text().to_string())
+                || default_enabled_gate(&attr, default_features)
         })
     })
+}
+
+/// [`supported_targeted_item_context`] for the inherent-entry identity guards
+/// (#19134): the declaration's own and enclosing attributes may also be the
+/// builtin derives and item-preserving builtins that cannot add, remove,
+/// rename or replace items (`attribute_preserves_entry_items`).
+pub(crate) fn supported_entry_item_context(item: &SyntaxNode) -> bool {
+    supported_item_context(item)
+        && item_attributes_preserve_with(
+            item,
+            None,
+            crate::analysis::facts::cfg_predicates::attribute_preserves_entry_items,
+        )
 }
 
 /// A plain outer `#[cfg(..)]` that is provably true in a plain `cargo test`
@@ -7604,7 +7651,7 @@ const PRELUDE_MACROS: &[&str] = &[
     "Default",
 ];
 
-fn unraw(name: &str) -> &str {
+pub(crate) fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 

@@ -256,6 +256,7 @@ pub(crate) fn render_check_with_config_and_progress(
                     )?
                     .with_rust_inventory(
                         report.corpus_key.as_ref(),
+                        report.portable_workspace_identity.as_deref(),
                         &report.analyzed_production_files,
                     );
                 repo_exposure::render_repo_exposure_json_with_context(

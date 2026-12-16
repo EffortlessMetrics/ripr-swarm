@@ -42,6 +42,26 @@ fn miss_of(finding: &Finding, name: &str) -> Option<RelatedTestMiss> {
     rows[0].miss
 }
 
+#[test]
+fn a_bare_owner_assertion_on_a_compound_boundary_has_unconfirmed_observation() -> Result<(), String>
+{
+    let source = "def valid(value):\n    mask = int(value.split('/')[1])\n    if mask < 2 or mask > 32:\n        return False\n    return True\n";
+    let finding = classify(
+        source,
+        "from subject import valid\n\ndef test_cidr():\n    assert valid('10.0.0.0/1')\n",
+        3,
+        "    if mask < 1 or mask > 32:",
+        "    if mask < 2 or mask > 32:",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        miss_of(&finding, "test_cidr"),
+        Some(RelatedTestMiss::ObservationUnconfirmed)
+    );
+    assert!(finding.activation.missing_discriminators.is_empty());
+    Ok(())
+}
+
 const SCORE: &str = "def score(value):\n    return 8\n";
 const SCORE_IMPORT: &str = "from src.subject import score\n";
 
@@ -1774,8 +1794,10 @@ mod direct {
                 line_text: &case.after,
                 old_line_text: Some(&case.before),
                 line_facts: Default::default(),
+                feeds_return: false,
                 literal_pair: None,
                 result_selectors: None,
+                unreturned_field_store: false,
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -2522,8 +2544,10 @@ mod direct {
                 old_line_text: Some(&case.before),
                 focus: &focus,
                 line_facts: Default::default(),
+                feeds_return: false,
                 literal_pair: None,
                 result_selectors: None,
+                unreturned_field_store: false,
                 boundary_fact: Some(&fact),
                 exact_discriminator_fact: None,
             },
@@ -2577,8 +2601,10 @@ mod direct {
                     line_text: &case.after,
                     old_line_text: Some(&case.before),
                     line_facts: Default::default(),
+                    feeds_return: false,
                     literal_pair: None,
                     result_selectors: None,
+                    unreturned_field_store: false,
                     focus: &focus,
                     boundary_fact: None,
                     exact_discriminator_fact: None,
@@ -2632,8 +2658,10 @@ mod direct {
                 line_text: &case.after,
                 old_line_text: Some(&case.before),
                 line_facts: Default::default(),
+                feeds_return: false,
                 literal_pair: None,
                 result_selectors: None,
+                unreturned_field_store: false,
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,

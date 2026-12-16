@@ -205,6 +205,7 @@ fn session_with_completeness(
         desired_source: Default::default(),
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -236,6 +237,7 @@ fn session_with_finding_and_binding(
         desired_source: Default::default(),
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
