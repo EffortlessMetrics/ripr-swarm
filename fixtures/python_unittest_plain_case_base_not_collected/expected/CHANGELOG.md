@@ -39,11 +39,10 @@ Updated:
 ## Pending — python_unittest_plain_case_base_not_collected (4)
 
 Reason:
-RIPR-SPEC-0002: #17751 preview note wording (folded from #18907); wording only, no verdict change
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
 
 Command:
 `cargo xtask goldens bless python_unittest_plain_case_base_not_collected --reason "..."`
 
 Updated:
 - `expected/human.txt`
-- `expected/human-full.txt`

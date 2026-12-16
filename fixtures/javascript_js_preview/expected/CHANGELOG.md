@@ -934,7 +934,7 @@ Updated:
 ## Pending — javascript_js_preview (48)
 
 Reason:
-RIPR-SPEC-0002: #17731 item 5, the withheld repair-start reason names JavaScript for a JavaScript finding (human text only)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless javascript_js_preview --reason "..."`

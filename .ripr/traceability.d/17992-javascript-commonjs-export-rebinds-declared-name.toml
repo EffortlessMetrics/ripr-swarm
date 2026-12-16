@@ -1,0 +1,11 @@
+# An export name the module binds to another value does not credit the same-named declaration (#17992).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_rebound_export_tests.rs::an_export_name_bound_to_another_value_does_not_credit_the_declaration",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_rebound_export_tests.rs::an_export_name_bound_to_the_declaration_still_credits_it",
+]
+fixtures = [
+  "fixtures/javascript_commonjs_export_rebinds_declared_name",
+  "fixtures/javascript_commonjs_export_binds_declared_name",
+]

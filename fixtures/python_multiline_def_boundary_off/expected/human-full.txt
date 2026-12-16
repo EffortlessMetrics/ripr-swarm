@@ -36,7 +36,7 @@ Language
 
 Static exposure
   weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; static evidence cannot tell whether a related test input reaches the changed boundary. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `expired`
@@ -52,13 +52,16 @@ Evidence
   - source function argument value now = 111 at line 6
 
 Weakness
-  - A strong Python oracle reaches `expired`, but static evidence does not place a related test input at the changed predicate boundary. No strong related test call places age equal to max_age; observed age values: unresolved; observed max_age values: 10
+  - static evidence cannot bind `age` to a test input, so the boundary equality cannot become a repair target
 
 Repair placement
   suggested file: tests/test_t.py
   suggested test: test_expired
   pytest node: tests/test_t.py::test_expired
   verify (Bash): (cd -P -- <cwd>/fixtures/python_multiline_def_boundary_off/input && python -m pytest tests/test_t.py::test_expired) (high)
+
+Next step
+  Inspect the related test inputs to `expired` and run the focused test to check whether it distinguishes this boundary change
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_multiline_def_boundary_off/input --diff <cwd>/fixtures/python_multiline_def_boundary_off/diff.patch --mode fast probe:src_fx_core.py:python_preview:c1582ce6
