@@ -280,8 +280,11 @@ fn method_stores(
     // dataclass's own `__init__` may not pass the fields on to
     // `__post_init__`: the call's arguments are then not the owner's inputs
     // (#18123 review).
+    // A class-body assignment (`__init__ = initialize`) binds a method as
+    // surely as a `def`, and one to the owner's own name replaces it.
     if defines_method(&module, class, "__new__")
         || (owner.name == "__post_init__" && defines_method(&module, class, "__init__"))
+        || assigns_method(&module, class, &owner.name)
     {
         return None;
     }
@@ -313,21 +316,45 @@ fn method_body<'m>(module: &'m Mod, class: &str, method: &str) -> Option<&'m [St
     }
 }
 
-/// Whether any top-level `class <class>` body defines `method`.
+/// Whether any top-level `class <class>` body defines `method`, by `def`,
+/// `async def` or a class-body assignment to that name.
 fn defines_method(module: &Mod, class: &str, method: &str) -> bool {
+    class_body_binds(module, class, |inner| match inner {
+        Stmt::FunctionDef(function) => function.name.as_str() == method,
+        Stmt::AsyncFunctionDef(function) => function.name.as_str() == method,
+        _ => statement_assigns(inner, method),
+    })
+}
+
+/// Whether any top-level `class <class>` body assigns `method` by name
+/// (`method = ...`, `method: T = ...`, `method += ...`).
+fn assigns_method(module: &Mod, class: &str, method: &str) -> bool {
+    class_body_binds(module, class, |inner| statement_assigns(inner, method))
+}
+
+/// Whether a statement of any top-level `class <class>` body satisfies
+/// `binds`. Fails closed (`true`) on a module that is not a plain module.
+fn class_body_binds(module: &Mod, class: &str, binds: impl Fn(&Stmt) -> bool) -> bool {
     let Mod::Module(module) = module else {
         return true;
     };
     module.body.iter().any(|statement| match statement {
         Stmt::ClassDef(definition) if definition.name.as_str() == class => {
-            definition.body.iter().any(|inner| match inner {
-                Stmt::FunctionDef(function) => function.name.as_str() == method,
-                Stmt::AsyncFunctionDef(function) => function.name.as_str() == method,
-                _ => false,
-            })
+            definition.body.iter().any(&binds)
         }
         _ => false,
     })
+}
+
+/// Whether `statement` assigns `name` as a plain name target.
+fn statement_assigns(statement: &Stmt, name: &str) -> bool {
+    let is_name = |target: &Expr| matches!(target, Expr::Name(bound) if bound.id.as_str() == name);
+    match statement {
+        Stmt::Assign(assign) => assign.targets.iter().any(is_name),
+        Stmt::AnnAssign(assign) => is_name(&assign.target),
+        Stmt::AugAssign(assign) => is_name(&assign.target),
+        _ => false,
+    }
 }
 
 /// `attr` for a `self.attr` expression.
