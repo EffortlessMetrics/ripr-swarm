@@ -238,6 +238,9 @@ argument of a statement that touches the twin (`d.items.extend(make_bag(20).item
 `d.items.push(items_of(20)[0])`, also through a local such as `make_bag(n)`) is
 judged like a let-bound value: its callee must be resolvable and owner-free,
 otherwise the twin is dependent and the credit is withheld (#19377). A
+parenthesized callee (`(make_bag)(20)`, `((make_bag))(20)`) is the same call
+(#19677); a name inside a call's argument list (`apply(make_bag)(20)`) is not
+its callee. A
 CamelCase name with no crate body (`EmbSku(..)`, `Some(..)`) is read as a
 tuple-struct or variant constructor whose arguments are judged in turn; a local
 closure or an all-caps name (a static fn pointer) is not. Known limits: an

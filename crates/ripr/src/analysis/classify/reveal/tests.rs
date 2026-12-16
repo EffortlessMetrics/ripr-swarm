@@ -9740,6 +9740,43 @@ fn a_helper_call_inline_in_a_twin_method_argument_is_judged() {
     }
 }
 
+/// #19677: a parenthesized callee (`(make_bag)(20)`) runs the helper like
+/// the plain call, so it is judged the same way; a name passed as an argument
+/// to a call whose result is called (`apply(make_bag)(20)`) is not its callee.
+#[test]
+fn a_parenthesized_helper_call_in_a_twin_argument_is_judged() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let twin = "    let mut d = Bag { items: vec![] };\n";
+    let fresh = "    let mut d = Bag::new();\n";
+    for head in [twin, fresh] {
+        assert!(bad(&format!(
+            "{head}    d.items.extend((make_bag)(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(( make_bag )(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(((make_bag))(20).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend((items_of)(20));")));
+        // Owner-free parenthesized callees keep their credit.
+        assert!(ok(&format!(
+            "{head}    d.items.extend((expected)().items);"
+        )));
+    }
+    // The let-bound spelling was already withheld.
+    assert!(bad(
+        "    let b = (make_bag)(20);\n    let mut d = Bag::new();\n    d.items.extend(b.items);"
+    ));
+    assert!(twin_parenthesized_call("x.extend((", ")(20)"));
+    assert!(twin_parenthesized_call("x.extend((( ", " ))(20)"));
+    assert!(twin_parenthesized_call("let b = (", ")(20)"));
+    assert!(!twin_parenthesized_call("x.extend(apply(", ")(20)"));
+    assert!(!twin_parenthesized_call("x.extend((", ").items"));
+    assert!(!twin_parenthesized_call("x.extend(v[0](", ")(20)"));
+}
+
 /// #18003 queue ejection: a twin whose compared field is wholly replaced
 /// after the owner ran (`clear` or an assignment at the declaration's own
 /// depth) is judged only by what follows, so it keeps credit; a rewrite in a
