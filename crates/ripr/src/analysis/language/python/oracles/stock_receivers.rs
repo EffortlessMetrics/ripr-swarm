@@ -11,6 +11,17 @@
 //!   `from unittest import TestCase`, `object`, or an undecorated top-level
 //!   class of this file, bound once, whose own bases pass the same rule; a
 //!   class keyword (`metaclass=`) refuses.
+//! - per class, neither its own name nor the name of a same-file base is
+//!   handed on as a value (#17880): `helpers.soften(Mixin)` or
+//!   `patched = [T]` gives code this scan cannot see the class object, and
+//!   that code may install its own `assertTrue` on it. Naming the class as a
+//!   base, constructing it (`T("test_x")`), reading a plain attribute
+//!   (`T.LIMIT`) and `super(T, self)` hand nothing on. A decorated class,
+//!   `type(..)` or `__class__` anywhere in the file, and text the lexer cannot
+//!   follow to the end refuse too. Not covered: an instance handed on
+//!   (`soften(T("test_x"))`), `cls` handed on from a classmethod, the module
+//!   handed on (`sys.modules[__name__]`, `globals()`), and a class patched
+//!   from another file.
 //!
 //! A call is judged by the innermost class statement that contains it, so a
 //! mixin with an unseen base elsewhere in the file no longer refuses every
@@ -19,6 +30,7 @@
 
 use super::super::bool_oracle::count_bindings;
 use super::super::expr_full_name;
+use super::super::related_tests::PythonHiddenCode;
 use super::super::source_facts::parse_module_result;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
@@ -78,7 +90,7 @@ pub(in crate::analysis::language::python) fn stock_unittest_receivers(
     if binds_guarded_name_in_ast(&module.body) {
         return StockUnittestReceivers::default();
     }
-    let scope = Scope::new(&module.body);
+    let scope = Scope::new(&module.body, text);
     let mut classes = Vec::new();
     collect_classes(&module.body, &scope, &mut classes);
     StockUnittestReceivers {
@@ -251,6 +263,9 @@ fn rebinds_guarded_name(text: &str) -> bool {
 
 struct Scope<'m> {
     module: &'m [Stmt],
+    text: &'m str,
+    /// Byte spans of every class statement's base expressions.
+    base_spans: Vec<(usize, usize)>,
     /// Every binding of `TestCase` in the file is `from unittest import
     /// TestCase`, and there is at least one.
     stock_test_case_name: bool,
@@ -259,7 +274,16 @@ struct Scope<'m> {
 }
 
 impl<'m> Scope<'m> {
-    fn new(module: &'m [Stmt]) -> Self {
+    fn new(module: &'m [Stmt], text: &'m str) -> Self {
+        let mut base_spans = Vec::new();
+        for_each_nested_body(module, &mut |stmt| {
+            if let Stmt::ClassDef(class) = stmt {
+                base_spans.extend(class.bases.iter().map(|base| {
+                    let range = base.range();
+                    (usize::from(range.start()), usize::from(range.end()))
+                }));
+            }
+        });
         let unittest_imports = module
             .iter()
             .filter_map(|stmt| match stmt {
@@ -286,6 +310,8 @@ impl<'m> Scope<'m> {
             .sum::<usize>();
         Self {
             module,
+            text,
+            base_spans,
             stock_test_case_name: unittest_imports > 0
                 && count_bindings(module, "TestCase") == unittest_imports,
             stock_object_name: count_bindings(module, "object") == 0,
@@ -304,9 +330,80 @@ impl<'m> Scope<'m> {
         })
     }
 
+    /// Whether the file uses the class name `name` as a value somewhere code
+    /// outside this scan could keep and patch the class: any mention outside
+    /// comments and strings that is not the `class` statement itself, a
+    /// class base, a call of the class, a plain attribute read or the first
+    /// argument of `super(`.
+    fn name_handed_on(&self, name: &str) -> bool {
+        let text = self.text;
+        let mut hidden = PythonHiddenCode::new(text);
+        let mentioned = text.match_indices(name).any(|(at, _)| {
+            let end = at + name.len();
+            let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            if text[..at].chars().next_back().is_some_and(is_word)
+                || text[end..].chars().next().is_some_and(is_word)
+                || hidden.hides(at)
+            {
+                return false;
+            }
+            let line_start = text[..at].rfind('\n').map_or(0, |newline| newline + 1);
+            let before = text[line_start..at].trim_end();
+            let after = text[end..].trim_start_matches([' ', '\t']);
+            let defines = before == "class" || before.ends_with(" class");
+            let is_base = self
+                .base_spans
+                .iter()
+                .any(|(start, stop)| *start == at && end == *stop);
+            let plain_attribute = after
+                .strip_prefix('.')
+                .is_some_and(|member| !member.trim_start().starts_with("__"));
+            let super_argument = before.ends_with("super(");
+            !(defines || is_base || after.starts_with('(') || plain_attribute || super_argument)
+        });
+        // Text the lexer could not follow to the end may hide a mention, and
+        // `type(self)` / `__class__` reach the class object without naming it.
+        mentioned || hidden.hides_unproven_rest() || self.reaches_class_without_name()
+    }
+
+    /// Whether code outside comments and strings reaches a class object
+    /// through its own instance (`type(self)`, `self.__class__`, `__class__`),
+    /// which `name_handed_on` cannot see. File-wide and conservative.
+    fn reaches_class_without_name(&self) -> bool {
+        let text = self.text;
+        let mut hidden = PythonHiddenCode::new(text);
+        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let mut spots: Vec<usize> = Vec::new();
+        for (at, _) in text.match_indices("__class__") {
+            spots.push(at);
+        }
+        // `type(self)`, with any whitespace around the parenthesis, including
+        // line breaks inside brackets (`type(\n    self\n)`).
+        for (at, _) in text.match_indices("type") {
+            let rest = text[at + "type".len()..].trim_start();
+            let Some(inner) = rest.strip_prefix('(') else {
+                continue;
+            };
+            let inner = inner.trim_start();
+            if inner.starts_with("self")
+                && !inner["self".len()..].chars().next().is_some_and(is_word)
+                && !text[..at].chars().next_back().is_some_and(is_word)
+            {
+                spots.push(at);
+            }
+        }
+        spots.sort_unstable();
+        spots.into_iter().any(|at| !hidden.hides(at))
+    }
+
     fn class_is_stock(&self, class: &ast::StmtClassDef, depth: usize) -> bool {
         depth <= MAX_BASE_DEPTH
             && class.keywords.is_empty()
+            // A decorator receives the class object itself and may install
+            // its own `assertTrue`; only unittest's skip family is known not
+            // to (#17880).
+            && class.decorator_list.iter().all(is_unittest_skip_decorator)
+            && !self.name_handed_on(class.name.as_str())
             && class
                 .bases
                 .iter()
@@ -407,4 +504,23 @@ fn collect_try(
     }
     collect_classes(orelse, scope, out);
     collect_classes(finalbody, scope, out);
+}
+
+/// `unittest.skip(..)`, `unittest.skipIf(..)`, `unittest.skipUnless(..)` or
+/// `unittest.expectedFailure`, spelled through the `unittest` module. These
+/// return the class unchanged or mark it skipped; they install no assertion.
+fn is_unittest_skip_decorator(decorator: &Expr) -> bool {
+    let target = match decorator {
+        Expr::Call(call) => call.func.as_ref(),
+        other => other,
+    };
+    matches!(
+        expr_full_name(target).as_deref(),
+        Some(
+            "unittest.skip"
+                | "unittest.skipIf"
+                | "unittest.skipUnless"
+                | "unittest.expectedFailure"
+        )
+    )
 }

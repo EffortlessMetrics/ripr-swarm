@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use std::path::{Path, PathBuf};
 
 use super::{
@@ -592,4 +593,13 @@ fn invocation_directory_below_root_rewrites_only_the_dot_slash_form() {
     // At the root, and for files outside the root, the text is unchanged.
     assert_eq!(rel("./a.rs", 0), "./a.rs");
     assert_eq!(rel("/elsewhere/a.rs", 1), "/elsewhere/a.rs");
+}
+
+/// `normalize_output_leaf` keeps a relative leading `..` chain (#19173).
+#[test]
+fn normalize_output_leaf_keeps_a_leading_parent_chain() {
+    assert_eq!(
+        super::normalize_output_leaf(Path::new("../..")),
+        PathBuf::from("../..")
+    );
 }

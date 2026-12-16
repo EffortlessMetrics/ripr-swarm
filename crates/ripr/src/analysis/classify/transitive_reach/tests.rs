@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::transitive_reach"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::facts::{CallFact, FileFacts, FunctionSummary, RustIndex, TestFact};
@@ -70,6 +71,7 @@ fn index_with(fns: Vec<FunctionSummary>, tests: Vec<TestFact>) -> RustIndex {
 }
 
 fn index_with_source(fns: Vec<FunctionSummary>, tests: Vec<TestFact>, source: String) -> RustIndex {
+    let functions = fns.clone();
     let mut files: BTreeMap<std::path::PathBuf, FileFacts> = BTreeMap::new();
     let path = PathBuf::from("src/lib.rs");
     files.insert(
@@ -96,7 +98,7 @@ fn index_with_source(fns: Vec<FunctionSummary>, tests: Vec<TestFact>, source: St
     RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
         files,
         tests,
-        functions: Vec::new(),
+        functions,
         workspace_authority: None,
         ..Default::default()
     })
@@ -2105,6 +2107,7 @@ fn test_may_reach_owner_by_name_unknown_call_or_implicit_dispatch() {
     trait_fmt.item.container = FunctionContainer::TraitImpl {
         trait_path: "fmt::Display".to_string(),
         self_ty: "Unit".to_string(),
+        impl_generics: None,
     };
     let trait_only = index_with(vec![make_fn("seconds", vec![]), trait_fmt], Vec::new());
     assert!(
@@ -2156,6 +2159,7 @@ fn known_implicit_dispatch_requires_this_tests_receiver() {
     next.item.container = FunctionContainer::TraitImpl {
         trait_path: "Iterator".to_string(),
         self_ty: "Counter".to_string(),
+        impl_generics: None,
     };
     let owner = make_fn("record", vec![]);
     let index = index_with(vec![owner.clone(), next.clone()], Vec::new());

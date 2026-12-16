@@ -95,8 +95,10 @@ does.
 
 Provable matching is defined for this pattern grammar and no other:
 
-- integer, char, bool and string literals;
-- integer ranges with literal bounds (`a..=b`, `a..b`, `..=b`, `a..`);
+- integer, char, bool and string literals, and ASCII byte literals, which
+  are their `u8` value (`b'a'` is `97`; #18957);
+- integer ranges with integer or byte literal bounds (`a..=b`, `a..b`,
+  `..=b`, `a..`, `b'a'..=b'z'`);
 - enum variant paths, qualified (`Kind::A`) or bare imported, including the
   prelude constructors `Some`, `None`, `Ok` and `Err`;
 - tuple-variant and tuple patterns whose subpatterns are in this grammar,
@@ -526,6 +528,16 @@ implies but does not spell out:
   file declares no `const` or `static` of that name, imports no item by
   that name, and has no glob import of a module, since Rust compares a
   pattern that names a constant by value;
+- a bare CamelCase pattern with no path and no payload (`Zero =>`) is a
+  variant only when the owner's file declares no `const` or `static` of
+  that name, imports no item by that name except from a CamelCase type
+  (`use Kind::Zero`), renames no import to it, has no glob import of a
+  module (a glob of a CamelCase type's variants does not count) and no
+  item macro, since Rust resolves such a name to a constant first and
+  compares it by value: with `const Zero: Option<u32> = Some(0);` the
+  `Zero` arm takes `Some(0)`, so that input cannot rule it out (#18857).
+  `None` is demoted only by an explicit declaration or import of that
+  name. Otherwise the arm is not provable;
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);
@@ -548,6 +560,14 @@ implies but does not spell out:
   evaluates (`A => bonus + 11`) keeps its reading. Which branch a call takes
   is not evaluated, so a call that does take the changed branch is also left
   unconfirmed.
+- A diff that rewrites the arm's whole one-line body keeps the arm's
+  reading, except where the old body reappears whole in a part of the new
+  body that the arm does not evaluate on every run (`A => 7` to
+  `A => if strict { 7 } else { 21 }`, or to `fallback.unwrap_or(7)`)
+  (#19182): a run through that part returns the old value on both versions,
+  so no assertion confirms that arm. The old text is matched as a whole
+  sub-expression, not by value, so `A => 7` to `A => if strict { 3 + 4 }
+  else { 21 }` keeps its reading; that is a known limit.
 - the read macros (`assert_eq!`, `println!`, `dbg!`, ...) are trusted by
   name, so the unselected arm is not named when the workspace defines,
   imports or may glob in another macro under a name that the owner, a
@@ -653,6 +673,7 @@ the diff changes `None => 1` to `None => 0`.
   `fixtures/match_arm_let_bound_returned_bare_credited` (#12143)
 - `fixtures/match_arm_selected_untaken_inner_branch_control`,
   `fixtures/match_arm_selected_whole_body_edit_credited` (#17871)
+- `fixtures/match_arm_selected_kept_value_branch_control` (#19182)
 - `fixtures/match_arm_blind` (example 1, with the arm added rather than
   changed; the expected result is the same)
 - `fixtures/match_arm_selected_credit` (example 2, with the arm added)

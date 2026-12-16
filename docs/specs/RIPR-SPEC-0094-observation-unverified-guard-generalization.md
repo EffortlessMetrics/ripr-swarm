@@ -217,6 +217,22 @@ subject** to be that same receiver, and to end there:
 - `assert_eq!(items, expected)` observes the collection passed to the owner.
   If the test rebinds or reassigns `items` between the call and the assertion,
   the assertion reads the replacement and the push stays unverified (#18410).
+  The same holds when the test keeps the name but may discard or overwrite the
+  owner's write first: a later `&mut items` lent to a std, type-associated or
+  method-call callee (`mem::take`, `mem::swap`, `Vec::clear`, `w.append`), a
+  borrow of part of it, a method other than a read, `reserve` or a sort
+  (`clear`, `truncate`, `retain`, `fill`, `pop`, `iter_mut`, a push), an index
+  write, or an unknown macro naming `items` (#18524). This is fail closed: a
+  harmless push or `dedup` also withholds credit. A later whole `&mut items`
+  loan keeps credit only when the callee is shown to call the owner: an
+  import of the owner under another name, a free function every same-named
+  definition of which calls the owner, an associated function
+  (`Bag::f(&mut items)`) every impl definition of which calls it, or a
+  tuple-struct constructor (`Bag(&mut items)`) every impl method of which
+  calls it. Any other callee, including a local helper that
+  overwrites the vector or a name the index cannot resolve, withholds credit
+  (#18565). Forwarding is matched by call name, so a helper that calls the
+  owner and then also clears the vector still keeps credit.
 - `assert_eq!(items.len(), 1)` and `assert_eq!(items[0], 5)` observe a read of
   `items`.
 - `assert_eq!(items[..], expected)` observes a whole-slice read of `items`.
@@ -447,6 +463,20 @@ receipt. A generic helper hand-off alone does not establish an external file
 write. The separate rule for a resolved reader method that publishes state
 still applies.
 
+For a cloned receiver (#18000), the same by-value helper may receive
+`inv.clone()` when the indexed workspace establishes the standard derived
+Clone and Default of a non-generic record with built-in scalar fields. The
+initial owner call on that default receiver supplies a literal amount. The
+refresh must set its initially false flag by comparing that actual scalar
+with a literal threshold, enabling the helper only in the changed program. The
+helper must return its parameter after the changed state guards a call that
+adjusts a scalar by a nonzero amount. The immediately following receipt must
+return that very scalar, directly or after a zero offset, in the single
+field of a record with derived equality. The next comparison must assert the
+captured receipt against the resulting literal value of that field. A custom clone, an
+unrelated receipt field and a receipt computed before the helper do not
+establish this path.
+
 When any owner-side gate fails, the Part C reading stands: any whole-object
 equality confirms. Refusing the confirmation would turn `exposed` into an
 actionable gap, and a wrong actionable signal is worse than a missed
@@ -467,6 +497,43 @@ Proof: `crates/ripr/src/analysis/classify/effect_carrier/tests.rs`
 `primitive_and_std_path_calls_do_not_count_as_fixture_helpers`) and the verdict-corpus row
 `ledger-receive-refresh-low-stock`, which moves from `false_exposed` to
 `ideal` (`weakly_exposed`, `observation_unverified`).
+
+### A free function that takes the receiver (#6753)
+
+The carrier also bounds a call that hands the receiver to a free function:
+`callee(self, ..)`, `callee(&mut *self, ..)` and `module::callee(self, ..)`.
+The callee is resolved by identity, not bare name: exactly one free function
+of that name takes `&mut` of the self type with no return type; for a
+path-qualified call no other function of any kind (a second module's
+function, an associated function) shares the name, the path's last module
+segment is the callee file's module or an inline `mod` of that file, and the
+root is not a type or std path; a local binding, closure parameter or nested
+`fn` of the same name in the owner shadows it. The written fields are those
+the callee writes through its parameter.
+
+When the probe lends the receiver (a bare `self` argument, `&mut self`,
+`&mut *self` or `&mut self.field`) and the strict carrier is not established,
+the call's writes are not bounded. Part C no longer lets such a call be
+confirmed by a whole-object equality that compares only projections of a
+binding (`s.history()`, `s.log`): a projection cannot be shown to read what
+an unbounded call wrote. Two readings remain. When the callee resolves and
+its writes are known, the gates that only mean "the state is not confined to
+the object" (user-typed field, the owner reading a written field, a user
+`Drop`) are skipped and the projection confirms only when it reads a written
+field. A call whose every receiver lend is `&mut self.field`
+(`std::mem::replace(&mut self.log, ..)`, `set_low(&mut self.low, ..)`) can
+write only those fields, so they are its written fields whatever the callee
+is. A `self::callee(self)` path is a path, not a method call. When the callee
+cannot be resolved or its writes cannot be bounded, an equality whose operands are all projections of bindings (through `let`
+aliases, `h` in `let h = s.history();`) does not confirm; a whole receiver
+(`assert_eq!(s, expected)` with `s` built by the self type), a free-call
+result, an unknown binding or an inline format capture keeps the Part C
+reading. The result is `weakly_exposed`, not `exposed`; a missed projection
+credit is the intended direction (`rust_effect_receiver_*` fixtures and
+honesty-corpus cases).
+
+Proof: `effect_carrier/tests.rs` (`receiver_free_fn::*`) and the
+`rust_effect_receiver_*` fixtures.
 
 ## Name-only relations cannot supply the oracle (#4486)
 
@@ -683,6 +750,25 @@ value binding: `let _: amount = ...` preserves an earlier owner-result local
 named `amount`, even when a type alias uses the same spelling. Effect families
 keep their existing token rule.
 
+A numeric literal that is one operand of a changed arithmetic value confirms
+an assertion that calls the owner only as an input passed to that call, never
+as the expected value (#18046). In `100 - dist(a, b) * 100 / len`,
+`assert_eq!(100, similarity("", ""))` names the number the owner's early
+`return 100` gives for empty inputs, not the tail's result, and that call
+never runs the tail. `assert_eq!(tax(100), 8)` for `amount * 8 / 100` still
+confirms through the input `100` (#5830). The folded value of a literal-only
+integer expression confirms (`800` for `8 * 100`, #10479; its operand `100`
+does not). The rule applies only when the changed text itself computes with a
+binary arithmetic operator (`+ - * / %` with rustfmt spacing, outside strings
+and comments, including a continuation line such as `* 100 / len`) and holds
+no comparison. A bare or wrapped literal (`100`, `Some(100)`, `(100, 200)`, a
+field initializer `y: 100,` beside a computed sibling field) still spells its
+value, and a comparison (`x > 101`) keeps its literals as the boundary inputs
+that flip it, so `assert!(!thr(101))` still confirms. Known limits: unspaced
+operators, bit and shift operators, method forms (`.pow(100)`) and arithmetic
+inside a comparison keep the earlier token credit. Other routes, such as the
+owner-return and reached-tail pins, still credit an assertion they establish.
+
 Proof for the wildcard distinction:
 `owner_binding_scan_never_treats_a_wildcard_as_a_bound_name` and
 `discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion`.
@@ -851,18 +937,33 @@ assertion's compared operands (never its message arguments) and answers:
   value" and keeps the `(observation_unverified)` token.
 
 Shapes that carry the value: the call itself and any method or field of its
-result; parentheses, `!`, `-`, `*`, `&`, `as`, `?`, `.await`; a tuple, array,
-`vec!`, struct literal, or uppercase-named constructor payload (`Some(..)`),
-compared whole (also with `eq`, `contains` and the other comparing methods)
-or taken out again with `unwrap` / `expect` / `unwrap_or` /
-`unwrap_or_default` / `into_inner`, or read through `clone`, `iter`,
-`collect`, `first`, `last`, `get`, `pop`, `next` and the like; a selected tuple element (`(over(10), 1).0`); any
-operand of a comparison, arithmetic or `&&` operator; the condition of an
-`if` and the scrutinee of a `match` or `matches!`; a block's tail; a
-`format!` argument; the single argument of a one-argument function call,
-`from`, `black_box`, `identity`, and `Box` / `Rc` / `Arc` / `Cell` /
-`RefCell` `::new`; the argument of `eq`, `ne`, `cmp`, `partial_cmp`,
-`contains`, `starts_with`, `ends_with`.
+result; parentheses, `!`, `-`, unary `*`, `&`, `as`, `?`, `.await`; a tuple,
+array, `vec!`, struct literal, or uppercase-named constructor payload
+(`Some(..)`), compared whole (also with `eq`, `contains` and the other
+comparing methods) or taken out again with `unwrap` / `expect` /
+`unwrap_or` / `unwrap_or_default` / `into_inner`, or read through `clone`,
+`iter`, `collect`, `first`, `last`, `get`, `pop`, `next` and the like; a
+selected tuple element (`(over(10), 1).0`); any operand of a comparison or
+`&&` operator; the condition of an `if` and the scrutinee of a `match` or
+`matches!`; a block's tail; a `format!` argument; the single argument of a
+one-argument function call, `from`, `black_box`, `identity`, and `Box` /
+`Rc` / `Arc` / `Cell` / `RefCell` `::new`; the argument of `eq`, `ne`,
+`cmp`, `partial_cmp`, `contains`, `starts_with`, `ends_with`; and an
+arithmetic operator whose result depends on the call. Multiplication by a
+built-in integer-literal zero (`over(10) * 0`, `0 * over(10)`, including
+parentheses, radix prefixes, underscore separators or an integer suffix) is
+`Masked`, not value-carrying (#17872): for a built-in integer the product is
+zero whatever the call returns. A nonzero literal, a non-literal multiplier,
+and `0.0` keep the
+arithmetic reading. This is a conservative syntactic gate with known
+over-masking limits: the owner call still executes, so a panic or side-effect
+difference between the versions is not distinguished, and overloaded `Mul`
+or `PartialEq` or an unsuffixed `0` inferred as a float (NaN/infinity times
+zero) may make the product non-constant even though credit is withheld.
+Fail-open spellings such as `let z = 0; over(10) * z`,
+`const Z: u32 = 0; over(10) * Z`, `over(10) * (0u32 as u32)`,
+`over(10) * (-0i32)`, `over(10) * (1u32 - 1)` and `over(10) * 0.0` keep
+their existing reading.
 
 Everything else that names the call is `Masked`, including either side of
 `||`, a branch or arm body, a closure, an argument of a call with two or more
@@ -881,8 +982,9 @@ Static evidence only: `Reaches` says the syntax carries the value, not that
 the test would fail on a wrong one.
 
 Proof: `crates/ripr/src/analysis/classify/owner_value_sink.rs` unit tests,
-and `crates/ripr/tests/predicate_owner_value_masked.rs` through
-`check_workspace` (every row of the issue's two tables).
+`crates/ripr/tests/predicate_owner_value_masked.rs` through `check_workspace`
+(every row of the issue's two tables plus the zero-scaled method call), and
+`fixtures/rust_predicate_owner_value_masked_zero_scaled_method`.
 
 ## A shared name beside a discarded owner value (#17327)
 
@@ -949,6 +1051,39 @@ Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs` through
 `fixtures/return_value_discarded_shared_field_name` (must stay
 `weakly_exposed`) and `fixtures/return_value_bound_shared_field_name_control`
 (must stay `exposed`).
+
+### A struct update that sets the changed field (#18807)
+
+The same rule covers a `field_construction` probe on a field of the record
+literal the owner returns, since the test sees that field only through the
+call's value. Two parts of the compared operands never connect to the owner:
+
+- the base of a struct update that sets every changed field itself (`..p` in
+  `Point { lift: 1, ..p }` for `lift: 0` changed to `lift: 1`), because the
+  update takes from `p` only the fields it does not name. The base must hand
+  over one value's fields as they are: a local, or a call or method chain whose
+  arguments are all literals (`origin_shift(3)`, `p.clone()`). A base that
+  computes fields itself (`Point { x: p.lift, ..p }`) may copy the changed
+  field into a kept one, so it is read as before;
+- the parameters of a closure called on the spot, and the reads of them in its
+  body (`(|p: Point| p.lift)(..)` reads the parameter, not the test's `p`),
+  when no argument makes a call outside a cut base. A call-bearing argument
+  may reach the owner through a helper (`Point::default()` in
+  `fixtures/rust_field_construction_closure_operand_custom_default`, which
+  keeps `exposed`), so its closure keeps the existing reading.
+
+So `assert_eq!((|p: Point| p.lift)(Point { lift: 1, ..p }), 1)` and
+`assert_eq!(Point { lift: 1, ..p }.lift, 1)` read `weakly_exposed` for both
+probes, while `(|p: Point| p.lift)(p)`, `(|| p.lift)()` and an operand that
+also reads `p.lift` keep `exposed`. An update that does not name every changed
+field keeps today's reading. Text the parser cannot read is left as it is.
+
+Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs`, and the
+honesty-corpus fixtures
+`fixtures/field_construction_struct_update_overrides_changed_field` (must stay
+`weakly_exposed`) and
+`fixtures/field_construction_struct_update_closure_reads_owner_control` (must
+stay `exposed`).
 
 ## Repo-scope owner-value masking (#15071)
 
@@ -1039,7 +1174,7 @@ Known limits:
 Static evidence only.
 
 Proof: `a_kept_field_is_read_only_whole_or_through_that_field` in
-`crates/ripr/src/analysis/classify/owner_value_sink.rs`, and
+`crates/ripr/src/analysis/classify/owner_value_sink/tests.rs`, and
 `crates/ripr/tests/predicate_record_field_masked.rs` through `check_workspace`.
 
 ## A bare `assert!` on the changed bool field (#14701)
@@ -1125,7 +1260,7 @@ record (`Opts { inner: Inner { big: pred }, big: true }`) is credited by
 was. The field rule matches the field by name, not by literal identity.
 
 Proof: `a_bare_assert_on_the_kept_field_is_a_field_pin` in
-`owner_value_sink.rs`, plus `a_bare_assert_on_the_changed_bool_field_is_exposed`
+`crates/ripr/src/analysis/classify/owner_value_sink/tests.rs`, plus `a_bare_assert_on_the_changed_bool_field_is_exposed`
 and `a_bare_assert_on_anything_else_stays_weak` in
 `crates/ripr/tests/predicate_record_field_masked.rs`.
 
@@ -1254,17 +1389,17 @@ Known limits:
   literal.
 
 Proof: `literal_only_assertions_are_recognized_and_reads_are_not` in
-`crates/ripr/src/analysis/extract/oracles/arguments.rs`, and
+`crates/ripr/src/analysis/extract/oracles/arguments/tests.rs`, and
 `crates/ripr/tests/literal_only_assertion_credit.rs` through `check_workspace`
 (bare-call, owner-read, guarded-literal, implicit-observer,
 owner-reading-assertion, scoped-rebinding, unrelated-sibling and same-line
 twin rows), `owner_result_readers_call_the_owner_or_read_its_binding` in
-`crates/ripr/src/analysis/classify/literal_assertion.rs`, and
+`crates/ripr/src/analysis/classify/literal_assertion/tests.rs`, and
 `a_test_generated_by_a_macro_naming_the_owner_names_the_macro_limit` with
 `a_same_package_generator_limits_reachable_unrevealed_only_for_dropped_literals`
 in `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs`,
 `wrapper_error_binding_limit_names_map_err_error_and_return_families_only` in
-`crates/ripr/src/analysis/language/rust/oracles.rs`, and
+`crates/ripr/src/analysis/language/rust/oracles/tests.rs`, and
 `wrapper_error_retains_specific_guidance_for_proximity_reach` with
 `unindexed_doc_assertion_prompts_inspection_without_credit_or_gap_claim` in
 `crates/ripr/tests/unindexed_guidance.rs`.
@@ -1344,7 +1479,7 @@ Known limits:
 Static evidence only.
 
 Proof: `closed_call_assertions_are_constants_only_on_literal_arguments` in
-`crates/ripr/src/analysis/classify/literal_assertion.rs`, and
+`crates/ripr/src/analysis/classify/literal_assertion/tests.rs`, and
 `crates/ripr/tests/predicate_constant_assertion.rs` through `check_workspace`
 (the issue's constant rows, an owner assertion beside a constant, and the
 global-state helper and binding-argument controls). The fixture
@@ -1355,7 +1490,8 @@ evidence-promotion honesty corpus as
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/reveal.rs` unit tests for all new families.
+- `crates/ripr/src/analysis/classify/reveal/tests.rs::return_value_whole_object_without_token_still_emits_observation_unverified`
+- `crates/ripr/src/analysis/classify/reveal/tests.rs::side_effect_mock_observer_without_token_clears_observation_unverified`
 - Strongest-oracle confirmation: the two fallible classifier tests named above
   and `fixtures/oracle_confirmation_mixed`, registered in the honesty corpus.
 - Name-only relations: `name_only_test_cannot_supply_the_oracle_for_reach_from_another_test`
@@ -1403,6 +1539,21 @@ evidence-promotion honesty corpus as
 
 No tier change required. Honesty narrowing within the existing `usable alpha` Rust exposure loop.
 
+### Expected-first collection operands (#18369)
+
+`assert_eq!` does not order its operands, so an expected-first spelling observes
+the same collection as the actual-first one. The direct collection observer and
+the exact mutable field reader read the second operand as the observed side when
+the first operand is an identifier-free literal (digits with an optional type
+suffix, `true`/`false`, a `vec![..]` or array literal of such values) and the
+second is not: `assert_eq!(vec![11], items)`, `assert_eq!(1, items.len())` and
+`assert_eq!(vec![11], b.0)` grip like `assert_eq!(items, vec![11])`. Every
+existing rule then applies unchanged to that operand (collection name, count
+read, first-element read, field projection). An expected side that names any
+identifier (`expected`, `EXPECTED`, `vec![items[0]]`, `other`) is not swapped,
+two literals or two identifiers keep the actual-first reading, and `assert_ne!`
+stays uncredited.
+
 ### Assertion-local implicit effect authority (#7794)
 
 A known typed trait dispatch is not a test-wide observation receipt. Kind-only
@@ -1426,7 +1577,16 @@ classification run, borrowing indexed source bytes. The run memo stores the
 workspace veto and receiver exclusion names; probes and candidate assertions
 reuse those facts. Parse failures, unknown macros/attributes and Drop across
 indexed files conservatively withhold the bounded exception, including when
-they occur outside the receiver file. This is a workspace-wide unknown, not
+they occur outside the receiver file. A `macro_rules!` definition counts as
+unknown only where it can matter (#9407): it expands where it is invoked, and
+every invocation must already be an unqualified allowlisted macro, so a
+definition whose name is not on the allowlist is admitted, and so is
+`#[macro_use]` on a file's top-level `mod` item, which only widens where those
+scanned definitions are visible. A definition named like an allowlisted macro
+may shadow it and still refuses; so do `#[macro_use]` on `extern crate` or a
+nested module, and an invocation of any other macro nested in an allowlisted
+macro's arguments (`assert!(hidden!())`), which the call check reads as
+tokens. This is a workspace-wide unknown, not
 general expansion or alias support. Token confirmation retains its independent
 identity gates even when this kind-only exception refuses an assertion.
 
@@ -1505,3 +1665,93 @@ still reads `exposed`, as does a changed `mib` whose own test asserts
 
 Static evidence only: a withheld confirmation says the syntax does not tie the
 assertion to the owner, not that the test would pass for a wrong value.
+
+### Repo exposure agrees (#19151)
+
+`ripr check --mode ready --format repo-exposure-json` grades a seam through its
+own grip path, so the withholding above did not reach it: the `is_at_least_mib`
+and `Size::mib` `return_value` seams stayed `strongly_gripped` on the
+proximity-only `mib_constant`. Acceptance: for a `return_value` seam, when
+another related test reaches the owner by a call, an oracle of a test related
+only by proximity (or by assertion affinity, a name match for a function owner)
+whose operands share only upper-case constant names with the seam's expression
+is not credited to the seam's stages. It applies the same constant-like rule as
+the check path (`argument_fold::is_const_like`, the same assertion operand
+text), the same opaque-macro allowances and the same named-call-path
+allowance (a proximity-only test that calls the owner or an indexed function
+with a name path to it, as in `assert_eq!(capped(30), LIMIT)` where `capped`
+calls the owner, keeps its oracle); the owner's own parameters and
+digit literals do not count as a confirming name (they confirm only an
+assertion bound to the owner, which a proximity-only test is not). `mib_constant`
+calls neither `is_at_least_mib` nor `Size::mib` and compares a value built from
+`units.len()` with `MIB`, so after the change it supplies no oracle for either
+seam and, with the only owner-calling test asserting nothing, both read
+`reachable_unrevealed` rather than `strongly_gripped` (the check finding reads
+`weakly_exposed`: it keeps the withheld assertion as a weak oracle). The
+controls hold: a test that calls the owner and asserts its result keeps
+`is_at_least_mib` `strongly_gripped`, and `assert_eq!(Size::mib(2).0, 2 * MIB)`
+keeps `Size::mib` `strongly_gripped`. The honesty corpus pins both readings
+on committed repo-exposure reports: `rust_repo_proximity_constant_token_withheld`
+(`Size::mib` reads `reachable_unrevealed`, with `mib_constant` supplying no
+oracle) and `rust_repo_proximity_constant_token_helper_path_grips` (the
+named-call-path allowance keeps `clamp` `strongly_gripped`).
+
+Documented limits of the repo reading. The named-call-path allowance is the
+check path's, with its limits: a test-only helper (declared in the test module
+or under `#[cfg(test)]`), a helper called through an import alias or a local
+binding, and a function passed by path (`values.map(wrap)`) are not named
+paths. `ripr check` keeps such a test's assertion as a weak oracle
+(`weakly_exposed`); the repo seam drops the oracle, so with no other oracle it
+reads `reachable_unrevealed` (conservative). The rule refuses only a
+constant-name tie: a same-file assertion that shares no name with the seam
+expression, or shares a method, field, type or owner-local name, keeps the
+repo credit it had, where `ripr check` may withhold it (fail-open to the
+earlier repo reading). An owner the name walk cannot follow is left to the
+earlier repo reading: a test with no named call may still run it, and dropping
+its oracle would publish a seam with no oracle where `ripr check` only weakens
+the assertion (fail-open; `ripr check` withholds for these owners). The walk
+is blind when the owner, or any function with a name path to it, is a trait
+method the language calls without naming it (`From::from` run by `.into()`,
+`Default::default`, `Display::fmt`; so a constructor that a `Display` impl
+calls is included), when a `macro_rules!` body mentions the name of the owner
+or of such a function as an identifier (a macro parameter spelled like the
+owner counts, whether or not the macro calls it), or when the chain passes the
+transitive depth. An inherent method that merely shares such a name (`Size::from`,
+`Size::clone`) is not blind. The `predicate_boundary` seam on the same
+expression is not covered. A constant named with one or two characters (`MB`)
+is read like a longer one.
+
+Two further shapes are covered (#19539). The compared operands are read from an
+assertion macro written with the standard-library path (`std::assert_eq!`,
+`core::assert_eq!`, `::std::assert_eq!`) or any delimiter (`assert_eq![..]`,
+`assert_eq!{..}`). A non-constant name shared only with the message or format
+arguments (`"Size conversion"`) is not a tie, so `mib_constant` with
+`std::assert_eq!(units.len() as u64 * MIB, 2_097_152, "Size conversion")` is
+withheld like the bare spelling. A constant named anywhere in the statement
+(operands, message or format arguments) is the constant tie: an assertion whose
+operands share no non-constant name with the owner and that names the constant
+only in its message (`assert_eq!(units.len(), 2, "MIB units")`, or
+`"{}", MIB`) is refused, bare or path-written. A macro under any other path is
+not read and keeps the earlier repo reading. The same operand helper serves the
+`ripr check` return-value confirmation, where the message likewise stops
+confirming an owner token. The implicit-dispatch exemption is keyed on the
+selected owner, not its bare name: a free function or an inherent method is
+never dispatchable, since trait dispatch never selects it (`.into()` runs
+`impl From<u64> for Size`, never an inherent `Size::from`), so `Size::from`
+beside an unrelated `impl From<u64> for Other`, or beside `impl From<u32> for
+Size`, is no longer treated as an owner the name walk cannot follow and reads
+`reachable_unrevealed` when its only test reaches it through the trait call; a
+test that calls `Size::from(2)` directly and asserts on it keeps its grip. A
+trait-impl owner (`impl From<u64> for Size`) stands the rule down, and so does a
+function on the name path to the owner that is itself a trait method. A trait
+method that shares the owner's name (`impl Add for Meters { fn add(..) {
+Size::add(..) } }` calling an inherent `Size::add`) is not read as reaching the
+owner, because the bare-name graph cannot tell that call from an unrelated
+`u64::add(..)`; such an owner reads `reachable_unrevealed`, a known limit on the
+fail-closed side. The honesty corpus pins the
+readings (`rust_repo_proximity_constant_token_path_written_macro_withheld`,
+`rust_repo_proximity_constant_token_constant_named_only_in_the_message_withheld`,
+`rust_repo_proximity_constant_token_unrelated_trait_method_name_withheld`, and
+the control `rust_repo_proximity_constant_token_own_trait_impl_conversion_grips`,
+which pins the trait impl `strongly_gripped` and the inherent seam
+`reachable_unrevealed`).

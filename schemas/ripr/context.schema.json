@@ -51,8 +51,8 @@
       ]
     },
     "severity": {
-      "description": "The finding's configured severity; `off` is refused for findings by the config loader.",
-      "enum": ["info", "warning", "note"]
+      "description": "The finding's configured severity. `off` appears only for an `exposed` finding whose class the repository turned off (`severity.findings.exposed = \"off\"`); the config loader refuses `off` for every other finding class.",
+      "enum": ["info", "warning", "note", "off"]
     },
     "confidence": {"type": "number", "minimum": 0, "maximum": 1},
     "confidence_basis": {

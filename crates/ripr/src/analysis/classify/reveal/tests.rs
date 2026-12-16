@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
 use super::*;
 
 mod self_computed_cap;
@@ -157,6 +158,7 @@ fn field_collection_count_read_refuses_a_preexisting_key() {
             &test,
             &test.assertions[0],
             &|_, _, _| false,
+            &|_| Vec::new(),
         )
     };
     let seeded = "fn case() {\n    let mut shelf = Shelf::new();\n    shelf.stock.insert(\"A\".to_string(), 1);\n    shelf.restock(\"A\", 2);\n    assert_eq!(shelf.stock.len(), 1);\n}";
@@ -316,6 +318,7 @@ fn field_collection_read_refuses_rewrites_and_should_panic() {
             &test,
             &test.assertions[0],
             &|_, getter, field| getter == "entries" && field == "log",
+            &|_| Vec::new(),
         )
     };
     let read = "assert_eq!(o.entries(), &[4]);";
@@ -442,6 +445,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         assertion_has_known_implicit_observer: &|_, _| None,
         owner_return_pin_required: false,
         returned_closure_pin_required: false,
+        owner_is_free_function: false,
         owner_return_pin: &|_, _| false,
         fixture_receiver_pin: &|_, _| false,
         wrapper_return_pin: &|_, _| false,
@@ -460,6 +464,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         effect_state_carried: &|_, _| true,
         setter_writes_field: &|_, _, _| false,
         getter_reads_field: &|_, _, _| false,
+        callee_bodies: &|_| Vec::new(),
         collection_argument_observed: &|_, _| false,
         pushed_literal_observed: &|_, _| false,
         assigned_field_observed: &|_, _| false,
@@ -864,6 +869,7 @@ fn owner_call_precedes_read_refuses_a_homonym_method_on_another_type() {
             &test,
             &test.assertions[0],
             &|_, _, _| true,
+            &|_| Vec::new(),
         )
     };
     assert!(!confirms(
@@ -2202,6 +2208,7 @@ fn discriminate_with_owner_pin(
             assertion_has_known_implicit_observer: &|_, _| None,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &pin,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -2224,6 +2231,7 @@ fn discriminate_with_owner_pin(
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -2309,6 +2317,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 assertion_has_known_implicit_observer: &|_, _| None,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &pin,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -2331,6 +2340,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 assigned_field_observed: &|_, _| false,
                 out_parameter_read: &|_, _| None,
                 getter_reads_field: &|_, _, _| false,
+                callee_bodies: &|_| Vec::new(),
                 getter_reads_key: &|_, _, _| None,
                 owner_argument_names: &[],
                 owner_returns_value: true,
@@ -2498,6 +2508,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -2521,6 +2532,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 assigned_field_observed: &|_, _| false,
                 out_parameter_read: &|_, _| None,
                 getter_reads_field: &|_, _, _| false,
+                callee_bodies: &|_| Vec::new(),
                 getter_reads_key: &|_, _, _| None,
                 owner_argument_names: &[],
                 owner_returns_value: true,
@@ -2619,6 +2631,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &pin,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -2642,6 +2655,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 assigned_field_observed: &|_, _| false,
                 out_parameter_read: &|_, _| None,
                 getter_reads_field: &|_, _, _| false,
+                callee_bodies: &|_| Vec::new(),
                 getter_reads_key: &|_, _, _| None,
                 owner_argument_names: &[],
                 owner_returns_value: true,
@@ -3058,6 +3072,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -3081,6 +3096,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -3161,6 +3177,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -3184,6 +3201,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -3499,6 +3517,7 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             arm_lent_selected: false,
             arm_result_remapped: false,
             owner_scoped_tokens: &empty,
+            operand_literal_tokens: &empty,
             owner_shadowed: false,
             proximity_token_withheld: false,
             sibling_excluded: false,
@@ -4585,6 +4604,7 @@ fn reveal_with_assigned_field_read(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -4608,6 +4628,7 @@ fn reveal_with_assigned_field_read(
             assigned_field_observed,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: false,
@@ -5087,6 +5108,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5110,6 +5132,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -5169,6 +5192,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5192,6 +5216,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -5220,6 +5245,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5243,6 +5269,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -5292,6 +5319,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5315,6 +5343,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -5366,6 +5395,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5389,6 +5419,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -5620,6 +5651,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5643,6 +5675,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -5676,6 +5709,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -5699,6 +5733,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -6163,6 +6198,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     assertion_has_known_implicit_observer: &|_, _| Some(false),
                     owner_return_pin_required: false,
                     returned_closure_pin_required: false,
+                    owner_is_free_function: false,
                     owner_return_pin: &|_, _| false,
                     fixture_receiver_pin: &|_, _| false,
                     wrapper_return_pin: &|_, _| false,
@@ -6181,6 +6217,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     effect_state_carried: &|_, _| true,
                     setter_writes_field: &|_, _, _| false,
                     getter_reads_field: &|_, _, _| false,
+                    callee_bodies: &|_| Vec::new(),
                 },
                 None,
             );
@@ -6252,6 +6289,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 returned_closure_pin_required: false,
                 out_parameter_read: &|_, _| None,
                 owner_return_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -6272,6 +6310,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 effect_state_carried: &|_, _| true,
                 setter_writes_field: &|_, _, _| false,
                 getter_reads_field: &|_, _, _| false,
+                callee_bodies: &|_| Vec::new(),
             },
             None,
         );
@@ -6348,6 +6387,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -6371,6 +6411,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 assigned_field_observed: &|_, _| false,
                 out_parameter_read: &|_, _| None,
                 getter_reads_field: &|_, _, _| false,
+                callee_bodies: &|_| Vec::new(),
                 getter_reads_key: &|_, _, _| None,
                 owner_argument_names: &[],
                 owner_returns_value: true,
@@ -6690,6 +6731,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -6713,6 +6755,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -6807,6 +6850,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 recording_double_observed: &|_, _| false,
                 owner_return_pin_required: false,
                 returned_closure_pin_required: false,
+                owner_is_free_function: false,
                 owner_return_pin: &|_, _| false,
                 fixture_receiver_pin: &|_, _| false,
                 wrapper_return_pin: &|_, _| false,
@@ -6830,6 +6874,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 assigned_field_observed: &|_, _| false,
                 out_parameter_read: &|_, _| None,
                 getter_reads_field: &|_, _, _| false,
+                callee_bodies: &|_| Vec::new(),
                 getter_reads_key: &|_, _, _| None,
                 owner_argument_names: &[],
                 owner_returns_value: true,
@@ -6867,6 +6912,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -6890,6 +6936,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -7075,6 +7122,114 @@ fn proximity_constant_token_withholding_covers_qualified_names_and_keeps_its_exe
         "{}",
         macro_beside.summary
     );
+}
+
+/// #19151: the repo reading of the constant-name withholding. Only an
+/// assertion whose shared names are all constant-like is refused; the owner's
+/// own parameters do not confirm, any other shared name keeps the credit, and
+/// an assertion sharing nothing is not this rule's to refuse.
+#[test]
+fn assertion_shares_only_constant_names_reads_the_shared_names() {
+    let parameters = vec!["count".to_string()];
+    let shares = |expression: &str, assertion: &str| {
+        assertion_shares_only_constant_names(expression, assertion, &parameters)
+    };
+    assert!(shares(
+        "self.0 >= MIB",
+        "assert_eq!(units.len() as u64 * MIB, 2_097_152);"
+    ));
+    assert!(shares(
+        "Size(count * MIB)",
+        "assert_eq!(count * Self::MIB, 2_097_152);"
+    ));
+    // A shared type name is not constant-like and keeps the credit, as in
+    // `ripr check` (#18943: a documented limit).
+    assert!(!shares(
+        "Size(count * MIB)",
+        "assert_eq!(count * Size::MIB, 2_097_152);"
+    ));
+    // A non-constant name the owner does not bind confirms.
+    assert!(!shares(
+        "self.limit >= MIB",
+        "assert_eq!(units.limit * MIB, 2_097_152);"
+    ));
+    // Nothing shared: not a constant-name tie.
+    assert!(!shares("self.0 >= MIB", "assert_eq!(units.len(), 2);"));
+    // A constant of one or two characters is the same tie (#19151 review).
+    assert!(shares(
+        "Size(count * MB)",
+        "assert_eq!(units.len() as u64 * MB, 2_097_152);"
+    ));
+    // A short lower-case name is not a constant and is not read at all.
+    assert!(!shares("Size(count * kb)", "assert_eq!(kb * 2, 2048);"));
+}
+
+/// #19539: the compared operands are read for an assertion macro written with
+/// the standard-library path or another delimiter, never the message.
+#[test]
+fn return_confirmation_operands_read_path_and_delimiter_spellings() {
+    let operands = |text: &str| return_confirmation_operands(text);
+    for text in [
+        "assert_eq!(a, b, \"Size\");",
+        "std::assert_eq!(a, b, \"Size\");",
+        "core::assert_eq!(a, b, \"Size\");",
+        "::std::assert_eq!(a, b, \"Size\");",
+        "assert_eq![a, b, \"Size\"];",
+        "assert_eq!{a, b, \"Size\"}",
+        "std::assert_eq! [a, b, \"Size\"];",
+    ] {
+        let read = operands(text).unwrap_or_default();
+        assert!(
+            read.contains('a') && read.contains('b') && !read.contains("Size"),
+            "{text} read {read:?}"
+        );
+    }
+    // A macro under another path, or a non-assertion, is not read.
+    for text in [
+        "other::assert_eq!(a, b);",
+        "my_assert_eq!(a, b);",
+        "std::println!(\"{}\", a);",
+        "std::assert_eq(a, b);",
+        "let x = std::assert_eq!(a, b);",
+    ] {
+        assert_eq!(operands(text), None, "{text}");
+    }
+    let parameters = vec!["count".to_string()];
+    // The message is not an operand: only `MIB` is shared.
+    assert!(assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
+        &parameters
+    ));
+    // An operand that names the type still keeps the credit.
+    assert!(!assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(Size(units.len() as u64 * MIB).0, 2_097_152);",
+        &parameters
+    ));
+    // A constant named only in the message or format arguments is still the
+    // constant tie (#19539); a type name there is not an operand tie.
+    for text in [
+        "assert_eq!(units.len(), 2, \"MIB units\");",
+        "std::assert_eq!(units.len(), 2, \"MIB units\");",
+        "assert_eq![units.len(), 2, \"MIB units\"];",
+        "assert_eq!{units.len(), 2, \"MIB units\"}",
+        "std::assert_eq!(units.len(), 2, \"{}\", MIB);",
+        "std::assert!(units.len() > 0, \"MIB units\");",
+        "core::assert_ne!(units.len(), 0, \"MIB\");",
+        "std::assert_eq!(units.len(), 2, \"Size MIB\");",
+    ] {
+        assert!(
+            assertion_shares_only_constant_names("Size(count * MIB)", text, &parameters),
+            "{text}"
+        );
+    }
+    // The type named only in the message, with no constant, ties nothing.
+    assert!(!assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(units.len(), 2, \"Size\");",
+        &parameters
+    ));
 }
 
 fn probe_named_lower() -> Probe {
@@ -7576,6 +7731,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -7599,6 +7755,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -8135,6 +8292,7 @@ fn tax_reveal_with_operand(
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
             returned_closure_pin_required: false,
+            owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
@@ -8158,6 +8316,7 @@ fn tax_reveal_with_operand(
             assigned_field_observed: &|_, _| false,
             out_parameter_read: &|_, _| None,
             getter_reads_field: &|_, _, _| false,
+            callee_bodies: &|_| Vec::new(),
             getter_reads_key: &|_, _, _| None,
             owner_argument_names: &[],
             owner_returns_value: true,
@@ -8261,6 +8420,80 @@ fn numeric_literal_token_confirms_only_in_an_assertion_calling_the_owner() {
     );
 }
 
+/// #18046: only the folded value of a literal-only arithmetic expression
+/// spells its result through a digit token; any other digit token of an
+/// arithmetic value is an operand.
+#[test]
+fn literal_value_tokens_name_the_expression_value_not_its_operands() {
+    let tokens = literal_value_tokens;
+    assert_eq!(tokens("8 * 100"), vec!["800".to_string()]);
+    assert_eq!(tokens("return 8 * 100;"), vec!["800".to_string()]);
+    assert_eq!(tokens("total: 8 * 100,"), vec!["800".to_string()]);
+    assert!(tokens("100 - dist(a, b) * 90 / len").is_empty());
+    assert!(tokens("return 100 - n;").is_empty());
+    assert!(tokens("total: qty * 100,").is_empty());
+    assert!(tokens("Self::MAX").is_empty());
+}
+
+#[test]
+fn only_arithmetic_values_withhold_their_operand_literals() {
+    assert!(is_arithmetic_value("100 - dist(a, b) * 90 / len"));
+    assert!(is_arithmetic_value("return qty * 100;"));
+    // A continuation line of a multi-line expression.
+    assert!(is_arithmetic_value("* 100 / len"));
+    assert!(!is_arithmetic_value("x > 101"));
+    assert!(!is_arithmetic_value("n + 1 == 100"));
+    assert!(!is_arithmetic_value("Some(100)"));
+    assert!(!is_arithmetic_value("Ok(100)"));
+    assert!(!is_arithmetic_value("(100, 200)"));
+    assert!(!is_arithmetic_value("x => 100,"));
+    assert!(!is_arithmetic_value("y: 100,"));
+    assert!(!is_arithmetic_value("-100"));
+    // Operators inside strings and comments do not compute the value.
+    assert!(!is_arithmetic_value("format!(\"{} - {}\", a, 100)"));
+    assert!(!is_arithmetic_value("100 // a - b"));
+}
+
+/// #18046 end to end: an owner-bound assertion whose expected value equals
+/// an operand literal of a changed arithmetic value does not confirm; the
+/// value a literal-only expression folds to, a bare or wrapped literal, a
+/// comparison's boundary literal and an input passed to the owner still do.
+#[test]
+fn an_operand_literal_confirms_only_as_an_owner_input_never_as_the_expected_value() {
+    let state = |expression: &str, assertion: &str| {
+        let test = test_with_assertions("owner_pin", vec![exact(assertion)]);
+        let (discriminate, _) = tax_reveal(expression, &test, &[], &|_, _| false);
+        discriminate.state
+    };
+    let tail = "100 - amount * 90 / len";
+    assert_eq!(state(tail, "assert_eq!(100, tax(0));"), StageState::Weak);
+    assert_eq!(state(tail, "assert_eq!(tax(0), 100);"), StageState::Weak);
+    // The changed value spells `100` itself.
+    assert_eq!(state("100", "assert_eq!(100, tax(0));"), StageState::Yes);
+    assert_eq!(
+        state("Some(100)", "assert_eq!(tax(0), Some(100));"),
+        StageState::Yes
+    );
+    assert_eq!(
+        state("amount > 101", "assert!(!tax(101));"),
+        StageState::Yes
+    );
+    // The fold's value confirms; its operand does not.
+    assert_eq!(
+        state("8 * 100", "assert_eq!(tax(1), 800);"),
+        StageState::Yes
+    );
+    assert_eq!(
+        state("8 * 100", "assert_eq!(tax(1), 100);"),
+        StageState::Weak
+    );
+    // #5830: an operand passed as the owner's input keeps its credit.
+    assert_eq!(
+        state("amount * 8 / 100", "assert_eq!(tax(100), 8);"),
+        StageState::Yes
+    );
+}
+
 #[test]
 fn discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion() {
     let assertion = "assert_eq!(matches!(Some(100), Some(_)), true);";
@@ -8280,18 +8513,23 @@ fn discarded_owner_result_cannot_confirm_an_unrelated_wildcard_assertion() {
 
     // A named underscore binding can carry a real owner result. A
     // discarded call's type annotation cannot shadow that result either.
-    for (body, assertion) in [
+    // The first case pins through the owner-scoped digit token alone, so its
+    // changed value is the bare `100` it spells: an operand `100` of
+    // `amount * 8 / 100` no longer confirms as an expected value (#18046).
+    for (expression, body, assertion) in [
         (
+            "100",
             "let _amount = tax(1250); assert_eq!(_amount, 100);",
             "assert_eq!(_amount, 100);",
         ),
         (
+            "amount * 8 / 100",
             "let amount = tax(1250); let _: amount = tax(2500); assert_eq!(amount, 100);",
             "assert_eq!(amount, 100);",
         ),
     ] {
         let bound = test_with_body_assertions("bound_tax", body, vec![exact(assertion)]);
-        let (discriminate, _) = tax_reveal("amount * 8 / 100", &bound, &[], &|_, _| false);
+        let (discriminate, _) = tax_reveal(expression, &bound, &[], &|_, _| false);
         assert_eq!(
             discriminate.state,
             StageState::Yes,
@@ -8833,5 +9071,792 @@ fn a_macro_or_receiver_named_with_a_multibyte_mark_fails_closed() {
         "fn t() { order.add(1); }",
         "order",
         "add"
+    ));
+}
+
+#[test]
+fn whole_field_compares_helpers_in_both_operand_orders() {
+    for (setup, other, expected) in [
+        ("", "make_bag(20).items", false),
+        ("", "unresolved(20)", false),
+        ("", "make_bag::<u32>(20).items", false),
+        ("let d = make_bag(20).items;", "d", false),
+        ("let\n d = make_bag(20).items;", "d", false),
+        ("", "vec![20]", true),
+        ("", "&[20][..]", true),
+        ("let d = vec![20];", "d", true),
+        (
+            "let d = make_bag(20).items; { let d = vec![20]; let _ = d; }",
+            "d",
+            false,
+        ),
+        ("let n = 20;", "&[n][..]", true),
+        ("let n = 20; let d = [n];", "&d[..]", true),
+        ("", "&[make_bag(20).items[0]][..]", false),
+        ("", "expected().items", true),
+        ("", r#"expected_msg("add")"#, true),
+    ] {
+        for (left, right) in [("c.items", other), (other, "c.items")] {
+            let assertion = format!("assert_eq!({left}, {right});");
+            let body =
+                format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+            let test = TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions(
+                    "t",
+                    &body,
+                    vec![OracleFact {
+                        line: 5 + setup.matches('\n').count(),
+                        ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    }],
+                )
+            };
+            let bodies = |name: &str| {
+                if name == "expected_msg" {
+                    return vec!["vec![20]".to_owned()];
+                }
+                TWIN_LIB
+                    .iter()
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, body)| (*body).to_owned())
+                    .collect()
+            };
+            assert_eq!(
+                field_collection_observer_confirms(
+                    "items",
+                    false,
+                    true,
+                    None,
+                    OwnerCall::from_symbol("src/lib.rs::impl Bag::add"),
+                    &test,
+                    &test.assertions[0],
+                    &|_, _, _| false,
+                    &bodies,
+                ),
+                expected,
+                "{setup} {assertion}"
+            );
+        }
+    }
+}
+
+/// #19097: a helper that runs the owner hides inside a struct-literal field
+/// initialiser, a turbofish wrapper call or a whole-receiver comparison; the
+/// compared side still moves with the changed write. Literal-only wrappers
+/// and helpers that never reach the owner stay independent.
+#[test]
+fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), String> {
+    for (setup, left, other, dependent) in [
+        (
+            "",
+            "c.items",
+            "Bag { items: make_bag(20).items }.items",
+            true,
+        ),
+        ("", "c.items", "Wrapper { v: make_bag(20).items }.v", true),
+        (
+            "",
+            "c.items",
+            "Wrapper::<u32> { v: make_bag(20).items }.v",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Ok::<_, ()>(make_bag(20)).unwrap().items",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Result::<_, ()>::Ok(make_bag(20)).unwrap().items",
+            true,
+        ),
+        (
+            "",
+            "c.items",
+            "Ok::<Vec<u32>, ()>(make_bag(20).items).unwrap()",
+            true,
+        ),
+        ("", "c", "Bag { items: make_bag(20).items }", true),
+        ("", "&c", "&Bag { items: make_bag(20).items }", true),
+        ("let d = Bag { items: make_bag(20).items };", "c", "d", true),
+        ("let mut d = Bag::new(); d.add(20);", "c", "d", true),
+        ("", "c.items", "Bag { items: vec![21] }.items", false),
+        ("", "c.items", "Wrapper { v: vec![21] }.v", false),
+        ("", "c.items", "Ok::<_, ()>(vec![21]).unwrap()", false),
+        ("", "c.items", "Bag { items: free_items(21) }.items", false),
+        ("", "c", "Bag { items: vec![21] }", false),
+        ("", "&c", "&Bag { items: vec![21] }", false),
+    ] {
+        for (first, second) in [(left, other), (other, left)] {
+            let assertion = format!("assert_eq!({first}, {second});");
+            let body =
+                format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+            let test = TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions(
+                    "t",
+                    &body,
+                    vec![OracleFact {
+                        line: 5,
+                        ..oracle(&assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    }],
+                )
+            };
+            let bodies = |name: &str| {
+                if name == "free_items" {
+                    return vec!["fn free_items(x: u32) -> Vec<u32> { vec![x] }".to_owned()];
+                }
+                TWIN_LIB
+                    .iter()
+                    .filter(|(known, _)| *known == name)
+                    .map(|(_, body)| (*body).to_owned())
+                    .collect()
+            };
+            let reads = assertion_field_collection_reads(&assertion, "items", true, true);
+            let owner =
+                OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+            assert_eq!(
+                field_collection_compared_side_owner_dependent(
+                    "items",
+                    &reads,
+                    owner,
+                    &test,
+                    &test.assertions[0],
+                    &|_, _, _| false,
+                    &bodies,
+                ),
+                dependent,
+                "{setup} {assertion}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #19097: a turbofish generic list is one argument group, so its comma
+/// does not split an assertion operand; a `->` inside it does not close it.
+#[test]
+fn turbofish_generic_commas_do_not_split_arguments() {
+    for (text, expected) in [
+        (
+            "c.items, Ok::<_, ()>(x).unwrap()",
+            vec!["c.items", "Ok::<_, ()>(x).unwrap()"],
+        ),
+        (
+            "Result::<_, ()>::Ok(x).unwrap(), c.items",
+            vec!["Result::<_, ()>::Ok(x).unwrap()", "c.items"],
+        ),
+        ("f::<Vec<u8>, ()>(), 1", vec!["f::<Vec<u8>, ()>()", "1"]),
+        (
+            "g::<fn() -> u8, u8>(), 2",
+            vec!["g::<fn() -> u8, u8>()", "2"],
+        ),
+        ("a < b, c > d", vec!["a < b", "c > d"]),
+        (
+            "x :: < u8 , u16 > ( ), 3",
+            vec!["x :: < u8 , u16 > ( )", "3"],
+        ),
+    ] {
+        assert_eq!(split_top_level_arguments(text), Some(expected), "{text}");
+    }
+}
+
+/// #18003: judge whether `binding` is independent of the owner `add` at the
+/// last line of a test body, with `lib` standing for the crate's functions.
+fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&str]) -> bool {
+    let body = format!("fn t() {{\n{lines}\n    assert_eq!(c.items, d.items);\n}}");
+    let test = TestSummary {
+        start_line: 1,
+        ..test_with_body_assertions("t", &body, Vec::new())
+    };
+    let bodies = |name: &str| -> Vec<String> {
+        lib.iter()
+            .filter(|(fn_name, _)| *fn_name == name)
+            .map(|(_, body)| (*body).to_string())
+            .collect()
+    };
+    let owner_fed: std::collections::BTreeMap<&str, Option<&str>> =
+        fed.iter().map(|name| (*name, None)).collect();
+    TwinIndependence {
+        test: &test,
+        owner: "add",
+        path: "items",
+        read_line: body.lines().count() - 1,
+        callee_bodies: &bodies,
+        owner_fed: &owner_fed,
+        body_cache: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+        visiting: std::cell::RefCell::new(Vec::new()),
+    }
+    .binding_independent(binding, 0)
+}
+
+const TWIN_LIB: &[(&str, &str)] = &[
+    (
+        "make_bag",
+        "fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+    ),
+    (
+        "with",
+        "fn with(mut self, x: u32) -> Self { self.add(x); self }",
+    ),
+    (
+        "with_items",
+        "fn with_items(items: Vec<u32>) -> Self { Bag { items } }",
+    ),
+    (
+        "expected",
+        "fn expected() -> Bag { Bag { items: vec![21] } }",
+    ),
+    (
+        "items_of",
+        "fn items_of(x: u32) -> Vec<u32> { make_bag(x).items }",
+    ),
+    ("via_helper", "fn via_helper() -> Bag { make_bag(1) }"),
+    ("deep", "fn deep() -> Bag { via_helper() }"),
+    ("new", "fn new() -> Self { Bag { items: Vec::new() } }"),
+    ("fill", "fn fill(b: &mut Bag) { b.add(1); }"),
+    ("touch", "fn touch(b: &mut Bag) { b.items.clear(); }"),
+];
+
+/// #18413: a compared block, `if` or `match` side is read as a whole-object
+/// operand by the extractor but builds values ripr does not follow.
+#[test]
+fn a_block_if_or_match_compared_side_cannot_confirm_an_effect() {
+    let blocked = |side: &str| compares_block_expression(&format!("assert_eq!(c.items, {side});"));
+    assert!(blocked("{ make_bag(20).items }"));
+    assert!(blocked("{ let b = make_bag(20);\nb.items }"));
+    assert!(blocked("if true { make_bag(20).items } else { vec![] }"));
+    assert!(blocked("match 1 { _ => make_bag(20).items }"));
+    assert!(blocked("&{ make_bag(20).items }"));
+    assert!(blocked("({ make_bag(20).items })"));
+    assert!(blocked("(if true { make_bag(20).items } else { vec![] })"));
+    assert!(blocked("(match 1 { _ => make_bag(20).items })"));
+    assert!(blocked("(unsafe { make_bag(20).items })"));
+    assert!(blocked("(({ make_bag(20).items }))"));
+    assert!(blocked(
+        "*&(if true { make_bag(20).items } else { vec![] })"
+    ));
+    assert!(blocked("std::convert::identity({ make_bag(20).items })"));
+    assert!(blocked("Vec::from({ make_bag(20).items })"));
+    assert!(blocked("vec!{make_bag(20).items}.concat()"));
+    // Identifier lookalikes are not keywords.
+    assert!(!blocked("iffy"));
+    assert!(!blocked("matcher.items"));
+    assert!(!blocked("format_it()"));
+    assert!(compares_block_expression(
+        "assert_eq!({ make_bag(20).items }, c.items);"
+    ));
+    // Struct literals, literals, paths and calls are not block expressions.
+    assert!(!blocked("Bag { items: vec![21] }.items"));
+    assert!(!blocked("vec![21]"));
+    assert!(!blocked("Vec::from([21])"));
+    assert!(!blocked("EXPECTED"));
+    assert!(!blocked("expected()"));
+    assert!(!compares_block_expression(
+        "assert_eq!(c, Bag { items: vec![21] });"
+    ));
+    // Macros the side splitter does not know, generic commas and `const`
+    // blocks still refuse.
+    for text in [
+        "debug_assert_eq!(c.items, { make_bag(20).items });",
+        "pretty_assertions::assert_eq!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items.iter().copied().collect::<HashMap<_, _>>(), { make_bag(20).items });",
+        "assert_ne!(c.items, { make_bag(20).items });",
+        "assert_eq!(c.items, const { make_bag(20).items });",
+        "assert_eq!(c.items, 'a: { make_bag(20).items });",
+        "assert_eq!(\n    c.items,\n    {\n        make_bag(20).items\n    }\n);",
+    ] {
+        assert!(compares_block_expression(text), "{text}");
+    }
+    // Braces inside strings, comments and format messages are not blocks.
+    for text in [
+        r#"assert_eq!(c.items, vec![20], "{x} {}", "{");"#,
+        "assert_eq!(c.items, vec![20]); // { make_bag(20).items }",
+        r#"assert_eq!(c.items, vec![20], "if { match }");"#,
+        r##"assert_eq!(c.items, vec![20], r#"{"#);"##,
+        "assert_eq!(c.first, Some('{'));",
+    ] {
+        assert!(!compares_block_expression(text), "{text}");
+    }
+}
+
+#[test]
+fn a_twin_built_without_the_owner_is_independent() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(ok("    let d = Bag { items: vec![20] };"));
+    assert!(ok("    let d = Bag::new();"));
+    assert!(ok("    let d = Bag::with_items(vec![21]);"));
+    // A same-file fixture helper that never reaches the owner.
+    assert!(ok("    let d = expected();"));
+    // A std constructor no crate function declares.
+    assert!(ok("    let d = Bag::from_iter(vec![21]);"));
+    // An alias of a literal-built binding is judged through the alias.
+    assert!(ok("    let e = Bag { items: vec![21] };\n    let d = e;"));
+    // A shadowing `let` replaces an owner-fed earlier one.
+    assert!(ok(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let d = Bag::with_items(vec![21]);"
+    ));
+    // A `&mut` borrow handed to a callee that never reaches the owner.
+    assert!(ok("    let mut d = Bag::new();\n    touch(&mut d);"));
+    // A reassignment to an independent value.
+    assert!(ok("    let mut d = make_bag(1);\n    d = Bag::new();"));
+}
+
+#[test]
+fn twin_reassignments_and_aliases_use_the_binding_visible_at_the_read() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(!ok(
+        "let d = make_bag(20); { let mut d = expected(); d = expected(); let _ = d; }"
+    ));
+    // #18414's twin history fails closed on definitions at mixed block
+    // depths, so a closed-block shadow or a shadowed alias source leaves the
+    // live value unresolved: an over-narrowing that never credits.
+    assert!(!ok(
+        "let d = ((expected())); { let (d,) = (make_bag(20),); let _ = d; }"
+    ));
+    assert!(!ok(
+        "let mut d = expected(); { let d = { d = make_bag(20); expected() }; let _ = d; }"
+    ));
+    assert!(!ok(
+        "let d = expected(); { let mut d = Bag::new(); d.add(20); }"
+    ));
+    assert!(!ok("let mut d = expected(); { d = make_bag(20); }"));
+    assert!(!ok("let mut d = make_bag(20); { d = expected(); }"));
+    assert!(!ok("let mut d = make_bag(20); if flag { d = expected(); }"));
+    assert!(!ok("let e = make_bag(20); let d = e; let e = expected();"));
+    assert!(!ok("let e = expected(); let d = e; let e = make_bag(20);"));
+}
+
+#[test]
+fn a_twin_built_through_the_owner_out_of_sight_is_unresolved() {
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(bad("    let d = make_bag(20);"));
+    assert!(bad("    let d = Bag::new().with(20);"));
+    assert!(bad("    let d = c.clone();"));
+    assert!(bad("    let d = c;"));
+    // One level deeper than the helper's own body is still seen, two is not.
+    assert!(bad("    let d = via_helper();"));
+    assert!(bad("    let d = deep();"));
+    assert!(bad("    let d = { let mut x = Bag::new(); x };"));
+    assert!(bad(
+        "    let d = if ready { Bag::new() } else { Bag::new() };"
+    ));
+    // An alias of an owner-fed or helper-built binding.
+    assert!(bad("    let e = make_bag(20);\n    let d = e;"));
+    assert!(bad(
+        "    let mut e = Bag::new();\n    e.add(20);\n    let d = e;"
+    ));
+    // A reassignment, not just the last `let`, decides.
+    assert!(bad("    let mut d = Bag::new();\n    d = make_bag(20);"));
+    // A pattern `let` cannot be traced to its element.
+    assert!(bad("    let (d, _k) = (make_bag(20), 1);"));
+    assert!(bad("    let d: Bag;"));
+    // A `&mut` escape to a callee that reaches the owner, or to none at all.
+    assert!(bad("    let mut d = Bag::new();\n    fill(&mut d);"));
+    assert!(bad("    let mut d = Bag::new();\n    let r = &mut d;"));
+    // An argument that is itself owner-built.
+    assert!(bad(
+        "    let e = make_bag(1);\n    let d = Bag::with_items(e.items);"
+    ));
+    // Shadowed the other way round: the live `let` is the helper.
+    assert!(bad("    let d = Bag::new();\n    let d = make_bag(1);"));
+}
+
+#[test]
+fn an_unresolvable_callee_fails_closed() {
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    // An import alias or any name the crate does not declare is unresolved.
+    assert!(bad("    let d = mb(20);"));
+    assert!(bad("    let d = external::make(20);"));
+    // A local closure called with a `&mut` borrow hides its body.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    let f = |b: &mut Bag| b.add(20);\n    f(&mut d);"
+    ));
+    // The owner named as a function pointer.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    let f = Bag::add;\n    f(&mut d, 20);"
+    ));
+    assert!(bad(
+        "    let d = [20].into_iter().fold(Bag::new(), Bag::with);"
+    ));
+}
+
+/// #18003 re-review: a crate `new` that builds with `Vec::new()` must not
+/// make every call named `new` resolve to itself and read as unresolved.
+#[test]
+fn a_call_resolves_by_its_path_qualifier_not_its_bare_name() {
+    let lib: &[(&str, &str)] = &[
+        (
+            "Bag::new",
+            "fn new() -> Self { Self { items: Vec::new() } }",
+        ),
+        ("new", "fn new() -> Self { Self { items: Vec::new() } }"),
+        (
+            "mk",
+            "fn mk(v: u32) -> Vec<u32> { let mut o = Vec::new(); o.push(v); o }",
+        ),
+        ("make", "fn make() -> Bag { Bag::new() }"),
+    ];
+    let ok = |lines: &str| twin_independent(lines, "d", lib, &["c"]);
+    assert!(ok("    let mut d = Bag::new();\n    d.items.push(21);"));
+    assert!(ok("    let d = Bag { items: mk(21) };"));
+    assert!(ok("    let d = make();"));
+    assert!(ok("    let d = Vec::<u32>::new();"));
+    assert!(ok("    let d = String::from(\"x\");"));
+    // A trait path or method named like the std call still resolves by name.
+    let dependent: &[(&str, &str)] = &[
+        ("Fill::push", "fn push(&mut self, x: u32) { self.add(x) }"),
+        ("push", "fn push(&mut self, x: u32) { self.add(x) }"),
+        ("extend", "fn extend(&mut self, x: u32) { self.add(x) }"),
+    ];
+    assert!(!twin_independent(
+        "    let mut d = Bag::new();\n    Fill::push(&mut d, 1);",
+        "d",
+        dependent,
+        &["c"]
+    ));
+    assert!(!twin_independent(
+        "    let mut d = Bag::new();\n    d.extend(1);",
+        "d",
+        dependent,
+        &["c"]
+    ));
+    // A local named like a longer callee does not hide it (`let dx`).
+    assert!(ok("    let dx = 1;\n    let d = make();"));
+}
+
+#[test]
+fn a_helper_that_names_the_owner_as_a_pointer_is_unresolved() {
+    let lib: &[(&str, &str)] = &[
+        (
+            "feed_ptr",
+            "fn feed_ptr(b: &mut Bag, x: u32) { let f = Bag::add; f(b, x); }",
+        ),
+        (
+            "feed_map",
+            "fn feed_map(b: &mut Bag) { [1].iter().copied().for_each(|v| Bag::add(b, v)); }",
+        ),
+    ];
+    assert!(!twin_independent(
+        "    let mut d = Bag::new();\n    feed_ptr(&mut d, 20);",
+        "d",
+        lib,
+        &["c"]
+    ));
+    assert!(!twin_independent(
+        "    let mut d = Bag::new();\n    feed_map(&mut d);",
+        "d",
+        lib,
+        &["c"]
+    ));
+}
+
+#[test]
+fn a_later_statement_mixing_the_twin_with_an_owner_fed_side_is_dependent() {
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(bad(
+        "    let mut d = Bag::new();\n    std::mem::swap(&mut d, &mut c);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d = std::mem::replace(&mut c, Bag::new());"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.items.extend(c.items.iter().copied());"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.items = c.items.clone();"
+    ));
+    // Struct update from an owner-fed side, and a field fed by it.
+    assert!(bad("    let d = Bag { ..c.clone() };"));
+    assert!(bad("    let d = Bag { items: c };"));
+}
+
+#[test]
+fn a_same_named_method_on_another_type_does_not_hide_a_twin() {
+    // `Other::add` is not the owner's body, but a callee named like the owner
+    // is refused outright rather than resolved by type.
+    let lib: &[(&str, &str)] = &[(
+        "other_bag",
+        "fn other_bag() -> Other { let mut o = Other::new(); o.add(20); o }",
+    )];
+    assert!(!twin_independent(
+        "    let d = other_bag();",
+        "d",
+        lib,
+        &["c"]
+    ));
+    // A binding of another type built with a literal stays independent.
+    assert!(twin_independent(
+        "    let d = Other { items: vec![21] };",
+        "d",
+        lib,
+        &["c"]
+    ));
+}
+
+/// #18003 publisher review: operator overloads, std methods that dispatch to
+/// a crate trait impl under another name, and crate macros may all run the
+/// owner out of sight.
+#[test]
+fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
+    let lib: &[(&str, &str)] = &[
+        (
+            "add_assign",
+            "fn add_assign(&mut self, x: u32) { self.add(x); }",
+        ),
+        (
+            "shl",
+            "fn shl(mut self, x: u32) -> Bag { self.add(x); self }",
+        ),
+        (
+            "from_iter",
+            "fn from_iter<I>(i: I) -> Bag { let mut b = Bag::new(); for x in i { b.add(x); } b }",
+        ),
+        (
+            "from",
+            "fn from(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+        ),
+        (
+            "via_macro",
+            "fn via_macro(x: u32) -> Bag { let mut b = Bag::new(); fill_m!(b, x); b }",
+        ),
+        (
+            "via_op",
+            "fn via_op(x: u32) -> Bag { let mut b = Bag::new(); b += x; b }",
+        ),
+    ];
+    let bad = |lines: &str| !twin_independent(lines, "d", lib, &["c"]);
+    assert!(bad("    let mut d = Bag::new();\n    d += 20;"));
+    assert!(bad("    let d = Bag::new() << 20;"));
+    assert!(bad("    let d: Bag = vec![20].into_iter().collect();"));
+    assert!(bad("    let d: Bag = 20.into();"));
+    assert!(bad("    let d = via_macro(20);"));
+    assert!(bad("    let d = via_op(20);"));
+    assert!(bad("    let mut d = Bag::new();\n    fill_m!(d, 20);"));
+    assert!(bad("    let d = bag![20];"));
+    // A std method backed by a crate Clone or Default impl that runs the owner.
+    let backed: &[(&str, &str)] = &[
+        (
+            "clone",
+            "fn clone(&self) -> Bag { let mut b = Bag::new(); b.add(20); b }",
+        ),
+        (
+            "default",
+            "fn default() -> Bag { let mut b = Bag::new(); b.add(20); b }",
+        ),
+    ];
+    let bad_backed = |lines: &str| !twin_independent(lines, "d", backed, &["c"]);
+    assert!(bad_backed(
+        "    let e = Bag { items: vec![20] };\n    let d = e.to_owned();"
+    ));
+    assert!(bad_backed(
+        "    let o: Option<Bag> = None;\n    let d = o.unwrap_or_default();"
+    ));
+    // Without such impls the same shapes stay independent.
+    let ok = |lines: &str| twin_independent(lines, "d", &[], &["c"]);
+    assert!(ok("    let mut d = Bag::new();\n    d.items.push(20 + 0);"));
+    assert!(ok(
+        "    let d = Bag { items: vec![20].into_iter().collect() };"
+    ));
+    assert!(ok("    let d = Bag { items: vec![20] }.clone();"));
+    assert!(ok(
+        "    let d = Some(Bag { items: vec![20] }).expect(\"ok\");"
+    ));
+    assert!(ok("    let d = Bag { items: format!(\"x\").into() };"));
+    // A binding to a numeric literal feeding the twin.
+    assert!(ok("    let x = 20;\n    let d = Bag { items: vec![x] };"));
+    assert!(ok("    let x = 20u32;\n    let d = Some(vec![x]);"));
+    // A range or a method on a literal is not a literal.
+    let owner_lib: &[(&str, &str)] = &[(
+        "make_bag",
+        "fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+    )];
+    let bad_lib = |lines: &str| !twin_independent(lines, "d", owner_lib, &["c"]);
+    assert!(bad_lib(
+        "    let n = make_bag(20).items[0];\n    let r = 0..n;\n    let d = Bag { items: vec![r.end] };"
+    ));
+    assert!(bad_lib(
+        "    let n = make_bag(20).items[0];\n    let r = 1.max(n);\n    let d = Bag { items: vec![r] };"
+    ));
+    assert!(twin_numeric_literal("1_000u64"));
+    assert!(twin_numeric_literal("1.5f32"));
+    assert!(!twin_numeric_literal("0..n"));
+    assert!(!twin_numeric_literal("1.max"));
+    assert!(!twin_numeric_literal("20abc"));
+}
+
+/// #19377: a helper call written inline in a method argument on the twin is
+/// judged for owner independence like the let-bound and `&mut` forms.
+#[test]
+fn a_helper_call_inline_in_a_twin_method_argument_is_judged() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let twin = "    let mut d = Bag { items: vec![] };\n";
+    let fresh = "    let mut d = Bag::new();\n";
+    for head in [twin, fresh] {
+        assert!(bad(&format!(
+            "{head}    d.items.extend(make_bag(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(make_bag::<u32>(20).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend(items_of(20));")));
+        assert!(bad(&format!("{head}    d.items.push(items_of(20)[0]);")));
+        assert!(bad(&format!(
+            "{head}    d.items.append(&mut make_bag(20).items);"
+        )));
+        assert!(bad(&format!(
+            "    let n = 20;\n{head}    d.items.extend(make_bag(n).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend(unresolved(20));")));
+        // An all-caps static fn pointer is not a constructor.
+        assert!(bad(&format!("{head}    d.items.extend(MAKE(20).items);")));
+        // A local closure bound to an uppercase name is judged like any
+        // local closure.
+        assert!(bad(&format!(
+            "{head}    let Make = |n: u32| make_bag(n);\n    d.items.extend(Make(20).items);"
+        )));
+    }
+    // The compared side may be a clone of the twin's field.
+    assert!(bad(&format!(
+        "{twin}    d.items.extend(make_bag(20).items);\n    let _ = d.items.clone();"
+    )));
+    // Owner-free arguments keep their credit.
+    for head in [twin, fresh] {
+        assert!(ok(&format!("{head}    d.items.extend(vec![21]);")));
+        assert!(ok(&format!("{head}    d.items.push(21);")));
+        // A tuple pattern after `let` is not a call.
+        assert!(ok(&format!(
+            "{head}    d.items.push(21);\n    let (..) = (d.items.len(), 1);"
+        )));
+        assert!(ok(&format!("{head}    d.items.extend(expected().items);")));
+        assert!(ok(&format!("{head}    d.items.extend(Vec::<u32>::new());")));
+        assert!(ok(&format!("{head}    d.items.push(Some(21).unwrap());")));
+        assert!(ok(&format!(
+            "{head}    d.items.push(Line(Sku(\"B\".to_string()), 2));"
+        )));
+    }
+}
+
+/// #18003 queue ejection: a twin whose compared field is wholly replaced
+/// after the owner ran (`clear` or an assignment at the declaration's own
+/// depth) is judged only by what follows, so it keeps credit; a rewrite in a
+/// nested block, or owner work after it, does not.
+#[test]
+fn a_field_rewritten_after_the_owner_is_judged_from_the_rewrite() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(ok(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.clear();\n    d.items.push(20);"
+    ));
+    assert!(ok(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.clear(); d.items.push(20);"
+    ));
+    assert!(ok("    let mut d = make_bag(20);\n    d.items = vec![20];"));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    if ready() { d.items.clear(); }\n    d.items.push(20);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.items.clear();\n    d.add(20);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items = make_bag(20).items;"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items = c.items.clone();"
+    ));
+    // A snapshot taken before the rewrite carries the owner's effect back.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let snap = d.items.clone();\n    d.items.clear();\n    d.items.extend(snap);"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let snap = d.items.clone();\n    let kept = snap;\n    d.items.clear();\n    d.items.extend(kept);"
+    ));
+    // A snapshot held in another binding's field and assigned back as the
+    // rewrite itself.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let mut e = Bag::new();\n    e.items = d.items.clone();\n    d.items.clear();\n    d.items = e.items;"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let mut e = Bag::new();\n    e.items = d.items.clone();\n    d.items = e.items;"
+    ));
+    // A value declared independently after the rewrite is not a snapshot.
+    assert!(ok(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.clear();\n    let x = 20;\n    d.items.push(x);"
+    ));
+    // Owner work without a rewrite stays dependent.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    d.items.sort();"
+    ));
+}
+
+/// #18003 review: the live definition of a twin is not simply the textually
+/// last `let` or reassignment. One inside an `if`, an inner block or a loop
+/// body may not run or may not reach the read, so the owner-built outer
+/// definition can still be the compared value.
+#[test]
+fn a_nested_rebinding_does_not_replace_an_owner_built_twin() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(bad("    let d = make_bag(20);"));
+    assert!(bad(
+        "    let mut d = make_bag(20);\n    if flag() { d = Bag::new(); }"
+    ));
+    assert!(bad(
+        "    let d = make_bag(20);\n    { let d = Bag::new(); let _ = d.items.len(); }"
+    ));
+    assert!(bad(
+        "    let mut d = make_bag(20);\n    for _ in 0..0 { d = Bag::new(); }"
+    ));
+    // An assignment in a match arm or a closure body cannot be traced.
+    assert!(bad(
+        "    let mut d = Bag::new();\n    match k { 1 => d = make_bag(20), _ => {} }"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    let mut f = || d = make_bag(20);\n    f();"
+    ));
+    // A same-depth reassignment still replaces the earlier definition.
+    assert!(ok("    let mut d = make_bag(20);\n    d = Bag::new();"));
+}
+
+/// #18003 CodeRabbit review: values fed into the twin, turbofish calls,
+/// repeat-count `vec!`, shadowed aliases, uppercase snapshots and a crate
+/// type named like a std one.
+#[test]
+fn values_fed_into_a_twin_are_traced() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    assert!(bad(
+        "    let e = make_bag(20);\n    let mut d = Bag::new();\n    d.items.extend(e.items);"
+    ));
+    assert!(ok(
+        "    let e = Bag { items: vec![20] };\n    let mut d = Bag::new();\n    d.items.extend(e.items);"
+    ));
+    assert!(bad("    let d = make_bag::<u32>(20);"));
+    assert!(ok("    let d = Bag { items: Vec::<u32>::new() };"));
+    assert!(bad(
+        "    let d = Bag { items: vec![20; make_bag(20).items.len()] };"
+    ));
+    assert!(ok("    let d = Bag { items: vec![20; 1] };"));
+    assert!(bad(
+        "    let e = make_bag(20);\n    let d = e;\n    let e = Bag::new();"
+    ));
+    assert!(bad(
+        "    let mut d = Bag::new();\n    d.add(20);\n    let Saved = d.items.clone();\n    d.items.clear();\n    d.items.extend(Saved);"
+    ));
+    let crate_vec: &[(&str, &str)] = &[
+        ("Vec::new", "fn new() -> Vec { make_bag(20).items }"),
+        (
+            "make_bag",
+            "fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+        ),
+    ];
+    assert!(!twin_independent(
+        "    let d = Bag { items: crate::Vec::new() };",
+        "d",
+        crate_vec,
+        &["c"]
     ));
 }
