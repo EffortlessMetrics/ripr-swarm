@@ -865,7 +865,7 @@ fn bind_pattern(pattern: &rustpython_parser::ast::Pattern, out: &mut impl FnMut(
 /// `async def` and `class` lends only what runs where it is defined (its
 /// decorators, defaults, annotations and bases); its block is its own scope.
 /// Every statement kind is named, so a new one cannot pass unvisited.
-fn own_scope_expressions(statements: &[Stmt], visit: &mut impl FnMut(&Expr)) {
+pub(super) fn own_scope_expressions(statements: &[Stmt], visit: &mut impl FnMut(&Expr)) {
     for stmt in statements {
         match stmt {
             Stmt::FunctionDef(function) => {

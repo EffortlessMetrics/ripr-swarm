@@ -4348,6 +4348,7 @@ impl AssertionRefusal {
                 | AssertionContextRefusal::OpaqueMacro(_)
                 | AssertionContextRefusal::MacroOperandExit(_)
                 | AssertionContextRefusal::ClosureExit
+                | AssertionContextRefusal::AlwaysFailingStatement(_)
                 | AssertionContextRefusal::ConditionalPath(_)
                 | AssertionContextRefusal::GuardedReturn(_)
                 | AssertionContextRefusal::MacroBinding(_) => false,
@@ -4359,6 +4360,15 @@ impl AssertionRefusal {
                 !site.as_ref().is_some_and(|(_, site)| rebinds(site))
             }
         }
+    }
+
+    /// Whether the refusal is a top-level statement that fails whatever the
+    /// owner returns (#19186).
+    pub(in crate::analysis) fn is_always_failing_statement(&self) -> bool {
+        matches!(
+            self,
+            Self::Syntax(AssertionContextRefusal::AlwaysFailingStatement(_))
+        )
     }
 
     /// Whether the refusal is an enclosing `cfg` gate on the test (#9643).
@@ -4487,6 +4497,9 @@ impl AssertionRefusal {
                 AssertionContextRefusal::ClosureExit => {
                     "a closure in the test can return early, or the test yields".into()
                 }
+                AssertionContextRefusal::AlwaysFailingStatement(statement) => format!(
+                    "the test body holds `{statement}`, which fails whatever the owner returns, so the test fails on the old source too"
+                ),
                 AssertionContextRefusal::DuplicateSpelling
                 | AssertionContextRefusal::DuplicateSpellingOneRuns => {
                     "the same assertion text appears twice on one line".into()
@@ -6966,13 +6979,22 @@ impl OwnerReturnPin {
         Some(stripped)
     }
 
-    /// #12808: whether both versions of a tuple-struct owner provably return
-    /// the same value for the literal operands `call` passes, so no assertion
-    /// on that call can tell the change apart, while some other operands do
-    /// (a rewrite equal on every input keeps its reading). The owner and its operands are
-    /// lowered to the closed integer subset; anything outside it answers
-    /// `false` and keeps the reading.
-    fn tuple_versions_agree(&self, call: &str, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
+    /// #12808: whether a pin on `call` of a tuple-struct owner cannot tell
+    /// the change apart. Either both versions provably return the same value
+    /// for the literal operands `call` passes while some other operands
+    /// differ (a rewrite equal on every input keeps its reading), or, #19592,
+    /// the pinned `expected` (`Money(99)`, or `99` behind a `.0` projection)
+    /// is an integer neither version returns for them. The owner and its
+    /// operands are lowered to the closed integer subset; anything outside it
+    /// answers `false` and keeps the reading.
+    fn tuple_pin_cannot_notice(
+        &self,
+        call: &str,
+        expected: &str,
+        projected: bool,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
         let (Some(type_name), Some(change)) =
             (self.tuple_projection.as_deref(), &self.tuple_change)
         else {
@@ -7006,7 +7028,39 @@ impl OwnerReturnPin {
         ) else {
             return false;
         };
-        closed.versions_agree(&self.name, &lowered) && closed.versions_differ_somewhere()
+        if closed.versions_agree(&self.name, &lowered) && closed.versions_differ_somewhere() {
+            return true;
+        }
+        // The pinned literal, with the struct's own constructor dropped as
+        // the lowered owner drops it. Only a plain decimal integer is read.
+        // A whole-value pin compares with the struct's `==`, which equals
+        // integer equality only when it is the derived one: a hand-written
+        // `PartialEq` may match a value neither version returns.
+        let expected = expected.trim();
+        let whole_value = expected
+            .strip_prefix(type_name)
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix('(')?.strip_suffix(')'))
+            .map(str::trim);
+        if whole_value.is_some() && derived_equality(type_name, index).is_none() {
+            return false;
+        }
+        // An integer `.0` compared with `T(n)` runs through a
+        // `PartialEq<T>` impl on the integer type, not `T`'s own `==`.
+        if whole_value.is_some() && projected {
+            return false;
+        }
+        // A bare integer pin reads as the owner's field only behind the `.0`
+        // projection; compared with the whole struct it runs through a
+        // `PartialEq<integer>` impl this rule does not read.
+        if whole_value.is_none() && !projected {
+            return false;
+        }
+        let pinned = whole_value.unwrap_or(expected);
+        let digits = pinned.strip_prefix('-').unwrap_or(pinned);
+        !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+            && closed.provably_unpinned(&self.name, &lowered, pinned)
     }
 
     fn awaited_call_shape<'a>(
@@ -7390,6 +7444,10 @@ impl OwnerReturnPin {
         // call text the guard-operand check reads, while `call_text` stays
         // `None` so the adaptor gates keep refusing those forms.
         let derived_call: Cell<Option<&str>> = Cell::new(None);
+        // #19592 review: whether the comparison read the owner call through
+        // its `.0` projection, so a bare integer pin compares integers rather
+        // than through a hand-written `PartialEq<integer>` on the struct.
+        let mut tuple_projected = false;
         // RIPR-SPEC-0265: the text of the owner call, when one operand is it,
         // so an adaptor gate can read the argument the call passes.
         let (call, expected, call_text): (_, _, Option<&str>) = if let Some(operands) = &substituted
@@ -7441,10 +7499,23 @@ impl OwnerReturnPin {
             // #12796: `owner(..).0` / `let r = owner(..); r.0` of a one-field
             // integer tuple struct is the changed `T(e)`'s own `e`, so the
             // projection reads as the whole-value pin on the owner call.
+            // #19592 review: a float literal (`15.0`) also loses its `.0`
+            // here; it is not a projection of the owner's integer, so the
+            // neither-version check does not read it as one.
+            let float_operand = operands.iter().any(|operand| {
+                let operand = operand.trim();
+                let unsigned = operand.strip_prefix('-').unwrap_or(operand).trim_start();
+                operand.ends_with(".0")
+                    && unsigned
+                        .bytes()
+                        .next()
+                        .is_some_and(|first| first.is_ascii_digit())
+            });
             let (operands, projection) = match self.projected_operands(operands, index, syntax) {
                 Some(stripped) => (stripped, ".0"),
                 None => (operands, ""),
             };
+            tuple_projected = !projection.is_empty() && !float_operand;
             // #9478: a typed immutable function pointer lends its exact call,
             // not an arbitrary use of the owner as a value. Keep this bounded
             // to a sync scalar free-function tail compared with a literal;
@@ -8025,11 +8096,12 @@ impl OwnerReturnPin {
             return false;
         }
         // #12808: a tuple-struct owner whose two versions return the same
-        // value for the call's literal operands is invisible to the call.
+        // value for the call's literal operands is invisible to the call,
+        // and (#19592) so is a pinned integer neither version returns.
         if helper.is_none()
             && self.tuple_change.is_some()
             && let Some(call) = call_text
-            && self.tuple_versions_agree(call, index, syntax)
+            && self.tuple_pin_cannot_notice(call, expected, tuple_projected, index, syntax)
         {
             return false;
         }
@@ -15356,7 +15428,7 @@ struct ScopeContext<'a> {
 
 /// #7097: the module name a `mod name;` declaration binds, or `None`
 /// when the declaration is unreadable.
-fn module_declaration_name(declaration: &str) -> Option<String> {
+pub(super) fn module_declaration_name(declaration: &str) -> Option<String> {
     let mut words = declaration
         .split_whitespace()
         .skip_while(|word| *word != "mod");

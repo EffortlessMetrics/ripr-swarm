@@ -46,6 +46,18 @@ The contract is:
 
 ## Behavior
 
+`ripr baseline create`, `diff` and `update` take `--root` and, without it,
+resolve the workspace root the way `ripr check` does (#18180). Default and
+relative `--out` / `--out-md` paths are written under that root, never the
+invocation directory. Supplied input paths, `--baseline` included, are read as
+typed from the invocation directory, so one spelling names one file across the
+three commands; `baseline update` without `--out` rewrites the `--baseline` file
+it read. A default or relative `--out` is judged against that root before
+anything is written, so a committed `.ripr` or `target` link under the root is
+refused; an absolute `--out` is the caller's choice, and `--dry-run` writes
+nothing and is not judged. The "already exists" retry
+command repeats a typed `--root` and the typed `--from` and `--out` spellings.
+
 The command surface is:
 
 ```text
@@ -319,10 +331,11 @@ bucket:
   build identity, as the producer cache key hashes them) equal the gated
   tree's, recomputed with the producer's own helpers; a missing or partial
   input identity fails closed. So a byte-different `ripr.toml` (comments,
-  whitespace, CRLF) refuses coverage, `RIPR_CFG_FEATURES` and the toolchain
-  environment at the gate must match the producer's, and the manifest identity
-  is bound to the checkout path and Cargo environment (gate in the producer's
-  checkout). The seam limit is not compared: a `run_status: complete` run
+  whitespace, CRLF) refuses coverage and `RIPR_CFG_FEATURES` at the gate must
+  match the producer's. The manifest identity and the toolchain label are
+  machine-bound (checkout path, ancestor and Cargo-home configuration, `PATH`,
+  `CARGO_*`/`RUSTUP_*` values), so a gate in the producer's checkout matches them
+  directly; elsewhere the portable route below applies. The seam limit is not compared: a `run_status: complete` run
   asserts no limit applied. The hashes are the cache key's 64-bit FNV digests:
   non-adversarial change detection, not authentication. A refusal is named in
   the fallback scope's additive `coverage_refused` (the differing classes:
@@ -331,7 +344,70 @@ bucket:
   `analyzer_version`, `records_or_disclosure`, `config_unloadable`,
   `unverifiable`), which `baseline diff` quotes in its not-evaluated reason; a
   filtered, edited or stale ledger, or an evaluation with no loadable root,
-  falls back to `gap_ledger_artifact`. A `rust_workspace_complete` scope in a
+  falls back to `gap_ledger_artifact`.
+  Portable route (#10166). A ledger made in one checkout and gated in a
+  byte-identical copy at another path (another runner, or local versus CI)
+  would otherwise always refuse on `workspace_manifests`, because that hash
+  and the toolchain label differ on every machine. The route is defined by the
+  differing classes, not by the path: it also admits a same-path rerun whose
+  machine-level Cargo setup drifted. The producer therefore also
+  discloses `analysis_coverage.corpus.portable_workspace_identity` (from the
+  repo-exposure artifact's top-level field of the same name), a hash of only
+  what the tree holds, folded from the values the cache key computes: Cargo
+  manifests and language markers, `Cargo.lock`, the `.snap` listing, linked
+  crate roots, workspace symlinks, and the in-root `.cargo/config*` and
+  `rust-toolchain*` files (root-relative path, presence, bytes). No ancestor
+  directory, Cargo home, `PATH`, environment value or toolchain label is
+  hashed, and the identity is never part of a cache key, so no cache entry
+  changes. Ancestor directories are consulted only to withhold the identity
+  (below), and the one machine-level fact folded in is a boolean (see next). Gate
+  admission admits coverage when the machine-bound inputs match (unchanged), or
+  when both portable identities are present and equal, `workspace_manifests`
+  is among the differing classes, and `workspace_manifests` and `toolchain` are
+  the only differing classes (`toolchain` may additionally differ). Every other class (`content`, `membership`, `config`,
+  `test_intent`, `suppressions`, `cfg_features`, `lockfile`,
+  `analyzer_version`) must still match exactly, and a `toolchain` difference
+  alone is refused (the machine-bound manifests identity then matched, so
+  nothing but a real environment change explains it). The identity also binds
+  whether the Cargo configuration may select a build target, the one
+  machine-level fact folded into the identity; computing that boolean
+  reads ancestor and Cargo-home configuration and `CARGO_BUILD_TARGET`, but
+  none of those bytes is hashed. The producer folds it from the values its
+  corpus cache key computed in the same run (on a stat-only cache hit as on a
+  rebuilt key), so it adds no workspace walk; the fold, including its in-root
+  configuration reads, runs beside the key before the classification walk,
+  and the writer emits it as captured, never recomputed at write time. The gate
+  reads the same value standalone, only after a machine-bound mismatch; the
+  two are equal for the same tree. The identity is withheld, so the route stays closed and the
+  refusal stays named, for a workspace member outside the root, a symlink that
+  leaves the root, an incomplete symlink listing, an unreadable in-root
+  configuration file, and a root that reads a `Cargo.lock` or `[workspace]`
+  manifest from a parent directory (the root has no lockfile of its own but a
+  parent has one; or the root's `Cargo.toml` declares no `[workspace]` and a
+  parent `Cargo.toml` declares one or cannot be parsed; or its `Cargo.toml` is
+  missing, cannot be parsed, or sets `package.workspace` to anything but the
+  root itself; both the canonical and
+  the as-given parent chains are checked); a ledger from an older producer has
+  none. Path dependencies, `[patch]` entries and Cargo configuration `include`
+  that leave the root are not followed on this route, and are not followed on
+  the same-path machine-bound route either. Line endings are compared as bytes, so a CRLF checkout of
+  the same tree refuses; in-root Cargo configuration paths are spelled with `/`. Reasoning: ripr reads the tree statically, and out-of-tree Cargo
+  setup differs on every runner for identical trees, so requiring it made the
+  ledger route unusable across a producer job and a gate job; comparing the
+  in-tree inputs keeps a real in-tree difference fail-closed. What is not
+  compared can change which tests Cargo registers: parent-directory Cargo
+  configuration, Cargo home, `PATH`, `CARGO_*`/`RUSTUP_*` values, the toolchain
+  label or a toolchain override, and the provider metadata from `cargo
+  metadata` whose digests embed absolute paths (the dependency information
+  Cargo reports for this machine, including crate registry contents used to
+  recognize some test libraries, whose eligibility can change classification).
+  Admission through this route is
+  disclosed: the gate scope carries `workspace_inputs_compared:
+  "in_tree_only"` and a plain-words `workspace_inputs_note`, and the Markdown
+  decision a `Workspace inputs compared` section; `baseline diff` Markdown
+  repeats the disclosure and its JSON carries the scope verbatim. Both are
+  absent when the machine-bound inputs matched, and a ledger-supplied copy of
+  the gate-owned marker is stripped. A `rust_workspace_complete` scope in a
   `--pr-guidance` document is dropped. Under `rust_workspace_complete` an absent
   entry resolves only when its path is a normalized relative `.rs` path (no
   `..`, `.`, empty, absolute, drive-prefixed, backslash or surrounding-space
@@ -625,6 +701,8 @@ Given a missing current gate-decision input, the report produces
 `missing_current_input` instead of treating the baseline as resolved.
 
 ## Test Mapping
+
+- `crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::baseline_commands_anchor_outputs_to_the_resolved_root` pins root-anchored baseline paths from a foreign directory and a subdirectory (#18180).
 
 The implementation adds tests for:
 

@@ -40,10 +40,10 @@ Updated:
 ## Pending — python_staticmethod_type_self_alias_names_limitation (4)
 
 Reason:
-RIPR-SPEC-0201: the transitive-reach limitation text now names a function the class reaches through a protocol entry point (#18171), applied to the fixture added by #18661
+RIPR-SPEC-0122: Summary wording 'N only through a test link ripr could not confirm, so no test is known to notice it' (PR 18377) applied to newer fixture
 
 Command:
 `cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
 
 Updated:
-- `expected/human-full.txt`
+- `expected/human.txt`
