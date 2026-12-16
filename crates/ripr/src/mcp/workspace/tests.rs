@@ -118,6 +118,7 @@ fn session_with(kind: AnalysisOutcomeKind, findings: u64) -> Result<WorkspaceSes
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -125,6 +126,7 @@ fn session_with(kind: AnalysisOutcomeKind, findings: u64) -> Result<WorkspaceSes
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -335,6 +337,7 @@ fn complete_zero_and_incomplete_zero_stay_distinct() -> Result<(), String> {
         in_flight: false,
         last_good: Some(Arc::new(limited_snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -342,6 +345,7 @@ fn complete_zero_and_incomplete_zero_stay_distinct() -> Result<(), String> {
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
     let _ = complete
         .list_gaps(
@@ -582,6 +586,7 @@ fn session_with_padded_findings(count: usize, id_pad: usize) -> Result<Workspace
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -589,6 +594,7 @@ fn session_with_padded_findings(count: usize, id_pad: usize) -> Result<Workspace
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -675,6 +681,7 @@ fn session_with_varied_findings_plus(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -682,6 +689,7 @@ fn session_with_varied_findings_plus(
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -3107,6 +3115,41 @@ fn refresh_document_reports_failure_without_dropping_last_known_good() -> Result
     Ok(())
 }
 
+/// #17007: a failed later attempt must not present the retained snapshot as
+/// the answer to the failed request; the stale marker sits on the fields an
+/// agent reads first, on both the refresh and the status session surfaces.
+#[test]
+fn failed_attempt_marks_retained_snapshot_stale_on_refresh_and_status() -> Result<(), String> {
+    let mut session = session_with(AnalysisOutcomeKind::CompleteNoFindings, 0)?;
+    let healthy = refresh_document(&session);
+    if healthy.pointer("/snapshot/stale").is_some() || healthy.pointer("/scope/stale").is_some() {
+        return Err(format!(
+            "a healthy refresh must carry no stale marker: {healthy}"
+        ));
+    }
+    session.last_failure = Some(AttemptFailure::new(CODE_ANALYSIS_FAILED, "hiccup", "retry"));
+    session.last_failure_base = Some("no-such-base".to_string());
+    let document = refresh_document(&session);
+    for pointer in ["/snapshot", "/scope"] {
+        let value = document.pointer(pointer).unwrap_or(&Value::Null);
+        if value.is_null() && pointer == "/scope" {
+            continue;
+        }
+        if value.get("stale") != Some(&json!(true))
+            || value.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
+            || value.get("retained_from") != Some(&json!("last_good"))
+            || value.get("failed_request_base") != Some(&json!("no-such-base"))
+        {
+            return Err(format!("{pointer} lost its stale marker: {document}"));
+        }
+    }
+    let status = session.session_document(&SessionProfile::built_in());
+    if status.pointer("/last_completed_snapshot/stale") != Some(&json!(true)) {
+        return Err(format!("status lost its stale marker: {status}"));
+    }
+    Ok(())
+}
+
 /// #5995: the refresh analyzes only the committed default-branch diff.
 /// On a dirty tracked file it reports `no_scope` with zero findings
 /// while `ripr check --worktree` and an LSP session both report the
@@ -3134,6 +3177,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -3141,6 +3185,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
 
     let refresh = refresh_document(&session);
@@ -3218,6 +3263,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         in_flight: false,
         last_good: Some(Arc::new(untracked_snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -3225,6 +3271,7 @@ fn dirty_tree_refresh_and_status_disclose_the_committed_diff_scope() -> Result<(
         desired_source: RefreshSource::Committed,
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
     let untracked_refresh = refresh_document(&untracked_session);
     let note = untracked_refresh
@@ -3620,6 +3667,7 @@ fn snapshot_identity_binds_same_length_evidence_with_the_original_digest() -> Re
             in_flight: false,
             last_good: Some(Arc::new(snapshot)),
             last_failure: None,
+            last_failure_base: None,
             workspace_failure: None,
             repairs: std::collections::BTreeMap::new(),
             superseded_attempts: std::collections::BTreeMap::new(),
@@ -3627,6 +3675,7 @@ fn snapshot_identity_binds_same_length_evidence_with_the_original_digest() -> Re
             desired_source: RefreshSource::Committed,
             desired_source_defaulted: false,
             superseded_order: std::collections::VecDeque::new(),
+            previous_good: None,
         };
         let item = original_items
             .first()
@@ -4665,5 +4714,81 @@ fn worktree_custody_fails_closed_on_missing_findings_or_unobserved_head() -> Res
     };
     assert!(miss.reason.contains("src/lib.rs"), "{}", miss.reason);
     assert!(miss.source_moved, "moved source bytes are a move (#17764)");
+    Ok(())
+}
+
+/// #18063: the re-check comparison names added, removed, class-changed and
+/// related-test-count-changed items, counts the rest as unchanged, lists the
+/// unchanged items that still carry a static limitation, caps each list at
+/// 20 beside an exact total, and reads another base as not comparable.
+#[test]
+fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), String> {
+    let item = |class: &str, related: Option<u64>, limit: Option<&str>| ItemDigest {
+        class: class.to_string(),
+        related_tests_total: related,
+        static_limitation: limit.map(str::to_string),
+    };
+    let digest = |id: &str, base: Option<&str>, items: Vec<(String, ItemDigest)>| SnapshotDigest {
+        snapshot_id: id.to_string(),
+        base: base.map(str::to_string),
+        source: RefreshSource::Committed,
+        items: items.into_iter().collect(),
+    };
+    let before = vec![
+        ("gone".to_string(), item("weakly_exposed", Some(1), None)),
+        ("moved".to_string(), item("weakly_exposed", Some(1), None)),
+        (
+            "more_tests".to_string(),
+            item("weakly_exposed", Some(1), None),
+        ),
+        (
+            "limited".to_string(),
+            item("static_unknown", None, Some("lim")),
+        ),
+    ];
+    let mut after = vec![
+        ("moved".to_string(), item("exposed", Some(2), None)),
+        (
+            "more_tests".to_string(),
+            item("weakly_exposed", Some(3), None),
+        ),
+        (
+            "limited".to_string(),
+            item("static_unknown", None, Some("lim")),
+        ),
+    ];
+    for n in 0..25 {
+        after.push((format!("new_{n:02}"), item("weakly_exposed", Some(0), None)));
+    }
+    let previous = digest("a", None, before);
+    let now = digest("b", None, after);
+    let delta = since_previous_digests(&previous, &now);
+    assert_eq!(delta["comparable"], true, "{delta}");
+    assert_eq!(delta["identical"], false, "{delta}");
+    assert_eq!(delta["added_total"], 25, "{delta}");
+    assert_eq!(delta["added"].as_array().map(Vec::len), Some(20), "{delta}");
+    assert_eq!(delta["removed"], json!(["gone"]), "{delta}");
+    assert_eq!(
+        delta["class_changed"],
+        json!([{ "canonical_id": "moved", "before": "weakly_exposed", "after": "exposed" }]),
+        "{delta}"
+    );
+    assert_eq!(delta["related_tests_changed_total"], 2, "{delta}");
+    assert_eq!(delta["unchanged"], 2, "{delta}");
+    assert_eq!(
+        delta["unchanged_with_static_limitation"],
+        json!([{ "canonical_id": "limited", "static_limitation": "lim" }]),
+        "{delta}"
+    );
+    let other_base = digest("c", Some("HEAD"), Vec::new());
+    let cross = since_previous_digests(&previous, &other_base);
+    assert_eq!(cross["comparable"], false, "{cross}");
+    assert!(
+        cross["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("different base"),
+        "{cross}"
+    );
     Ok(())
 }

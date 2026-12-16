@@ -65,6 +65,8 @@ fixtures/blind_journey_installed_python/**/pyproject.toml|fixture_input|analysis
 fixtures/first_successful_pr/python-preview-gap/pyproject.toml|fixture_input|analysis-fixtures|First successful PR Python preview fixture needs a project marker as analyzed input.
 fixtures/python/basic/pyproject.toml|fixture_input|analysis-fixtures|Python project detection fixture needs a project marker as analyzed input.
 fixtures/python_coarse_sign/input/pyproject.toml|fixture_input|analysis-fixtures|Python coarse-projection honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#12126).
+fixtures/python_swallowed_assert/input/pyproject.toml|fixture_input|analysis-fixtures|Python swallowed-assertion honesty fixture needs a dependency-free project marker as analyzed input (#17971).
+fixtures/python_swallowed_assert_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python swallowed-assertion honesty fixture needs a dependency-free project marker as analyzed input (#17971).
 fixtures/python_membership_removed_member/input/pyproject.toml|fixture_input|analysis-fixtures|Python membership-member honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#15632).
 fixtures/python_attribute_unpack_keeps_helper_reach/input/pyproject.toml|fixture_input|analysis-fixtures|Python attribute-unpack helper-reach honesty control needs a dependency-free project marker as analyzed input (#17645).
 fixtures/python_parent_collected_test_shadow/input/svc/a/pyproject.toml|fixture_input|analysis-fixtures|Python parent collected-test shadow honesty control needs a dependency-free project marker as analyzed input (#14083).
@@ -113,3 +115,4 @@ evals/Cargo.lock|rust_workspace_lockfile|evals|Pinned Cargo dependency graph for
 evals/**/Cargo.toml|rust_package_manifest|evals|Tier 2 excluded evals workspace member manifests (#14643).
 fixtures/python_builtin_call_not_module_function/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
 fixtures/python_builtin_named_function_imported_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python fixture needs a dependency-free project marker as analyzed input (#18143).
+fixtures/python_nested_in_method_not_module_function_test/input/pyproject.toml|fixture_input|analysis-fixtures|Python nested-def-in-method honesty fixture needs a dependency-free project marker as analyzed input (#19074).

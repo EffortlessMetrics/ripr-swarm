@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! #16009: a changed non-string class attribute is exposed only when a
 //! related test reads the name or calls a class method that reads it.
 

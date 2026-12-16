@@ -332,6 +332,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_receiver_rebound
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_same_line_mask
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_guarded_write_unicode_rebound
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_method_replaced_by_test_no_same_stem
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_backslash_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_continuation_return
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_generator_test
@@ -347,6 +348,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_patched_callee_reachable_unrevealed
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_python_classes_collected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_test_subclass_collected
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_rebound_owner_class_receiver
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_reload_rebind_propagation_static_unknown
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_adjacent_list_tokens
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_compact_loop
@@ -365,6 +367,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_respons
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_route_response_unpacked_options
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_scalar_code_replacement
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_scalar_code_replacement_removed
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_swallowed_assert
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_swallowed_assert_control
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_bool_key_get_fallback
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_code_replacement
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_table_code_replacement_removed
@@ -1835,6 +1839,7 @@ golden fixtures/python_message_pin_no_exposed_credit/expected human-full.txt hum
 golden fixtures/python_metaclass_limit/expected human.txt
 golden fixtures/python_metaprogramming_limit/expected human.txt
 golden fixtures/python_method_owner/expected human.txt
+golden fixtures/python_method_replaced_by_test_no_same_stem/expected human-full.txt human.txt
 golden fixtures/python_missing_import_graph_limit/expected human.txt
 golden fixtures/python_mixed_language_no_cross_route/expected human.txt
 golden fixtures/python_mock_assert_called/expected human.txt
@@ -1897,6 +1902,7 @@ golden fixtures/python_raises_bare_owner_outside_body_no_credit/expected human-f
 golden fixtures/python_range_discriminating_input/expected human-full.txt human.txt
 golden fixtures/python_ranking_noise_control/expected human.txt
 golden fixtures/python_rebound_constant_boundary_limit/expected human.txt
+golden fixtures/python_rebound_owner_class_receiver/expected human-full.txt human.txt
 golden fixtures/python_related_test_name_similarity/expected human.txt
 golden fixtures/python_return_comparison_boundary/expected human-full.txt human.txt
 golden fixtures/python_return_value_shape/expected human.txt
@@ -1927,6 +1933,8 @@ golden fixtures/python_src_layout_package_import/expected human.txt
 golden fixtures/python_src_layout_repair_gap/expected human.txt
 golden fixtures/python_strong_oracle/expected human.txt
 golden fixtures/python_substring_sink_alignment/expected human.txt
+golden fixtures/python_swallowed_assert/expected human-full.txt human.txt
+golden fixtures/python_swallowed_assert_control/expected human-full.txt human.txt
 golden fixtures/python_table_bool_key_get_fallback/expected human-full.txt human.txt
 golden fixtures/python_table_code_replacement/expected human-full.txt human.txt
 golden fixtures/python_table_code_replacement_removed/expected human-full.txt human.txt
@@ -2315,6 +2323,8 @@ golden fixtures/typescript_case_call_dropped_changed_input/expected human-full.t
 golden fixtures/typescript_case_call_dropped_fixed_point/expected human-full.txt human.txt
 golden fixtures/typescript_caught_assertion/expected human-full.txt human.txt
 golden fixtures/typescript_changed_boundary_dead_expected/expected human-full.txt human.txt
+golden fixtures/typescript_clause_boundary_other_clause_off/expected human-full.txt human.txt
+golden fixtures/typescript_clause_boundary_other_clause_on/expected human-full.txt human.txt
 golden fixtures/typescript_commonjs_require/expected human.txt
 golden fixtures/typescript_conditional_assertion_credit/expected human.txt
 golden fixtures/typescript_constructor_callback_no_path/expected human.txt
@@ -2441,7 +2451,12 @@ golden fixtures/unwrap_err_variant_single_line/expected human.txt
 golden fixtures/verification_prelude_glob_plain_import/expected human.txt
 golden fixtures/weak_error_oracle/expected human-full.txt human.txt
 golden fixtures/weak_error_oracle_assert_matches/expected human.txt
+golden fixtures/whole_value_earlier_let_mixed_pin/expected human-full.txt human.txt
+golden fixtures/whole_value_earlier_let_old_only_let/expected human-full.txt human.txt
+golden fixtures/whole_value_earlier_let_old_pin/expected human-full.txt human.txt
+golden fixtures/whole_value_earlier_let_unshown_old_pin/expected human-full.txt human.txt
 golden fixtures/whole_value_string_from_shadow/expected human-full.txt human.txt
+golden fixtures/whole_value_wrapped_old_renamed_let/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_exact_original/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_exact_wrong/expected human-full.txt human.txt
 golden fixtures/wildcard_oracle_guarded_original/expected human-full.txt human.txt

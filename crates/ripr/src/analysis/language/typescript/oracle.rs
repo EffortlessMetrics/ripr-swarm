@@ -1655,6 +1655,22 @@ pub(crate) fn expect_assertion_from_expression(
         oracle_kind = OracleKind::RelationalCheck;
         oracle_strength = OracleStrength::Weak;
     }
+    // #17983: an expected object or array literal that holds an asymmetric
+    // matcher or a spread of the observed value below its top level pins only
+    // the keys it writes as scalar literals; the match-object rule reads them.
+    let mut expected_object_const = None;
+    if !negated
+        && matches!(matcher, "toEqual" | "toStrictEqual")
+        && outer_call.arguments.len() == 1
+        && let Some(partial) = outer_call
+            .arguments
+            .first()
+            .and_then(|arg| partial_equal_expected(arg, source, observed_expression.as_deref()))
+    {
+        oracle_kind = OracleKind::RelationalCheck;
+        oracle_strength = OracleStrength::Weak;
+        expected_object_const = partial.pinned_object;
+    }
     // An equality on a derived property of the changed value (`typeof f(x)`,
     // `[f(x)].length`) observes the value's kind or a constant container size,
     // which the changed behavior need not move; it is not an exact value check.
@@ -1766,7 +1782,7 @@ pub(crate) fn expect_assertion_from_expression(
         loose_number_expected: false,
         loose_literal_pin: false,
         compares_reference_identity,
-        expected_object_const: None,
+        expected_object_const,
     })
 }
 
@@ -3570,9 +3586,12 @@ fn bigint_zero_is_falsy(literal: &str) -> bool {
 /// (`expect.any(..)`, `expect.not.stringContaining(..)`, ...): a Jest/Vitest
 /// asymmetric matcher. Parentheses and TS wrappers do not hide it.
 pub(crate) fn is_top_level_asymmetric_matcher_argument(arg: &Argument<'_>) -> bool {
-    let Some(expression) = arg.as_expression() else {
-        return false;
-    };
+    arg.as_expression()
+        .is_some_and(is_asymmetric_matcher_expression)
+}
+
+/// [`is_top_level_asymmetric_matcher_argument`] for any expression.
+pub(crate) fn is_asymmetric_matcher_expression(expression: &Expression<'_>) -> bool {
     let mut current = expression.get_inner_expression();
     let mut descended = false;
     loop {
@@ -4201,8 +4220,20 @@ fn instance_class_argument(
     }
 }
 
+/// A string literal, or a template literal with no `${...}` substitution
+/// (#18987): that template is exactly a string, so the message guards read
+/// it the same way. A template holding a backslash or a line break stays
+/// broad, so no escape or multi-line raw text reaches the text guards.
 pub(crate) fn safe_error_literal_payload_text(arg: &Argument<'_>, source: &str) -> Option<String> {
-    matches!(arg, Argument::StringLiteral(_)).then(|| source_text_for_argument(arg, source))?
+    match arg {
+        Argument::StringLiteral(_) => source_text_for_argument(arg, source),
+        Argument::TemplateLiteral(template) if template.expressions.is_empty() => {
+            let text = source_text_for_argument(arg, source)?;
+            let inner = text.strip_prefix('`')?.strip_suffix('`')?;
+            (!inner.contains(['`', '\\', '\n', '\r'])).then_some(text)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn safe_error_object_payload_text(arg: &Argument<'_>, source: &str) -> Option<String> {
@@ -4417,6 +4448,48 @@ pub(crate) fn is_literal_container_expression(value: &Expression<'_>) -> bool {
         value,
         Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
     ) && literal_container_value(value)
+}
+
+/// A literal on the left alone is insufficient: the matcher argument
+/// itself can read captured state, as in `expect(1).toBe(log.length)`.
+pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Path) -> bool {
+    if assertion.oracle_kind != OracleKind::ExactValue
+        || !matches!(
+            assertion.matcher.as_str(),
+            "toBe" | "toEqual" | "toStrictEqual"
+        )
+        || assertion.has_dynamic_matcher_arg
+        || assertion.dynamic_expected_text.is_some()
+    {
+        return false;
+    }
+    let (Some(actual), Some(expected)) = (
+        assertion.observed_expression.as_deref(),
+        assertion.expected_value_or_variant.as_deref(),
+    ) else {
+        return false;
+    };
+    // Keep ordinary calls and local or member reads off the parser path.
+    let actual = actual.trim();
+    if !matches!(actual, "true" | "false" | "null")
+        && !actual.starts_with(['{', '[', '\'', '"', '+', '-', '.'])
+        && !actual.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return false;
+    }
+    // Parse both operands under the same nesting budget and literal grammar.
+    let pair = format!("[{actual}, {expected}]");
+    parse_on_worker(file, &pair, |file, text, allocator| {
+        let Ok(Expression::ArrayExpression(array)) =
+            Parser::new(allocator, text, source_type_for(file)).parse_expression()
+        else {
+            return false;
+        };
+        array.span.end as usize == text.len()
+            && array.elements.len() == 2
+            && literal_container_array(&array)
+    })
+    .unwrap_or(false)
 }
 
 fn literal_container_array(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {

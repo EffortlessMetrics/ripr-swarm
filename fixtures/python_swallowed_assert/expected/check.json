@@ -1,0 +1,431 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_swallowed_assert/input",
+  "config_path": "<cwd>/fixtures/python_swallowed_assert/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":3,"findings":3,"exposed":0,"weakly_exposed":3,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:4b00dad4833fdfb983113f13644e2902d53b6dee30e074e220c71d4d61204b73","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":6,"candidate_line_count":3,"probe_count":3,"finding_count":3},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:swallow_fees.py:python_preview:905bcb94",
+      "canonical_gap_id": "gap:python:swallow/fees.py:suppress_fee:return_value:return_value:x*4",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:swallow/fees.py:suppress_fee:return_value:return_value:x*4",
+        "language": "python",
+        "file": "swallow/fees.py",
+        "owner": "suppress_fee",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "x*4"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:swallow_fees.py:python_preview:905bcb94",
+        "family": "return_value",
+        "delta": "value",
+        "file": "swallow/fees.py",
+        "line": 2,
+        "expression": "    return x * 4",
+        "owner": "python:swallow/fees.py::suppress_fee"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `suppress_fee`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return x * 4`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `suppress_fee`", "infection yes: Changed Python return expression can alter the owner return value: `return x * 4`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return x * 4 (line 2)", "related test tests/test_fees.py:8 test_suppress_fee uses no oracle", "missing discriminator return value == <expected value>: changed Python returned-value at line 2 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return x * 4","line":2}
+      ],
+      "evidence": ["owner: suppress_fee", "owner_kind: function", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_fees.py", "suggested_test_name: test_suppress_fee", "suggested_test_node_id: tests/test_fees.py::test_suppress_fee", "suggested_verify_command: python -m pytest tests/test_fees.py::test_suppress_fee", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_suppress_fee)", "test_verify_command: python -m pytest tests/test_fees.py::test_suppress_fee (test_suppress_fee)", "related_test_relation: syntactic_call (test_suppress_fee)", "test_oracle_shape: reach_only (test_suppress_fee)", "test_assertion_admission: assertion_like_present_but_unresolved (test_suppress_fee)"],
+      "missing": ["Related Python test reaches `suppress_fee` but the strongest extracted oracle is `unknown`; add or strengthen a focused assertion for the returned value."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <expected value>",
+            "reason": "changed Python returned-value at line 2 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return x * 4","line":2}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <expected value>",
+          "reason": "changed Python returned-value at line 2 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return x * 4","line":2}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_suppress_fee",
+          "file": "tests/test_fees.py",
+          "line": 8,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": ""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_fees.py",
+        "suggested_test_name": "test_suppress_fee",
+        "suggested_test_node_id": "tests/test_fees.py::test_suppress_fee",
+        "verify_command": "python -m pytest tests/test_fees.py::test_suppress_fee",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:swallow/fees.py:suppress_fee:return_value:return_value:x*4",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "suppress_fee",
+        "changed_behavior": "return_value changed at swallow/fees.py:2: `return x * 4`",
+        "current_test_evidence": "tests/test_fees.py:8 test_suppress_fee currently has oracle_strength=unknown, oracle_kind=unknown",
+        "missing_discriminator": "return value == <expected value>",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_fees.py",
+          "test_name": "test_suppress_fee",
+          "pytest_node_id": "tests/test_fees.py::test_suppress_fee"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_fees.py::test_suppress_fee",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:swallow_fees.py:python_preview:b859d032",
+      "canonical_gap_id": "gap:python:swallow/fees.py:raises_fee:return_value:return_value:x*4",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:swallow/fees.py:raises_fee:return_value:return_value:x*4",
+        "language": "python",
+        "file": "swallow/fees.py",
+        "owner": "raises_fee",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "x*4"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:swallow_fees.py:python_preview:b859d032",
+        "family": "return_value",
+        "delta": "value",
+        "file": "swallow/fees.py",
+        "line": 6,
+        "expression": "    return x * 4",
+        "owner": "python:swallow/fees.py::raises_fee"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `raises_fee`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return x * 4`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`)."},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `raises_fee`", "infection yes: Changed Python return expression can alter the owner return value: `return x * 4`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`).", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return x * 4 (line 6)", "related test tests/test_fees.py:13 test_raises_fee uses no oracle", "missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return x * 4","line":6}
+      ],
+      "evidence": ["owner: raises_fee", "owner_kind: function", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_fees.py", "suggested_test_name: test_raises_fee", "suggested_test_node_id: tests/test_fees.py::test_raises_fee", "suggested_verify_command: python -m pytest tests/test_fees.py::test_raises_fee", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_raises_fee)", "test_verify_command: python -m pytest tests/test_fees.py::test_raises_fee (test_raises_fee)", "related_test_relation: syntactic_call (test_raises_fee)", "test_oracle_shape: no_return_value_relevant_assertion (test_raises_fee)"],
+      "missing": ["Related Python test reaches `raises_fee`, but its assertions observe a different behavior (strongest: `broad_error`) and none observes the changed return value; add or strengthen a focused assertion for the returned value."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <expected value>",
+            "reason": "changed Python returned-value at line 6 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return x * 4","line":6}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <expected value>",
+          "reason": "changed Python returned-value at line 6 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return x * 4","line":6}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_raises_fee",
+          "file": "tests/test_fees.py",
+          "line": 13,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": ""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_fees.py",
+        "suggested_test_name": "test_raises_fee",
+        "suggested_test_node_id": "tests/test_fees.py::test_raises_fee",
+        "verify_command": "python -m pytest tests/test_fees.py::test_raises_fee",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:swallow/fees.py:raises_fee:return_value:return_value:x*4",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "raises_fee",
+        "changed_behavior": "return_value changed at swallow/fees.py:6: `return x * 4`",
+        "current_test_evidence": "tests/test_fees.py:13 test_raises_fee currently has oracle_strength=unknown, oracle_kind=unknown",
+        "missing_discriminator": "return value == <expected value>",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_fees.py",
+          "test_name": "test_raises_fee",
+          "pytest_node_id": "tests/test_fees.py::test_raises_fee"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_fees.py::test_raises_fee",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_family_relevant_assertion",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:swallow_fees.py:python_preview:2c311569",
+      "canonical_gap_id": "gap:python:swallow/fees.py:dead_fee:return_value:return_value:x*4",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:swallow/fees.py:dead_fee:return_value:return_value:x*4",
+        "language": "python",
+        "file": "swallow/fees.py",
+        "owner": "dead_fee",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "x*4"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:swallow_fees.py:python_preview:2c311569",
+        "family": "return_value",
+        "delta": "value",
+        "file": "swallow/fees.py",
+        "line": 10,
+        "expression": "    return x * 4",
+        "owner": "python:swallow/fees.py::dead_fee"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `dead_fee`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return x * 4`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`)."},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `dead_fee`", "infection yes: Changed Python return expression can alter the owner return value: `return x * 4`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: No related Python assertion observes the changed return value; the strongest related assertion observes another behavior (`broad_error`).", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return x * 4 (line 10)", "related test tests/test_fees.py:18 test_dead_fee uses no oracle", "missing discriminator return value == <expected value>: changed Python returned-value at line 10 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return x * 4","line":10}
+      ],
+      "evidence": ["owner: dead_fee", "owner_kind: function", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_fees.py", "suggested_test_name: test_dead_fee", "suggested_test_node_id: tests/test_fees.py::test_dead_fee", "suggested_verify_command: python -m pytest tests/test_fees.py::test_dead_fee", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_dead_fee)", "test_verify_command: python -m pytest tests/test_fees.py::test_dead_fee (test_dead_fee)", "related_test_relation: syntactic_call (test_dead_fee)", "test_oracle_shape: no_return_value_relevant_assertion (test_dead_fee)"],
+      "missing": ["Related Python test reaches `dead_fee`, but its assertions observe a different behavior (strongest: `broad_error`) and none observes the changed return value; add or strengthen a focused assertion for the returned value."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <expected value>",
+            "reason": "changed Python returned-value at line 10 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return x * 4","line":10}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <expected value>",
+          "reason": "changed Python returned-value at line 10 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return x * 4","line":10}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_dead_fee",
+          "file": "tests/test_fees.py",
+          "line": 18,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": ""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_fees.py",
+        "suggested_test_name": "test_dead_fee",
+        "suggested_test_node_id": "tests/test_fees.py::test_dead_fee",
+        "verify_command": "python -m pytest tests/test_fees.py::test_dead_fee",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:swallow/fees.py:dead_fee:return_value:return_value:x*4",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "dead_fee",
+        "changed_behavior": "return_value changed at swallow/fees.py:10: `return x * 4`",
+        "current_test_evidence": "tests/test_fees.py:18 test_dead_fee currently has oracle_strength=unknown, oracle_kind=unknown",
+        "missing_discriminator": "return value == <expected value>",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_fees.py",
+          "test_name": "test_dead_fee",
+          "pytest_node_id": "tests/test_fees.py::test_dead_fee"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_fees.py::test_dead_fee",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_family_relevant_assertion",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["swallow/fees.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"swallow/fees.py","digest":"sha256:cc6752d533d734627f4f91206e7a2ebaeed86300c7447044ef57b8f0197967d6"},{"path":"tests/test_fees.py","digest":"sha256:3069498b5eaf7ae4c7aeedb928780eff310707596ae84b036ea12a490f43607f"}]}
+}

@@ -585,7 +585,64 @@ the same boundary written the other way round and is still named; a swap plus
 any other edit in the line, and exchanging operands without mirroring the
 operator, are withheld. The named clause is a boundary fact only: under
 `&&` it is observable when the other clauses hold, so it never claims that a
-test can drive that clause independently.
+test can drive that clause independently. A related call's boundary input
+therefore witnesses a clause of a top-level `&&` condition only when every other
+clause is statically known to hold at that call, and a clause of a top-level
+`||` condition only when every other clause is known to fail (#19510). A clause
+is known from a literal argument at an owner parameter's position: a bare
+boolean parameter or its `!` negation with a `true` or `false` argument, or a
+parameter, its `typeof` or the `.length` of a string argument compared with a
+number, string or boolean literal of the same kind, or
+`Number.isInteger`, `isSafeInteger`, `isFinite` or `isNaN` of such a parameter
+when the owner text does not rebind `Number`. A clause wrapped whole in
+parentheses is read as the clause. Everything else is unknown and withholds the
+witness: a mixed `&&` / `||` condition, a group around several clauses, a
+conditional expression whose test holds a join, `??`, a template or comment
+among the clauses, a derived local, call, property read or non-literal
+argument, a spread, a missing argument, an owner with no parameter facts, a
+parameter the owner text rebinds in a spelling the scan reads (an assignment
+operator after the name or after a pattern that names it, `++` / `--`, a
+declaration, loop head, `catch` or inner-function parameter of the same name),
+a clause on its own line whose neighbouring code line carries the join, an
+owner text whose scan ends inside an open string, template or comment or
+finds a string or regex literal running into a line break (JSX text such as
+`<p>don't</p>` reads that way), and a
+joined condition that is not the test of an `if` / `while` or the value of a
+`return` or expression arrow. A single-clause condition is unchanged: `&&` or `||`
+spelled only inside a string, comment, regex literal or the branch of a
+conditional expression is not a join. The scan is textual, so a rebinding it
+cannot read (a comment between the name and `=`, a non-null, `as` or
+`satisfies` target, a unicode-escaped name, `eval`, a `;` inside a
+destructuring default, a patched `Number` method, a regex literal right
+after `<` or a `/>` regex after `}`, which read as JSX tags) and a `return a && b` value,
+which is not a predicate boundary, keep the reading they have without this
+rule.
+`crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
+
+A constant-only edit (#18978) keeps the operator and the non-constant side of
+the selected comparison and replaces a literal constant (`x > 5` to `x > 4`,
+`=== false` to `=== true`, `=== "replace"` to `=== "add"`). The old and new
+code agree at the new constant, so the boundary is read from both lines. For
+an ordering comparison of two unsigned decimal constants the answer changes on
+the half-open range between them (`(min, max]` for `>` and `<=`, `[min, max)`
+for `>=` and `<`, mirrored for a constant on the left), and its included end,
+always one of the two constants, is the named boundary and the only witnessing
+literal (`x > 5` to `x > 4` names `x == 5`). For an equality the old and the
+new value each discriminate: either witnesses, and the new value is named. The
+module boundary-input fact is re-pointed at the end only when the range holds
+exactly one integer; otherwise it is dropped, so a test at another input in the
+range is never read as off the boundary. A negative, non-decimal or
+non-numeric ordering constant names no boundary. A `.length` member of an
+array parameter reads an array-literal argument's element count; a spread, a
+hole, a comment or a slash (a regular expression may hold a comma) reads no
+count. In a line with a logical operator (`x > 4 && enabled`) the clause's
+boundary is named but no call input witnesses it and no module fact is kept:
+another clause can keep both versions' answers equal, and a call's other
+arguments are not read (#19510). The boundary is withheld, never named from
+the other constant, when another line of the file was also edited
+(a changed branch result can make both versions return alike), and for a loose
+`==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
+and `x == false` decide alike).
 
 Three one-hop input resolutions credit the idiom shapes that reach the same
 boundary without changing the guards (#4104 E):
