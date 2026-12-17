@@ -260,11 +260,16 @@ fn dataclass_inputs(
     // took (#18123 review): each field must be bound exactly once.
     let module = parse_module_result(&owner.file, owner_source).ok()?;
     // `plain_dataclass_header` found exactly one decorator line above it.
+    // The line scan stops at a blank or comment line, so a decorator above
+    // one is missed: the parsed class must carry that single decorator
+    // (#18123 review).
     let decorator = header
         .checked_sub(1)
         .and_then(|above| lines.get(above))
         .map(|line| line.trim())?;
-    if !standard_dataclass_decorator(&module, decorator) {
+    if !standard_dataclass_decorator(&module, decorator)
+        || class_definition(&module, class)?.decorator_list.len() != 1
+    {
         return None;
     }
     if parameters
@@ -433,10 +438,17 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
             })
         )
     };
+    // The decorator's name must come from that import at module level, not
+    // merely be left unbound otherwise (#18123 review).
+    let Mod::Module(body) = module else {
+        return false;
+    };
     if decorator.starts_with("@dataclasses.") {
-        !module_binds_other_than(module, "dataclasses", &import_dataclasses)
+        body.body.iter().any(import_dataclasses)
+            && !module_binds_other_than(module, "dataclasses", &import_dataclasses)
     } else {
-        !module_binds_other_than(module, "dataclass", &from_dataclasses)
+        body.body.iter().any(from_dataclasses)
+            && !module_binds_other_than(module, "dataclass", &from_dataclasses)
     }
 }
 
@@ -752,9 +764,22 @@ fn class_scope_bindings(module: &Mod, class: &str, name: &str) -> usize {
 /// Whether `statement` itself binds `name` (not counting nested blocks):
 /// an assignment target, including names inside tuple/list unpacking
 /// (`retries, other = 0, 1`), a `for` target, a `with ... as` target, an
-/// import alias or an `except ... as` name (#18123 review).
+/// import alias or an `except ... as` name (#18123 review). A wildcard
+/// import binds every name, and an assignment expression (`if (retries :=
+/// 0):`) anywhere in the statement binds its target in the enclosing scope
+/// (#18123 review); one inside a nested body may be counted again, which
+/// only makes a reader abstain.
 fn statement_assigns(statement: &Stmt, name: &str) -> bool {
     let binds = |target: &Expr| target_binds(target, name);
+    let mut walrus = false;
+    visit_exprs_in_statements(std::slice::from_ref(statement), &mut |expression| {
+        if let Expr::NamedExpr(named) = expression {
+            walrus |= target_binds(&named.target, name);
+        }
+    });
+    if walrus {
+        return true;
+    }
     match statement {
         Stmt::Assign(assign) => assign.targets.iter().any(binds),
         Stmt::AnnAssign(assign) => binds(&assign.target),
@@ -775,10 +800,10 @@ fn statement_assigns(statement: &Stmt, name: &str) -> bool {
                 |bound| bound.as_str() == name,
             )
         }),
-        Stmt::ImportFrom(import) => import
-            .names
-            .iter()
-            .any(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name),
+        Stmt::ImportFrom(import) => import.names.iter().any(|alias| {
+            alias.name.as_str() == "*"
+                || alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name
+        }),
         Stmt::Try(node) => node.handlers.iter().any(|handler| {
             let ast::ExceptHandler::ExceptHandler(handler) = handler;
             handler
@@ -997,12 +1022,26 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
     // a name is scanned whole (#18123 review).
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
     let shadowed = shadowed_names(test);
+    let Some(opaque) = opaque_locals(test, names) else {
+        return true;
+    };
     // A call whose callee is not a name (`builders[0](0)`, `get()(0)`) can
-    // run a factory the name scan never sees (#18123 review).
+    // run a factory the name scan never sees (#18123 review). Inside
+    // brackets the callee and its `(` may sit on different lines, with a
+    // comment between, so look back past whitespace, newlines and comments
+    // to the last code character.
     for (position, ch) in body.char_indices() {
         if ch == '(' && !python_text_hides_code(body, position) {
-            let before = body[..position].trim_end_matches([' ', '\t']);
-            if before.ends_with([']', ')']) {
+            let callee_end = body[..position]
+                .char_indices()
+                .rev()
+                // A `#` outside a string opens a comment; the lexer hides
+                // only the text after it.
+                .find(|(at, ch)| {
+                    !ch.is_whitespace() && *ch != '#' && !python_text_hides_code(body, *at)
+                })
+                .map(|(_, ch)| ch);
+            if matches!(callee_end, Some(']' | ')')) {
                 return true;
             }
         }
@@ -1065,7 +1104,10 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
             }
             let assertion = ident.starts_with("assert")
                 || matches!(ident, "fail" | "subTest" | "skipTest" | "addCleanup");
+            // A method on a local of unknown origin (`builder =
+            // imported_builder`) may build the class (#18123 review).
             if (matches!(receiver, "self" | "cls") && !assertion)
+                || (opaque.contains(receiver) && !assertion)
                 || module_aliases.contains(&receiver)
             {
                 return true;
@@ -1129,6 +1171,16 @@ pub(in crate::analysis::language::python) fn construction_runs_owner(
                     .iter()
                     .any(|name| name == "__init__")
                 && plain_dataclass_header(&lines, class).is_some()
+                // The header scan stops at a blank or comment line; the
+                // parsed class must carry that single decorator (#18123
+                // review).
+                && parse_module_result(&owner.file, owner_source)
+                    .ok()
+                    .and_then(|module| {
+                        class_definition(&module, class)
+                            .map(|definition| definition.decorator_list.len() == 1)
+                    })
+                    .unwrap_or(false)
         }
         _ => false,
     }
@@ -1161,6 +1213,74 @@ fn plain_dataclass_header(lines: &[&str], class: &str) -> Option<usize> {
     ) && lines[header].trim_end().ends_with(':')
         && !lines[header].contains('('))
     .then_some(header)
+}
+
+/// The test body's local names bound other than by a plain assignment of a
+/// literal, a list/tuple/set/dict display or comprehension, or a direct
+/// call of the class (`names`): a method called on one of these may build
+/// the class out of sight. None when the body does not parse as one
+/// function.
+fn opaque_locals(test: &PythonTest, names: &[String]) -> Option<BTreeSet<String>> {
+    let Ok(Mod::Module(module)) = parse_module_result(&test.file, &test.body_text) else {
+        return None;
+    };
+    let statements = match module.body.as_slice() {
+        [Stmt::FunctionDef(function)] => &function.body,
+        [Stmt::AsyncFunctionDef(function)] => &function.body,
+        _ => return None,
+    };
+    let transparent = |value: &Expr| match value {
+        Expr::Constant(_)
+        | Expr::List(_)
+        | Expr::Tuple(_)
+        | Expr::Set(_)
+        | Expr::Dict(_)
+        | Expr::ListComp(_)
+        | Expr::SetComp(_)
+        | Expr::DictComp(_) => true,
+        Expr::Call(call) => {
+            matches!(call.func.as_ref(), Expr::Name(callee) if names.iter().any(|name| name == callee.id.as_str()))
+        }
+        _ => false,
+    };
+    let mut opaque = BTreeSet::new();
+    visit_statements(statements, &mut |statement| match statement {
+        Stmt::Assign(assign)
+            if transparent(&assign.value)
+                && assign
+                    .targets
+                    .iter()
+                    .all(|target| matches!(target, Expr::Name(_))) => {}
+        Stmt::AnnAssign(assign)
+            if matches!(assign.target.as_ref(), Expr::Name(_))
+                && assign.value.as_deref().is_none_or(transparent) => {}
+        _ => bound_names(std::slice::from_ref(statement), &mut opaque),
+    });
+    visit_exprs_in_statements(statements, &mut |expression| match expression {
+        Expr::NamedExpr(named) => target_names_into(&named.target, &mut opaque),
+        Expr::ListComp(node) => {
+            for generator in &node.generators {
+                target_names_into(&generator.target, &mut opaque);
+            }
+        }
+        Expr::SetComp(node) => {
+            for generator in &node.generators {
+                target_names_into(&generator.target, &mut opaque);
+            }
+        }
+        Expr::DictComp(node) => {
+            for generator in &node.generators {
+                target_names_into(&generator.target, &mut opaque);
+            }
+        }
+        Expr::GeneratorExp(node) => {
+            for generator in &node.generators {
+                target_names_into(&generator.target, &mut opaque);
+            }
+        }
+        _ => {}
+    });
+    Some(opaque)
 }
 
 /// Names the test's file or body binds: import aliases, the test's
@@ -1331,12 +1451,14 @@ fn reads_value_built_elsewhere(test: &PythonTest, names: &[String]) -> bool {
             continue;
         }
         // Only the root of an attribute chain: `x.attr`, never `.attr` itself.
-        if body[..start].trim_end().ends_with('.') || bytes.get(index) != Some(&b'.') {
+        // Python reads `x .attr` as `x.attr` (#18123 review).
+        let dot = body.len() - body[index..].trim_start().len();
+        if body[..start].trim_end().ends_with('.') || bytes.get(dot) != Some(&b'.') {
             continue;
         }
         let ident = &body[start..index];
         if matches!(ident, "self" | "cls") {
-            let rest = &body[index + 1..];
+            let rest = &body[dot + 1..];
             let attribute_end = rest
                 .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
                 .unwrap_or(rest.len());

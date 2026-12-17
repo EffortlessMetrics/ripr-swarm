@@ -3314,6 +3314,22 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let receiver_property = format!(
         "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        audit = self.audit\n        if self.retries <= 0:\n{raise}\n    @property\n    def audit(self):\n        self.retries = 0\n        return True\n"
     );
+    // #18123 review (8edc78b8): a decorator above a comment line, a
+    // class-scope assignment expression, a wildcard import and a
+    // `dataclass` name with no supporting import can each change the value
+    // the guard reads.
+    let comment_decorator = format!(
+        "from dataclasses import dataclass\n\n\ndef force_zero(cls):\n    return cls\n\n\n@force_zero\n# note\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let class_walrus = format!(
+        "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}\n    if (retries := 0):\n        pass\n"
+    );
+    let wildcard_dataclass = format!(
+        "from dataclasses import dataclass\nfrom local_wrappers import *\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let unimported_dataclass = format!(
+        "@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
     let conditional_redefinition = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        def __init__(self, retries=3):\n            self.retries = 0\n";
     for (owner, line) in [
         (with_new, 7),
@@ -3342,6 +3358,10 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (class_match.as_str(), 9),
         (receiver_call.as_str(), 5),
         (receiver_property.as_str(), 5),
+        (comment_decorator.as_str(), 15),
+        (class_walrus.as_str(), 9),
+        (wildcard_dataclass.as_str(), 10),
+        (unimported_dataclass.as_str(), 6),
     ] {
         let finding = classify_finding_with_source(
             owner,
@@ -3449,6 +3469,19 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             "builders = [build]\n    cfg = builders[0](0)",
         ),
         (factory_imports, "cfg = (build)(0)"),
+        (
+            factory_imports,
+            "builders = [build]\n    cfg = (\n        builders[0]\n        (0)\n    )",
+        ),
+        (
+            factory_imports,
+            "builders = [build]\n    cfg = (\n        builders[0]  # pick (\n        (0)\n    )",
+        ),
+        // #18123 review (8edc78b8): a method on a local of unknown origin.
+        (
+            factory_imports,
+            "builder = build\n    cfg = builder.make(0)",
+        ),
     ] {
         let test = format!(
             "{off_boundary}\n\ndef test_built():\n    assert Config(retries=5).retries == 5\n    {built}\n    assert cfg.retries == 0\n"
@@ -3489,6 +3522,23 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             ),
             "{receiver}"
         );
+    }
+    // #18123 review (8edc78b8): an attribute read through a name the test
+    // never binds (a module-level instance) abstains with or without a
+    // space before the dot.
+    for root in ["CACHED.retries", "CACHED .retries"] {
+        let test = format!(
+            "{off_boundary}\n\ndef test_cached():\n    assert Config(retries=5).retries == 5\n    assert {root} == 0\n"
+        );
+        let finding = classify_finding_with_source(
+            init,
+            4,
+            old,
+            &test_module(imports, &test),
+            false,
+            Some(init),
+        )?;
+        assert!(!reading(finding).2, "{root}");
     }
     // #18123 review (15e01ded): an alias of the class from another module is
     // not the owner's class, and a module-level construction under an alias
@@ -3565,6 +3615,22 @@ fn an_exception_assertion_that_builds_the_class_observes_its_constructor_raise()
     assert_eq!(
         classify_with_owner_source(with_base, 5, old, &test)?,
         ExposureClass::WeaklyExposed
+    );
+    // #18123 review: a decorator above a comment line may replace
+    // construction; the line scan alone sees only `@dataclass`.
+    let hidden_decorator = "from dataclasses import dataclass\n\n\ndef force_zero(cls):\n    return cls\n\n\n@force_zero\n# note\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let finding = classify_finding_with_source(
+        hidden_decorator,
+        16,
+        old,
+        &test,
+        false,
+        Some(hidden_decorator),
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    assert_ne!(
+        finding.alignment_reason.as_deref(),
+        Some("strong_oracle_observes_constructor_call")
     );
     // A class built only outside the body does not raise there.
     let outside = "def test_negative():\n    config = Config(retries=-1)\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        config.check()\n";
