@@ -1005,6 +1005,11 @@ impl Backend {
     }
 
     #[cfg(test)]
+    pub(super) fn set_analysis_config_for_test(&self, config: LspAnalysisConfig) {
+        self.set_analysis_config(config);
+    }
+
+    #[cfg(test)]
     pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
         self.last_requested_config
             .lock()
@@ -7536,6 +7541,9 @@ impl Backend {
                     std::slice::from_ref(seam),
                     None,
                     causal_projection.as_ref(),
+                    self.analysis_config()
+                        .as_ref()
+                        .map(|config| config.repo_config()),
                 );
             return serde_json::from_str(&packet).ok();
         }
@@ -7603,7 +7611,12 @@ impl Backend {
             return Some(self.stale_seam_evidence_response(args, reason));
         }
         let seam = snapshot.classified_seam_by_id(seam_id)?;
-        Some(evidence_context_packet(snapshot, seam))
+        let config = self.analysis_config();
+        Some(evidence_context_packet(
+            snapshot,
+            seam,
+            config.as_ref().map(|config| config.repo_config()),
+        ))
     }
 
     fn seam_command_stale_reason(

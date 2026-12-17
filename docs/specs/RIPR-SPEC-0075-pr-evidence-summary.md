@@ -72,8 +72,11 @@ failure causes the command to exit non-zero.
 An optional `--baseline <before.json>` flag allows the caller to
 supply a previous `pr-evidence-summary.json` snapshot. When supplied,
 the delta fields (`new_actionable`, `resolved`, `regressed`) are
-computed as simple before/after counts. When omitted, those fields
-are `null` with an explanatory `gap_delta_note`. This is the
+computed as simple before/after counts. When omitted, or when the
+current gap ledger gives no readable actionable count (missing, or
+refused for its schema version), or the baseline's
+`gaps.total_actionable` is not a number, those fields are `null` with an
+explanatory `gap_delta_note`. This is the
 **honest-baseline rule**: delta fields must never be faked as zeros
 when no baseline is available.
 
@@ -197,8 +200,8 @@ none. The Markdown panel keeps the two apart under `## Limitations` and
 | `changed_surfaces` | u64 or `"not_available"` | diff-report `summary.changed_files` | `"not_available"` when artifact missing. |
 | `gaps.total_actionable` | u64 or `"not_available"` | gap-ledger `summary.repairable_total` | |
 | `gaps.total_static_limitation` | u64 or `"not_available"` | gap-ledger `summary.static_limitation_total` | |
-| `gaps.new_actionable` | u64 or null | computed from baseline | null without `--baseline`. |
-| `gaps.resolved` | u64 or null | computed from baseline | null without `--baseline`. |
+| `gaps.new_actionable` | u64 or null | computed from baseline | null without `--baseline` or without a readable current actionable count. |
+| `gaps.resolved` | u64 or null | computed from baseline | null without `--baseline` or without a readable current actionable count. |
 | `gaps.regressed` | u64 or null | computed from baseline | null without `--baseline`; always 0 when baseline present (not yet tracked). |
 | `gaps.gap_delta_note` | string or absent | advisory | Present when delta fields are null. |
 | `limitations` | array or `"not_available"` | repo-exposure `limitations[]` | Empty array when repo-exposure was read and named no limitation. `"not_available"` when the artifact is missing, unreadable, or carries a non-array `limitations` value (honest-absent rule): nothing was read, so no limitation was established either way. |

@@ -64,3 +64,42 @@ fn a_local_callback_is_read_through_its_one_line_binding() {
         "parse"
     ));
 }
+
+#[test]
+fn a_typed_local_callback_is_read_through_its_initializer() {
+    let reaches =
+        |body: &str| payload_call_may_reach_owner(&test_with_body(body), Some("bad"), "parse");
+    assert!(reaches(
+        "parse('a/b')\nconst bad: () => void = () => { parse(''); };\nassert.throws(bad, { message: 'x' })"
+    ));
+    assert!(!reaches(
+        "parse('a/b')\nconst bad: () => void = () => { parseStrict(''); };\nassert.throws(bad, { message: 'x' })"
+    ));
+    // An annotation with no initializer binds nothing to read.
+    assert!(!reaches(
+        "parse('a/b')\nlet bad: () => void;\nassert.throws(bad, { message: 'x' })"
+    ));
+}
+
+#[test]
+fn a_string_member_key_naming_the_owner_reaches_it() {
+    let test = test_with_body(
+        "assert.strictEqual(lib.parse('Text/HTML'), 'text/html')\nassert.throws(() => lib['parse'](''), { message: 'x' })",
+    );
+    assert!(payload_call_may_reach_owner(
+        &test,
+        Some("() => lib['parse']('')"),
+        "parse"
+    ));
+    assert!(payload_call_may_reach_owner(
+        &test,
+        Some("() => lib[\"parse\"]('')"),
+        "parse"
+    ));
+    // The owner's name passed as data is not a call of it.
+    assert!(!payload_call_may_reach_owner(
+        &test,
+        Some("() => other(['parse'])"),
+        "parse"
+    ));
+}

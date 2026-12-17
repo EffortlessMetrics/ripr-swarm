@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! The parser provides each test's assertions. Give the same production
 //! owner and discriminator to every row, then inspect their separate evidence.
 

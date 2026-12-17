@@ -155,6 +155,17 @@ class PreparedHelp(unittest.TestCase):
         self.assertIn("rustc", observed)
         self.assertIn(str(self.private), observed)
 
+    def test_a_git_timeout_names_the_stalled_command(self):
+        native_run = subprocess.run
+
+        def stall_ls_files(command, **kwargs):
+            if "ls-files" in command:
+                raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+            return native_run(command, **kwargs)
+
+        with mock.patch.object(subprocess, "run", side_effect=stall_ls_files):
+            self.refused(r"^git ls-files exceeded 10s \(observed [0-9.]+s\); rerun the shard")
+
     def test_absent_optional_handoff_has_no_prepared_credit(self):
         (self.directory / "manifest.json").unlink()
         self.assertIsNone(GUIDE.verify(self.root, self.directory))

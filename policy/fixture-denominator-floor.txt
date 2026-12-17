@@ -304,6 +304,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_caplog_custom
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_caplog_renamed_fixture
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_coarse_residue
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_coarse_sign
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_forwarded_param_dropped
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_forwarded_param_bound
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_coarse_text_length
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_conditional_foreign_callable_write
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_conditional_foreign_version_write
@@ -1763,6 +1765,8 @@ golden fixtures/python_class_method_owner/expected human.txt
 golden fixtures/python_cli_output_repair_gap/expected human.txt
 golden fixtures/python_coarse_residue/expected human-full.txt human.txt
 golden fixtures/python_coarse_sign/expected human-full.txt human.txt
+golden fixtures/python_forwarded_param_dropped/expected human-full.txt human.txt
+golden fixtures/python_forwarded_param_bound/expected human-full.txt human.txt
 golden fixtures/python_coarse_text_length/expected human-full.txt human.txt
 golden fixtures/python_conditional_foreign_callable_write/expected human-full.txt human.txt
 golden fixtures/python_conditional_foreign_version_write/expected human-full.txt human.txt
@@ -2174,6 +2178,7 @@ golden fixtures/rust_tuple_guard_literal_first/expected human-full.txt human.txt
 golden fixtures/rust_tuple_guard_other_branch/expected human-full.txt human.txt
 golden fixtures/rust_tuple_guard_unrelated_neighbour/expected human-full.txt human.txt
 golden fixtures/rust_turbofish_owner_call/expected human-full.txt human.txt
+golden fixtures/rust_twin_collection_read_cleared_rerun/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_helper_built/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_literal_control/expected human-full.txt human.txt
 golden fixtures/rust_twin_collection_read_self_computed/expected human-full.txt human.txt

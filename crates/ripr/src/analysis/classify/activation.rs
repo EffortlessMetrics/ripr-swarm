@@ -98,6 +98,9 @@ pub(in crate::analysis) fn activation_and_boundary_input(
     workspace_complete: bool,
     value_facts: Option<&TestValueFacts>,
 ) -> ActivationWithBoundaryInput {
+    let settled = settled_owner_call_views(owner_fn, related_tests, index);
+    let settled_refs = settled.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    let related_tests = settled_refs.as_slice();
     let mut observed_values = related_tests
         .iter()
         .flat_map(|test| match value_facts {
@@ -155,6 +158,60 @@ pub(in crate::analysis) fn activation_and_boundary_input(
         literal_length_boundary: None,
         slice_counter_boundary: None,
     }
+}
+
+/// #19638: each related test as the activation readers see it. For an owner
+/// declared in an `impl` or `trait` block, a captured call of the owner's
+/// name counts as an owner call only where every spelling of that name on its
+/// line settles on the owner
+/// ([`text_calls_only_owner`](super::call_identity::text_calls_only_owner):
+/// a method call, or a type path that names the owner's self type). A bare `check(10)` of the test file's own `fn check`,
+/// or `L::check(10)` on another type, names another function, so its
+/// arguments are no input of the owner. Such calls are dropped from that
+/// test's view; a test with none is borrowed unchanged. Free and local owners
+/// keep today's reading (their bare and module-qualified spellings have their
+/// own identity rules), as does an owner whose container is not established.
+fn settled_owner_call_views<'t>(
+    owner_fn: Option<&FunctionSummary>,
+    related_tests: &[&'t TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Vec<std::borrow::Cow<'t, TestSummary>> {
+    use crate::analysis::facts::FunctionContainer;
+    let owner = owner_fn.filter(|owner| {
+        !owner.name.is_empty()
+            && matches!(
+                owner.item.container,
+                FunctionContainer::Inherent { .. }
+                    | FunctionContainer::TraitImpl { .. }
+                    | FunctionContainer::Trait { .. }
+            )
+    });
+    related_tests
+        .iter()
+        .map(|&test| {
+            let Some(owner) = owner else {
+                return std::borrow::Cow::Borrowed(test);
+            };
+            let unsettled = |call: &crate::analysis::facts::CallFact| {
+                call.name == owner.name
+                    && !super::call_identity::text_calls_only_owner(index, owner, test, &call.text)
+            };
+            if !test.body_calls().any(unsettled) {
+                return std::borrow::Cow::Borrowed(test);
+            }
+            let mut view = test.clone();
+            view.calls = crate::analysis::facts::SharedFactSlice::from_vec(
+                test.calls
+                    .iter()
+                    .filter(|call| {
+                        !(test.start_line..=test.end_line).contains(&call.line) || !unsettled(call)
+                    })
+                    .cloned()
+                    .collect(),
+            );
+            std::borrow::Cow::Owned(view)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

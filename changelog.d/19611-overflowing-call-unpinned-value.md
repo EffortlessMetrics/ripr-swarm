@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: an exact pin on operands that overflow the owner's integer type (`sum(250, 10)` for a `u8` owner whose `a * b` became `a + b`) no longer reads `exposed` for a value neither version returns. The closed integer reader gave an overflowing version no value, so the pin kept its credit. A pin that is neither version's in-range result nor either version's wrapped result is now withheld, while the wrapped value (`4`), which tells the versions apart under `--release`, and pointer-sized owners keep their reading (#19611).
