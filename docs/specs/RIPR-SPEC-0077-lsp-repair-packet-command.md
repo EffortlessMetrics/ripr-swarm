@@ -79,8 +79,13 @@ verification step.
    with a `reason` that names both artifact paths, says that `ripr check`
    writes neither (so the route below does not make this command answer,
    #16984), and names the per-change CLI route instead:
-   `ripr check --root .` to list the gaps, then the repair start `check`
-   prints for one (`ripr repair <id> --root .` for Rust). It does not point
+   `ripr check --root <workspace>` to list the gaps, then the repair start
+   `check` prints for one (`ripr repair <id> --root <workspace>` for Rust).
+   Both commands name the server's workspace root as a shell-quoted absolute
+   path, never the portable `--root .`, because an editor terminal need not
+   be open there (#18179). A root the editor could not copy (one carrying a
+   quote, backslash or control character) is not printed; the reason says to
+   run the same commands from the workspace root instead. It does not point
    at the whole-repo `ripr pilot` or gap-ledger recipes.
 
 ### Actionable verification provenance
@@ -217,8 +222,8 @@ Not-actionable / incomplete sentinel:
 3. Well-formed actionable-gaps.json → full packet with real integer
    `line`, non-empty `allowed_edit_surface`, non-empty
    `must_not_change`, non-empty `raw_evidence_refs`.
-4. Capabilities list contains exactly 5 commands including
-   `ripr.collectRepairPacket`.
+4. The server advertises `ripr.collectRepairPacket` in the initialize
+   response. RIPR-SPEC-0069 covers the complete command list.
 5. `{"gap_id": 42}` → InvalidParams naming `gap_id`, even when a complete
    top packet exists; `{"gap_id": ""}` and `{"gap_id": null}` → the top
    packet.
@@ -238,7 +243,8 @@ Not-actionable / incomplete sentinel:
 
 - `crates/ripr/src/lsp.rs` — `COLLECT_REPAIR_PACKET_COMMAND` constant.
 - `crates/ripr/src/lsp/capabilities.rs` — command registered.
-- `crates/ripr/src/lsp/backend.rs` — `collect_repair_packet`,
+- `crates/ripr/src/lsp/backend.rs` — `collect_repair_packet` selects a current snapshot.
+- `crates/ripr/src/lsp/backend/command_handler.rs` —
   `collect_repair_packet_from_actionable_gaps`,
   `validate_and_render_actionable_gap_packet`,
   `collect_repair_packet_from_ledger`, `repair_packet_sentinel`.
@@ -250,11 +256,12 @@ Not-actionable / incomplete sentinel:
 ## CI Proof
 
 - `cargo build -p ripr` clean.
-- `cargo test -p ripr lsp` (incl. new tests + 5-command capabilities).
+- `cargo test -p ripr --lib execute_command_collect_repair_packet` checks
+  capability registration, packet selection and refusal paths.
 
 ## Metrics
 
-- Gate: all four acceptance tests pass.
+- Gate: all mapped repair-packet tests pass.
 - Promote to accepted when the command ships in a tagged release and the
   VS Code extension exercises it end-to-end.
 

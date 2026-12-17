@@ -1,0 +1,87 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_fstring_message_pin_no_exposed_credit/input
+config: <cwd>/fixtures/python_fstring_message_pin_no_exposed_credit/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/clip.py:5
+  id: probe:src_clip.py:python_preview:v1-57fb290f
+
+Changed
+  after:                  f"end must be -1 (to end of line) or nonnegative, got {end}")
+
+Change type
+  error handling changed
+  family: error_path
+  delta:  control (changes which code path runs)
+  owner:  python:src/clip.py::clip
+  gap id (for scripts): gap:python:src/clip.py:clip:exception_path:error_path:f_end_must_be-1_to_end_of_line_or_nonnegative_got_end
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 2 related Python test(s) found for owner `clip`
+  - infection yes: Changed Python error path can alter raised exception/control behavior: `f"end must be -1 (to end of line) or nonnegative, got {end}")`
+  - propagation yes: Changed Python error path propagates through the exception/control boundary
+  - observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)
+  - discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior
+  - local flow reaches error variant: f"end must be -1 (to end of line) or nonnegative, got {end}") (line 5)
+  - related test tests/test_clip.py:6 test_clip_keeps_a_prefix uses no oracle
+  - related test tests/test_clip.py:10 test_clip_rejects_a_negative_end uses strong exact error variant oracle: pytest.raises(ValueError, match="end must be -1"); misses: no assertion pins `message "end must be -1 (to end of line) or nonnegative, got {...}"`
+
+Weakness
+  - A strong Python oracle reaches `clip`, but every strong related error assertion pins `ValueError` with a literal message pattern (`end must be -1`) that matches the old message "end must be -1 (to end of line) or non-negative, got {...}" and the new message "end must be -1 (to end of line) or nonnegative, got {...}" alike, so it pins only the exception class. Add a `match=` pattern that the old message does not satisfy
+
+Next step
+  Python preview: strengthen the existing related test with an exception assertion for the missing check `message "end must be -1 (to end of line) or nonnegative, got {...}"`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:src/clip.py:clip:exception_path:error_path:f_end_must_be-1_to_end_of_line_or_nonnegative_got_end
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: clip
+  changed behavior: exception_path changed at src/clip.py:5: `f"end must be -1 (to end of line) or nonnegative, got {end}")`
+  current test evidence: tests/test_clip.py:6 test_clip_keeps_a_prefix currently has oracle_strength=unknown, oracle_kind=unknown
+  missing discriminator: message "end must be -1 (to end of line) or nonnegative, got {...}"
+  recommended test shape: Strengthen the existing pytest exception assertion for `message "end must be -1 (to end of line) or nonnegative, got {...}"`.
+  suggested assertion: with pytest.raises(<expected exception>): ...
+  suggested file: tests/test_clip.py
+  suggested test: test_clip_keeps_a_prefix
+  pytest node: tests/test_clip.py::test_clip_keeps_a_prefix
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_fstring_message_pin_no_exposed_credit/input && python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix) (high)
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_fstring_message_pin_no_exposed_credit/input --diff <cwd>/fixtures/python_fstring_message_pin_no_exposed_credit/diff.patch --mode fast probe:src_clip.py:python_preview:v1-57fb290f
+  ripr context --root <cwd>/fixtures/python_fstring_message_pin_no_exposed_credit/input --diff <cwd>/fixtures/python_fstring_message_pin_no_exposed_credit/diff.patch --mode fast --at probe:src_clip.py:python_preview:v1-57fb290f
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

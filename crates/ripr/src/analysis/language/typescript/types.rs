@@ -75,7 +75,9 @@ pub(crate) struct TypeScriptOwner {
     /// `k.f`) is a property of the function, never the owner. Also set on the
     /// other top-level functions of a module whose whole export is one
     /// identifier and that adds no named property (#16366): a named import
-    /// or member reads a property of that export, never the sibling.
+    /// or member reads a property of that export, never the sibling. Also
+    /// set on a top-level declaration whose export name the module binds to
+    /// another value (#17992, `module.exports = { price: flat }`).
     pub(crate) commonjs_whole_function: bool,
     /// `true` for a `ModuleFunction` owner whose declarator initializer is a
     /// call with a function-valued argument (`export const X =
@@ -155,6 +157,13 @@ pub(crate) enum TypeScriptMethodKind {
     /// `Class.NAME = ...` of the same file replaces (#16314, RIPR-SPEC-0243
     /// rule 29): calls reach the assigned value, so it relates to no test.
     ReplacedByAssignment,
+    /// An instance method, getter or setter of a class whose file writes to a
+    /// prototype in a form that names no single statement ripr reads
+    /// (`Object.assign(Class.prototype, {...})`, a computed key,
+    /// `Object.getPrototypeOf(...)[k] = ...`, a write through an alias of a
+    /// prototype; #19460, RIPR-SPEC-0243 rule 29): a call may reach the
+    /// written value, so it relates to no test.
+    PrototypeWritten,
 }
 
 impl TypeScriptOwner {
@@ -207,7 +216,7 @@ pub(crate) struct TypeScriptTest {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) body_text: String,
-    /// Reach-only source with unreferenced local function values masked.
+    /// Execution view with unused functions masked and direct callees normalized.
     /// The original body remains available for snippets and oracle evidence.
     pub(crate) reach_body_text: Option<String>,
     pub(crate) assertions: Vec<TypeScriptAssertion>,
@@ -294,6 +303,19 @@ pub(crate) struct TypeScriptTest {
     /// file by `extract_tests`.
     #[serde(default)]
     pub(crate) function_replacements_in_file: Shared<String>,
+    /// Whether the containing test file binds or writes the `require`
+    /// identifier itself (see `inline_require::file_binds_require`), so a
+    /// literal `require("...")` there may not reach the module system.
+    /// Populated once per file by `extract_tests`.
+    #[serde(default)]
+    pub(crate) require_rebound_in_file: bool,
+    /// Locals the test body declares as `const name = <module>.get(X)` (or
+    /// `await <module>.resolve(X)`) from a NestJS testing module the same
+    /// body compiles, each paired with `X` (#18085 body form; read by
+    /// `nest_testing_module::body_receivers`). Each name is bound once in
+    /// the callback and written only at its declaration.
+    #[serde(default)]
+    pub(crate) testing_module_receivers: Vec<(String, String)>,
     /// Literal specifiers of every `import("...")`, `require("...")`,
     /// `requireActual("...")` or `importActual("...")` anywhere in the
     /// containing test file (hooks, describe bodies, top level and sibling
@@ -375,6 +397,12 @@ impl TypeScriptTest {
 }
 
 impl TypeScriptTest {
+    /// Use the same call spelling for relation discovery and for confirming
+    /// an imported alias or reading call arguments after that discovery.
+    pub(crate) fn execution_body(&self) -> &str {
+        self.reach_body_text.as_deref().unwrap_or(&self.body_text)
+    }
+
     /// Relation decisions use the admitted execution surface without changing
     /// the source/oracle object retained in a related-test candidate.
     pub(crate) fn reach_view(&self) -> Option<Self> {
@@ -397,10 +425,9 @@ pub(crate) struct TypeScriptScopeBinding {
     /// tests), is only declared, or anything else in the file could rebind
     /// the name or the class.
     pub(crate) constructed_by: Option<String>,
-    /// The namespace import locals whose same-named member `name` holds on
-    /// each iteration, when `name` is a loop header's shorthand destructure
-    /// from a file-level table of namespace imports (#13592, unjs/ohash):
-    /// `for (const [, { digest }] of Object.entries({ js: cryptoJS }))`.
+    /// The namespace imports supplying this same-named destructured binding:
+    /// a direct ES namespace pick, an enumerated string tag selecting between
+    /// two imports (#18985), or a namespace implementation table (#13592).
     /// Empty for every other binding.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) namespace_member_of: Vec<String>,
@@ -835,6 +862,11 @@ pub(crate) struct TypeScriptCreditSite {
     /// Start lines of the calls enclosing the branch, outermost first. A
     /// registered test reports its call's start line as its own line.
     pub(crate) enclosing_call_lines: Vec<usize>,
+    /// #17987: the assertions under this site were withheld from credit (an
+    /// environment condition or a loop over an empty array literal,
+    /// `environment_gate`). `false` for a site that keeps its credit.
+    #[serde(default)]
+    pub(crate) withheld: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1102,6 +1134,12 @@ pub(crate) struct TypeScriptRelatedCandidate<'a> {
 }
 
 impl<'a> TypeScriptRelatedCandidate<'a> {
+    /// The same relation read against `test`, a per-change copy of this
+    /// candidate's test (`ts_loose_literal_demotions`).
+    pub(crate) fn with_test(self, test: &'a TypeScriptTest) -> Self {
+        Self { test, ..self }
+    }
+
     pub(super) fn with_owner_path(
         test: &'a TypeScriptTest,
         relation: TypeScriptRelationKind,
@@ -1191,6 +1229,13 @@ pub(crate) struct TypeScriptAssertion {
     /// credits it against an owner declared to return `number`
     /// (`ts_typed_loose_number_facts`).
     pub(crate) loose_number_expected: bool,
+    /// RIPR-SPEC-0247 rule 2: this `exact_value` / strong reading comes from
+    /// loose `==` equality (`equal`, legacy `deepEqual`) against a literal
+    /// that only its own type's values equal, apart from a value of another
+    /// type that coerces to it (`"8080" == 8080`, `["ann"] == "ann"`). The
+    /// classifier keeps the reading only for a change that keeps the value's
+    /// type (`ts_loose_literal_demotions`, #17991).
+    pub(crate) loose_literal_pin: bool,
     /// Whether this matcher compares objects by reference identity
     /// (`===` / `Object.is`), so RIPR-SPEC-0246 rule 1 can pin a
     /// copy-for-identity change. Built-in `toBe`, `strictEqual`, and AVA
