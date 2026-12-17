@@ -85,19 +85,6 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_api_route_decorator_repair_gap", NoStrongOracle, 1),
     ("python_argparse_output_repair_gap", NoStrongOracle, 1),
     ("python_base_exception_sibling_message", Direct, 1),
-    ("python_bool_owner_environment_protocol", NoStrongOracle, 1),
-    ("python_bool_owner_escaped_patch_target", NoStrongOracle, 1),
-    ("python_bool_owner_fake_environment", NoStrongOracle, 1),
-    ("python_bool_owner_mock_comprehension", NoStrongOracle, 1),
-    ("python_bool_owner_mock_equality", NoStrongOracle, 1),
-    (
-        "python_bool_owner_mock_inspection_override",
-        NoStrongOracle,
-        1,
-    ),
-    ("python_bool_owner_mock_result_escape", NoStrongOracle, 1),
-    ("python_bool_owner_parameter_patch", NoStrongOracle, 1),
-    ("python_bool_owner_patched_callee", NoStrongOracle, 1),
     (
         "python_bound_receiver_replaced_method_no_exposed_credit",
         Orthogonal,
@@ -107,7 +94,6 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_boundary_float_coercion", Direct, 1),
     ("python_boundary_gap", NoStrongOracle, 1),
     ("python_boundary_setup_side_unrelated_control", Direct, 1),
-    ("python_broad_boolean_assertion", NoStrongOracle, 1),
     ("python_caplog_alias_in_literal", FamilySelection, 1),
     ("python_class_attr_text_unobserved", Direct, 1),
     ("python_class_attr_text_unrelated_operand", Direct, 1),
@@ -154,6 +140,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         NoStrongOracle,
         1,
     ),
+    ("python_exit_above_guard_weakly_exposed", Direct, 1),
     (
         "python_expected_any_import_alias_weakly_exposed",
         NoStrongOracle,
@@ -316,6 +303,12 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_swallowed_assert", NoStrongOracle, 1),
     ("python_test_placement_verify", NoStrongOracle, 2),
     ("python_truthiness_swap_no_exposed_credit", Direct, 1),
+    ("python_try_handler_unentered_weakly_exposed", Direct, 1),
+    (
+        "python_uncredited_bool_assert_off_boundary",
+        NoStrongOracle,
+        1,
+    ),
     (
         "python_unittest_assert_true_overridden_in_class_weak",
         NoStrongOracle,
