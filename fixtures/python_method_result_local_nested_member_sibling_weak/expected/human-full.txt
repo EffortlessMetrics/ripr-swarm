@@ -1,7 +1,7 @@
 ripr static RIPR exposure analysis
 mode: fast
-root: fixtures/python_method_result_local_nested_sibling_key_weak/input
-config: <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/input/ripr.toml
+root: fixtures/python_method_result_local_nested_member_sibling_weak/input
+config: <cwd>/fixtures/python_method_result_local_nested_member_sibling_weak/input/ripr.toml
 
 Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
@@ -68,7 +68,7 @@ Python repair card (preview/advisory)
   suggested file: tests/test_view.py
   suggested test: test_payload_for
   pytest node: tests/test_view.py::test_payload_for
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/input && python -m pytest tests/test_view.py::test_payload_for) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_nested_member_sibling_weak/input && python -m pytest tests/test_view.py::test_payload_for) (high)
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -81,7 +81,7 @@ Python repair card (preview/advisory)
     - Verify success alone is not a gap-closure receipt.
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/input --diff <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/diff.patch --mode fast probe:app_view.py:python_preview:a65a0770
-  ripr context --root <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/input --diff <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/diff.patch --mode fast --at probe:app_view.py:python_preview:a65a0770
+  ripr explain --root <cwd>/fixtures/python_method_result_local_nested_member_sibling_weak/input --diff <cwd>/fixtures/python_method_result_local_nested_member_sibling_weak/diff.patch --mode fast probe:app_view.py:python_preview:a65a0770
+  ripr context --root <cwd>/fixtures/python_method_result_local_nested_member_sibling_weak/input --diff <cwd>/fixtures/python_method_result_local_nested_member_sibling_weak/diff.patch --mode fast --at probe:app_view.py:python_preview:a65a0770
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

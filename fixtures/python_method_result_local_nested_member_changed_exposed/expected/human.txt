@@ -1,7 +1,7 @@
 ripr static RIPR exposure analysis
 mode: fast
-root: fixtures/python_method_result_local_nested_changed_key_exposed/input
-config: <cwd>/fixtures/python_method_result_local_nested_changed_key_exposed/input/ripr.toml
+root: fixtures/python_method_result_local_nested_member_changed_exposed/input
+config: <cwd>/fixtures/python_method_result_local_nested_member_changed_exposed/input/ripr.toml
 
 Summary: 1 changed behavior checked: 1 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
 
@@ -43,8 +43,8 @@ Start here:
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_method_result_local_nested_changed_key_exposed/input --diff <cwd>/fixtures/python_method_result_local_nested_changed_key_exposed/diff.patch --mode fast probe:app_view.py:python_preview:a65a0770
-  ripr context --root <cwd>/fixtures/python_method_result_local_nested_changed_key_exposed/input --diff <cwd>/fixtures/python_method_result_local_nested_changed_key_exposed/diff.patch --mode fast --at probe:app_view.py:python_preview:a65a0770
+  ripr explain --root <cwd>/fixtures/python_method_result_local_nested_member_changed_exposed/input --diff <cwd>/fixtures/python_method_result_local_nested_member_changed_exposed/diff.patch --mode fast probe:app_view.py:python_preview:a65a0770
+  ripr context --root <cwd>/fixtures/python_method_result_local_nested_member_changed_exposed/input --diff <cwd>/fixtures/python_method_result_local_nested_member_changed_exposed/diff.patch --mode fast --at probe:app_view.py:python_preview:a65a0770
   no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 More:

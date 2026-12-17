@@ -1,7 +1,7 @@
 ripr static RIPR exposure analysis
 mode: fast
-root: fixtures/python_method_result_local_nested_changed_key_exposed/input
-config: <cwd>/fixtures/python_method_result_local_nested_changed_key_exposed/input/ripr.toml
+root: fixtures/python_method_result_local_nested_member_changed_exposed/input
+config: <cwd>/fixtures/python_method_result_local_nested_member_changed_exposed/input/ripr.toml
 
 Summary: 1 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
@@ -54,7 +54,7 @@ Next step
   Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_method_result_local_nested_changed_key_exposed/input --diff <cwd>/fixtures/python_method_result_local_nested_changed_key_exposed/diff.patch --mode fast probe:app_view.py:python_preview:a65a0770
-  ripr context --root <cwd>/fixtures/python_method_result_local_nested_changed_key_exposed/input --diff <cwd>/fixtures/python_method_result_local_nested_changed_key_exposed/diff.patch --mode fast --at probe:app_view.py:python_preview:a65a0770
+  ripr explain --root <cwd>/fixtures/python_method_result_local_nested_member_changed_exposed/input --diff <cwd>/fixtures/python_method_result_local_nested_member_changed_exposed/diff.patch --mode fast probe:app_view.py:python_preview:a65a0770
+  ripr context --root <cwd>/fixtures/python_method_result_local_nested_member_changed_exposed/input --diff <cwd>/fixtures/python_method_result_local_nested_member_changed_exposed/diff.patch --mode fast --at probe:app_view.py:python_preview:a65a0770
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
