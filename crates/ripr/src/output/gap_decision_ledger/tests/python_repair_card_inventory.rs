@@ -123,6 +123,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_cross_test_import_alias", Orthogonal, 1),
+    ("python_dead_branch_boundary_row", Direct, 1),
     ("python_dict_field_repair_gap", NoStrongOracle, 1),
     (
         "python_django_simple_test_case_agreeing_input_weak",
@@ -216,12 +217,23 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_match_or_missing_alternative", Direct, 1),
     ("python_match_or_mixed_sequence", Direct, 1),
     ("python_membership_computed_operand", Direct, 1),
+    (
+        "python_membership_constant_absent_weakly_exposed",
+        Direct,
+        1,
+    ),
     ("python_membership_removed_member", Direct, 1),
     ("python_message_pin_local_no_exposed_credit", Direct, 1),
     ("python_message_pin_no_exposed_credit", Direct, 1),
     ("python_method_owner", NoStrongOracle, 1),
     (
         "python_method_owner_same_named_class_other_module_weak",
+        Orthogonal,
+        1,
+    ),
+    ("python_method_result_local_hex_key_weak", Orthogonal, 1),
+    (
+        "python_method_result_local_nested_sibling_key_weak",
         Orthogonal,
         1,
     ),

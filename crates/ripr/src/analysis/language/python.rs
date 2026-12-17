@@ -31,6 +31,7 @@ mod assertion_helper_tests;
 mod assertion_selection;
 mod blueprint_prefix;
 mod bounded_read;
+mod dead_code;
 mod fact_serde;
 mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
@@ -307,6 +308,7 @@ mod bool_oracle;
 mod boundary;
 mod call_chain;
 mod call_failure;
+mod caller_rows;
 mod caplog_text;
 mod class_attr_pin;
 mod class_attr_reader;
@@ -341,6 +343,7 @@ mod math_infinity;
 #[cfg(test)]
 mod may_reach;
 mod membership_activation;
+mod membership_constant;
 mod message_pin;
 mod module_value;
 mod range_activation;
@@ -398,6 +401,7 @@ mod property_read;
 mod reexports;
 mod related_tests;
 mod repo;
+mod returned_dict_local;
 mod route_apps;
 mod route_client;
 mod row_discriminator_coverage;
@@ -886,6 +890,11 @@ struct PythonTest {
     file: PathBuf,
     line: usize,
     body_text: String,
+    /// Byte ranges of `body_text` that never run: a falsy literal `if`
+    /// body, the rest of a block after an unconditional `return` (#19737).
+    /// A call written only there supplies no call row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dead_ranges: Vec<(usize, usize)>,
     imports: Vec<PythonImport>,
     decorators: Vec<String>,
     /// Recognized test controls resolved before test-body imports can shadow aliases.
@@ -2913,9 +2922,14 @@ mod handler_entry_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;
+#[cfg(test)]
+mod membership_constant_tests;
 
 #[cfg(test)]
 mod nested_result_tests;
+
+#[cfg(test)]
+mod returned_dict_local_tests;
 
 #[cfg(test)]
 mod guard_atoms_tests;
