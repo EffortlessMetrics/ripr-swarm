@@ -194,7 +194,11 @@ fn settled_owner_call_views<'t>(
             };
             let unsettled = |call: &crate::analysis::facts::CallFact| {
                 call.name == owner.name
-                    && !super::call_identity::text_calls_only_owner(index, owner, test, &call.text)
+                    && (!super::call_identity::text_calls_only_owner(
+                        index, owner, test, &call.text,
+                    ) || super::related_tests::method_calls_name_a_rival_receiver(
+                        index, owner, &call.text,
+                    ))
             };
             if !test.body_calls().any(unsettled) {
                 return std::borrow::Cow::Borrowed(test);
