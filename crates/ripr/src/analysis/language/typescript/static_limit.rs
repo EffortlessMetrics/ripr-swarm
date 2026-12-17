@@ -114,6 +114,29 @@ pub(crate) fn conditional_assertion_credit_limitation(
     }
 }
 
+/// Build the `typescript_conditional_assertion_withheld` named limitation from
+/// one site whose assertions the collector withheld (#17987): an `if`,
+/// early `return` or `switch` on the process environment, or a loop over an
+/// empty array literal (`environment_gate`).
+///
+/// Fail-closed: the assertions earn no credit, so a finding that consults the
+/// test can read `weakly_exposed` where an unconditional assertion would have
+/// been credited. Nothing is promoted by it.
+pub(crate) fn conditional_assertion_withheld_limitation(
+    gap: &TypeScriptConditionalCreditGap,
+) -> TypeScriptNamedLimitation {
+    TypeScriptNamedLimitation {
+        name: "typescript_conditional_assertion_withheld",
+        sample_source: format!("{}:{}", normalized_path(&gap.file), gap.sample_line),
+        why_not_actionable: format!(
+            "the recognized test file `{}` holds an assertion under `{condition}`, which depends on the process environment or never runs; static analysis cannot tell that the assertion executes, so it earns no credit",
+            normalized_path(&gap.file),
+            condition = gap.condition,
+        ),
+        repair_route: "analysis/typescript-conditional-assertion-credit",
+    }
+}
+
 /// Build the `typescript_conditional_registration` named limitation from one
 /// test registered under an unevaluated `if` condition (#10438).
 ///
@@ -132,6 +155,17 @@ fn conditional_registration_named(
     line: usize,
     condition: &str,
 ) -> TypeScriptNamedLimitation {
+    if condition.contains(super::focused_registration::FOCUSED_ELSEWHERE) {
+        return TypeScriptNamedLimitation {
+            name: "typescript_conditional_registration",
+            sample_source: format!("{}:{}", normalized_path(file), line),
+            why_not_actionable: format!(
+                "the recognized test file `{}` holds a focused `.only` registration, so the runner skips the file's other tests; a skipped test is indexed for reach but its assertions earn no credit",
+                normalized_path(file),
+            ),
+            repair_route: "analysis/typescript-conditional-registration",
+        };
+    }
     TypeScriptNamedLimitation {
         name: "typescript_conditional_registration",
         sample_source: format!("{}:{}", normalized_path(file), line),
@@ -1439,7 +1473,7 @@ pub(crate) fn mock_names_import_module(
 /// `true` when the last path segment of an unresolved non-relative
 /// specifier (`@/fees`, `~lib/fees.js`) names the resolved module's file or
 /// directory (`src/fees`, `src/fees/index`).
-fn unresolved_specifier_tail_matches(mock: &str, module: &str) -> bool {
+pub(crate) fn unresolved_specifier_tail_matches(mock: &str, module: &str) -> bool {
     let text = specifier_text(mock);
     let Some(tail) = text.rsplit('/').find(|segment| !segment.is_empty()) else {
         return false;

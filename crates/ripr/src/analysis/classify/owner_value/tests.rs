@@ -446,14 +446,19 @@ fn both_versions_stopping_on_one_arithmetic_panic_are_unpinned() {
     )));
 
     // An overflow that panics only with overflow checks on is not read as a
-    // panic. A pointer-sized owner's 32-bit minimum is not its minimum on a
+    // panic (#19611 reads it as a wrap: a pin of neither wrapped value is
+    // unpinned, a pin of either keeps its credit). A pointer-sized owner's 32-bit minimum is not its minimum on a
     // 64-bit target, so that call keeps its values: 0 after, 1 before.
     let checked = read(
         "fn r(a: i32, b: i32) -> i32 {\n    a + b\n}\n",
         1,
         "    a + b + 1",
     );
-    assert!(checked.is_some_and(|change| !change.provably_unpinned("r", "r(2147483647, 1)", "9")));
+    assert!(checked.is_some_and(|change| {
+        change.provably_unpinned("r", "r(2147483647, 1)", "9")
+            && !change.provably_unpinned("r", "r(2147483647, 1)", "-2147483648")
+            && !change.provably_unpinned("r", "r(2147483647, 1)", "-2147483647")
+    }));
     let pointer = read(
         "fn r(a: isize, b: isize) -> isize {\n    a % b\n}\n",
         1,
@@ -577,4 +582,94 @@ fn an_old_field_line_reads_through_the_old_let() -> Result<(), String> {
         .is_none()
     );
     Ok(())
+}
+
+/// #19611: a version whose arithmetic leaves the declared range wraps under
+/// `--release` and panics otherwise; a pin neither version returns, in range
+/// or wrapped, is unpinned, and a pin of a wrapped value is not.
+#[test]
+fn an_overflowing_version_is_unpinned_except_at_its_wrapped_value() {
+    let read = |ty: &str, line: &str| {
+        let owner = format!("fn s(a: {ty}, b: {ty}) -> {ty} {{\n    a + b\n}}\n");
+        ClosedChange::read(&owner, "s", 1, line)
+    };
+    let u8_mul = read("u8", "    a * b");
+    assert!(u8_mul.is_some(), "both versions are in the subset");
+    let Some(u8_mul) = u8_mul else { return };
+    // `250 + 10` wraps to 4, `250 * 10` to 196.
+    for pinned in ["77", "0", "255"] {
+        assert!(
+            u8_mul.provably_unpinned("s", "s(250, 10)", pinned),
+            "{pinned}"
+        );
+    }
+    for pinned in ["4", "196"] {
+        assert!(
+            !u8_mul.provably_unpinned("s", "s(250, 10)", pinned),
+            "{pinned}"
+        );
+    }
+    // A call that does not overflow keeps the in-range reading.
+    assert!(!u8_mul.provably_unpinned("s", "s(5, 5)", "25"));
+    assert!(!u8_mul.provably_unpinned("s", "s(5, 5)", "10"));
+    assert!(u8_mul.provably_unpinned("s", "s(5, 5)", "77"));
+
+    // One version in range (`250 - 10` is 240), the other wrapping to 4.
+    let sub = read("u8", "    a - b");
+    assert!(sub.is_some(), "both versions are in the subset");
+    let Some(sub) = sub else { return };
+    assert!(!sub.provably_unpinned("s", "s(250, 10)", "240"));
+    assert!(!sub.provably_unpinned("s", "s(250, 10)", "4"));
+    assert!(sub.provably_unpinned("s", "s(250, 10)", "77"));
+
+    // A signed owner wraps through the sign bit: `100 + 100` is -56.
+    let signed = read("i8", "    a * b");
+    assert!(signed.is_some(), "both versions are in the subset");
+    let Some(signed) = signed else { return };
+    assert!(!signed.provably_unpinned("s", "s(100, 100)", "-56"));
+    assert!(signed.provably_unpinned("s", "s(100, 100)", "0"));
+
+    // A pointer-sized owner's range here is the 32-bit one, not where that
+    // type wraps: it is not read.
+    let pointer = read("usize", "    a * b");
+    assert!(pointer.is_some(), "both versions are in the subset");
+    let Some(pointer) = pointer else { return };
+    assert!(!pointer.provably_unpinned("s", "s(4000000000, 4000000000)", "77"));
+}
+
+/// #19611 review: the wrap is read only at the parameters' type. A widening
+/// return (`-> u32` over `u8` parameters) or a literal-only operation is typed
+/// by its context, so its out-of-range value is unread, never a wrap; and
+/// `u128`, whose range here stops at `i128::MAX`, is unread too.
+#[test]
+fn an_overflow_outside_the_parameter_type_is_unread() {
+    let widening = ClosedChange::read(
+        "fn f(a: u8) -> u32 {\n    100 * 100\n}\n",
+        "f",
+        1,
+        "    100 * 101",
+    );
+    assert!(widening.is_some(), "both versions are in the subset");
+    // The after version returns 10000 as a `u32`: the pin tells the
+    // versions apart and keeps its credit (wrapped at `u8` it read 16).
+    assert!(widening.is_some_and(|change| !change.provably_unpinned("f", "f(1)", "10000")));
+    // `100 * 3` is an `i32` here and never equals 44; wrapped at `u8` it
+    // would (300 - 256), sending both versions down the guard and refusing
+    // the discriminating tail pin 3.
+    let literal_only = ClosedChange::read(
+        "fn f(a: u8, b: u8) -> u8 {\n    if 100 * 3 == 44 {\n        return a;\n    }\n    a + b\n}\n",
+        "f",
+        4,
+        "    a * b",
+    );
+    assert!(literal_only.is_some(), "both versions are in the subset");
+    assert!(literal_only.is_some_and(|change| !change.provably_unpinned("f", "f(1, 2)", "3")));
+    // `u128` stops at `i128::MAX` here, so its wrap is not read.
+    let wide = ClosedChange::read(
+        "fn s(a: u128, b: u128) -> u128 {\n    a + b\n}\n",
+        "s",
+        1,
+        "    a - b",
+    );
+    assert!(wide.is_none_or(|change| !change.provably_unpinned("s", "s(1, 2)", "77")));
 }

@@ -6143,3 +6143,14 @@ fn javascript_gap_record_is_selected_with_javascript_wording() -> Result<(), Str
     }
     Ok(())
 }
+
+#[test]
+fn a_selected_saved_ledger_is_recorded_with_stable_slashes_on_windows() {
+    let pushed = r"target/ripr/reports\first-run-gap-decision-ledger.json";
+    assert_eq!(
+        super::recorded_locator(pushed, true),
+        "target/ripr/reports/first-run-gap-decision-ledger.json"
+    );
+    // A Unix backslash is a literal file byte, not a separator.
+    assert_eq!(super::recorded_locator(pushed, false), pushed);
+}

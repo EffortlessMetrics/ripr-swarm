@@ -87,6 +87,10 @@ pub(crate) use ripr_contract::domain::InterventionStudyError;
 pub(crate) use ripr_contract::domain::LIMITATION_ANALYZER_ROUTE_PREFIX;
 pub(crate) use ripr_contract::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX;
 pub(crate) use ripr_contract::domain::LIMITATION_HELPER_BOUNDARY_PREFIX;
+/// Evidence line of a transitive helper-path limit whose reaching test lives
+/// in the changed owner's own file (#18998): a test there can call the owner
+/// directly. Names a route only; it clears no limit and claims no gap.
+pub(crate) const LIMITATION_DIRECT_TEST_ROUTE_PREFIX: &str = "limitation_direct_test_route: ";
 pub(crate) use ripr_contract::domain::LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX;
 pub(crate) use ripr_contract::domain::LIMITATION_NON_CLAIM_PREFIX;
 pub(crate) use ripr_contract::domain::LIVE_PYTHON_TRUTHINESS_ALIGNMENT;
@@ -185,6 +189,10 @@ pub(crate) use ripr_contract::domain::pytest_verify_interpreter;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::python_pytest_verify_display;
 pub(crate) use ripr_contract::domain::python_pytest_verify_display_for;
+
+/// Alternate cwd for the Windows Python project route. The legacy command
+/// continues to use the workspace root.
+pub(crate) const WINDOWS_PYTEST_PROJECT_CWD: &str = "suggested_pytest_project_cwd: ";
 pub(crate) use ripr_contract::domain::python_unittest_verify_display;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::row_exact_discriminator_fact;
