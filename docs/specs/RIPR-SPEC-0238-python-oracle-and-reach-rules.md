@@ -1537,6 +1537,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     literal `parametrize` or `@example` row (`threshold - 1`). A `return` of a comparison still reads as a
     return value unless both operands are plain names or literals, so
     `return total + 1 > limit` keeps its return-value probe.
+    A call the test writes only in code that never runs places no input
+    for the boundary rule: the body of an `if` or `while` whose condition
+    is a falsy literal (`if False:`, `if 0:`), the `else` of an `if` whose
+    condition is a truthy literal, and the rest of a block after an
+    unconditional `return`, `raise`, `break`, `continue` or test-framework
+    skip or fail. Any other condition is not evaluated, so a branch that
+    may run keeps its call (#19737, `python_dead_branch_boundary_row`).
 17. **An assertion on the written channel observes a changed effect.**
     When the changed line is a statement whose effect is a write rather
     than a value, a strong assertion in a related test that calls the

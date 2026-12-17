@@ -2643,6 +2643,7 @@ fn same_stem_related_handles_missing_stems() {
         file: PathBuf::from("tests/test_pricing.py"),
         line: 1,
         body_text: String::new(),
+        dead_ranges: Vec::new(),
         imports: Vec::new(),
         activation_controls: Vec::new(),
         decorators: Vec::new(),
@@ -4564,6 +4565,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         file: PathBuf::from("tests/test_x.py"),
         line: 1,
         body_text: String::new(),
+        dead_ranges: Vec::new(),
         imports: Vec::new(),
         // Dotted form like `@mock.patch(...)` must satisfy the
         // `decorator.ends_with(".patch")` branch.
@@ -4594,6 +4596,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         file: PathBuf::from("tests/test_y.py"),
         line: 1,
         body_text: String::new(),
+        dead_ranges: Vec::new(),
         imports: Vec::new(),
         activation_controls: Vec::new(),
         decorators: vec!["patch".to_string()],
@@ -4622,6 +4625,7 @@ fn test_has_mocked_module_recognizes_dotted_patch_decorator() {
         file: PathBuf::from("tests/test_z.py"),
         line: 1,
         body_text: String::new(),
+        dead_ranges: Vec::new(),
         imports: Vec::new(),
         activation_controls: Vec::new(),
         decorators: vec!["pytest.mark.skip".to_string()],
@@ -5401,6 +5405,7 @@ fn strong_oracle_observes_owner_resolves_import_alias() {
         file: PathBuf::from("t.py"),
         line: 1,
         body_text: String::new(),
+        dead_ranges: Vec::new(),
         imports: vec![PythonImport {
             imported: "apply_tax".to_string(),
             alias: "taxed".to_string(),
@@ -5512,6 +5517,7 @@ fn align_importing_test(imported: &str, module: &str) -> PythonTest {
         file: PathBuf::from("t.py"),
         line: 1,
         body_text: String::new(),
+        dead_ranges: Vec::new(),
         imports: vec![PythonImport {
             imported: imported.to_string(),
             alias: imported.to_string(),
@@ -5565,6 +5571,7 @@ fn sink_alignment_is_alias_when_oracle_uses_import_alias() {
         file: PathBuf::from("t.py"),
         line: 1,
         body_text: String::new(),
+        dead_ranges: Vec::new(),
         imports: vec![PythonImport {
             imported: "apply_tax".to_string(),
             alias: "taxed".to_string(),
