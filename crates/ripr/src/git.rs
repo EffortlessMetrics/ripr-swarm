@@ -1028,6 +1028,24 @@ pub(crate) struct OutsideRootChanges {
 }
 
 impl OutsideRootChanges {
+    /// A fact built directly, for renderer tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        root: &str,
+        top: &str,
+        paths: &[&str],
+        base: Option<&str>,
+        root_has_changes: bool,
+    ) -> Self {
+        Self {
+            root: PathBuf::from(root),
+            top: PathBuf::from(top),
+            paths: paths.iter().map(|path| (*path).to_string()).collect(),
+            base: base.map(str::to_string),
+            root_has_changes,
+        }
+    }
+
     /// Record whether the analysis root's own diff held changed files.
     pub(crate) fn with_root_changes(mut self, root_has_changes: bool) -> Self {
         self.root_has_changes = root_has_changes;
@@ -1088,6 +1106,37 @@ impl OutsideRootChanges {
         )
     }
 
+    /// #19556: the one `--format agent` stdout line for this fact, so an agent
+    /// that reads stdout alone sees that part of the diff was left out.
+    /// `scope=partial` when the root's own diff was analyzed, otherwise
+    /// `scope=outside_root_only`. Up to three names, then `+N`.
+    pub(crate) fn agent_line(&self) -> String {
+        let kind = if self.root_has_changes {
+            "partial"
+        } else {
+            "outside_root_only"
+        };
+        // A newline or carriage return in a file name would end the record
+        // early, and a `|` or `,` would split a field; escape them, and the
+        // backslash itself so the escapes decode back to the original name.
+        let mut files = self
+            .paths
+            .iter()
+            .take(3)
+            .map(|path| record_value(path).replace(',', "\\,"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let more = self.paths.len().saturating_sub(3);
+        if more > 0 {
+            files.push_str(&format!(",+{more}"));
+        }
+        format!(
+            "scope={kind}|outside_root={}|files={files}|rerun={}",
+            self.paths.len(),
+            record_value(&self.command())
+        )
+    }
+
     pub(crate) fn note(&self) -> String {
         if self.root_has_changes {
             return format!("ripr: {}.", self.partial_scope_sentence());
@@ -1099,6 +1148,18 @@ impl OutsideRootChanges {
             self.command()
         )
     }
+}
+
+/// One `agent_line` field value on one physical line: `\`, newline, carriage
+/// return and `|` are written as `\\`, `\n`, `\r` and `\|`, so a checkout or
+/// file name holding any of them neither ends the record nor splits a field,
+/// and undoing the four escapes gives the value back.
+fn record_value(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('|', "\\|")
 }
 
 /// Files changed outside `root` when `root` is nested below the work-tree top
