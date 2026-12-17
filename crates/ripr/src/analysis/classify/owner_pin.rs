@@ -2739,6 +2739,64 @@ impl OwnerPinSyntax {
             .or_else(|| Some(test.file.clone()))
     }
 
+    /// The memoized per-file reading of `test`'s file. It reads no
+    /// workspace-wide table.
+    fn file_admissions(
+        &self,
+        test: &TestSummary,
+        facts: &crate::analysis::rust_index::FileFactsView<'_>,
+        index: &RustIndex,
+        matches_context: bool,
+    ) -> Arc<OwnerPinAssertions> {
+        let admissions = if matches_context {
+            &self.matches_by_file
+        } else {
+            &self.by_file
+        };
+        admissions.get_or_build(&test.file, || {
+            // A gate the package's default features switch on is
+            // compiled by a plain `cargo test`, so it does not refuse
+            // (#8780).
+            owner_pin_assertions_with_default_features(
+                &expanded_assertion_view(&facts.source, facts.tests.iter()),
+                &assertion_context_macros(),
+                matches_context,
+                index
+                    .member_crates
+                    .default_test_features(&test.file)
+                    .as_ref(),
+            )
+        })
+    }
+
+    /// Whether the per-file reading refuses `test` as a whole for a
+    /// top-level statement that always fails (#19186). A cheap pre-check
+    /// for the repo-seam reading (#19208): it reads only `test`'s own file,
+    /// never the workspace macro-site tables (#9211), so a test it clears
+    /// costs no workspace scan. A doctest, a property test or a generated
+    /// test reads `false`.
+    pub(in crate::analysis) fn function_reads_always_failing(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> bool {
+        if index.proptest_source(test).is_some() || index.doctest_source(test).is_some() {
+            return false;
+        }
+        let Some(facts) = index
+            .files()
+            .get(&test.file)
+            .filter(|facts| !facts.used_lexical_fallback)
+        else {
+            return false;
+        };
+        self.file_admissions(test, &facts, index, false)
+            .function_refusal((test.start_line, test.end_line, &test.name))
+            .is_some_and(|refusal| {
+                matches!(refusal, AssertionContextRefusal::AlwaysFailingStatement(_))
+            })
+    }
+
     fn context_refusal_inner(
         &self,
         test: &TestSummary,
@@ -2857,35 +2915,16 @@ impl OwnerPinSyntax {
         // text may join continuation lines or elide the Err payload.
         let guard_key = err_return_guard_twin(&assertion.text)
             .map(|(condition, _)| err_return_guard_key(condition));
-        let admissions = if matches_context {
-            &self.matches_by_file
-        } else {
-            &self.by_file
-        };
-        let file_refusal = admissions
-            .get_or_build(&test.file, || {
-                // A gate the package's default features switch on is
-                // compiled by a plain `cargo test`, so it does not refuse
-                // (#8780).
-                owner_pin_assertions_with_default_features(
-                    &expanded_assertion_view(&facts.source, facts.tests.iter()),
-                    &assertion_context_macros(),
-                    matches_context,
-                    index
-                        .member_crates
-                        .default_test_features(&test.file)
-                        .as_ref(),
-                )
-            })
-            .refusal(
-                (test.start_line, test.end_line, &test.name),
-                &test.body,
-                (
-                    assertion.line,
-                    guard_key.as_deref().unwrap_or(&assertion.text),
-                ),
-                &ambiguous,
-            );
+        let file_assertions = self.file_admissions(test, &facts, index, matches_context);
+        let file_refusal = file_assertions.refusal(
+            (test.start_line, test.end_line, &test.name),
+            &test.body,
+            (
+                assertion.line,
+                guard_key.as_deref().unwrap_or(&assertion.text),
+            ),
+            &ambiguous,
+        );
         let file_refusal = file_refusal?;
         // A generated test is not in the file's text: the same admission
         // runs over its invocation's expansion, matched by name, attributes,
@@ -2947,11 +2986,7 @@ impl OwnerPinSyntax {
         if !generated_verdicts.is_empty() {
             // #6749: a generated test's module is not in the file's text, so
             // its expansion cannot show a rebound `test`; the file answers.
-            if admissions
-                .borrow()
-                .get(&test.file)
-                .is_some_and(|assertions| assertions.file_binds_test())
-            {
+            if file_assertions.file_binds_test() {
                 return Some(AssertionRefusal::Syntax(
                     AssertionContextRefusal::TestRebound,
                 ));

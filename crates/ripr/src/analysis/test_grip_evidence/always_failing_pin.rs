@@ -18,7 +18,10 @@
 //! whether it names the owner or a local bound from it
 //! (`let actual = weight(4); assert_eq!(actual, 12);`). The other assertions
 //! are asked only after the cached gate has already refused the test's first
-//! credited one, so an admitted test costs one cached lookup. Fail-closed:
+//! credited one. Before any of that, the per-file reading of the test's own
+//! file must hold the always-failing refusal for the whole function, so a
+//! test without such a statement never reaches the shared gate and a small
+//! stage pays no workspace macro-site scan (#9211). Fail-closed:
 //! the view only loses assertions, never gains one.
 
 use crate::analysis::classify::{AssertionRefusal, OwnerPinSyntax};
@@ -39,6 +42,11 @@ pub(super) fn demoted_view(
         )
     };
     let first = view.assertions.iter().find(|oracle| credited(oracle))?;
+    // The shared gate reads the workspace macro-site tables (#9211); a test
+    // whose own file holds no always-failing statement asks nothing more.
+    if !pin_syntax.function_reads_always_failing(view, index) {
+        return None;
+    }
     if pin_syntax.admits(view, first, index) {
         return None;
     }
