@@ -346,6 +346,18 @@ change. An unguarded related test decides the finding as before. The finding and
 outcome name `typescript_conditional_registration` with the guard and its line.
 A constant condition keeps its existing reading.
 
+Amended 2026-12-11 (#17986, focused registration): Jest, Vitest, mocha, AVA
+and Playwright run only the focused tests of a file that holds a focused
+registration (`it.only`, `test.only.each`, `describe.only`,
+`test.describe.only`). A test of such a file that is not itself focused and
+has no focused enclosing suite is read under this rule, with the focused
+registration as its guard: indexed for reach, no assertion kept, and the
+limitation says the runner skips the file's other tests. A test inside a
+focused suite keeps its reading, also beside a focused sibling, where the
+runners disagree. A file that imports `node:test` keeps its reading: that
+runner honours `only` just under `--test-only`. A member named `only` on
+any other object is not a focus.
+
 **Rule 21. A test registered in a loop over data static analysis cannot enumerate is reached, never credited (#10501).**
 A `test` / `it` call (or a `describe` holding them) inside a `for...of`,
 `for...in` or `.forEach` callback whose iterable is not a known non-empty
@@ -858,8 +870,12 @@ runs `parseStrict`; a separate `assert.strictEqual(parse('Text/HTML'), ...)`
 in the same test relates the test to `parse`, but the payload never reaches
 `parse`'s changed line. A plain local callback (`assert.throws(bad, ...)`)
 is read through its one-line `const` / `let` / `var` binding or
-`function bad(` line in the body; an unread argument, a multi-line binding
-and a rebound local read `broad_error` / weak. A test that never names the
+`function bad(` line in the body, with or without a type annotation
+(`const bad: () => void = () => parse('')`, amended 2026-12-16, #19535). A
+string-literal member key after a receiver (`lib['parse']`) names the
+owner; the same string as data (`other(['parse'])`) does not. An unread
+argument, a multi-line binding and a rebound local read `broad_error` /
+weak. A test that never names the
 owner (reach through a caller or an import alias) keeps its reading: this
 guard does not follow calls.
 
@@ -2652,6 +2668,28 @@ are not read as mocks of the importing file, here or elsewhere. Actionability re
 (RIPR-SPEC-0087 F10); RIPR-SPEC-0087 orders actionability only and says
 nothing about the class.
 
+A mock limits the owner only when it is on the owner's path (#17574). Before
+the limit is chosen, a mock path is dropped when every related test file that
+declares it resolves it to a workspace module that is not the owner's module,
+that the owner's module does not import (directly or through other modules),
+and that does not import the owner's module. Such a mock (a data source a
+caller of the owner reads, say) replaces only an input; the owner's code runs
+for real, so the finding keeps its own reason. Import edges are read from the
+module source text: every single-line string literal starting with `.` or
+`/`, and every one after `from`, `import`, `require` or `require.resolve`,
+so static, side-effect, re-export and dynamic imports all count. The drop is
+fail-closed: an unreadable or bare specifier, a mock rule 8's matcher would
+pair with an owner import, a module without source, an unresolved relative
+or alias-like (`@/`, `~`, `#`, `$`, `/`) specifier, any unresolved bare
+specifier when tsconfig `paths` are not modelled or a config can remap a
+specifier beyond them (a Vite/Vitest `resolve.alias`, a Jest
+`moduleNameMapper`, `modulePaths` or `moduleDirectories`, an alias plugin,
+`baseUrl`, or an unloaded tsconfig; `@data` can name `src/store.ts`), any
+unresolved bare specifier whose last segment names the module sought (a bundler or
+test-runner alias such as `@app/store` that tsconfig does not carry), a
+computed, glob (`import.meta.glob`) or `require.context` load, and a walk
+past 512 modules all keep the mock.
+
 **Rule 19. A `require()` of a CommonJS function export is that function
 (#9181).** `module.exports = function (...) {}`, `module.exports = function
 name(...) {}`, `module.exports = (...) => ...` and `module.exports = name;`
@@ -3866,10 +3904,10 @@ keys); do not take the next number.
     130); });`: `exact_value` / strong, `exposed` (today
     `no_static_path`).
 24. `jest.mock("../src/other");` and `expect(price(150)).toBe(130)`; the
-    base `src/lib.ts` imports nothing: `exposed`,
-    `static_limit_kind: mocked_module`, `gap_state: static_limitation`,
-    no `typescript_mock_only_observer` (today the class and limit kind are
-    the same, and `typescript_mock_only_observer` is present).
+    base `src/lib.ts` imports nothing: `exposed`, no
+    `typescript_mock_only_observer`, and since #17574 no `mocked_module`
+    limit, because `src/other.ts` is off the owner's path (before #17574:
+    `static_limit_kind: mocked_module`, `gap_state: static_limitation`).
 25. `jest.mock("../src/lib");` and `expect(price(150)).toBe(130)`: no
     trusted relation, `weakly_exposed` through `test_name`,
     `mocked_module` (unchanged).
@@ -3903,8 +3941,9 @@ keys); do not take the next number.
     `static_limit_kind: mocked_module`, `gap_state: static_limitation`,
     `typescript_mock_only_observer` (today `exposed`, measured in review).
 32. Same `src/lib.ts` and change; the test mocks `"../src/unrelated"`
-    instead: `exposed`, `static_limit_kind: mocked_module`, no
-    `typescript_mock_only_observer` (today `exposed` with it).
+    instead: `exposed`, no `typescript_mock_only_observer`, and since
+    #17574 no `mocked_module` limit, because `src/unrelated.ts` is off the
+    owner's path (before #17574: `static_limit_kind: mocked_module`).
 33. Same `src/lib.ts` and change, two test files: `tests/a.test.ts`
     has no mock and `expect(price(150)).toBe(130)`; `tests/b.test.ts`
     has the example 31 `jest.mock` and `expect(price(150)).toBe(5)`:

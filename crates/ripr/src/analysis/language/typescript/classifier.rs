@@ -112,7 +112,12 @@ fn strip_synthesized_prefix(discriminator_value: &str) -> &str {
     //   "log contains "     (SideEffect console.log)
     //   "call "             (SideEffect bare call name)
     //   "throws "           (ErrorPath)
-    for prefix in &["return value == ", "log contains ", "call ", "throws "] {
+    if let Some(rest) = discriminator_value.strip_prefix("return value == ") {
+        // The producer groups a loose top-level operator in parentheses
+        // (#18993); the raw changed expression is the text inside them.
+        return super::probe_shape::ungrouped_return_expression(rest);
+    }
+    for prefix in &["log contains ", "call ", "throws "] {
         if let Some(rest) = discriminator_value.strip_prefix(prefix) {
             return rest;
         }
@@ -13899,7 +13904,12 @@ fn ts_apply_post_ladder_rules(
         context.alias_map,
         context.workspace_root,
     ) {
-        DroppedTermWitness::NonZero => return,
+        // #18872: a non-zero term counts only where the changed sum is the
+        // value every observed call returns.
+        DroppedTermWitness::NonZero if ts_dropped_term_reaches_result(context) => return,
+        DroppedTermWitness::NonZero => {
+            "is not shown to reach the asserted value: the changed sum is stored, sits on a path some calls skip, or is passed through another call, so an exact assertion can pass on both versions"
+        }
         DroppedTermWitness::Zero => {
             "is 0 for every tested input, so both versions return the same value"
         }
@@ -16099,6 +16109,35 @@ fn ts_changed_whole_return_expressions(
         }
     }
     Some((body(old_line_text)?, body(context.line_text)?))
+}
+
+/// #18872: `true` when the changed line is the whole expression the owner
+/// returns on every call and the added or dropped span sits where nothing
+/// folds the sum away (`ts_term_span_reaches_value`).
+fn ts_dropped_term_reaches_result(context: &TsPostLadderContext<'_>) -> bool {
+    let owner = context.owner;
+    let Some(old) = context.old_line_text else {
+        return false;
+    };
+    if context.line == owner.start_line
+        && owner.end_line == owner.start_line
+        && let (Some(old_expression), Some(new_expression)) = (
+            ts_one_line_returned_expression(old),
+            ts_one_line_returned_expression(context.line_text),
+        )
+    {
+        return ts_term_span_reaches_value(&old_expression, &new_expression);
+    }
+    let Some((old_expression, new_expression)) = ts_changed_whole_return_expressions(context, old)
+    else {
+        return false;
+    };
+    (changed_return_runs_unconditionally(context.line, owner, context.workspace_root)
+        || owner
+            .source_text
+            .as_deref()
+            .is_some_and(ts_owner_is_expression_bodied_arrow))
+        && ts_term_span_reaches_value(&old_expression, &new_expression)
 }
 
 /// #16969 / #17759: `true` when an observed owner call shows the dropped `&&` / `||`
