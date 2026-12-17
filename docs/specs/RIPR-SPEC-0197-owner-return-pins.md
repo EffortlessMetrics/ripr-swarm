@@ -4794,7 +4794,12 @@ unmet condition keeps today's reading:
    The owner's name inside a comment or a string of the test (an assertion
    message, a `println!` format string) is prose, not a call: mentions are
    counted with comment and string contents erased, so prose neither makes a
-   test name the owner nor counts as a call the fold did not see (#17956).
+   test name the owner nor counts as a call the fold did not see (#17956). An
+   argument that is a plain name resolves to an integer literal only when the
+   code of the test spells that name exactly twice: as the binder of one
+   immutable `let name = <integer literal>;` whose block is still open at
+   the call, and as the argument. Any other spelling leaves the fold unread
+   (#17956).
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
