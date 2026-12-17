@@ -121,6 +121,44 @@ fn direct_comparison_pins_both_results_to_the_asserted_call() -> Result<(), Stri
     Ok(())
 }
 
+/// #19511: a return with no semicolon ends at the line break and still
+/// records both stages. A next line that continues the returned expression
+/// makes the comparison only part of the result, so it records neither.
+#[test]
+fn a_semicolon_free_return_is_read_unless_the_next_line_continues_it() -> Result<(), String> {
+    let bare = SOURCE.replace("qty > 10;", "qty > 10");
+    let finding = finding_for("semicolon-free", &bare, "  return qty >= 10", TEST)?;
+    assert_eq!(
+        finding.ripr.infect.state,
+        StageState::Yes,
+        "{:?}",
+        finding.evidence
+    );
+    assert_eq!(finding.ripr.propagate.state, StageState::Yes);
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|e| e.starts_with("typescript_direct_comparison: ")
+                && e.contains("old true, new false"))
+    );
+    let continued = SOURCE.replace("qty > 10;", "qty > 10\n    || qty < 0;");
+    let finding = finding_for(
+        "semicolon-free-continued",
+        &continued,
+        "  return qty >= 10",
+        TEST,
+    )?;
+    assert_ne!(
+        finding.ripr.infect.state,
+        StageState::Yes,
+        "{:?}",
+        finding.evidence
+    );
+    assert_ne!(finding.ripr.propagate.state, StageState::Yes);
+    Ok(())
+}
+
 #[test]
 fn unrelated_inputs_and_unsupported_observations_cannot_supply_a_witness() -> Result<(), String> {
     for (label, subject) in [
