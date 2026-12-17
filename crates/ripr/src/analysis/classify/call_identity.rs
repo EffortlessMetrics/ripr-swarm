@@ -5921,6 +5921,32 @@ pub(in crate::analysis) fn test_calls_only_a_renamed_other_function(
             .all(|qualifier| matches!(qualifier, Some(segments) if segments.is_empty()))
 }
 
+/// Whether `test` spells `name` inside a macro whose definition is not settled
+/// (#16277): it may call another function of that name, so the alias reading
+/// (#14508) keeps the earlier relation.
+pub(in crate::analysis) fn call_sits_in_an_unsettled_macro(
+    index: &RustIndex,
+    test: &TestSummary,
+    name: &str,
+) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast};
+    let in_macro = |token: ra_ap_syntax::SyntaxToken| {
+        token.kind() == SyntaxKind::IDENT
+            && token.text() == name
+            && token
+                .parent_ancestors()
+                .any(|node| ast::MacroCall::can_cast(node.kind()))
+    };
+    macro_scope_ancestors(index, test).is_none()
+        && index
+            .source_syntax
+            .parse_fragment(&test.body)
+            .is_none_or(|parse| {
+                let mut elements = parse.tree().syntax().descendants_with_tokens();
+                elements.any(|element| element.into_token().is_some_and(in_macro))
+            })
+}
+
 /// #14552: whether every mention of the free owner's name in `test` is
 /// bound by a local of the test body (`let dt = |x| x + 1;`, `let dt =
 /// other;`, a closure parameter, a nested `fn dt`), so the test never calls
@@ -7142,7 +7168,7 @@ fn cfg_state(text: &str, start: usize) -> CfgState {
 }
 
 /// A constant `cfg` predicate's value, when the reader can decide it.
-fn cfg_predicate(predicate: &str) -> Option<bool> {
+pub(in crate::analysis) fn cfg_predicate(predicate: &str) -> Option<bool> {
     match predicate {
         "test" | "all()" => Some(true),
         "any()" => Some(false),

@@ -4,6 +4,10 @@
 //! masked body, so switching consumers between the two authorities
 //! cannot move a verdict. The battery pins scanner equivalence over the
 //! #3722/#3728 pin families plus the positional and same-line rules.
+//!
+//! This holds for `let` bindings and nested `fn` names. For the scoped forms
+//! (closure, `for`, match-arm, `if let`/`while let`, nested-`fn` parameters) the
+//! parser credits a call after the scope; the lexical fallback withholds it.
 
 use super::*;
 use crate::analysis::extract::{
