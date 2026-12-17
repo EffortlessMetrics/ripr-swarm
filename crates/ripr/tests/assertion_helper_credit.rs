@@ -819,6 +819,99 @@ fn submodule_of_a_built_integration_root_still_exposes() -> Result<(), String> {
     Ok(())
 }
 
+/// The predicate finding for a package that builds `checks/gate.rs` as its
+/// only test target, plus `files` (#19651).
+fn unbuilt_declarer_case(files: &[(&str, &str)]) -> Result<Finding, String> {
+    let mut all = vec![
+        (
+            "Cargo.toml",
+            package_manifest("\n[[test]]\nname = \"gate\"\npath = \"checks/gate.rs\"\n"),
+        ),
+        ("src/lib.rs", GATE.to_string()),
+        ("checks/gate.rs", "#[test]\nfn z() {}\n".to_string()),
+    ];
+    all.extend(
+        files
+            .iter()
+            .map(|(path, text)| (*path, (*text).to_string())),
+    );
+    TempRepo::create_files(&all)?.predicate()
+}
+
+const COMMON_INNER_TESTS: &str = "use assertion_helper_credit::gate;\n\n#[test]\nfn boundary4() {\n    assert_eq!(gate(10), true);\n    assert_eq!(gate(9), false);\n}\n";
+
+#[test]
+fn a_test_file_declared_only_by_an_unbuilt_module_does_not_expose() -> Result<(), String> {
+    // #19651: cargo 1.100.0 builds the lib and checks/gate.rs only. Nothing
+    // declares tests/common/mod.rs, so its `mod inner;` loads nothing and
+    // boundary4 never runs. A stray `mod common;` in a file no target
+    // builds spares nothing either.
+    let cases: [&[(&str, &str)]; 2] = [
+        &[
+            ("tests/common/mod.rs", "mod inner;\n"),
+            ("tests/common/inner.rs", COMMON_INNER_TESTS),
+        ],
+        &[
+            ("notes/stray.rs", "mod common;\n"),
+            ("tests/common/mod.rs", COMMON_INNER_TESTS),
+        ],
+    ];
+    for files in cases {
+        let finding = unbuilt_declarer_case(files)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "the only declarer is never built: {files:?} {finding:?}"
+        );
+        assert!(finding.related_tests.is_empty(), "{finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_file_declared_through_a_built_chain_still_exposes() -> Result<(), String> {
+    // Controls for #19651: boundary4 stays related once a built target
+    // declares the chain, through a `#[path]` module or nested `mod`s.
+    let cases: [&[(&str, &str)]; 3] = [
+        &[
+            (
+                "checks/gate.rs",
+                "#[path = \"../tests/common/mod.rs\"]\nmod common;\n",
+            ),
+            ("tests/common/mod.rs", "mod inner;\n"),
+            ("tests/common/inner.rs", COMMON_INNER_TESTS),
+        ],
+        &[
+            ("src/lib.rs", &format!("{GATE}#[cfg(test)]\nmod common;\n")),
+            ("src/common/mod.rs", "mod inner;\n"),
+            (
+                "src/common/inner.rs",
+                "use crate::gate;\n\n#[test]\nfn boundary4() {\n    assert_eq!(gate(10), true);\n    assert_eq!(gate(9), false);\n}\n",
+            ),
+        ],
+        &[
+            ("src/lib.rs", &format!("{GATE}#[cfg(test)]\nmod outer;\n")),
+            ("src/outer.rs", "mod middle;\n"),
+            ("src/outer/middle.rs", "mod inner;\n"),
+            (
+                "src/outer/middle/inner.rs",
+                "use crate::gate;\n\n#[test]\nfn boundary4() {\n    assert_eq!(gate(10), true);\n    assert_eq!(gate(9), false);\n}\n",
+            ),
+        ],
+    ];
+    for files in cases {
+        let finding = unbuilt_declarer_case(files)?;
+        assert!(
+            finding
+                .related_tests
+                .iter()
+                .any(|test| test.name == "boundary4"),
+            "a built chain declares the test file, so it stays related: {files:?} {finding:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn src_tests_module_check_helper_does_not_expose() -> Result<(), String> {
     let finding = TempRepo::create_files(&[

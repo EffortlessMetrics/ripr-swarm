@@ -185,7 +185,11 @@ reads as any other non-root test file loaded that way does. A file below
 `tests/<name>/` whose `tests/<name>/main.rs` is shadowed is checked by the
 walk even when that unbuilt root names it, so it is dropped when the walk
 proves that no target reaches it (#19212); a file the shadowed root loads
-through `#[path]` stays, as the walk keeps every `#[path]` target. An incomplete walk
+through `#[path]` stays, as the walk keeps every `#[path]` target. A `mod`
+mention spares a test file the walk only when the declaring file is itself a
+target root or is spared the same way, so a file declared only by an unbuilt
+`tests/common/mod.rs` or a stray file no target builds is checked by the walk
+and dropped (#19651). An incomplete walk
 keeps the file, and so does the production-like opt-in for a changed
 file, since it still seeds probes. The production-like opt-in still wins. Evidence-role files remain fully indexed:
 functions stay available for owner relations, activation input,
@@ -579,6 +583,11 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   only by a shadowed `tests/gate/main.rs` is not evidence, while the same
   layout without the shadowing entry, with an explicit target of another
   name, or with the built explicit target loading the file keeps its reading.
+- Unbuilt declarers (#19651): `tests/common/inner.rs` declared only by a
+  `tests/common/mod.rs` that nothing declares, and `tests/common/mod.rs`
+  declared only by a stray `notes/stray.rs`, are not evidence, while the same
+  files declared through a built `#[path]` module or a nested `mod` chain from
+  `src/lib.rs` stay related.
 - Comment/string module mentions (#6979): an unchanged orphan named only
   inside a block comment, nested block comment, doc comment, plain string or
   raw string supplies no related test; real `cfg(test)` and renamed
