@@ -5496,6 +5496,16 @@ rule is added, so code scanning opens no alert; consumers that read only
 invocations still see the degraded run. Healthy runs emit none of these and are
 unchanged.
 
+When `RIPR_REPO_EXPOSURE_SEAM_LIMIT` cuts the inventory (#17411), `repo-sarif`
+and `repo-sarif-compact` also declare `repo_seam_limit_applied` in
+`tool.driver.notifications`, and `runs[0].invocations[0]` (`executionSuccessful:
+true`) carries one warning-level `toolExecutionNotifications` entry with that
+descriptor id. Its message names how many seams were analyzed out of the total
+and how to analyze the rest, and its `properties` hold `seams_analyzed`,
+`seams_total`, `limit_source` and `control`. When the evidence pass also failed,
+the `seam_evidence_limited` entries follow it in the same invocation. No result
+or rule is added. A run under the limit emits no `invocations`.
+
 When a diff-scoped `sarif` or `sarif-compact` run is incomplete (its
 `runs[0].properties.analysis_outcome.kind` is `partial_with_limitations`,
 `unsupported_input` or `analysis_failed`; #17337), `runs[0].invocations[0]`
