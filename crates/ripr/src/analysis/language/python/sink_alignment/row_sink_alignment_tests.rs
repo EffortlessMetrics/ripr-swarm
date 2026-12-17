@@ -76,6 +76,7 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         unsettled_indirect: Vec::new(),
         parametrize_argnames: Vec::new(),
         constant_rebinding: Default::default(),
+        taken_exit: None,
         name: name.to_string(),
         qualified_name: name.to_string(),
         file: PathBuf::from("tests/test_fees.py"),

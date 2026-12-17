@@ -26,7 +26,9 @@ Start here:
   Suggested test file: tests/test_sizes.py
   Suggested test: test_one
   Suggested command (unverified; inspect and run from the selected root): python -m unittest tests.test_sizes.SizeTest.test_one
-  Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == "one Byte"`
+  Next step — Python preview: the related test always leaves early at tests/test_sizes.py:10 `if not
+    self.enabled:`, so its assertions after that line never run; change that condition or remove the
+    exit, or assert before it, so a check of `return value == "one Byte"` runs
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `size`

@@ -1930,7 +1930,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     read for a class another class of the file subclasses or a mixin member,
     where a subclass may rebind it; a write from another file is not seen
     (`python_class_flag_early_return_weak`,
-    `python_class_flag_early_return_exposed`).
+    `python_class_flag_early_return_exposed`). When such an exit hides an
+    assertion of the test the repair card suggests, the card's current test
+    evidence, its recommended test shape and the next step name the exit
+    (`path:line` and its `if` condition) and say the assertions after it
+    never run, instead of asking to strengthen an assertion that already
+    exists (#19498). The class is unchanged.
 24. **A test the collector skips is activation-controlled.** A parametrize
     decorator over an empty literal table (`[]` or `()`) and an
     unconditional module-level `pytest.importorskip(...)`,

@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"return \"one Byte\"","line":3}
       ],
-      "evidence": ["owner: size", "owner_kind: function", "missing_discriminator: return value == \"one Byte\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_sizes.py", "suggested_test_name: test_one", "suggested_test_qualified_name: SizeTest.test_one", "suggested_verify_command: python -m unittest tests.test_sizes.SizeTest.test_one", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "test_framework: unittest (test_one)", "test_verify_command: python -m unittest tests.test_sizes.SizeTest.test_one (test_one)", "related_test_relation: syntactic_call (test_one)", "test_oracle_shape: reach_only (test_one)", "test_assertion_admission: assertion_like_present_but_unresolved (test_one)"],
+      "evidence": ["owner: size", "owner_kind: function", "missing_discriminator: return value == \"one Byte\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_sizes.py", "suggested_test_name: test_one", "suggested_test_qualified_name: SizeTest.test_one", "suggested_verify_command: python -m unittest tests.test_sizes.SizeTest.test_one", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak unittest relation", "suggested_test_early_exit: tests/test_sizes.py:10 `if not self.enabled:`", "test_framework: unittest (test_one)", "test_verify_command: python -m unittest tests.test_sizes.SizeTest.test_one (test_one)", "related_test_relation: syntactic_call (test_one)", "test_oracle_shape: reach_only (test_one)", "test_assertion_admission: assertion_like_present_but_unresolved (test_one)"],
       "missing": ["Related Python test reaches `size` but the strongest extracted oracle is `unknown`; add or strengthen a focused assertion for the returned value."],
       "assertion_texts": {
       },
@@ -111,9 +111,9 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "size",
         "changed_behavior": "return_value changed at pkg/sizes.py:3: `return \"one Byte\"`",
-        "current_test_evidence": "tests/test_sizes.py:9 test_one currently has oracle_strength=unknown, oracle_kind=unknown",
+        "current_test_evidence": "tests/test_sizes.py:9 test_one currently has oracle_strength=unknown, oracle_kind=unknown; it always leaves early at tests/test_sizes.py:10 `if not self.enabled:`, so its assertions after that line never run",
         "missing_discriminator": "return value == \"one Byte\"",
-        "recommended_test_shape": "Strengthen the existing unittest exact return-value assertion for `return value == \"one Byte\"`.",
+        "recommended_test_shape": "First let the test run past its early exit at tests/test_sizes.py:10 `if not self.enabled:` (change the condition or remove the exit), or place the assertion before it. Strengthen the existing unittest exact return-value assertion for `return value == \"one Byte\"`.",
         "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
         "suggested_location": {
           "test_file": "tests/test_sizes.py",
@@ -134,8 +134,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "unknown",
-      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == \"one Byte\"`.",
-      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == \"one Byte\"`.",
+      "recommended_next_step": "Python preview: the related test always leaves early at tests/test_sizes.py:10 `if not self.enabled:`, so its assertions after that line never run; change that condition or remove the exit, or assert before it, so a check of `return value == \"one Byte\"` runs.",
+      "suggested_next_action": "Python preview: the related test always leaves early at tests/test_sizes.py:10 `if not self.enabled:`, so its assertions after that line never run; change that condition or remove the exit, or assert before it, so a check of `return value == \"one Byte\"` runs.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",

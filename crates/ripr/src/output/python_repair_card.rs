@@ -429,6 +429,24 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
     // Placement already selects the first eligible runnable test. Keep the
     // card's evidence attached to that identity rather than ranking again.
     let related_test = crate::domain::python_suggested_related_test(finding)?;
+    // #19498: the suggested test leaves early before its assertions, so the
+    // card names that exit beside the test it points at.
+    let early_exit = evidence_value(finding, "suggested_test_early_exit: ");
+    let mut current_test_evidence = current_test_evidence(related_test);
+    let mut recommended_test_shape = recommended_test_shape(
+        &repair_family,
+        &missing_discriminator,
+        &verify_command,
+        &repair_action,
+    );
+    if let Some(exit) = early_exit {
+        current_test_evidence.push_str(&format!(
+            "; it always leaves early at {exit}, so its assertions after that line never run"
+        ));
+        recommended_test_shape = format!(
+            "First let the test run past its early exit at {exit} (change the condition or remove the exit), or place the assertion before it. {recommended_test_shape}"
+        );
+    }
 
     Some(PythonRepairCard {
         card_version: "python_repair_card.v1".to_string(),
@@ -440,14 +458,9 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         repair_action: repair_action.clone(),
         changed_owner: gap.owner.clone(),
         changed_behavior: changed_behavior(finding, gap.behavior_kind.as_str()),
-        current_test_evidence: current_test_evidence(related_test),
+        current_test_evidence,
         missing_discriminator: missing_discriminator.clone(),
-        recommended_test_shape: recommended_test_shape(
-            &repair_family,
-            &missing_discriminator,
-            &verify_command,
-            &repair_action,
-        ),
+        recommended_test_shape,
         suggested_assertion: unread_owner_result_field_assertion(
             finding,
             &suggested_test_name,

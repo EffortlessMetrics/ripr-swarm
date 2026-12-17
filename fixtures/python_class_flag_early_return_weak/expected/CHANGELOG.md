@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_class_flag_early_return_weak (2)
+
+Reason:
+RIPR-SPEC-0238: the Python repair card and next step name the always-taken early exit that hides the test's assertion (#19498); class unchanged
+
+Command:
+`cargo xtask goldens bless python_class_flag_early_return_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
