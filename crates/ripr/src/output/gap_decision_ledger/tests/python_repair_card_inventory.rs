@@ -117,6 +117,16 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         DirectThroughModule,
         1,
     ),
+    (
+        "python_constructor_raise_argument_call_no_credit",
+        Orthogonal,
+        1,
+    ),
+    (
+        "python_constructor_raise_sibling_assertion_no_credit",
+        Orthogonal,
+        1,
+    ),
     ("python_cross_test_import_alias", Orthogonal, 1),
     ("python_dict_field_repair_gap", NoStrongOracle, 1),
     (
