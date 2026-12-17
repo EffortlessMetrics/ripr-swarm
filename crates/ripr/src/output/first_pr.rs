@@ -359,11 +359,13 @@ fn write_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
         (&transaction, packet_base, &options.check_output)
     {
         selected = options.clone();
-        selected.gap_ledger = owner
-            .select(Path::new(&options.gap_ledger), &root, &base)?
-            .to_str()
-            .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?
-            .to_owned();
+        selected.gap_ledger = recorded_locator(
+            owner
+                .select(Path::new(&options.gap_ledger), &root, &base)?
+                .to_str()
+                .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?,
+            cfg!(windows),
+        );
         &selected
     } else {
         options
@@ -978,6 +980,17 @@ fn render_start_here_packet_with_selection(
     packet
 }
 
+/// `PathBuf::with_file_name` pushes the host separator, so a selected ledger
+/// would be recorded as `target/ripr/reports\saved.json` on Windows. Record
+/// the stable `/` spelling there; on Unix a backslash is a literal file byte.
+fn recorded_locator(text: &str, windows: bool) -> String {
+    if windows {
+        crate::output::path::display_path_text(text)
+    } else {
+        text.to_owned()
+    }
+}
+
 /// The derived `--gap-ledger` file needs its parent directory. A file in the
 /// way (or an unwritable location) is a wrong `--gap-ledger` value, so the
 /// refusal names the flag and the fix instead of a bare OS error.
@@ -1421,6 +1434,32 @@ impl TopGapSelection {
 }
 
 fn select_from_gap_ledger(gap_ledger: &Value, root: &Path, options: &FirstPrOptions) -> Selection {
+    // #16512: an unsupported stamped schema must not have its status or
+    // records interpreted. Run the shared check before any field is read.
+    if let Err(message) =
+        crate::output::gap_decision_ledger::validate_stamped_gap_ledger_schema(gap_ledger)
+    {
+        return if options.gap_ledger_explicit {
+            Selection::Blocked {
+                state: "malformed_artifact".to_string(),
+                message: format!(
+                    "The gap decision ledger could not be parsed: {message}. Choose a new output path for the regenerated ledger and pass that path with --gap-ledger on your next run. Leave the original file unchanged."
+                ),
+                next_command: None,
+                reason_code: None,
+                withhold_gap_ledger_regeneration: true,
+            }
+        } else {
+            Selection::blocked(
+                "malformed_artifact",
+                format!("The gap decision ledger could not be parsed: {message}"),
+                Some(format!(
+                    "Regenerate the gap ledger with `{}` before assigning repair work.",
+                    regenerate_gap_ledger_command(root, options)
+                )),
+            )
+        };
+    }
     let records = gap_records(gap_ledger);
     // A foreign or unknown producer root cannot authorize a command that
     // overwrites the supplied check artifact, regardless of ledger status or
@@ -3483,9 +3522,10 @@ fn uses_check_output_gap_ledger(root: &Path) -> bool {
     preview_project(root).is_some()
 }
 
-/// `ripr reports gap-ledger` resolves `--repo-exposure`, `--out` and
-/// `--out-md` against its working directory, so each anchors at the bound
-/// root that `--root` names (#3948, #4287).
+/// `ripr reports gap-ledger` resolves `--repo-exposure` against its working
+/// directory and a relative `--out`/`--out-md` under `--root` (#18181), so
+/// each is printed absolute at the bound root that `--root` names (#3948,
+/// #4287) and means the same file under either rule.
 fn regenerate_repo_exposure_gap_ledger_command(
     options: &FirstPrOptions,
     repo_exposure: &str,

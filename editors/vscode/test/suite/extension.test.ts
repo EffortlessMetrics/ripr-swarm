@@ -2973,11 +2973,20 @@ suite('Extension Smoke', () => {
         ]
       });
 
-      assert.ok(context.status.text.includes('$(warning) ripr: limited'), context.status.text);
+      // #19689: a refresh re-derives the same limit, so it is not a degraded
+      // run and does not take the warning presentation.
+      assert.ok(context.status.text.includes('$(info) ripr: static limit'), context.status.text);
+      assert.ok(!context.status.text.includes('$(warning)'), context.status.text);
+      assert.strictEqual(context.status.backgroundColor, undefined);
       const tooltip = String(context.status.tooltip);
       assert.ok(tooltip.includes('beyond what ripr can trace statically'), tooltip);
       assert.ok(tooltip.includes('Running the analysis again gives the same result.'), tooltip);
       assert.ok(tooltip.includes('Next safe action: Run ripr: Show Main Analysis Limit'), tooltip);
+      assert.ok(
+        tooltip.includes('Evidence freshness: current saved-workspace status reported by server refresh; some findings name a static analysis limit, which a refresh does not change'),
+        tooltip
+      );
+      assert.ok(!tooltip.includes('run ripr: Refresh Full Analysis for full evidence'), tooltip);
       // Retrying re-derives the same finding-level limit; the canned retry
       // text and its "findings may be missing" claim must not appear.
       assert.ok(!tooltip.includes('retry the analysis'), tooltip);
@@ -5130,6 +5139,7 @@ suite('Extension Smoke', () => {
       analysisFiltered: true,
       analysisLimited: true,
       analysisDeferred: true,
+      analysisStaticLimit: true,
       languageNotEnabled: true,
       gapActionable: true,
       gapNoAction: true,

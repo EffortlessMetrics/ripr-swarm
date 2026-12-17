@@ -132,6 +132,17 @@ fn conditional_registration_named(
     line: usize,
     condition: &str,
 ) -> TypeScriptNamedLimitation {
+    if condition.contains(super::focused_registration::FOCUSED_ELSEWHERE) {
+        return TypeScriptNamedLimitation {
+            name: "typescript_conditional_registration",
+            sample_source: format!("{}:{}", normalized_path(file), line),
+            why_not_actionable: format!(
+                "the recognized test file `{}` holds a focused `.only` registration, so the runner skips the file's other tests; a skipped test is indexed for reach but its assertions earn no credit",
+                normalized_path(file),
+            ),
+            repair_route: "analysis/typescript-conditional-registration",
+        };
+    }
     TypeScriptNamedLimitation {
         name: "typescript_conditional_registration",
         sample_source: format!("{}:{}", normalized_path(file), line),
@@ -1439,7 +1450,7 @@ pub(crate) fn mock_names_import_module(
 /// `true` when the last path segment of an unresolved non-relative
 /// specifier (`@/fees`, `~lib/fees.js`) names the resolved module's file or
 /// directory (`src/fees`, `src/fees/index`).
-fn unresolved_specifier_tail_matches(mock: &str, module: &str) -> bool {
+pub(crate) fn unresolved_specifier_tail_matches(mock: &str, module: &str) -> bool {
     let text = specifier_text(mock);
     let Some(tail) = text.rsplit('/').find(|segment| !segment.is_empty()) else {
         return false;
