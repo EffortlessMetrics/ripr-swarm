@@ -112,7 +112,12 @@ fn strip_synthesized_prefix(discriminator_value: &str) -> &str {
     //   "log contains "     (SideEffect console.log)
     //   "call "             (SideEffect bare call name)
     //   "throws "           (ErrorPath)
-    for prefix in &["return value == ", "log contains ", "call ", "throws "] {
+    if let Some(rest) = discriminator_value.strip_prefix("return value == ") {
+        // The producer groups a loose top-level operator in parentheses
+        // (#18993); the raw changed expression is the text inside them.
+        return super::probe_shape::ungrouped_return_expression(rest);
+    }
+    for prefix in &["log contains ", "call ", "throws "] {
         if let Some(rest) = discriminator_value.strip_prefix(prefix) {
             return rest;
         }
@@ -760,6 +765,18 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     &effect_owner_names,
                     &changed_tokens,
                     candidate.test,
+                ) {
+                    merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                    continue;
+                }
+                // #18059: an exact assertion on state the changed statement
+                // cannot write does not witness it.
+                if !ts_effect_observed_may_reach_changed_statement(
+                    observed,
+                    line_text,
+                    owner,
+                    candidate.test,
+                    workspace_root,
                 ) {
                     merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                     continue;
@@ -1711,6 +1728,119 @@ fn ts_effect_local_holds_owner_result(
         .filter(|rest| rest.starts_with(char::is_whitespace))
         .map_or(initializer, str::trim_start);
     ts_effect_bare_call_callee(call).is_some_and(|callee| owner_names.contains(&callee))
+}
+
+/// #18059: initializer spellings that make a spy or mock, whose recorded
+/// calls are written by the call it wraps rather than by naming it.
+const TS_TEST_DOUBLE_FACTORIES: &[&str] = &[
+    "mock.method(",
+    "mock.fn(",
+    "mock.getter(",
+    "mock.setter(",
+    "spyOn(",
+    "vi.fn(",
+    "jest.fn(",
+    "sinon.",
+    ".spy(",
+    ".stub(",
+];
+
+/// #18059: `true` when a masked initializer is a literal that names no
+/// binding (`0`, `''`, `[]`, `{ n: 1 }`, `null`).
+fn ts_effect_literal_names_nothing(init: &str) -> bool {
+    !init.is_empty()
+        && init
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .filter(|token| {
+                token.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$'))
+            })
+            .all(|token| matches!(token, "true" | "false" | "null" | "undefined"))
+}
+
+/// #18059: `true` when the test body mentions `root` only in its declaration
+/// and in the asserted expression, so nothing else can write or alias it.
+fn ts_effect_local_untouched(body: &str, root: &str, observed: &str) -> bool {
+    let count = |text: &str| {
+        ts_mask_literals_and_comments(text)
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .filter(|token| *token == root)
+            .count()
+    };
+    count(body) <= 1 + count(observed)
+}
+
+/// #18059: whether the state `observed` reads may be written by the changed
+/// statement. Only a plain state read whose binding and callees resolve to
+/// something unrelated answers `false`.
+fn ts_effect_observed_may_reach_changed_statement(
+    observed: &str,
+    line_text: &str,
+    owner: &TypeScriptOwner,
+    test: &TypeScriptTest,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let root: String = observed
+        .trim()
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        .collect();
+    // `fn.mock.calls` (Jest/Vitest/node:test) reads a call record.
+    let reads_call_record = ts_mask_literals_and_comments(observed)
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .filter(|segment| !segment.is_empty())
+        .nth(1)
+        == Some("mock");
+    // A literal or a computed expression (`'old'`, `[...x]`) has no root
+    // name to resolve.
+    let binding = if reads_call_record || root.is_empty() {
+        effect_target::ObservedRoot::Opaque
+    } else if let Some(import) = test
+        .imports_in_file
+        .iter()
+        .find(|import| import.local == root)
+    {
+        // Only an unrenamed named import (`import { log }`) is the owner's own
+        // name for the state. An alias (`log as l`), a namespace (`* as m`) or
+        // a default import names it differently, so the owner's statement
+        // cannot be matched by that name: keep the reading.
+        if !import.namespace && import.imported.as_deref() == Some(root.as_str()) {
+            effect_target::ObservedRoot::Plain
+        } else {
+            effect_target::ObservedRoot::Opaque
+        }
+    } else {
+        match single_local_initializer(test, &root) {
+            Some(declaration) => {
+                let init = ts_mask_literals_and_comments(&declaration.initializer);
+                let init = init.trim();
+                if TS_TEST_DOUBLE_FACTORIES
+                    .iter()
+                    .any(|factory| init.contains(factory))
+                {
+                    effect_target::ObservedRoot::Opaque
+                } else if init.starts_with("new ") {
+                    effect_target::ObservedRoot::Built
+                } else if ts_effect_literal_names_nothing(init)
+                    && ts_effect_local_untouched(&test.body_text, &root, observed)
+                {
+                    effect_target::ObservedRoot::Untouched
+                } else {
+                    // `const seen = log`, `const r = day(0)`, `out.push(..)`:
+                    // the local may hold or receive the state the change writes.
+                    effect_target::ObservedRoot::Opaque
+                }
+            }
+            None => effect_target::ObservedRoot::Opaque,
+        }
+    };
+    let source =
+        workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+    effect_target::observed_may_reach_changed_statement(
+        observed,
+        binding,
+        line_text,
+        source.as_deref(),
+    )
 }
 
 /// `true` when `expr` is shaped as a call to a BARE callee (`callee(...)`)
@@ -13774,7 +13904,12 @@ fn ts_apply_post_ladder_rules(
         context.alias_map,
         context.workspace_root,
     ) {
-        DroppedTermWitness::NonZero => return,
+        // #18872: a non-zero term counts only where the changed sum is the
+        // value every observed call returns.
+        DroppedTermWitness::NonZero if ts_dropped_term_reaches_result(context) => return,
+        DroppedTermWitness::NonZero => {
+            "is not shown to reach the asserted value: the changed sum is stored, sits on a path some calls skip, or is passed through another call, so an exact assertion can pass on both versions"
+        }
         DroppedTermWitness::Zero => {
             "is 0 for every tested input, so both versions return the same value"
         }
@@ -15974,6 +16109,35 @@ fn ts_changed_whole_return_expressions(
         }
     }
     Some((body(old_line_text)?, body(context.line_text)?))
+}
+
+/// #18872: `true` when the changed line is the whole expression the owner
+/// returns on every call and the added or dropped span sits where nothing
+/// folds the sum away (`ts_term_span_reaches_value`).
+fn ts_dropped_term_reaches_result(context: &TsPostLadderContext<'_>) -> bool {
+    let owner = context.owner;
+    let Some(old) = context.old_line_text else {
+        return false;
+    };
+    if context.line == owner.start_line
+        && owner.end_line == owner.start_line
+        && let (Some(old_expression), Some(new_expression)) = (
+            ts_one_line_returned_expression(old),
+            ts_one_line_returned_expression(context.line_text),
+        )
+    {
+        return ts_term_span_reaches_value(&old_expression, &new_expression);
+    }
+    let Some((old_expression, new_expression)) = ts_changed_whole_return_expressions(context, old)
+    else {
+        return false;
+    };
+    (changed_return_runs_unconditionally(context.line, owner, context.workspace_root)
+        || owner
+            .source_text
+            .as_deref()
+            .is_some_and(ts_owner_is_expression_bodied_arrow))
+        && ts_term_span_reaches_value(&old_expression, &new_expression)
 }
 
 /// #16969 / #17759: `true` when an observed owner call shows the dropped `&&` / `||`

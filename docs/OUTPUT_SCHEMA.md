@@ -119,7 +119,7 @@ map is:
 | `ripr doctor --json` | `schema_version` | `0.4` |
 | `ripr diff --json` (`kind: "ripr_diff"`; published as `schemas/ripr/diff.schema.json`) | `schema_version` | `0.1` |
 | `ripr capabilities --json` (`kind: "ripr_language_capabilities"`; published as `schemas/ripr/capabilities.schema.json`, #14067) | `schema_version` | `0.1` |
-| `ripr check --format repo-exposure-json` | `schema_version` | `0.5` |
+| `ripr check --format repo-exposure-json` (published as `schemas/ripr/repo-exposure.schema.json`) | `schema_version` | `0.5` |
 | `ripr check --format repo-exposure-summary-json` (published as `schemas/ripr/repo-exposure-summary.schema.json`) | `schema_version` | `0.1` |
 | `ripr check --format repo-seams-json` (published as `schemas/ripr/repo-seams.schema.json`) | `schema_version` | `0.3` |
 | `ripr rerun --json` | `schema_version` | `ripr-targeted-rerun-v1` |
@@ -202,6 +202,7 @@ records that distinction.
 | `schemas/ripr/context-refusal.schema.json` | `1.1` | `crates/ripr/src/cli/commands/context.rs` operational refusal, including an unusable root or check artifact |
 | `schemas/ripr/doctor.schema.json` | `0.4` | `crates/ripr/src/output/doctor.rs`; doctor environment report (#5214) |
 | `schemas/ripr/repo-seams.schema.json` | `0.3` | `crates/ripr/src/output/repo_seams.rs` (`REPO_SEAMS_SCHEMA_VERSION`); repository seam inventory (`ripr check --format repo-seams-json`) and its refusal form |
+| `schemas/ripr/repo-exposure.schema.json` | `0.5` | `crates/ripr/src/output/repo_exposure.rs` (`REPO_EXPOSURE_SCHEMA_VERSION`); classified repository seam inventory (`ripr check --format repo-exposure-json` and `ripr pilot`'s `repo-exposure.json`) and its refusal form |
 | `schemas/ripr/executed-control.schema.json` | `1` | `crates/ripr-contract/src/domain/executed_control.rs` and `crates/ripr/src/output/executed_control.rs`; executed-control obligation/result/packet vocabulary (#4641) |
 | `schemas/ripr/muse-plugin-eval.schema.json` | `muse-plugin-eval-v1` | `xtask/src/reports/dx_scoreboard/muse_plugin.rs`; canonical Muse evaluation record with optional structured observations; [contract](verification/muse-plugin-eval.md) |
 | `schemas/ripr/gate-decision.schema.json` | `0.1` | `crates/ripr/src/output/gate.rs`; gate decision envelope |
@@ -3336,6 +3337,18 @@ The evidence-first fields are additive in schema `0.2`:
   a route that would have moved into a nested project is then at most
   `medium`, because run from the root pytest may not import that project's
   package (#14230).
+  For a uniquely selected pytest function in a confined nested project,
+  Windows also supplies `repair_placement.project_verify` and
+  `python_repair_card.verify.project` (#17657). Each carries a project
+  `cwd` relative to the workspace, the executable `program`, literal `args`,
+  and `shells.powershell` and `shells.bash` (Git Bash). These forms start
+  from the selected workspace. The human and editor actions bind them to the
+  current checkout. The PowerShell form resolves the first Python application
+  on PATH and requires a native executable to preserve literal arguments.
+  A selected batch shim produces an explicit error before pytest runs.
+  The ledger's optional `project_verify` carries
+  its cwd, executable and arguments. The legacy `verify_command` retains its original
+  directory and confidence. Other runners and opaque commands keep that route.
   In raw `ripr check` output, `receipt.command` may still be `null` because the
   renderer does not know where the caller will save before/after check
   snapshots. Raw check cards include `receipt.guidance`, and pilot projections
@@ -6121,6 +6134,24 @@ Lane 1 `evidence_record` projection. Large repositories should use
 `repo-exposure-summary-json` for ordinary metrics, badge, planning, or CI
 summary workflows, and reserve the full artifact for explicit deep inspection.
 
+The document is published as
+[`schemas/ripr/repo-exposure.schema.json`](../schemas/ripr/repo-exposure.schema.json)
+(#17458, #17932), and `crates/ripr/tests/repo_exposure_json_schema.rs`
+validates real `ripr check` and `ripr pilot` output against it. The schema
+covers the `ripr check` document with its `artifact` envelope, the
+`repo-exposure.json` that `ripr pilot` writes (with an `artifact` only when its
+seam population matches `ripr check`: no pilot seam or byte budget cut, no
+current-change seams added and no diff-bound corpus), each `run_status`, and
+the refusal form (`run_status: "refused"`: one limitation, zeroed
+`metrics`, no seams and no `artifact`). A `complete` run may carry only the
+TypeScript, Python and generated-Rust guidance limitations; every other
+non-refused status requires a `limitations[]` array, though the schema does not
+check that it holds the entry naming that status. Each seam's `headline_eligible` follows
+its `grip_class` exactly as `metrics.headline_eligible` counts it, and
+`seams[].evidence_record` reuses the agent packet's definition. It describes
+shape only: a conforming document says nothing about whether a grip class or
+an evidence record is right.
+
 Every producer-generated `repo-exposure-json` snapshot also carries an
 additive top-level `artifact` envelope before it is suitable for
 `ripr agent verify`:
@@ -6190,8 +6221,12 @@ A producer-generated snapshot also carries an additive top-level
 run, of every workspace file a seam entry names under a `file`, `path`,
 `source_file`, `target_file`, `target_test`, `related_test`, `test`, or
 `related_test_or_observer` key at any depth. The shape is described under
-[Gap artifact source subject](#gap-artifact-source-subject). It is omitted when
-no seam names a file or a named file cannot be read. `content_sha256` covers it
+[Gap artifact source subject](#gap-artifact-source-subject). When no seam
+names a file it is omitted, unless the run captured a Rust corpus key: then it
+is present with an empty `files` array beside its `corpus`. When a named file
+cannot be read it is omitted too, except that a run with a corpus key again
+keeps it with an empty `files` array, so an empty list beside a `corpus` does
+not prove that no seam named a file. `content_sha256` covers it
 like any other member. The gap ledger and `actionable-gaps.json` derived from
 this snapshot copy their stamps from it.
 
@@ -6236,7 +6271,9 @@ not compare parent-directory Cargo configuration, Cargo home, `PATH`,
 `CARGO_*`/`RUSTUP_*` values, the toolchain label or `cargo metadata` provider
 metadata (the dependency information Cargo reports for this machine), and it also binds whether Cargo configuration may select a build
 target. Line endings are compared as bytes (a CRLF checkout refuses). It is
-absent (route closed) for a workspace member outside the root, a link leaving
+absent (route closed) for a workspace member outside the root, an in-root
+manifest or Cargo configuration naming a path outside the root or Cargo
+configuration using `include` (#19616), a link leaving
 the root, a root nested under a parent `[workspace]` or parent `Cargo.lock` or naming
 another workspace through `package.workspace`, an unreadable in-root Cargo
 configuration, and for older ledgers. Admission through it adds
@@ -21748,7 +21785,12 @@ force; a distinct checkout with identical content is still a wrong root.
 `ripr reports gap-ledger --records <path>` renders a read-only advisory ledger
 from explicit `GapRecord` input. The input may be a `records` array,
 `gap_records` array, raw record array, or the `fixtures/gap-decision-ledger`
-corpus shape where each case contains `expected_gap_record`.
+corpus shape where each case contains `expected_gap_record`. Once the input is
+a stamped ledger (it carries `schema_version` or names
+`kind: "gap_decision_ledger"`), readers accept only the current ledger schema
+`0.1`; a missing, non-string, older, or newer version is rejected as
+`[unsupported_schema]` before any records are read. Unstamped legacy record
+envelopes remain accepted for compatibility (#16512).
 
 Saved `receipt.movement: "unchanged_after_attempt"` renders as `"unchanged"`.
 Both spellings contribute once to `summary.receipt_unchanged_after_attempt_total`.
@@ -22032,7 +22074,9 @@ top-level `source_subject`:
   checkout path), `lockfile_hash`, `toolchain_hash` and `analyzer_version`.
   A top-level `portable_workspace_identity` string (#10166) sits beside them
   when the tree can be described without machine-bound inputs; it is absent for
-  a workspace member outside the root, a link leaving the root, a root nested
+  a workspace member outside the root, an in-root manifest or Cargo configuration
+  naming a path outside the root or using `include` (#19616), a link leaving the
+  root, a root nested
   under a parent `[workspace]` or `Cargo.lock`, a root `Cargo.toml` that is
   missing, unparseable or sets `package.workspace` elsewhere, and an unreadable
   in-root Cargo configuration. A gate recomputes them to admit baseline
@@ -22724,7 +22768,9 @@ validate their shell syntax. Review those commands before execution.
 When `limitations` is empty or `"not_available"`, `top_limitation` is
 omitted entirely; the Markdown panel distinguishes the two, rendering
 `- none` for the first and `- not_available` for the second. When delta
-fields are computed (baseline supplied), `gap_delta_note` is absent.
+fields are computed (baseline supplied and a readable current actionable
+count), `gap_delta_note` is absent. With a baseline but no readable current
+count, the delta fields are null and `gap_delta_note` names the missing input.
 
 Field sources:
 

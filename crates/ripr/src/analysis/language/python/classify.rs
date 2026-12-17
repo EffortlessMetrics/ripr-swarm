@@ -1074,6 +1074,17 @@ fn classify_change_for_owner_inner<'a>(
     });
     let literal_pair = owner_source
         .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    // Only the owner-result branch reads this, for a method owner's changed
+    // predicate; skip the parse for every other line.
+    let feeds_return = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    ) && matches!(
+        super::probe_shape::classify_probe_shape(line_text).0,
+        ProbeFamily::Predicate
+    ) && owner_source.is_some_and(|source| {
+        super::owner_method_result::changed_line_feeds_return(source, owner, line)
+    });
     let result_unread_effect = owner_source.is_some_and(|source| {
         effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
     });
@@ -1114,6 +1125,7 @@ fn classify_change_for_owner_inner<'a>(
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            feeds_return,
             unreturned_field_store,
         },
     );
@@ -2711,6 +2723,7 @@ fn classify_change_for_owner_inner<'a>(
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
+                feeds_return,
                 unreturned_field_store,
             },
         );
@@ -2912,11 +2925,41 @@ fn classify_change_for_owner_inner<'a>(
                 .or_else(|| python_flow_sink_for(&family, owner, line, line_text))
         })
         .flatten();
+    // #17344: an uncredited `assertFalse(owner(x))` / `assert not owner(x)`
+    // whose call already sits on the changed boundary may catch the edit, so
+    // naming a missing discriminator or a repair target would send the user
+    // to write a test the suite already has. The verdict stays weak (the
+    // assertion is still unread as a pin); the repair is withheld and the
+    // call is disclosed instead.
+    let uncredited_boundary_assertion = (static_limit.is_none()
+        && matches!(class, ExposureClass::WeaklyExposed)
+        && matches!(family, ProbeFamily::Predicate))
+    .then(|| {
+        super::uncredited_bool_boundary::uncredited_bool_assertion_at_boundary(
+            line_text,
+            old_line_text,
+            owner,
+            owner_source,
+            &related_candidates,
+            &focus,
+        )
+    })
+    .flatten();
+    if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
+        // Replace the generic "add or strengthen an assertion" advice: the
+        // suite may already hold that assertion.
+        missing.clear();
+        missing.push(format!(
+            "`{test_name}` already calls `{}` on the changed boundary in `{assertion}`, but static evidence does not read that assertion as an exact check. Run that test against the change before adding another one.",
+            owner.name
+        ));
+    }
     let missing_discriminators = if static_limit.is_none()
         && matches!(class, ExposureClass::WeaklyExposed)
         && has_oracle_eligible_relation
         && !unproven_list_equality
         && !imported_literal_gap
+        && uncredited_boundary_assertion.is_none()
     {
         if let Some(reading) = module_read {
             vec![MissingDiscriminatorFact {
@@ -3171,6 +3214,10 @@ fn classify_change_for_owner_inner<'a>(
             indefinite_article(strongest_kind.as_str()),
             strongest_kind.as_str()
         )
+    } else if let Some((_, assertion)) = &uncredited_boundary_assertion {
+        format!(
+            "`{assertion}` calls the owner on the changed boundary, but static evidence cannot read it as an exact check; no repair is suggested."
+        )
     } else {
         missing_discriminators
             .first()
@@ -3229,9 +3276,11 @@ fn classify_change_for_owner_inner<'a>(
     // the family, so a finding with one keeps the analysis family: a message
     // pin never reads as an "exact return-value assertion".
     let presentation_allowed = missing_discriminators.is_empty();
-    let repair_placement = (!unproven_list_equality && !imported_literal_gap)
-        .then(|| python_repair_placement(&class, &related_candidates))
-        .flatten();
+    let repair_placement = (!unproven_list_equality
+        && !imported_literal_gap
+        && uncredited_boundary_assertion.is_none())
+    .then(|| python_repair_placement(&class, &related_candidates))
+    .flatten();
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
     } else if matches!(class, ExposureClass::StaticUnknown) {
@@ -3294,6 +3343,11 @@ fn classify_change_for_owner_inner<'a>(
         evidence.push(format!(
             "boundary_activation_unresolved: {}",
             unresolved.reason
+        ));
+    }
+    if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
+        evidence.push(format!(
+            "uncredited_boundary_assertion: {assertion} ({test_name})"
         ));
     }
     for discriminator in &missing_discriminators {
@@ -3361,6 +3415,7 @@ fn classify_change_for_owner_inner<'a>(
             line_text,
             old_line_text,
             line_facts,
+            feeds_return,
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,

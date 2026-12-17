@@ -569,7 +569,7 @@ fn write_gap_ledger(path: &Path, root: &Path, records: &[LedgerRecord<'_>]) -> R
         })
         .collect::<Vec<_>>();
     let ledger = serde_json::json!({
-        "schema_version": "ripr-gap-decision-ledger-v1",
+        "schema_version": "0.1",
         "root": root.to_string_lossy(),
         "records": records,
     });
@@ -1292,7 +1292,7 @@ fn failed_evidence_warm_refuses_scoped_gap_rerun() -> Result<(), String> {
     };
     let ledger_for = |root: &Path, seam_id: &str| -> Result<PathBuf, String> {
         let ledger = serde_json::json!({
-            "schema_version": "ripr-gap-decision-ledger-v1",
+            "schema_version": "0.1",
             "root": root.to_string_lossy(),
             "records": [{
                 "canonical_gap_id": "gap:discount",
