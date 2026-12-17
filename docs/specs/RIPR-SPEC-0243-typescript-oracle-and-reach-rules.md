@@ -346,6 +346,18 @@ change. An unguarded related test decides the finding as before. The finding and
 outcome name `typescript_conditional_registration` with the guard and its line.
 A constant condition keeps its existing reading.
 
+Amended 2026-12-11 (#17986, focused registration): Jest, Vitest, mocha, AVA
+and Playwright run only the focused tests of a file that holds a focused
+registration (`it.only`, `test.only.each`, `describe.only`,
+`test.describe.only`). A test of such a file that is not itself focused and
+has no focused enclosing suite is read under this rule, with the focused
+registration as its guard: indexed for reach, no assertion kept, and the
+limitation says the runner skips the file's other tests. A test inside a
+focused suite keeps its reading, also beside a focused sibling, where the
+runners disagree. A file that imports `node:test` keeps its reading: that
+runner honours `only` just under `--test-only`. A member named `only` on
+any other object is not a focus.
+
 **Rule 21. A test registered in a loop over data static analysis cannot enumerate is reached, never credited (#10501).**
 A `test` / `it` call (or a `describe` holding them) inside a `for...of`,
 `for...in` or `.forEach` callback whose iterable is not a known non-empty
@@ -1626,6 +1638,17 @@ replacement in such a file is not seen. A receiver the body declares with
 `new Class(...)` and assigns again (`c = new Other()`, `c ??= x`) is not a
 receiver; a block-scoped redeclaration of the name is a shadow and leaves the
 first binding a receiver.
+An `Object.assign` onto an object the file already holds (#19707) is a
+replacement too: for each `Object.assign(target, ...)`, `_.assign` or bare
+`assign` call whose first argument is not an object or array literal, every
+identifier of a later object-literal argument joins the file-wide
+replacement names, and a later argument that is not an object literal (a
+variable, a spread, a call), a literal holding a spread or a computed key,
+a call whose text holds a comment marker, or `Object.assign` read without a
+call may
+replace any method, so no instance or static method of the file keeps its
+tier-1 relation. `Object.assign({}, ...)` builds a fresh object and replaces
+nothing.
 
 Replaced object-literal method (#17990): an owner whose initializer is an
 object literal (`export const api = { rate(region) { ... } }`) is related on
@@ -2269,7 +2292,12 @@ selected arm is evaluated), template literals with literal substitutions
 `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
 string (#12296),
 `toLowerCase()` / `toUpperCase()` / `trim()` / `trimStart()` / `trimEnd()` on
-a literal-bound string of printable ASCII characters (#17985) and
+a literal-bound string of printable ASCII characters (#17985),
+`replace(a, b)` / `replaceAll(a, b)` with two printable-ASCII string
+arguments (a non-empty pattern, a replacement without `$`) and
+`slice(start)` / `slice(start, end)` with integer bounds of magnitude at
+most 1e9 on such a string
+(#19680) and
 `Math.min` / `max` / `abs` / `floor` / `ceil` / `trunc`. Anything else
 (a free identifier, another call, a non-literal argument, mixed-type
 coercion, a parameter reassigned in the owner, a class pin credit, a lookup
@@ -2325,9 +2353,12 @@ asserted input (`Math.min(100, ...)` to `Math.min(200, ...)`, asserted at 40)
 still reads unexercised (#9436). An operator edit changes no number, so it
 keeps the boundary-witness reading. A boolean argument is also probed at its
 negation, and a printable-ASCII string argument in upper case, in lower case,
-padded with a space on each side and empty (#17985), so `a && b` changed to
+padded with a space on each side, empty (#17985), doubled, and repeated past
+64 characters (#19680), so `a && b` changed to
 `a || b` with only the `(true, true)` and `(false, false)` rows, and
-`s.toLowerCase()` changed to `s` with only a lower-case input, read
+`s.toLowerCase()` changed to `s` with only a lower-case input,
+`replaceAll` changed to `replace` with only a one-match input, and a `slice`
+bound changed with only an input shorter than both bounds, read
 unexercised, while a row or input on which the versions differ keeps the
 verdict. `crates/ripr/tests/typescript_literal_inputs_agree.rs` holds the
 production-path positives and negatives; the honesty-corpus fixtures
@@ -3227,6 +3258,31 @@ changed line sits inside a template literal or a nested value, when a block
 comment sits in the statement, and for every member the one-line rule already
 leaves alone (shorthand, spread, computed or quoted keys, methods, accessors,
 two fields on the changed line).
+
+A read that gives one answer for the old and the new returned literal is
+not a witness either (#17980). When the changed line is `return <literal>;`
+before and after, closing `;` included so that no later line continues the
+expression (an ASCII quoted string without escapes, a finite decimal
+number, `true`, `false`, `null`, `undefined`, or a one-line array of those)
+and it is the only `return` of a function or arrow owner, written directly
+in the owner's body, and that line is the only line the diff changes in the
+file (a second changed line, such as an earlier `return` the same edit
+removes, can be what the test read), a strong assertion whose subject is exactly one owner
+call under `.length`, `[n]`, `.at(n)` or `.includes(<literal>)` is computed
+for both literals. A `<`, `<=`, `>`, `>=` comparison compared with `true` or
+`false` is not a strong assertion at all (rule 9b) and is not read here.
+Equal results (`role("bo").length` for `"user"` and `"mate"`,
+`tags("x")[0]` for `["a", "b"]` and `["a", "c"]`) mean the assertion reads a
+value the change does not move, so it does not confirm the observation and
+the finding does not read `exposed`. Different results (`.length` for
+`"user"` and `"member"`, `[1]` above) keep the existing credit, also where
+rule #18185 would lower the projection by its kind alone: the computed pair
+is the stronger reading. So does
+everything this rule does not compute: a returned expression that is not a
+plain literal, an owner with a second `return`, a `return` inside a block, a
+nested function or class, a method, `async` or generator owner, a `finally`,
+any other projection (`.toUpperCase()`, `String(...)`, `.slice`), a local
+bound to the owner call, and a subject that is not exactly one owner call.
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple

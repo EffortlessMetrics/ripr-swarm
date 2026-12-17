@@ -75,7 +75,7 @@ use policy_commands::{
     parse_policy_history_options, parse_policy_operations_options,
     parse_policy_preview_promotion_options, parse_policy_promotion_options,
     parse_policy_readiness_options, parse_policy_suppression_health_options,
-    parse_policy_waiver_aging_options,
+    parse_policy_waiver_aging_options, refuse_policy_history_output_naming_input,
 };
 use policy_commands::{
     policy_history, policy_operations, policy_preview_promotion, policy_promotion,
@@ -116,7 +116,7 @@ pub(super) use config_command::config;
 /// typed spelling and the cwd guard; an absolute output is the caller's choice.
 /// A root that is not a directory is left for the command's own root check,
 /// which names it and says what to pass.
-fn anchor_contained_output(root: &Path, out: &Path) -> Result<PathBuf, String> {
+pub(super) fn anchor_contained_output(root: &Path, out: &Path) -> Result<PathBuf, String> {
     let at_cwd = root.as_os_str().is_empty() || root == Path::new(".");
     if !out.is_absolute() && !at_cwd && root.is_dir() {
         crate::atomic_file::ensure_relative_output_contained_in(root, out)?;
@@ -749,7 +749,22 @@ fn pr_evidence_ledger_record(args: &[String]) -> Result<(), String> {
 }
 
 fn pr_comments_plan(args: &[String]) -> Result<(), String> {
-    let options = parse_pr_comments_plan_options(args)?;
+    let mut options = parse_pr_comments_plan_options(args)?;
+    // #18181: `--root` anchors the default and relative plan paths; the
+    // guidance and existing-comments inputs are read as typed.
+    let mut resolved_root = PathBuf::from(&options.root);
+    resolve_implicit_command_root(&mut resolved_root, options.root_explicit)?;
+    options.root = resolved_root.display().to_string();
+    options.out = output::path::anchor_under_root(&resolved_root, &options.out);
+    options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
+    refuse_output_naming_input(
+        "pr-comments plan",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--pr-guidance", options.pr_guidance.as_deref()),
+            ("--existing-comments", options.existing_comments.as_deref()),
+        ],
+    )?;
     crate::cli::commands_context::ensure_command_root(
         Path::new(&options.root),
         "pr-comments plan",
@@ -1855,16 +1870,9 @@ fn parse_pr_comments_plan_options(args: &[String]) -> Result<PrCommentsPlanOptio
         return Err("pr-comments plan --max-inline-comments must be greater than zero; pass a whole number of 1 or more".to_string());
     }
 
-    refuse_output_naming_input(
-        "pr-comments plan",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--pr-guidance", pr_guidance.as_deref()),
-            ("--existing-comments", existing_comments.as_deref()),
-        ],
-    )?;
     Ok(PrCommentsPlanOptions {
         root,
+        root_explicit,
         pr_guidance,
         existing_comments,
         mode,

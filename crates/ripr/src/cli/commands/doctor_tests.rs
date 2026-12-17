@@ -760,14 +760,17 @@ fn missing_primary_runtime_is_advisory_and_still_recommends_check() {
     // #17341 / #17615: a sandbox without python3 can run `ripr check`
     // (it never spawns python), so the analysis screen must not tell the
     // user that no check can run until python3 is installed.
+    // The host's primary Python command: `python` with a winget hint on
+    // Windows, `python3` elsewhere (#4378, #19665).
+    let (tool, hint) = python_runtime_for_os(std::env::consts::OS);
     let mut report = passing_report();
     report.add_runtime_probe(
         "python",
-        "python3",
+        tool,
         output::doctor::DoctorStatus::Fail,
-        "python3 not available",
+        &format!("{tool} not available"),
         false,
-        "install python3 (e.g. apt install python3)",
+        hint,
     );
     assert_eq!(report.status, output::doctor::DoctorStatus::Pass);
     let environment = empty_environment();
@@ -775,10 +778,10 @@ fn missing_primary_runtime_is_advisory_and_still_recommends_check() {
     assert_fits_one_screen(&lines);
     let text = lines.join("\n");
     assert!(
-        text.contains(
-            "~ python verify-route runtime: python3 not available — optional for `ripr check`; \
-             install python3 (e.g. apt install python3) to run the verify commands ripr prints"
-        ),
+        text.contains(&format!(
+            "~ python verify-route runtime: {tool} not available — optional for `ripr check`; \
+             {hint} to run the verify commands ripr prints"
+        )),
         "{text}"
     );
     assert!(!text.contains("! python"), "{text}");

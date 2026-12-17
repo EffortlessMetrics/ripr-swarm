@@ -324,6 +324,7 @@ mod dunder_truthiness;
 mod guard_activation;
 mod guard_atoms;
 mod guard_credit;
+mod handler_entry;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
@@ -370,6 +371,7 @@ mod exception_body_call_tests;
 mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
+mod forwarded_param;
 mod generated_machine;
 mod hypothesis;
 #[cfg(test)]
@@ -697,6 +699,16 @@ struct PythonOwner {
     /// parameters and names it rebinds. Used only to relate a test that calls
     /// a same-module caller of a changed helper (`helper_owner_call`, #4568).
     module_callees: Vec<String>,
+    /// The bare `name(` calls of a function whose decorators the adapter can
+    /// neither prove transparent nor forwarding, so `module_callees` is empty
+    /// for it. Never an edge: it only lets a helper reached solely through
+    /// such a caller name a `decorator_indirection` limit instead of reading
+    /// as having no test path (#19076).
+    #[serde(default)]
+    opaque_callees: Vec<String>,
+    /// The first decorator of such a function the adapter cannot follow.
+    #[serde(default)]
+    opaque_decorator: Option<String>,
     /// Names a routed handler's own scope calls as bare `name(` calls: the
     /// same reading as `module_callees`, with nested `def` blocks and
     /// `lambda` tails removed. The route-helper relation (#14150) claims the
@@ -2894,6 +2906,10 @@ mod wildcard_expected_tests;
 
 #[cfg(test)]
 mod arm_activation_tests;
+#[cfg(test)]
+mod enclosing_exit_tests;
+#[cfg(test)]
+mod handler_entry_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;
@@ -2903,6 +2919,8 @@ mod nested_result_tests;
 
 #[cfg(test)]
 mod guard_atoms_tests;
+#[cfg(test)]
+mod guard_or_len_tests;
 
 #[cfg(test)]
 mod guarded_statement_tests;
@@ -2941,6 +2959,8 @@ mod constant_arithmetic_tests;
 mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
+#[cfg(test)]
+mod forwarded_param_tests;
 #[cfg(test)]
 mod owner_reentry_tests;
 #[cfg(test)]
