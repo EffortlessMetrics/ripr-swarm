@@ -1485,6 +1485,9 @@ Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses local `precommit`;
 advisory artifacts remain non-blocking and release packaging stays separate.
+The docs gate job may run for 90 minutes: a merge group restores no cache and
+`precommit` builds with one cargo job on the hosted runner, and the earlier 45
+minute limit cancelled a docs-only entry during Clippy (#19791).
 
 The docs gate freezes the fetched protected-main commit, event base and
 checked-out integration before selecting work (#14488, #14644). One shared
