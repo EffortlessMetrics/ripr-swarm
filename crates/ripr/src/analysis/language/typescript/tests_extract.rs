@@ -4017,6 +4017,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         require_rebound_in_file: false,
+        testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
@@ -4027,10 +4028,49 @@ pub(crate) fn test_from_statement<'s, 'a>(
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
     };
+    if referenced.is_none() {
+        test.testing_module_receivers =
+            body_testing_module_receivers(call, source, &test.body_text);
+    }
     if source_type_for(file).is_typescript() {
         erased_signature::filter(&mut test, call, referenced);
     }
     Some(test)
+}
+
+/// NestJS testing-module receivers a test callback declares itself (#18085
+/// body form), read from the registration's only inline callback. A name
+/// the body writes more than once (a later reassignment, a nested
+/// redeclaration) may hold another object at the call, so it is dropped.
+fn body_testing_module_receivers(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    source: &str,
+    body_text: &str,
+) -> Vec<(String, String)> {
+    let mut callbacks = call.arguments.iter().filter_map(|argument| {
+        function_body_statements_from_argument(argument).map(|statements| (argument, statements))
+    });
+    let (Some((callback, statements)), None) = (callbacks.next(), callbacks.next()) else {
+        return Vec::new();
+    };
+    let receivers = super::nest_testing_module::body_receivers(callback, statements, source);
+    if receivers.is_empty() {
+        return Vec::new();
+    }
+    // A write anywhere but the declaration itself (`service = other`) may
+    // leave another object in the name. A typed declaration
+    // (`const service: AppService = ...`) records no write of its own.
+    let writes = strict_identifier_writes(body_text);
+    let call_start = call.span.start as usize;
+    receivers
+        .into_iter()
+        .filter(|(name, _, declared_at)| {
+            writes
+                .iter()
+                .all(|(write, at)| write != name || call_start + at == *declared_at)
+        })
+        .map(|(name, class, _)| (name, class))
+        .collect()
 }
 
 /// The shared masker preserves characters, but not byte widths of masked

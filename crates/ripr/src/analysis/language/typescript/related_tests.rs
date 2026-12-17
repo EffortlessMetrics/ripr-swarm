@@ -4388,7 +4388,21 @@ fn constructed_method_receivers(
             push_unique_string(&mut receiver_names, binding.name.clone());
         }
     }
+    for name in testing_module_receivers(test, constructor_names) {
+        push_unique_string(&mut receiver_names, name);
+    }
     receiver_names
+}
+
+/// Body locals a NestJS testing module the test compiles resolved to one of
+/// `constructor_names` (#18085 body form). Extraction keeps only names the
+/// body writes once, so each still holds the module's instance at a call.
+fn testing_module_receivers(test: &TypeScriptTest, constructor_names: &[String]) -> Vec<String> {
+    test.testing_module_receivers
+        .iter()
+        .filter(|(_, class)| constructor_names.contains(class))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// Receivers through which a test calls a changed method (#16482).
@@ -4431,7 +4445,10 @@ pub(crate) fn method_call_receivers(
             let mut bound = constructed_method_receivers(test, &constructors);
             bound.retain(|name| match body_declaration_count(&test.body_text, name) {
                 0 => true,
-                1 => declared_by_direct_construction(&test.body_text, name, &constructors),
+                1 => {
+                    declared_by_direct_construction(&test.body_text, name, &constructors)
+                        || testing_module_receivers(test, &constructors).contains(name)
+                }
                 _ => false,
             });
             Some(MethodCallReceivers {
@@ -5327,6 +5344,10 @@ pub(crate) fn owner_method_receiver_names(
                 {
                     push_unique_string(&mut receivers, binding.name.clone());
                 }
+            }
+            // A body local a NestJS testing module resolved (#18085).
+            for name in testing_module_receivers(test, &constructor_names) {
+                push_unique_string(&mut receivers, name);
             }
             // An inline `new Cls().method()` is authenticated by its class.
             for constructor in &constructor_names {
