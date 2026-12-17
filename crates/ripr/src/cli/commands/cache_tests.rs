@@ -108,9 +108,9 @@ fn export_current_snapshot_through_command_preserves_source_and_bounds_history()
         ])?;
         let exported = crate::analysis::seam_cache::inspect_cache_root(&output);
         assert_eq!(
-            exported.entry_count, 3,
-            "one current classified entry, one current compact entry (#12506 dual \
-                 publication), and one current file fact, independent of history"
+            exported.entry_count, 2,
+            "one current classified entry and one current file fact, independent of \
+                 history (#19043: the classified walk no longer publishes a compact entry)"
         );
         let source_after = crate::analysis::seam_cache::inspect_cache_root(&source_cache);
         assert_eq!(source_before.entry_count, source_after.entry_count);

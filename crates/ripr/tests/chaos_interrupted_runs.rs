@@ -9,11 +9,11 @@
 //! The diff-mode `ripr check` fixture writes only the file-facts cache layer.
 //! The `seam` tests (#17995) drive `ripr check --format repo-exposure-json`
 //! (and `repo-exposure-summary-json`, which reads the same full family since #18294) over a repository-wide
-//! fixture, asserting before any interruption that the seam-facts,
-//! compact-classified and corpus-fingerprint layers exist, in both the
-//! single-entry shape and the sharded-generation shape (a lowered shard
-//! ceiling). The corrupt and concurrent/snapshot oracles touch every one of
-//! those layers; the delay-based terminated sweep lands wherever its timing
+//! fixture, asserting before any interruption that the seam-facts and
+//! corpus-fingerprint layers exist, in both the single-entry shape and the
+//! sharded-generation shape (a lowered shard ceiling), and that the retired
+//! compact-classified layer is not written (#19043). The corrupt and
+//! concurrent/snapshot oracles touch every one of those layers; the delay-based terminated sweep lands wherever its timing
 //! falls; the publish-window kill targets the first publish of each layer
 //! (for a sharded layer, its first shard). The corpus fingerprint is computed
 //! only on Unix, so elsewhere its assertions and its window kill are skipped.
@@ -60,9 +60,9 @@ const DIFF_GE_11: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs
 
 const SHARD_BYTES_ENV: &str = "RIPR_CLASSIFIED_SEAM_CACHE_SHARD_BYTES";
 /// Seam-inventory output formats the chaos runs drive: the classified walk
-/// (writes seam-facts, compact-classified and fingerprint on a cold run) and
-/// the summary (reads the full classified family since #18294; it no longer
-/// touches the compact-classified layer).
+/// (writes seam-facts and fingerprint on a cold run) and the summary (reads
+/// the full classified family since #18294). Neither touches the
+/// compact-classified layer (#19043).
 const SEAM_FORMAT: &str = "repo-exposure-json";
 const SEAM_SUMMARY_FORMAT: &str = "repo-exposure-summary-json";
 
@@ -204,8 +204,8 @@ impl Fixture {
 
     /// `ripr check --format <format>` over the whole repository, the command
     /// that drives the seam inventory (#17995). It takes no diff, so the
-    /// classified walk runs and writes the seam-facts, compact-classified and
-    /// corpus-fingerprint layers beside the file-facts layer.
+    /// classified walk runs and writes the seam-facts and corpus-fingerprint
+    /// layers beside the file-facts layer.
     fn seam_command(&self, mode: SeamMode, format: &str) -> Command {
         let mut command = owned_test_command(Path::new(env!("CARGO_BIN_EXE_ripr")));
         command
@@ -251,21 +251,13 @@ impl Fixture {
     }
 
     /// Assert the layers a cold seam-inventory run must have written for
-    /// `mode`: the corpus fingerprint, then the seam-facts and
-    /// compact-classified layers in the mode's publication shape (one entry
-    /// file, or a manifest plus generation shards). The other shape's
-    /// directories must hold no published entry, so a mode that quietly wrote
-    /// the wrong shape fails here.
+    /// `mode`: the corpus fingerprint, then the seam-facts layer in the mode's
+    /// publication shape (one entry file, or a manifest plus generation
+    /// shards). The other shape's directory must hold no published entry, so a
+    /// mode that quietly wrote the wrong shape fails here. The
+    /// compact-classified layer has had no production reader since #18294, so
+    /// no run may publish it in either shape (#19043).
     fn assert_seam_layers_written(&self, mode: SeamMode) {
-        self.assert_seam_layers_written_with(mode, true);
-    }
-
-    /// As [`Self::assert_seam_layers_written`]. With `require_compact` false the
-    /// compact-classified layer may be unpublished, but must still hold no
-    /// entry in the other shape. Since #18294 only a cold classified walk
-    /// publishes it, so a run that interrupted that publish leaves it absent
-    /// until the seam-facts layer next misses.
-    fn assert_seam_layers_written_with(&self, mode: SeamMode, require_compact: bool) {
         // The corpus fingerprint is computed only on Unix.
         if cfg!(unix) {
             let fingerprint = self.layer_entries("repo-corpus-fingerprint");
@@ -274,50 +266,51 @@ impl Fixture {
                 "no corpus-fingerprint entry was written"
             );
         }
-        for (single, sharded) in [
-            ("repo-seam-facts", "repo-seam-facts-sharded"),
-            (
-                "repo-compact-classified-seams",
-                "repo-compact-classified-seams-sharded",
-            ),
+        for retired in [
+            "repo-compact-classified-seams",
+            "repo-compact-classified-seams-sharded",
         ] {
-            let (written, absent) = if mode == SeamMode::Sharded {
-                (sharded, single)
-            } else {
-                (single, sharded)
+            assert!(
+                self.layer_entries(retired).is_empty(),
+                "{retired} holds an entry although no run reads that layer"
+            );
+        }
+        let (single, sharded) = ("repo-seam-facts", "repo-seam-facts-sharded");
+        let (written, absent) = if mode == SeamMode::Sharded {
+            (sharded, single)
+        } else {
+            (single, sharded)
+        };
+        let entries = self.layer_entries(written);
+        assert!(
+            !entries.is_empty(),
+            "no entry was written under {written} for {mode:?}"
+        );
+        assert!(
+            self.layer_entries(absent).is_empty(),
+            "{absent} holds an entry although {mode:?} publishes {written}"
+        );
+        if mode == SeamMode::Sharded {
+            let named = |name: &str| {
+                entries.iter().any(|path| {
+                    path.file_name()
+                        .and_then(|file| file.to_str())
+                        .is_some_and(|file| file.starts_with(name))
+                })
             };
-            let entries = self.layer_entries(written);
-            let optional = !require_compact && single == "repo-compact-classified-seams";
+            assert!(named("manifest"), "{sharded} has no manifest");
             assert!(
-                optional || !entries.is_empty(),
-                "no entry was written under {written} for {mode:?}"
-            );
-            assert!(
-                self.layer_entries(absent).is_empty(),
-                "{absent} holds an entry although {mode:?} publishes {written}"
-            );
-            if mode == SeamMode::Sharded && !entries.is_empty() {
-                let named = |name: &str| {
-                    entries.iter().any(|path| {
+                entries
+                    .iter()
+                    .filter(|path| {
                         path.file_name()
                             .and_then(|file| file.to_str())
-                            .is_some_and(|file| file.starts_with(name))
+                            .is_some_and(|file| file.starts_with("shard-"))
                     })
-                };
-                assert!(named("manifest"), "{sharded} has no manifest");
-                assert!(
-                    entries
-                        .iter()
-                        .filter(|path| {
-                            path.file_name()
-                                .and_then(|file| file.to_str())
-                                .is_some_and(|file| file.starts_with("shard-"))
-                        })
-                        .count()
-                        > 1,
-                    "{sharded} generation holds fewer than two shards"
-                );
-            }
+                    .count()
+                    > 1,
+                "{sharded} generation holds fewer than two shards"
+            );
         }
     }
 
@@ -2430,8 +2423,8 @@ exit 66
 }
 
 // Seam-inventory layers (#17995). `ripr check --format repo-exposure-json`
-// without a diff runs the classified walk, which writes the seam-facts,
-// compact-classified and corpus-fingerprint layers; a lowered shard ceiling
+// without a diff runs the classified walk, which writes the seam-facts and
+// corpus-fingerprint layers; a lowered shard ceiling
 // makes the same walk publish the sharded generation paths instead of single
 // entries. Park/restore of a single entry into a generation
 // (`park_competing_single_entry`) needs a store that already holds the single
@@ -2555,20 +2548,14 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
                 &cold,
                 &fixture.seam_result(mode, SEAM_FORMAT)?,
             )?;
-            // A kill between the classified and compact-classified publishes
-            // leaves only the former, and a warm classified run does not
-            // republish the latter. The summary must agree with its own cold
-            // result whichever layers survive.
+            // The summary must agree with its own cold result whichever
+            // layers survive.
             same_result(
                 &format!("{label}, summary"),
                 &cold_summary,
                 &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
             )?;
-            // A run interrupted between the classified and compact-classified
-            // publishes leaves the latter unpublished, and since #18294 the
-            // summary no longer republishes it (it reads the full family), so
-            // the compact layer is not required here. Every other layer is.
-            fixture.assert_seam_layers_written_with(mode, false);
+            fixture.assert_seam_layers_written(mode);
         }
         assert!(
             interrupted > 0,
@@ -2613,44 +2600,17 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             label: "seam facts",
             mode: SeamMode::Single,
             format: SEAM_FORMAT,
-            republished: &["repo-seam-facts", "repo-compact-classified-seams"],
+            republished: &["repo-seam-facts"],
             block_fingerprint: true,
             interrupted_layer: "repo-seam-facts",
-        },
-        // Since #18294 (#18373) no production format reads the compact layer:
-        // the summary reads the full classified family. Only a cold classified
-        // walk still publishes it, after the seam-facts layer, so its window
-        // is reached by a cold `repo-exposure-json` run whose seam-facts
-        // publish is not paused.
-        SeamWindowKill {
-            label: "compact classified",
-            mode: SeamMode::Single,
-            format: SEAM_FORMAT,
-            republished: &["repo-seam-facts", "repo-compact-classified-seams"],
-            block_fingerprint: true,
-            interrupted_layer: "repo-compact-classified-seams",
         },
         SeamWindowKill {
             label: "sharded seam facts generation",
             mode: SeamMode::Sharded,
             format: SEAM_FORMAT,
-            republished: &[
-                "repo-seam-facts-sharded",
-                "repo-compact-classified-seams-sharded",
-            ],
+            republished: &["repo-seam-facts-sharded"],
             block_fingerprint: true,
             interrupted_layer: "repo-seam-facts-sharded",
-        },
-        SeamWindowKill {
-            label: "sharded compact classified generation",
-            mode: SeamMode::Sharded,
-            format: SEAM_FORMAT,
-            republished: &[
-                "repo-seam-facts-sharded",
-                "repo-compact-classified-seams-sharded",
-            ],
-            block_fingerprint: true,
-            interrupted_layer: "repo-compact-classified-seams-sharded",
         },
     ];
     // No corpus fingerprint is written off Unix, so there is no window to hit.
@@ -2739,13 +2699,7 @@ fn seam_layer_publish_window_kill_strands_a_temp_and_later_runs_still_match_cold
             &cold_summary,
             &fixture.seam_result(mode, SEAM_SUMMARY_FORMAT)?,
         )?;
-        // A warm classified run does not republish the compact layer, so an
-        // interruption inside its window leaves it unpublished (#18294: no
-        // production reader needs it); every other layer must be complete.
-        fixture.assert_seam_layers_written_with(
-            mode,
-            !interrupted_layer.starts_with("repo-compact-classified-seams"),
-        );
+        fixture.assert_seam_layers_written(mode);
     }
     Ok(())
 }
@@ -2759,8 +2713,8 @@ fn concurrent_seam_runs_on_one_cache_agree_with_the_cold_result() -> Result<(), 
         for round in 0..2 {
             // Every round races over an empty cache.
             let _ = fs::remove_dir_all(&fixture.cache);
-            // Full and summary runs race over the same cold layers, so the
-            // classified writer and the compact-classified writer overlap.
+            // Full and summary runs race over the same cold layers, so two
+            // classified writers overlap.
             let results: Vec<(bool, Result<Vec<u8>, String>)> = std::thread::scope(|scope| {
                 let handles: Vec<_> = (0..6)
                     .map(|index| {
