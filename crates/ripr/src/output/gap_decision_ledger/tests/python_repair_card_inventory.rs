@@ -132,6 +132,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_cross_test_import_alias", Orthogonal, 1),
+    ("python_dead_branch_boundary_row", Direct, 1),
     ("python_dict_field_repair_gap", NoStrongOracle, 1),
     (
         "python_django_simple_test_case_agreeing_input_weak",

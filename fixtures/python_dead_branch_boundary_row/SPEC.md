@@ -25,6 +25,10 @@ missing check.
 probe:pkg_checks.py:python_preview:2e81eb74 -> weakly_exposed
 ```
 
+The finding carries one Direct repair card: `assert positive(5) is True`
+is a strong oracle on `positive` itself, so the card names the missing
+boundary input on the owner the test already observes.
+
 ## Must Not
 
 - Count a call in a branch that never runs as a boundary witness.
