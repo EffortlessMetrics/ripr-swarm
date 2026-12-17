@@ -194,7 +194,7 @@ fn each_row_bodies_substitute_an_inline_literal_table_only() {
         ),
         (
             "a third argument",
-            format!("{registration}").replace("\n})", "\n}, 500)"),
+            registration.replace("\n})", "\n}, 500)"),
         ),
         ("a computed title", registration.replace("\"%i\"", "title")),
         (
