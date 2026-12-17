@@ -35,7 +35,7 @@
   },
   "reasoning": "#19737 control: the boundary call sits under `if len(\"x\") == 1:`, a condition ripr does not evaluate, so the branch may run and its call stays a boundary witness; the mutant fails it.",
   "labeling_observation": {
-    "ripr_commit": "bc703b4e",
+    "ripr_commit": "4c11048a",
     "full_checkout_verdict": "credited",
     "full_checkout_classifications": [
       "exposed"

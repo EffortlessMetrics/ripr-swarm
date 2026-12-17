@@ -34,7 +34,7 @@
   },
   "reasoning": "#19737: the only call that places the boundary input 10 follows an unconditional `return`, so it never runs and is no boundary witness.",
   "labeling_observation": {
-    "ripr_commit": "bc703b4e",
+    "ripr_commit": "4c11048a",
     "full_checkout_verdict": "gap",
     "full_checkout_classifications": [
       "weakly_exposed"

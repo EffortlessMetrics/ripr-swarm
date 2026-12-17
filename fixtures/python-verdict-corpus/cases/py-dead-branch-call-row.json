@@ -34,7 +34,7 @@
   },
   "reasoning": "#19737: the only call that places the boundary input 0 sits under `if False:`, so it never runs and is no boundary witness; positive(5) is unchanged by the edit.",
   "labeling_observation": {
-    "ripr_commit": "bc703b4e",
+    "ripr_commit": "4c11048a",
     "full_checkout_verdict": "gap",
     "full_checkout_classifications": [
       "weakly_exposed"
