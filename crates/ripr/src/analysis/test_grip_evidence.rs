@@ -1399,15 +1399,12 @@ fn credited_related_tests<'a>(
                 ) {
                     view.to_mut().assertions = assertions;
                 }
-                // #19208: a pin beside a statement that always fails.
-                if let Some(assertions) = always_failing_pin::demoted_view(
-                    &view,
-                    owner,
-                    context.index,
-                    context.pin_syntax(),
-                ) {
-                    view.to_mut().assertions = assertions;
-                }
+            }
+            // #19208: a pin beside a statement that always fails.
+            if let Some(assertions) =
+                always_failing_pin::demoted_view(&view, context.index, context.pin_syntax())
+            {
+                view.to_mut().assertions = assertions;
             }
             view
         })

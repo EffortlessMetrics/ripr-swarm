@@ -362,6 +362,40 @@ fn an_always_failing_top_level_statement_is_not_a_discriminator() -> Result<(), 
     Ok(())
 }
 
+/// Repo-audit-only shapes from review (#19757): a pin through a local bound
+/// from the owner, and a test gated on a default feature, each with its
+/// control. Case name, test attribute, body and the class `check` reads.
+const REPO_ONLY_CASES: &[(&str, &str, &str, ExposureClass, bool)] = &[
+    (
+        "local_initializer_pin_alone",
+        "#[test]",
+        "let actual = weight(4);\n        assert_eq!(actual, 12);",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
+        "local_initializer_pin_then_assert_false",
+        "#[test]",
+        "let actual = weight(4);\n        assert_eq!(actual, 12);\n        assert!(false);",
+        ExposureClass::ReachableUnrevealed,
+        true,
+    ),
+    (
+        "default_feature_pin_alone",
+        "#[cfg(feature = \"audit\")]\n    #[test]",
+        "assert_eq!(weight(4), 12);",
+        ExposureClass::Exposed,
+        false,
+    ),
+    (
+        "default_feature_pin_then_assert_false",
+        "#[cfg(feature = \"audit\")]\n    #[test]",
+        "assert_eq!(weight(4), 12);\n        assert!(false);",
+        ExposureClass::ReachableUnrevealed,
+        true,
+    ),
+];
+
 /// Cases `check` refuses for another reason (an opaque or rebound macro, an
 /// expected panic). The audit does not read those refusals yet (#19756).
 const REPO_READING_PENDING: &[&str] = &[
@@ -390,7 +424,7 @@ fn grip_class(class: &ExposureClass) -> Option<&'static str> {
 #[test]
 fn the_repo_audit_reads_an_always_failing_test_as_check_does() -> Result<(), String> {
     let mut mismatches = Vec::new();
-    for (case, attribute, body, expected, _) in CASES {
+    for (case, attribute, body, expected, _) in CASES.iter().chain(REPO_ONLY_CASES) {
         if REPO_READING_PENDING.contains(case) {
             continue;
         }
@@ -398,7 +432,7 @@ fn the_repo_audit_reads_an_always_failing_test_as_check_does() -> Result<(), Str
         std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
         std::fs::write(
             scratch.0.join("Cargo.toml"),
-            "[package]\nname = \"always-failing-owner\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
+            "[package]\nname = \"always-failing-owner\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[features]\ndefault = [\"audit\"]\naudit = []\n[workspace]\n",
         )
         .map_err(|error| error.to_string())?;
         // The audit reads the current source, so the pin holds there.

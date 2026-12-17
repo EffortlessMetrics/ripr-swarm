@@ -3456,8 +3456,10 @@ The full-repo audit reads the same tests (#19208). Its seam grip drops every
 assertion of such a test that the shared gate refuses for the statement,
 keeping smoke oracles as `check` does, so the seam reads `reachable_unrevealed`
 (or `weakly_gripped` beside `None.unwrap()`) where it read `strongly_gripped`.
-The gate is asked only when it already refuses the test's first owner-calling
-assertion, so an admitted test costs no extra parse.
+The gate is the one `admits` reads, in the same feature and provenance
+context, and it reads every credited assertion, including one through a local
+bound from the owner. The rest are asked only when the cached gate already
+refuses the test's first credited assertion.
 
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 

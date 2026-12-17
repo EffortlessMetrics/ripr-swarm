@@ -2661,7 +2661,9 @@ impl OwnerPinSyntax {
         }
     }
 
-    fn refusal(
+    /// Why the shared gate refuses `assertion`, read in the same feature and
+    /// provenance context as [`Self::admits`]; `None` when it is admitted.
+    pub(in crate::analysis) fn refusal(
         &self,
         test: &TestSummary,
         assertion: &OracleFact,
