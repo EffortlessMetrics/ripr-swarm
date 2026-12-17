@@ -71,15 +71,14 @@ fn root_imports(index: &RustIndex, root: &SyntaxNode) -> Vec<RootImport> {
             )
         })
         .collect();
-    let first_segment = |path: &str| {
+    fn first_segment(path: &str) -> &str {
         unraw(
             path.trim_start_matches("::")
                 .split("::")
                 .next()
                 .unwrap_or(""),
         )
-        .to_string()
-    };
+    }
     let workspace_root = |first: &str, aliases: &[String]| {
         matches!(first, "crate" | "self" | "super" | "")
             || local_modules.iter().any(|module| module == first)
@@ -97,7 +96,7 @@ fn root_imports(index: &RustIndex, root: &SyntaxNode) -> Vec<RootImport> {
         .filter(|import| !import.path.ends_with('*'))
         .filter_map(|import| {
             let alias = unraw(import.alias.as_deref()?);
-            (alias != "_" && workspace_root(&first_segment(&import.path), &[]))
+            (alias != "_" && workspace_root(first_segment(&import.path), &[]))
                 .then(|| alias.to_string())
         })
         .collect();
@@ -112,7 +111,7 @@ fn root_imports(index: &RustIndex, root: &SyntaxNode) -> Vec<RootImport> {
             // With no manifest in the index the workspace's own crate names
             // are unknown, so no root can be called foreign.
             let foreign =
-                !members.is_empty() && !workspace_root(&first_segment(&import.path), &aliases);
+                !members.is_empty() && !workspace_root(first_segment(&import.path), &aliases);
             RootImport {
                 bound,
                 last,
