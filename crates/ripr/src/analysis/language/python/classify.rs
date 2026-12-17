@@ -1853,7 +1853,7 @@ fn classify_change_for_owner_inner<'a>(
                         owner,
                         source,
                         statement_line,
-                        &related_candidates,
+                        related_candidates,
                         &focus,
                     )
                 })
