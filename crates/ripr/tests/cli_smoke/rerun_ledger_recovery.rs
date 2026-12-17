@@ -168,7 +168,7 @@ fn rerun_missing_gap_ledger_recovery_executes_the_rust_producer() -> TestResult 
             "printed producer failed: {produced:?}"
         );
         let ledger: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(foreign.join("gap-ledger.json"))?)?;
+            serde_json::from_slice(&std::fs::read(root.join("gap-ledger.json"))?)?;
         // The predicate gap plus the two already-observed `return_value`
         // branch records (#14385); the gap stays first.
         assert_eq!(
@@ -176,7 +176,13 @@ fn rerun_missing_gap_ledger_recovery_executes_the_rust_producer() -> TestResult 
             3
         );
         assert_eq!(ledger["records"][0]["canonical_gap_id"], gap);
-        assert!(stderr.contains("retry with `--gap-ledger gap-ledger.json`"));
+        // The producer wrote the ledger under `--root` (#18181), so the retry
+        // names that location rather than a cwd-relative file.
+        let ledger_arg = format!("{bound_root}/gap-ledger.json");
+        assert!(
+            stderr.contains("retry with `--gap-ledger ") && stderr.contains(&ledger_arg),
+            "retry names the root-anchored ledger: {stderr}"
+        );
         let rerun = run_command(
             bin,
             Some(&foreign),
@@ -187,7 +193,7 @@ fn rerun_missing_gap_ledger_recovery_executes_the_rust_producer() -> TestResult 
                 "--gap",
                 gap,
                 "--gap-ledger",
-                "gap-ledger.json",
+                &ledger_arg,
                 "--json",
             ],
         )?;
@@ -218,7 +224,7 @@ fn rerun_missing_gap_ledger_recovery_executes_the_rust_producer() -> TestResult 
                 "--gap",
                 absent,
                 "--gap-ledger",
-                "gap-ledger.json",
+                &ledger_arg,
                 "--json",
             ],
         )?;

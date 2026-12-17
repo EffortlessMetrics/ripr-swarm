@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::infection_shape::ts_unmodeled_infection;
 
 fn shape(old: &str, new: &str) -> Option<&'static str> {
@@ -32,6 +33,40 @@ fn names_each_unmodeled_shape() {
     assert_eq!(
         shape("    return 5;", "    return 6;"),
         Some("literal_return")
+    );
+}
+
+#[test]
+fn only_the_multiplier_inside_the_returned_floor_changes() {
+    let old = "return Math.floor(price * 0.9);";
+    let new = "return Math.floor(price*.8); // sale";
+    assert_eq!(shape(old, new), Some("floor_multiplier"));
+    assert!(ts_unmodeled_infection(Some(old), new, true).is_none());
+    for other in [
+        "return Math.floor(other * 0.8);",
+        "return Math.floor(price / 0.8);",
+        "return Math.floor(price * 0.8 + 1);",
+        "return Math.floor(price * 0.8, 0);",
+        "return Math.floor(price * '0.8');",
+        "return Math.floor(price * rate);",
+        "return Math.floor(price * 0.8) + 1;",
+        "return Math.round(price * 0.8);",
+        "return custom.floor(price * 0.8);",
+    ] {
+        assert_eq!(shape(old, other), None, "{other}");
+    }
+    assert_eq!(shape("return price * 0.9;", "return price * 0.8;"), None);
+    assert_eq!(shape("return price - 10;", "return price - 20;"), None);
+    assert_eq!(
+        shape(
+            "return Math.floor(true * 0.9);",
+            "return Math.floor(true * 0.8);"
+        ),
+        None
+    );
+    assert_eq!(
+        shape(old, "return Math.floor(price * 0.90);"),
+        Some("floor_multiplier")
     );
 }
 
