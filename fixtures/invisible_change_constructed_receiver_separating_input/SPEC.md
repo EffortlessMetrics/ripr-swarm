@@ -8,7 +8,7 @@ Issue: #18865
 
 ## Given
 
-`ByteSize::is_zero` returned `self.0 == 0` and the diff changes it to `self.0 == 2`. The only related test asserts `assert_eq!(ByteSize::b(1).is_zero(), true);`, and `ByteSize::b` stores `n + 1`, so the receiver holds `2`: the baseline returns `false` there and the changed method `true`.
+`ByteSize::part` returned `self.0 / 2` and the diff changes it to `self.0 / 4`. The only related test asserts `assert_eq!(ByteSize::b(3).part(), 1);`, and `ByteSize::b` stores `n + 1`, so the receiver holds `4`: the baseline returns `2` there and the changed method `1`.
 
 ## When
 

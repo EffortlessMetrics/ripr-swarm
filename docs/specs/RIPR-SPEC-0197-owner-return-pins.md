@@ -5002,11 +5002,15 @@ versions differ is left unread and grants nothing.
 
 #### A receiver built by the type's own constructor fn (#18865)
 
-`self.0 == 0` changed to `self.0 == 2` under
-`assert_eq!(ByteSize::b(0).is_zero(), false)` read `exposed`, although `b`
-stores `n + 1`, the receiver holds `1`, and both versions return `false`
-there. The #19009 reading left a constructor call unread: the stored value is
-not in the assertion.
+`self.0 / 2` changed to `self.0 / 4` under
+`assert_eq!(ByteSize::b(0).part(), 0)` read `exposed`, although `b` stores
+`n + 1`, the receiver holds `1`, and both versions return `0` there. The
+#19009 reading left a constructor call unread: the stored value is not in the
+assertion. The issue's own case, a returned comparison (`self.0 == 0` changed
+to `self.0 == 2` under `ByteSize::b(0).is_zero()`), has read `weakly_exposed`
+since #16114 withheld a returned comparison pinned away from its boundary;
+with this reading its infection stage also says that both versions agree at
+the asserted receiver.
 
 A receiver spelled `Type::name(literal, ..)` is now read when the owner's own
 file establishes `name` as a constructor of the owner's self type, and the

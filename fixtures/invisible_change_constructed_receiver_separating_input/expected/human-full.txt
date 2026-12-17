@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/invisible_change_constructed_receiver_separating_input/input
 
-Summary: 2 changed behavior(s) checked: 1 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Summary: 1 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -11,65 +11,35 @@ Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a
   hidden by your suppression policy
 
 Analysis outcome: findings below (analysis complete; complete_with_findings)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
-Shared evidence and guidance
-  E1 [findings 1, 2]: reach yes: Related tests appear to reach is_zero: zero
-  E2 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
-  E3 [findings 1, 2]: local flow reaches returned value: self.0 == 2 (line 10)
-  E4 [findings 1, 2]: related test src/lib.rs:18 zero uses strong exact value oracle: assert_eq!(ByteSize::b(1).is_zero(), true);
-  E5 [findings 1, 2]: source assertion argument value true at line 19
+INFO ./src/lib.rs:10
+  id: probe:src_lib.rs:return_value:db1c30c7
 
-Finding 1: WARNING ./src/lib.rs:10
-  id: probe:src_lib.rs:predicate:cda6933a
 Changed
-  before: self.0 == 0
-  after:  self.0 == 2
-Change type
-  a condition or comparison changed
-  family: predicate
-  delta:  control (changes which code path runs)
-  owner:  src/lib.rs::impl ByteSize::is_zero
-  gap id (for scripts): gap:rust:src/lib.rs:impl ByteSize::is_zero:predicate_boundary:predicate:self.0==2
-Static exposure
-  weakly_exposed (warning, confidence 0.92)
-Evidence
-  shared evidence: E1
-  - infection weak: Tests have literals [1], but no detected value matches changed boundary [0, 2]
-  - propagation yes: Changed behavior appears to influence returned value: self.0 == 2
-  shared evidence: E2
-  - discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion
-  shared evidence: E3, E4, E5
-Weakness
-  - No detected boundary input for the changed predicate
-Next step
-  - Add boundary tests for below, equal, and above the changed threshold with exact assertions
-Drill in:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/input --diff <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/diff.patch --mode fast probe:src_lib.rs:predicate:cda6933a
-  ripr context --root <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/input --diff <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/diff.patch --mode fast --at probe:src_lib.rs:predicate:cda6933a
+  before: self.0 / 2
+  after:  self.0 / 4
 
-Finding 2: INFO ./src/lib.rs:10
-  id: probe:src_lib.rs:return_value:f1bdd29f
-Changed
-  before: self.0 == 0
-  after:  self.0 == 2
 Change type
   a returned value changed
   family: return_value
   delta:  value (changes a computed value)
-  owner:  src/lib.rs::impl ByteSize::is_zero
-  gap id (for scripts): gap:rust:src/lib.rs:impl ByteSize::is_zero:return_value:return_value:self.0==2
+  owner:  src/lib.rs::impl ByteSize::part
+  gap id (for scripts): gap:rust:src/lib.rs:impl ByteSize::part:return_value:return_value:self.0/4
+
 Static exposure
   exposed (info, confidence 1.00)
+
 Evidence
-  shared evidence: E1
+  - reach yes: Related tests appear to reach part: parts
   - infection yes: Reachable tests can plausibly activate this changed behavior
-  - propagation yes: Complete propagation witness reaches returned value: self.0 == 2
-  shared evidence: E2
+  - propagation yes: Complete propagation witness reaches returned value: self.0 / 4
+  - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator yes: Strong oracle found: exact value or pattern assertion
-  shared evidence: E3, E4, E5
+  - local flow reaches returned value: self.0 / 4 (line 10)
+  - related test src/lib.rs:18 parts uses strong exact value oracle: assert_eq!(ByteSize::b(3).part(), 1);
+  - source assertion argument value 1 at line 19
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/input --diff <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/diff.patch --mode fast probe:src_lib.rs:return_value:f1bdd29f
-  ripr context --root <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/input --diff <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/diff.patch --mode fast --at probe:src_lib.rs:return_value:f1bdd29f
+  ripr explain --root <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/input --diff <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/diff.patch --mode fast probe:src_lib.rs:return_value:db1c30c7
+  ripr context --root <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/input --diff <cwd>/fixtures/invisible_change_constructed_receiver_separating_input/diff.patch --mode fast --at probe:src_lib.rs:return_value:db1c30c7

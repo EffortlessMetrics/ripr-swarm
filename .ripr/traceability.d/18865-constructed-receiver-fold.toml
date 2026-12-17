@@ -4,7 +4,9 @@
 id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/tests/invisible_change.rs::a_constructed_receiver_at_which_both_predicates_agree_does_not_expose_the_edit",
-  "crates/ripr/tests/invisible_change.rs::a_constructed_receiver_at_which_the_predicates_differ_keeps_the_credit",
+  "crates/ripr/tests/invisible_change.rs::a_constructed_receiver_at_which_the_predicates_differ_is_not_read_as_agreeing",
+  "crates/ripr/tests/invisible_change.rs::a_constructed_receiver_at_which_both_quotients_agree_does_not_expose_the_edit",
+  "crates/ripr/tests/invisible_change.rs::a_constructed_receiver_at_which_the_quotients_differ_keeps_the_credit",
   "crates/ripr/tests/invisible_change.rs::a_constructor_the_reading_does_not_follow_keeps_its_reading",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::a_constructed_receiver_at_which_both_versions_agree_is_invisible",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::a_constructed_receiver_at_which_the_versions_differ_is_not_invisible",
@@ -17,13 +19,13 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/constructor_receiver/tests.rs::an_integer_owner_is_read_at_a_constructed_receiver",
 ]
 fixtures = [
-  "fixtures/invisible_change_constructed_receiver_agreeing_predicates",
+  "fixtures/invisible_change_constructed_receiver_agreeing_input",
   "fixtures/invisible_change_constructed_receiver_separating_input",
 ]
 
 [[extend]]
 id = "RIPR-SPEC-0108"
 fixtures = [
-  "fixtures/invisible_change_constructed_receiver_agreeing_predicates",
+  "fixtures/invisible_change_constructed_receiver_agreeing_input",
   "fixtures/invisible_change_constructed_receiver_separating_input",
 ]

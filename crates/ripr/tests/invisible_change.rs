@@ -720,14 +720,50 @@ fn a_constructed_receiver_at_which_both_predicates_agree_does_not_expose_the_edi
 }
 
 #[test]
-fn a_constructed_receiver_at_which_the_predicates_differ_keeps_the_credit() -> Result<(), String> {
+fn a_constructed_receiver_at_which_the_predicates_differ_is_not_read_as_agreeing()
+-> Result<(), String> {
     // Control: `b(1)` stores 2, where the changed owner is true and the
-    // baseline false.
+    // baseline false. The class is another gate's (#16114 withholds a
+    // returned comparison pinned away from its boundary); this reading must
+    // not claim the versions agree.
     let findings = findings_at(
         BUILT,
         BUILT_LINE,
         BUILT_OLD,
         &built_test("    assert_eq!(ByteSize::b(1).is_zero(), true);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+const BUILT_PART: &str = "pub struct ByteSize(pub u64);\n\nimpl ByteSize {\n    pub fn b(n: u64) -> ByteSize {\n        let n = n + 1;\n        ByteSize(n)\n    }\n\n    pub fn part(&self) -> u64 {\n        self.0 / 4\n    }\n}\n";
+const BUILT_PART_OLD: &str = "        self.0 / 2";
+
+#[test]
+fn a_constructed_receiver_at_which_both_quotients_agree_does_not_expose_the_edit()
+-> Result<(), String> {
+    // `b(0)` stores 1: `1 / 2` and `1 / 4` are both 0.
+    let findings = findings_at(
+        BUILT_PART,
+        BUILT_LINE,
+        BUILT_PART_OLD,
+        &built_test("    assert_eq!(ByteSize::b(0).part(), 0);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_constructed_receiver_at_which_the_quotients_differ_keeps_the_credit() -> Result<(), String> {
+    // Control: `b(3)` stores 4: `4 / 2` is 2 before and `4 / 4` is 1 changed.
+    let findings = findings_at(
+        BUILT_PART,
+        BUILT_LINE,
+        BUILT_PART_OLD,
+        &built_test("    assert_eq!(ByteSize::b(3).part(), 1);"),
     )?;
     let finding = return_value(&findings)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");

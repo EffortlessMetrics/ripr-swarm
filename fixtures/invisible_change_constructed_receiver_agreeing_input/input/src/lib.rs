@@ -6,8 +6,8 @@ impl ByteSize {
         ByteSize(n)
     }
 
-    pub fn is_zero(&self) -> bool {
-        self.0 == 2
+    pub fn part(&self) -> u64 {
+        self.0 / 4
     }
 }
 
@@ -15,7 +15,7 @@ impl ByteSize {
 mod tests {
     use super::*;
     #[test]
-    fn zero() {
-        assert_eq!(ByteSize::b(0).is_zero(), false);
+    fn parts() {
+        assert_eq!(ByteSize::b(0).part(), 0);
     }
 }

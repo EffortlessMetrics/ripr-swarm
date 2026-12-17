@@ -3,7 +3,7 @@
   "language": "rust",
   "tier": "pure",
   "source_fixture": "fixtures/invisible_change_constructed_receiver_separating_input",
-  "vector": "predicate_edit_differs_at_the_value_a_constructor_stores",
+  "vector": "divisor_edit_differs_at_the_value_a_constructor_stores",
   "control": "must_stay_exposed",
   "probe_family": "return_value",
   "assertions": [

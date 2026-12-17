@@ -5,8 +5,8 @@ index 5f4d623..7305cff 100644
 @@ -7,6 +7,6 @@ impl ByteSize {
      }
  
-     pub fn is_zero(&self) -> bool {
--        self.0 == 0
-+        self.0 == 2
+     pub fn part(&self) -> u64 {
+-        self.0 / 2
++        self.0 / 4
      }
  }

@@ -1,9 +1,9 @@
 {
-  "id": "18865-rust-constructed-receiver-agreeing-predicates",
+  "id": "18865-rust-constructed-receiver-agreeing-input",
   "language": "rust",
   "tier": "pure",
-  "source_fixture": "fixtures/invisible_change_constructed_receiver_agreeing_predicates",
-  "vector": "predicate_edit_returns_the_baseline_value_at_the_value_a_constructor_stores",
+  "source_fixture": "fixtures/invisible_change_constructed_receiver_agreeing_input",
+  "vector": "divisor_edit_returns_the_baseline_value_at_the_value_a_constructor_stores",
   "control": "must_stay_weakly_exposed",
   "probe_family": "return_value",
   "assertions": [
