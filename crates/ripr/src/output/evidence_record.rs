@@ -1178,6 +1178,43 @@ pub(crate) fn repair_start_command_for(entry: &ClassifiedSeam, root: &str) -> Op
     ))
 }
 
+/// Whether configuration keeps `entry` out of agent results, so the repair
+/// transaction's start gate refuses it (#19062). This is the same
+/// `AgentBriefPolicy::omission_reason_for_class` call the gate makes
+/// (`app/task_first.rs::repair_start_refusal_for_entry`) and pilot's
+/// ineligibility reads (#18941): a class turned off under `[severity.seams]`,
+/// or for the gap's file by an `[[overrides]]` row. Without a configuration
+/// nothing is withheld here; [`repair_start_command_for`] stays config-free
+/// for the producers that hold none.
+pub(crate) fn repair_start_configured_off(
+    entry: &ClassifiedSeam,
+    config: Option<&crate::config::RiprConfig>,
+) -> bool {
+    config.is_some_and(|config| {
+        crate::app::agent_brief::AgentBriefPolicy::from_config(config)
+            .omission_reason_for_class(entry.class, Some(entry.seam.file()))
+            .is_some()
+    })
+}
+
+impl EvidenceRecord {
+    /// The record with `canonical_item.repair_command` withheld when
+    /// configuration keeps the gap out of agent results
+    /// ([`repair_start_configured_off`]). A producer that holds the run's
+    /// configuration applies it to every record it writes, so the record never
+    /// offers a start the gate refuses (#19062).
+    pub(crate) fn with_repair_start_config(
+        mut self,
+        entry: &ClassifiedSeam,
+        config: Option<&crate::config::RiprConfig>,
+    ) -> Self {
+        if repair_start_configured_off(entry, config) {
+            self.canonical_item.repair_command = None;
+        }
+        self
+    }
+}
+
 /// The public `ripr repair <seam> --root <root>` spelling of a start that
 /// [`repair_start_command_for`] built, for human surfaces that show it to a
 /// person (#17620). `ripr check` already prints this spelling, and
