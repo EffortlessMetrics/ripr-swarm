@@ -49,12 +49,15 @@ fn an_unchanged_root_names_the_outside_files_as_the_only_changes() -> Result<(),
 }
 
 #[test]
-fn a_newline_in_a_file_name_stays_inside_the_scope_record() -> Result<(), String> {
+fn separators_in_a_file_name_stay_inside_the_scope_record() -> Result<(), String> {
     let mut output = outcome_output(CompleteNoFindings, Vec::new())?;
-    output.outside_root_changes = Some(changes(&["odd\nname.rs"], true));
+    output.outside_root_changes = Some(changes(&["odd\nna|me,x\r\\y.rs"], true));
     let text = agent_dispatch(&output, &RiprConfig::default())?;
-    assert!(text.contains("|files=odd\\nname.rs|"), "{text}");
-    assert!(!text.contains("\nname.rs"), "{text}");
+    assert!(
+        text.contains("|files=odd\\nna\\|me\\,x\\r\\\\y.rs|"),
+        "{text}"
+    );
+    assert!(!text.contains("\nna"), "{text}");
     Ok(())
 }
 

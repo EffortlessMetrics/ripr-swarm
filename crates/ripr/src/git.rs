@@ -1116,12 +1116,19 @@ impl OutsideRootChanges {
         } else {
             "outside_root_only"
         };
-        // A newline in a file name would end the record early.
+        // A newline or carriage return in a file name would end the record
+        // early, and a `|` or `,` would split a field; escape all four.
         let mut files = self
             .paths
             .iter()
             .take(3)
-            .map(|path| path.replace('\n', "\\n"))
+            .map(|path| {
+                path.replace('\\', "\\\\")
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r")
+                    .replace('|', "\\|")
+                    .replace(',', "\\,")
+            })
             .collect::<Vec<_>>()
             .join(",");
         let more = self.paths.len().saturating_sub(3);
