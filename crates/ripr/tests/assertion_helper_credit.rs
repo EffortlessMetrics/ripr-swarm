@@ -846,10 +846,16 @@ fn a_test_file_declared_only_by_an_unbuilt_module_does_not_expose() -> Result<()
     // declares tests/common/mod.rs, so its `mod inner;` loads nothing and
     // boundary4 never runs. A stray `mod common;` in a file no target
     // builds spares nothing either.
-    let cases: [&[(&str, &str)]; 2] = [
+    let cases: [&[(&str, &str)]; 3] = [
         &[
             ("tests/common/mod.rs", "mod inner;\n"),
             ("tests/common/inner.rs", COMMON_INNER_TESTS),
+        ],
+        // An unrelated `mod.rs` literal names no particular declarer.
+        &[
+            ("tests/common/mod.rs", "mod inner;\n"),
+            ("tests/common/inner.rs", COMMON_INNER_TESTS),
+            ("notes/paths.rs", "const P: &str = \"other/mod.rs\";\n"),
         ],
         &[
             ("notes/stray.rs", "mod common;\n"),

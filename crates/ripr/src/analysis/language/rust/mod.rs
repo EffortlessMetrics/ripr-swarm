@@ -521,8 +521,10 @@ impl MentionedModules {
             let Some(declarer_name) = non_root_module_name(root, declarer, manifests) else {
                 return true;
             };
+            // Every `mod.rs` shares the stem `mod`, so a `"x/mod.rs"` literal
+            // names no particular declarer; the walk resolves real paths.
             let stem = declarer.file_stem().and_then(|stem| stem.to_str());
-            stem.is_some_and(|stem| self.path_stems.contains(stem))
+            stem.is_some_and(|stem| stem != "mod" && self.path_stems.contains(stem))
                 || self.spared_by_reachable_mention(
                     root,
                     &owning_manifest_dir(root, declarer, manifests),
