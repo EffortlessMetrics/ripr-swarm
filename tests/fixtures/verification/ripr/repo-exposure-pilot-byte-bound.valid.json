@@ -1,0 +1,37 @@
+{
+  "schema_version": "0.5",
+  "scope": "repo",
+  "run_status": "limited_repo_exposure_bytes",
+  "limitations": [
+    {
+      "category": "pilot_repo_exposure_byte_bound_applied",
+      "seams_rendered": 0,
+      "seams_total": 8,
+      "seams_skipped_over_budget": 0,
+      "selection_order": "current_change_then_pilot_rank_then_inventory",
+      "seam_bytes_rendered": 0,
+      "byte_budget": 2000,
+      "limit_source": "configured",
+      "control": "RIPR_PILOT_REPO_EXPOSURE_BYTES",
+      "repair_route": "Set RIPR_PILOT_REPO_EXPOSURE_BYTES=0 and rerun `ripr pilot` to write every seam, or read `agent-seam-packets.json` and `pilot-summary.json`, which this budget does not cut."
+    }
+  ],
+  "metrics": {
+    "seams_total": 0,
+    "population": "byte_bound_kept_seams",
+    "population_seams_total": 8,
+    "headline_eligible": 0,
+    "strongly_gripped": 0,
+    "weakly_gripped": 0,
+    "ungripped": 0,
+    "reachable_unrevealed": 0,
+    "activation_unknown": 0,
+    "propagation_unknown": 0,
+    "observation_unknown": 0,
+    "discrimination_unknown": 0,
+    "opaque": 0,
+    "intentional": 0,
+    "suppressed": 0
+  },
+  "seams": []
+}
