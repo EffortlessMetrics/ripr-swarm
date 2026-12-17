@@ -4374,6 +4374,31 @@ impl AssertionRefusal {
         )
     }
 
+    /// Whether the repo seam grip withholds an assertion `check` refuses
+    /// for this reason (#19208, #19756): a statement that always fails, an
+    /// attribute that settles the outcome (`#[should_panic]`, `#[ignore]`),
+    /// a macro name that may be rebound or whose operand may leave the test,
+    /// or a panic-family macro ripr reads as opaque (`std::panic!`).
+    pub(in crate::analysis) fn withholds_repo_grip(&self) -> bool {
+        match self {
+            Self::Syntax(
+                AssertionContextRefusal::AlwaysFailingStatement(_)
+                | AssertionContextRefusal::MacroOperandExit(_)
+                | AssertionContextRefusal::MacroBinding(_),
+            ) => true,
+            // Only a panic-family macro: any other unseen macro (a snapshot
+            // or third-party assertion) is the oracle the grip reads.
+            Self::Syntax(AssertionContextRefusal::OpaqueMacro(path)) => matches!(
+                path.rsplit("::").next().map(str::trim),
+                Some("panic" | "todo" | "unimplemented" | "unreachable")
+            ),
+            Self::Syntax(AssertionContextRefusal::TestAttribute(attribute)) => {
+                attribute_settles_test_outcome(attribute)
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the refusal is an enclosing `cfg` gate on the test (#9643).
     pub(in crate::analysis) fn is_gated_item(&self) -> bool {
         matches!(self, Self::Syntax(AssertionContextRefusal::GatedItem(_)))

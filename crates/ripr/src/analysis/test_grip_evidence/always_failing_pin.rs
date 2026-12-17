@@ -50,7 +50,7 @@ pub(super) fn demoted_view(
                 || !pin_syntax
                     .refusal(view, oracle, index)
                     .as_ref()
-                    .is_some_and(AssertionRefusal::is_always_failing_statement)
+                    .is_some_and(AssertionRefusal::withholds_repo_grip)
         })
         .collect();
     if keep.iter().all(|kept| *kept) {

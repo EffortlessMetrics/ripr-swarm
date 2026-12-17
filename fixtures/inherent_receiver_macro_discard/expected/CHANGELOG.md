@@ -280,3 +280,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_macro_discard (24)
+
+Reason:
+RIPR-SPEC-0197: the repo seam grip withholds pins check refuses for a settling attribute, a rebound macro or a panic-family opaque macro (#19756), so repair reads the same gap as check
+
+Command:
+`cargo xtask goldens bless inherent_receiver_macro_discard --reason "..."`
+
+Updated:
+- `expected/human.txt`

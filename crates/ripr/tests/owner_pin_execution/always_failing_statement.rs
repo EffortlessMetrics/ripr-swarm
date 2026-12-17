@@ -396,15 +396,12 @@ const REPO_ONLY_CASES: &[(&str, &str, &str, ExposureClass, bool)] = &[
     ),
 ];
 
-/// Cases `check` refuses for another reason (an opaque or rebound macro, an
-/// expected panic). The audit does not read those refusals yet (#19756).
-const REPO_READING_PENDING: &[&str] = &[
-    "rebound_panic_is_not_read",
-    "rebound_todo_is_not_read",
-    "local_returning_macro_then_failing",
-    "pin_then_std_qualified_panic",
-    "should_panic_trailing_panic",
-];
+/// `check` refuses this pin because a local macro that can `return` hides
+/// its expansion. The audit reads opaque macros other than the panic family
+/// as they are (a snapshot or third-party assertion is the oracle it grips),
+/// and the test does pass on the old source and fail on the changed one, so
+/// `strongly_gripped` there is not over-credit (#19756).
+const REPO_READS_OPAQUE_MACRO: &[&str] = &["local_returning_macro_then_failing"];
 
 /// The seam grip class the full-repo audit should give the changed return
 /// value when `check` reads it as `class`.
@@ -425,7 +422,7 @@ fn grip_class(class: &ExposureClass) -> Option<&'static str> {
 fn the_repo_audit_reads_an_always_failing_test_as_check_does() -> Result<(), String> {
     let mut mismatches = Vec::new();
     for (case, attribute, body, expected, _) in CASES.iter().chain(REPO_ONLY_CASES) {
-        if REPO_READING_PENDING.contains(case) {
+        if REPO_READS_OPAQUE_MACRO.contains(case) {
             continue;
         }
         let scratch = Scratch::create()?;

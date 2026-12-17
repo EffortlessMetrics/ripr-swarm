@@ -3460,6 +3460,15 @@ The gate is the one `admits` reads, in the same feature and provenance
 context, and it reads every credited assertion, including one through a local
 bound from the owner. The rest are asked only when the cached gate already
 refuses the test's first credited assertion.
+The same view also drops a credited assertion that the gate refuses
+because the test carries an attribute that settles its outcome
+(`#[should_panic]`, `#[ignore]`), uses a macro name a workspace file may
+rebind, has a macro operand that may leave the test, or calls a panic-family
+macro the gate reads as opaque (`std::panic!`) (#19756). Any other opaque
+macro keeps its reading there, because a snapshot or third-party assertion is
+the oracle the grip reads. A local macro that can `return` therefore stays
+gripped, which matches the test's runtime: the pin before it still decides
+the outcome.
 
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
