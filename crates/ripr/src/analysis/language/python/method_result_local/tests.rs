@@ -77,6 +77,60 @@ fn only_a_changed_condition_selects_its_own_branch_stores() -> Result<(), String
     Ok(())
 }
 
+/// #18742: a later rebinding ends the changed value's reach, and a store
+/// after the branches overwrites what the branches stored under that key.
+#[test]
+fn rebinding_and_overwrites_end_the_changed_selectors() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self, status):\n        code = 20\n        code = 7\n        out = {\"stable\": code}\n        if status >= 500:\n            out[\"k\"] = 1\n            out[\"a\"] = 1\n        else:\n            out[\"k\"] = 2\n        out[\"k\"] = 7\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line = |n: usize| OWNER.lines().nth(n - 1).unwrap_or_default();
+    // The changed `code = 20` is replaced before `stable` reads `code`.
+    assert_eq!(
+        changed_result_selectors(Some(OWNER), owner, 3, line(3), Some("        code = 10")),
+        None
+    );
+    // The unrebound `code = 7` still reaches `stable`.
+    assert_eq!(
+        changed_result_selectors(Some(OWNER), owner, 4, line(4), Some("        code = 8")),
+        Some(vec!["stable".to_string()])
+    );
+    // `k` is overwritten after the branches; `a` is not.
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            6,
+            line(6),
+            Some("        if status > 500:")
+        ),
+        Some(vec!["a".to_string()])
+    );
+    Ok(())
+}
+
+/// #18743 review: a rebinding that reads the changed name (`code = int(code)`)
+/// carries the changed value on, so later stores that read it still count;
+/// a rebinding that does not read it still ends the scan.
+#[test]
+fn a_rebinding_that_reads_the_name_carries_the_change_on() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        code = 20\n        code = int(code)\n        out = {\"k\": code}\n        code = 7\n        out[\"late\"] = code\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line = OWNER.lines().nth(2).ok_or("expected the line")?;
+    assert_eq!(
+        changed_result_selectors(Some(OWNER), owner, 3, line, Some("        code = 10")),
+        Some(vec!["k".to_string()])
+    );
+    Ok(())
+}
+
 /// #18730 review: the dict-literal reader drops quotes, so an integer key of
 /// any width, even past `i64`, is not taken for the string key it spells.
 #[test]
@@ -254,6 +308,23 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    response += {}\n",
         "    with response:\n        pass\n",
         "    return response\n",
+        // #18742: the visitor does not walk match guards.
+        "    match 0:\n        case _ if normalize_result(response):\n            pass\n",
+        // #18742: a value read out of the local and then changed changes the
+        // local's nested value.
+        "    response.get(\"k\").clear()\n",
+        "    response.get(\"k\")[\"x\"] = 1\n",
+        "    response.items()[0].append(1)\n",
+        "    inner = response[\"k\"]\n    inner.clear()\n",
+        "    inner = response.get(\"k\")\n    normalize(inner)\n",
+        "    inner: list = response[\"k\"]\n    inner[0] = 1\n",
+        "    inner = response[\"k\"]\n    deeper = inner[0]\n    deeper.append(1)\n",
+        "    (inner := response[\"k\"]).clear()\n",
+        "    first, second = response[\"k\"]\n",
+        "    a = b = response[\"k\"]\n",
+        // #18730 review: a use the expression walk does not reach (a lambda
+        // default) still counts.
+        "    callback = lambda value=normalize(response): value\n",
     ] {
         assert!(result_local_mutated(body, "response", &|_| false), "{body}");
     }
@@ -279,6 +350,9 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    for key in response:\n        pass\n",
         "    log(f\"{response}\")\n",
         "    value = response.get(\"k\", 1) if response else None\n",
+        // #18742: a value read out of the local that is itself only read.
+        "    status = response[\"status\"]\n    assert status == 200\n",
+        "    items = response.get(\"items\")\n    assert len(items) == 2\n",
     ] {
         assert!(
             !result_local_mutated(body, "response", &|_| false),
