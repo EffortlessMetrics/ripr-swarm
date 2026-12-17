@@ -136,6 +136,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// to such a helper is masked for a predicate probe.
     pub(in crate::analysis) owner_value_helper_ignores_argument:
         &'a dyn Fn(&TestSummary, &str) -> bool,
+    /// #17872: whether this assertion compares the owner's result only
+    /// through arithmetic that folds to one value on the baseline and on the
+    /// change (`test_grip_evidence::asserted_operand_collapses_change`), so
+    /// relative to this probe it is masked like a discarded call.
+    pub(in crate::analysis) asserted_operand_collapses_change:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// Whether a function of this name transitively calls the changed
     /// owner. An equality whose one side calls the owner and whose other
     /// side reaches it computes its expected value through the changed
@@ -269,6 +275,7 @@ fn reveal_evidence_closed_constant(
             closed_constant_call,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -327,6 +334,7 @@ fn reveal_evidence_with_exit(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -405,6 +413,7 @@ fn reveal_evidence_proximity_reach_pinning(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -5408,7 +5417,13 @@ fn analyze_related_assertions(
                                 (return_admission.owner_value_helper_ignores_argument)(test, name)
                             },
                         ) == OwnerValueFlow::Masked
-                    });
+                    })
+                    // #17872: the operand carries the value through
+                    // arithmetic that collapses both versions to one.
+                    // A boolean test of the value (`.is_positive()`) is
+                    // capped the same way, by the fold and not by spelling.
+                    || (predicate_family
+                        && (return_admission.asserted_operand_collapses_change)(test, assertion));
                 // #19097: the whole-object effect observer must refuse what
                 // the field-collection read refuses: a compared side the
                 // owner may have written through a helper inside a struct
