@@ -402,7 +402,7 @@ pub(crate) fn check_receipt_report(
 /// shell command, so a recorded verify command is never re-quoted here.
 fn not_run_rewrite_hint() -> &'static str {
     "; verify_status is not_run, so it records no verification yet: run its verify_command, \
-     then rewrite it with `ripr receipt write` using the same --gap and --verify-command and \
+     then rewrite it with `ripr receipt write` using the same --gap, --verify-command and --out, and \
      `--status passed` (or `--status failed`)"
 }
 

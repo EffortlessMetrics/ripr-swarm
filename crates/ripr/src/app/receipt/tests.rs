@@ -226,7 +226,7 @@ fn receipt_check_names_the_rewrite_for_a_not_run_receipt() -> Result<(), String>
     assert!(
         not_run.contains("verify_status is not_run")
             && not_run.contains("`--status passed`")
-            && not_run.contains("same --gap and --verify-command"),
+            && not_run.contains("same --gap, --verify-command and --out"),
         "{not_run}"
     );
     let passed = check("passed")?;

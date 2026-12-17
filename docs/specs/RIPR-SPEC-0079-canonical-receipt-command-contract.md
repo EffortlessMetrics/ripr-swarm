@@ -120,7 +120,8 @@ path portability rule as `receipt write`.
 A structurally valid receipt whose `verify_status` is `not_run` records no
 verification yet, so the check message adds the next step: run its
 `verify_command`, then rewrite the receipt with `ripr receipt write`, using the
-same `--gap` and `--verify-command` and `--status passed` (or `failed`). The
+same `--gap`, `--verify-command` and `--out`, and `--status passed` (or
+`failed`). The
 step names no shell command, so the recorded verify command is never re-quoted.
 
 ### Default path portability
