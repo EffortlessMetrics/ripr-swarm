@@ -262,7 +262,8 @@ builds only the library unit tests and runs the filter's `kind(lib)` tests, and
 `other` builds every target and runs the rest. One job for both stopped fitting
 its time limit (#19693). When a filter can match on one side only, add
 `-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
-`lib` needs a named package with a library target. A filter that matches no test
+the `lib` job skips a named package that has no library target, such as
+`xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
 in any job fails the `Focused tests result` job rather than passing, and that
 job is the one verdict to cite. Read the run with
 `actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
