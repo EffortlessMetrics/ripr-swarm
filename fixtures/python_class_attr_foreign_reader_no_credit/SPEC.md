@@ -26,6 +26,8 @@ cargo xtask fixtures python_class_attr_foreign_reader_no_credit
 No assertion reads `RATE` or runs `Monthly.total`, so pytest passes on both
 versions. The class-attribute reader rule counts `.total` only on an
 instance of `Monthly`, and the finding reads `weakly_exposed`.
+Its repair card names the owner's `label()` check as another behavior's
+assertion that was passed over, so the card is never delegated.
 
 ```expected-classes
 probe:rates.py:python_preview:5a755fcb -> weakly_exposed

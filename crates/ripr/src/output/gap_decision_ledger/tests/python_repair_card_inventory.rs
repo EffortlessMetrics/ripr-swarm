@@ -97,7 +97,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_caplog_alias_in_literal", FamilySelection, 1),
     (
         "python_class_attr_foreign_reader_no_credit",
-        DirectThroughModule,
+        FamilySelection,
         1,
     ),
     ("python_class_attr_text_unobserved", Direct, 1),

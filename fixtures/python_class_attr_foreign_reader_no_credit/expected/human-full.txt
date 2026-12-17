@@ -44,7 +44,7 @@ Evidence
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: RATE = 4 (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_rates.py:5 test_monthly uses strong exact value oracle: assert Cart().total() == 0
+  - related test tests/test_rates.py:5 test_monthly uses strong exact value oracle: assert plan.label() == "monthly"
 
 Weakness
   - A strong Python oracle reaches `Monthly`, but no related test with an assertion reads `RATE` or calls a method that reads it (`total`), so the tests reach `Monthly` without observing the changed value `3` -> `4`. Add an assertion on a method that reads `RATE` (`total`) whose result differs between `3` and `4`
@@ -60,7 +60,7 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: Monthly
   changed behavior: predicate_boundary changed at rates.py:2: `RATE = 4`
-  current test evidence: tests/test_rates.py:5 test_monthly currently has oracle_strength=strong, oracle_kind=exact_value: assert Cart().total() == 0
+  current test evidence: tests/test_rates.py:5 test_monthly currently has oracle_strength=strong, oracle_kind=exact_value: assert plan.label() == "monthly"
   missing discriminator: class attribute `RATE` value `4`
   recommended test shape: Strengthen the existing pytest boundary assertion for `class attribute `RATE` value `4``.
   suggested assertion: Assert the owner result or effect at the boundary `class attribute `RATE` value `4``.
