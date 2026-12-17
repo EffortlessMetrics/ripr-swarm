@@ -4,7 +4,7 @@
 //! `exposed` (the plain pin, a passing literal assert, a conditional panic)
 //! and a `#[should_panic]` test (unchanged: read as before) are pinned too.
 
-use super::{Scratch, source_runtime_control};
+use super::{Scratch, run_with_env, source_runtime_control};
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
 
 const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
@@ -359,5 +359,87 @@ fn an_always_failing_top_level_statement_is_not_a_discriminator() -> Result<(), 
             !expects_panic,
         )?;
     }
+    Ok(())
+}
+
+/// Cases `check` refuses for another reason (an opaque or rebound macro, an
+/// expected panic). The audit does not read those refusals yet (#19756).
+const REPO_READING_PENDING: &[&str] = &[
+    "rebound_panic_is_not_read",
+    "rebound_todo_is_not_read",
+    "local_returning_macro_then_failing",
+    "pin_then_std_qualified_panic",
+    "should_panic_trailing_panic",
+];
+
+/// The seam grip class the full-repo audit should give the changed return
+/// value when `check` reads it as `class`.
+fn grip_class(class: &ExposureClass) -> Option<&'static str> {
+    match class {
+        ExposureClass::Exposed => Some("strongly_gripped"),
+        ExposureClass::WeaklyExposed => Some("weakly_gripped"),
+        ExposureClass::ReachableUnrevealed => Some("reachable_unrevealed"),
+        _ => None,
+    }
+}
+
+/// #19208: the full-repo audit reads the same tests as `check`, so a pin
+/// beside an always-failing statement must not grip the seam there either.
+/// Every case grades the changed return value's seam with the grip class
+/// that matches `check`'s class, controls included.
+#[test]
+fn the_repo_audit_reads_an_always_failing_test_as_check_does() -> Result<(), String> {
+    let mut mismatches = Vec::new();
+    for (case, attribute, body, expected, _) in CASES {
+        if REPO_READING_PENDING.contains(case) {
+            continue;
+        }
+        let scratch = Scratch::create()?;
+        std::fs::create_dir(scratch.0.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            scratch.0.join("Cargo.toml"),
+            "[package]\nname = \"always-failing-owner\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
+        )
+        .map_err(|error| error.to_string())?;
+        // The audit reads the current source, so the pin holds there.
+        let current = source(attribute, body).replace("x * 3 + 1", "x * 3");
+        std::fs::write(scratch.0.join("src/lib.rs"), current).map_err(|error| error.to_string())?;
+        let output = run_with_env(
+            std::path::Path::new(env!("CARGO_BIN_EXE_ripr")),
+            &[
+                "check".as_ref(),
+                "--root".as_ref(),
+                scratch.0.as_os_str(),
+                "--mode".as_ref(),
+                "ready".as_ref(),
+                "--format".as_ref(),
+                "repo-exposure-json".as_ref(),
+            ],
+            &[(
+                "RIPR_CACHE_DIR".into(),
+                scratch.0.join("cache").into_os_string(),
+            )],
+        )?;
+        if !output.status.success() {
+            return Err(format!(
+                "{case}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        let seams = report["seams"].as_array().ok_or("seams")?;
+        let changed: Vec<_> = seams
+            .iter()
+            .filter(|seam| seam["line"] == 2 && seam["kind"] == "return_value")
+            .collect();
+        assert_eq!(changed.len(), 1, "{case}: one changed return value seam");
+        let grip = changed[0]["grip_class"].as_str().unwrap_or_default();
+        let want = grip_class(expected).ok_or("expected class has no grip class")?;
+        if grip != want {
+            mismatches.push(format!("{case}: {grip}, want {want}"));
+        }
+    }
+    assert!(mismatches.is_empty(), "{mismatches:#?}");
     Ok(())
 }

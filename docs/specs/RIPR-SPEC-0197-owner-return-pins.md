@@ -3452,6 +3452,13 @@ Controls that keep reading `exposed`: the pin alone, a pin plus a passing
 literal assertion (`assert_eq!(2, 2)`), a pin plus `if cond { panic!() }`, and
 a `Vec` the test mutates before indexing.
 
+The full-repo audit reads the same tests (#19208). Its seam grip drops every
+assertion of such a test that the shared gate refuses for the statement,
+keeping smoke oracles as `check` does, so the seam reads `reachable_unrevealed`
+(or `weakly_gripped` beside `None.unwrap()`) where it read `strongly_gripped`.
+The gate is asked only when it already refuses the test's first owner-calling
+assertion, so an admitted test costs no extra parse.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
