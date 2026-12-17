@@ -34,6 +34,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
