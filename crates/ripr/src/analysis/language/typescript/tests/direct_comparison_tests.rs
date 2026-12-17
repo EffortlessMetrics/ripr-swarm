@@ -18,11 +18,22 @@ fn finding_with_sibling(
     test: &str,
     sibling: Option<(&str, &str)>,
 ) -> Result<Finding, String> {
+    finding_in_owner_file(label, "src/owner.ts", source, removed, test, sibling)
+}
+
+fn finding_in_owner_file(
+    label: &str,
+    owner_file: &str,
+    source: &str,
+    removed: &str,
+    test: &str,
+    sibling: Option<(&str, &str)>,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     if let Some((path, contents)) = sibling {
         ts_write_file(&root.join(path), contents)?;
     }
-    ts_write_file(&root.join("src/owner.ts"), source)?;
+    ts_write_file(&root.join(owner_file), source)?;
     ts_write_file(&root.join("tests/owner.test.ts"), test)?;
     let added = source
         .lines()
@@ -30,7 +41,7 @@ fn finding_with_sibling(
         .ok_or_else(|| "fixture line absent".to_string())?
         .to_string();
     let changed = ChangedFile {
-        path: PathBuf::from("src/owner.ts"),
+        path: PathBuf::from(owner_file),
         added_lines: vec![crate::analysis::diff::ChangedLine {
             line: 2,
             text: added,
@@ -335,5 +346,57 @@ fn a_runner_alias_that_can_redirect_the_import_withholds_the_witness() -> Result
     )?;
     assert_eq!(control.ripr.infect.state, StageState::Yes);
     assert_eq!(control.ripr.propagate.state, StageState::Yes);
+    Ok(())
+}
+
+/// #19511: a dotted module name keeps its last dot component. The owner in
+/// `price.rules.ts` is reached through `../src/price.rules`, and a same-stem
+/// `price.rules.js` beside it makes the specifier ambiguous again.
+#[test]
+fn a_dotted_module_name_is_the_owner_file_unless_a_same_stem_sibling_exists() -> Result<(), String>
+{
+    let test = TEST.replace("../src/owner", "../src/price.rules");
+    let witnessed =
+        finding_in_owner_file("dotted", "src/price.rules.ts", SOURCE, OLD, &test, None)?;
+    assert_eq!(
+        witnessed.ripr.infect.state,
+        StageState::Yes,
+        "{:?}",
+        witnessed.evidence
+    );
+    assert_eq!(witnessed.ripr.propagate.state, StageState::Yes);
+    assert!(
+        witnessed
+            .evidence
+            .iter()
+            .any(|e| e.starts_with("typescript_direct_comparison: ") && e.contains("price(10)"))
+    );
+    for (label, sibling) in [
+        ("dotted-same-stem-js", "src/price.rules.js"),
+        ("dotted-same-stem-dir", "src/price.rules/index.ts"),
+    ] {
+        let finding = finding_in_owner_file(
+            label,
+            "src/price.rules.ts",
+            SOURCE,
+            OLD,
+            &test,
+            Some((sibling, "export function price() { return true; }\n")),
+        )?;
+        assert_ne!(finding.ripr.infect.state, StageState::Yes, "{label}");
+        assert_ne!(finding.ripr.propagate.state, StageState::Yes, "{label}");
+    }
+    // A sibling that only shares the stem before the last dot is another
+    // module: `price.js` cannot answer for `../src/price.rules`.
+    let unrelated = finding_in_owner_file(
+        "dotted-shorter-sibling",
+        "src/price.rules.ts",
+        SOURCE,
+        OLD,
+        &test,
+        Some(("src/price.js", "export function price() { return true; }\n")),
+    )?;
+    assert_eq!(unrelated.ripr.infect.state, StageState::Yes);
+    assert_eq!(unrelated.ripr.propagate.state, StageState::Yes);
     Ok(())
 }
