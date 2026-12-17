@@ -4,8 +4,8 @@ id = "RIPR-SPEC-0083"
 code = ["crates/ripr/src/git.rs", "crates/ripr/src/output/human/agent.rs"]
 tests = [
   "crates/ripr/tests/nested_root_outside_changes.rs::agent_stdout_names_the_outside_files_with_a_scope_record",
-  "crates/ripr/src/output/human/agent_tests/outside_root.rs::a_partly_analyzed_diff_names_the_files_left_out_before_the_terminal",
-  "crates/ripr/src/output/human/agent_tests/outside_root.rs::an_unchanged_root_names_the_outside_files_as_the_only_changes",
-  "crates/ripr/src/output/human/agent_tests/outside_root.rs::separators_in_a_file_name_stay_inside_the_scope_record",
-  "crates/ripr/src/output/human/agent_tests/outside_root.rs::a_run_with_no_outside_changes_has_no_scope_line",
+  "crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::a_partly_analyzed_diff_names_the_files_left_out_before_the_terminal",
+  "crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::an_unchanged_root_names_the_outside_files_as_the_only_changes",
+  "crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::separators_in_a_file_name_stay_inside_the_scope_record",
+  "crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::a_run_with_no_outside_changes_has_no_scope_line",
 ]
