@@ -4693,6 +4693,41 @@ keys); do not take the next number.
   `typescript_text_length_guard_entered_input` and
   `typescript_null_guard_object_argument` /
   `typescript_null_guard_null_argument`.
+- #17978: the head of a first-level `for (const x of p)` (or `let x`) reads
+  as the condition `p.length > 0` of the same rule, so an empty array literal
+  argument leaves the loop body unrun. It is read where the array length is:
+  for an array literal argument without a spread or a hole, at a first-level
+  statement that nothing but inert declarations precedes. A destructured loop
+  variable, `for await`, `for .. in`, a counted `for`, a computed iterable, a
+  text argument, a rest parameter, a braceless loop and a nested loop read no
+  condition. The finding names the
+  loop head, not the derived length test.
+  `a_for_of_head_over_one_identifier_reads_as_a_length_test` pins the reader,
+  and `an_empty_array_argument_never_runs_a_for_of_body` and
+  `a_for_of_body_some_call_may_run_keeps_credit` in
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` are the
+  production-path positive and negatives, with the fixture pair
+  `typescript_for_of_empty_array_argument` /
+  `typescript_for_of_filled_array_argument`.
+- #17978: the rule requires that the owner's module names the owner once and
+  that every mention of it in a test is a call. An owner that shares its name
+  with a property (`price(item)` typed `item: { price: number }` that returns
+  `item.price`, called as `price({ price: 4 })`) used to fail both counts and
+  keep `exposed`. A property key is not a use of the owner: the word directly
+  after `{` or `,` and before `:`, inside braces written where a value or a
+  type is expected. Neither is a plain member read off one of the owner's own
+  parameters inside the owner, when the body never rewrites that parameter.
+  A shorthand `{ price }`, a property value, a call through the member
+  (`item.price()`), a longer chain, optional chaining, and every other
+  mention still count, so recursion, a sibling that calls the owner and an
+  owner passed along as a value keep the verdict.
+  `only_object_keys_in_value_position_are_blanked` and
+  `only_a_plain_member_read_off_a_parameter_is_blanked` pin the readers, and
+  `an_owner_named_like_a_property_it_reads_is_still_read` and
+  `another_use_of_a_property_named_owner_keeps_credit` are the
+  production-path positive and negatives, with the fixture pair
+  `typescript_property_named_owner_object_argument` /
+  `typescript_property_named_owner_null_argument`.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,
