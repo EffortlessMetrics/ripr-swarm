@@ -2387,15 +2387,14 @@ fn outside_root_command_names_the_base_the_files_were_listed_against() {
         base: Some("release base".to_string()),
         ..outside_changes_fixture(true)
     };
-    assert_eq!(
-        changes.command(),
-        "ripr check --root /repo --base 'release base'"
+    // The base is quoted with the host's shell rule: single quotes on Unix,
+    // double quotes on Windows (#19665).
+    let expected = format!(
+        "ripr check --root /repo --base {}",
+        crate::agent::loop_commands::shell_arg("release base")
     );
-    assert!(
-        changes
-            .note()
-            .contains("Run `ripr check --root /repo --base 'release base'`")
-    );
+    assert_eq!(changes.command(), expected);
+    assert!(changes.note().contains(&format!("Run `{expected}`")));
 }
 
 #[test]

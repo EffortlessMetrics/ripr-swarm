@@ -112,7 +112,12 @@ fn strip_synthesized_prefix(discriminator_value: &str) -> &str {
     //   "log contains "     (SideEffect console.log)
     //   "call "             (SideEffect bare call name)
     //   "throws "           (ErrorPath)
-    for prefix in &["return value == ", "log contains ", "call ", "throws "] {
+    if let Some(rest) = discriminator_value.strip_prefix("return value == ") {
+        // The producer groups a loose top-level operator in parentheses
+        // (#18993); the raw changed expression is the text inside them.
+        return super::probe_shape::ungrouped_return_expression(rest);
+    }
+    for prefix in &["log contains ", "call ", "throws "] {
         if let Some(rest) = discriminator_value.strip_prefix(prefix) {
             return rest;
         }
@@ -142,6 +147,8 @@ pub(crate) struct CreditFacts<'a> {
     /// never touched still cannot witness the change.
     pub(crate) changed_fields: &'a [TypeScriptChangedField],
     pub(crate) unchanged_shorthand: Option<&'a str>,
+    /// #17980: the old and new literal of a changed `return <literal>;`.
+    pub(crate) changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
     /// #18007: a key-level edit of a one-line returned literal (a key added,
     /// removed or renamed, or a spread member changed) and the fields it
     /// provably leaves alone.
@@ -270,6 +277,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         changed_field,
         changed_fields,
         unchanged_shorthand,
+        changed_return,
         key_change,
     } = credits;
     let owner_name = owner.name.as_str();
@@ -515,6 +523,14 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }
+            // #17980: `f().length`, `f()[0]`, `f().includes(x)` or `f() > n`
+            // that is the same for the old and the new returned literal.
+            if changed_return.is_some_and(|change| {
+                change.hidden_by(observed, &owner_names, &namespace_receivers)
+            }) {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
             // #14857: when the edit moves TWO OR MORE values of the returned
             // literal, `changed_field` is `None` and the guard above is
             // skipped. A read of a field the change never touched still cannot
@@ -535,8 +551,13 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             }
             // #18185: an exact assertion whose every owner reference sits in
             // a collapsing projection (`f(1) > 0`, `Math.sign(f(1))`,
-            // `String(f(1)).length`) passes on both versions.
+            // `String(f(1)).length`) passes on both versions. A projection
+            // #17980 computed as different for the old and the new returned
+            // literal is a witness, so the guard steps aside for it.
             if assertion.oracle_kind == OracleKind::ExactValue
+                && !changed_return.is_some_and(|change| {
+                    change.separated_by(observed, &owner_names, &namespace_receivers)
+                })
                 && super::exact_actual_guard::exact_actual_is_lossy_around_owner(
                     observed,
                     &owner_names,
@@ -760,6 +781,18 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     &effect_owner_names,
                     &changed_tokens,
                     candidate.test,
+                ) {
+                    merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                    continue;
+                }
+                // #18059: an exact assertion on state the changed statement
+                // cannot write does not witness it.
+                if !ts_effect_observed_may_reach_changed_statement(
+                    observed,
+                    line_text,
+                    owner,
+                    candidate.test,
+                    workspace_root,
                 ) {
                     merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                     continue;
@@ -1711,6 +1744,119 @@ fn ts_effect_local_holds_owner_result(
         .filter(|rest| rest.starts_with(char::is_whitespace))
         .map_or(initializer, str::trim_start);
     ts_effect_bare_call_callee(call).is_some_and(|callee| owner_names.contains(&callee))
+}
+
+/// #18059: initializer spellings that make a spy or mock, whose recorded
+/// calls are written by the call it wraps rather than by naming it.
+const TS_TEST_DOUBLE_FACTORIES: &[&str] = &[
+    "mock.method(",
+    "mock.fn(",
+    "mock.getter(",
+    "mock.setter(",
+    "spyOn(",
+    "vi.fn(",
+    "jest.fn(",
+    "sinon.",
+    ".spy(",
+    ".stub(",
+];
+
+/// #18059: `true` when a masked initializer is a literal that names no
+/// binding (`0`, `''`, `[]`, `{ n: 1 }`, `null`).
+fn ts_effect_literal_names_nothing(init: &str) -> bool {
+    !init.is_empty()
+        && init
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .filter(|token| {
+                token.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$'))
+            })
+            .all(|token| matches!(token, "true" | "false" | "null" | "undefined"))
+}
+
+/// #18059: `true` when the test body mentions `root` only in its declaration
+/// and in the asserted expression, so nothing else can write or alias it.
+fn ts_effect_local_untouched(body: &str, root: &str, observed: &str) -> bool {
+    let count = |text: &str| {
+        ts_mask_literals_and_comments(text)
+            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .filter(|token| *token == root)
+            .count()
+    };
+    count(body) <= 1 + count(observed)
+}
+
+/// #18059: whether the state `observed` reads may be written by the changed
+/// statement. Only a plain state read whose binding and callees resolve to
+/// something unrelated answers `false`.
+fn ts_effect_observed_may_reach_changed_statement(
+    observed: &str,
+    line_text: &str,
+    owner: &TypeScriptOwner,
+    test: &TypeScriptTest,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let root: String = observed
+        .trim()
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        .collect();
+    // `fn.mock.calls` (Jest/Vitest/node:test) reads a call record.
+    let reads_call_record = ts_mask_literals_and_comments(observed)
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .filter(|segment| !segment.is_empty())
+        .nth(1)
+        == Some("mock");
+    // A literal or a computed expression (`'old'`, `[...x]`) has no root
+    // name to resolve.
+    let binding = if reads_call_record || root.is_empty() {
+        effect_target::ObservedRoot::Opaque
+    } else if let Some(import) = test
+        .imports_in_file
+        .iter()
+        .find(|import| import.local == root)
+    {
+        // Only an unrenamed named import (`import { log }`) is the owner's own
+        // name for the state. An alias (`log as l`), a namespace (`* as m`) or
+        // a default import names it differently, so the owner's statement
+        // cannot be matched by that name: keep the reading.
+        if !import.namespace && import.imported.as_deref() == Some(root.as_str()) {
+            effect_target::ObservedRoot::Plain
+        } else {
+            effect_target::ObservedRoot::Opaque
+        }
+    } else {
+        match single_local_initializer(test, &root) {
+            Some(declaration) => {
+                let init = ts_mask_literals_and_comments(&declaration.initializer);
+                let init = init.trim();
+                if TS_TEST_DOUBLE_FACTORIES
+                    .iter()
+                    .any(|factory| init.contains(factory))
+                {
+                    effect_target::ObservedRoot::Opaque
+                } else if init.starts_with("new ") {
+                    effect_target::ObservedRoot::Built
+                } else if ts_effect_literal_names_nothing(init)
+                    && ts_effect_local_untouched(&test.body_text, &root, observed)
+                {
+                    effect_target::ObservedRoot::Untouched
+                } else {
+                    // `const seen = log`, `const r = day(0)`, `out.push(..)`:
+                    // the local may hold or receive the state the change writes.
+                    effect_target::ObservedRoot::Opaque
+                }
+            }
+            None => effect_target::ObservedRoot::Opaque,
+        }
+    };
+    let source =
+        workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+    effect_target::observed_may_reach_changed_statement(
+        observed,
+        binding,
+        line_text,
+        source.as_deref(),
+    )
 }
 
 /// `true` when `expr` is shaped as a call to a BARE callee (`callee(...)`)
@@ -11262,6 +11408,13 @@ fn classify_resolved_owner_once(
         )
     });
     let unchanged_shorthand = ts_unchanged_shorthand_sibling(old_line_text, line_text);
+    // #17980 reads the old and the new literal as the whole change, which
+    // holds only when the diff replaces this one line: a second changed line
+    // (an earlier `return` the same edit removes) can be what the test read.
+    let changed_return = context
+        .single_line_replacement
+        .then(|| ts_changed_return_literal(owner, old_line_text, line_text))
+        .flatten();
     let key_change = ts_object_key_change(old_line_text, line_text);
     let changed_field = changed_fields
         .as_ref()
@@ -11719,6 +11872,7 @@ fn classify_resolved_owner_once(
                     changed_field: changed_field.as_ref(),
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
+                    changed_return: changed_return.as_ref(),
                     key_change: key_change.as_ref(),
                 },
             ));
@@ -12049,6 +12203,10 @@ fn classify_resolved_owner_once(
                     &strongest_kind,
                     &probe_shape.family,
                     mock_payload_oracle.as_deref(),
+                    related_candidates
+                        .iter()
+                        .flat_map(|candidate| &candidate.test.assertions)
+                        .all(super::oracle::assertion_is_jest_matcher_form),
                 )
             }],
         )
@@ -12111,6 +12269,7 @@ fn classify_resolved_owner_once(
             changed_field: changed_field.as_ref(),
             changed_fields: changed_fields.as_deref().unwrap_or(&[]),
             unchanged_shorthand,
+            changed_return: changed_return.as_ref(),
             key_change: key_change.as_ref(),
         },
         mock_paths: &context.mock_paths,
@@ -12576,6 +12735,7 @@ fn classify_resolved_owner_once(
                 changed_field: changed_field.as_ref(),
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
+                changed_return: changed_return.as_ref(),
                 key_change: key_change.as_ref(),
             },
             discriminator: missing_discriminators.first(),
@@ -13774,7 +13934,12 @@ fn ts_apply_post_ladder_rules(
         context.alias_map,
         context.workspace_root,
     ) {
-        DroppedTermWitness::NonZero => return,
+        // #18872: a non-zero term counts only where the changed sum is the
+        // value every observed call returns.
+        DroppedTermWitness::NonZero if ts_dropped_term_reaches_result(context) => return,
+        DroppedTermWitness::NonZero => {
+            "is not shown to reach the asserted value: the changed sum is stored, sits on a path some calls skip, or is passed through another call, so an exact assertion can pass on both versions"
+        }
         DroppedTermWitness::Zero => {
             "is 0 for every tested input, so both versions return the same value"
         }
@@ -15976,6 +16141,35 @@ fn ts_changed_whole_return_expressions(
     Some((body(old_line_text)?, body(context.line_text)?))
 }
 
+/// #18872: `true` when the changed line is the whole expression the owner
+/// returns on every call and the added or dropped span sits where nothing
+/// folds the sum away (`ts_term_span_reaches_value`).
+fn ts_dropped_term_reaches_result(context: &TsPostLadderContext<'_>) -> bool {
+    let owner = context.owner;
+    let Some(old) = context.old_line_text else {
+        return false;
+    };
+    if context.line == owner.start_line
+        && owner.end_line == owner.start_line
+        && let (Some(old_expression), Some(new_expression)) = (
+            ts_one_line_returned_expression(old),
+            ts_one_line_returned_expression(context.line_text),
+        )
+    {
+        return ts_term_span_reaches_value(&old_expression, &new_expression);
+    }
+    let Some((old_expression, new_expression)) = ts_changed_whole_return_expressions(context, old)
+    else {
+        return false;
+    };
+    (changed_return_runs_unconditionally(context.line, owner, context.workspace_root)
+        || owner
+            .source_text
+            .as_deref()
+            .is_some_and(ts_owner_is_expression_bodied_arrow))
+        && ts_term_span_reaches_value(&old_expression, &new_expression)
+}
+
 /// #16969 / #17759: `true` when an observed owner call shows the dropped `&&` / `||`
 /// operand deciding the result: a strong value assertion of an oracle
 /// relation reads the whole result of an owner call whose literal arguments
@@ -17169,6 +17363,7 @@ struct Rule8LadderFacts<'a> {
     changed_field: Option<&'a TypeScriptChangedField>,
     changed_fields: &'a [TypeScriptChangedField],
     unchanged_shorthand: Option<&'a str>,
+    changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
     key_change: Option<&'a TypeScriptObjectKeyChange>,
 }
 
@@ -17200,6 +17395,7 @@ fn ts_rule8_mocked_changed_callee(
         changed_field,
         changed_fields,
         unchanged_shorthand,
+        changed_return,
         key_change,
     } = ladder;
     let mut files: Vec<&Path> = Vec::new();
@@ -17260,6 +17456,7 @@ fn ts_rule8_mocked_changed_callee(
                     changed_field,
                     changed_fields,
                     unchanged_shorthand,
+                    changed_return,
                     key_change,
                 },
             )

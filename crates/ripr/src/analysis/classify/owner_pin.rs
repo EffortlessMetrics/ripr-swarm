@@ -68,6 +68,7 @@ mod value_collapse;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
+pub(in crate::analysis::classify) use value_collapse::changed_part_may_collapse;
 
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use super::call_identity::{CallTarget, ConstantTable, OwnerCallIdentity};
@@ -5942,11 +5943,14 @@ impl OwnerReturnPin {
     /// and new owner agree (`weight(0)` under `input * 2` and `input * 3`);
     /// the same fold refuses the derived pin here. Withhold-only: an unknown
     /// fold, or no recorded baseline, keeps the pin.
-    fn derived_call_is_visible(&self, call: &str) -> bool {
+    /// #17956: an argument that names one immutable `let` of an integer
+    /// literal in `test_body` is read as that literal, as the bare call's
+    /// own reading does.
+    fn derived_call_is_visible(&self, call: &str, test_body: &str) -> bool {
         !self
             .pointer_return_change
             .as_ref()
-            .is_some_and(|change| change.is_invisible_at_call(call))
+            .is_some_and(|change| change.is_invisible_at_call_in_test(call, test_body))
     }
 
     /// #15345: the call text the closed owner subset evaluates. An admitted
@@ -7610,7 +7614,7 @@ impl OwnerReturnPin {
                 .then(|| {
                     [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                         helper_arguments::rendered_template_call(operands[at], operands[other])
-                            .filter(|call| self.derived_call_is_visible(call))
+                            .filter(|call| self.derived_call_is_visible(call, &test.body))
                             .and_then(|call| {
                                 let shape =
                                     self.awaited_call_shape(poll_context, call, &self.name)?;
@@ -7630,7 +7634,7 @@ impl OwnerReturnPin {
                             [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                                 exact_integer_projection(operands[at], operands[other])
                                     .filter(|_| !ord_method_rebindable(operands[at], test, index))
-                                    .filter(|call| self.derived_call_is_visible(call))
+                                    .filter(|call| self.derived_call_is_visible(call, &test.body))
                                     .and_then(|call| {
                                         let shape = self.awaited_call_shape(
                                             poll_context,
@@ -7652,7 +7656,7 @@ impl OwnerReturnPin {
                         .then(|| {
                             [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
                                 single_element_index(operands[at])
-                                    .filter(|call| self.derived_call_is_visible(call))
+                                    .filter(|call| self.derived_call_is_visible(call, &test.body))
                                     .and_then(|call| {
                                         let shape = self.awaited_call_shape(
                                             poll_context,
@@ -7833,12 +7837,38 @@ impl OwnerReturnPin {
                 _ => return false,
             }
         } else if let Some([left, right]) = &equality {
+            // #19608: `assert!(owner(..).0 == v)` / `let r = owner(..);
+            // assert!(r.0 == v)` of a one-field integer tuple struct is the
+            // `assert_eq!` twin's `.0` projection, so it reads the operands
+            // `assert_eq!(owner(..).0, v)` is handed, through the same
+            // `projected_operands` gate. A guard twin keeps its own reading.
+            // #19592 review, as for the `assert_eq!` twin: a float literal's
+            // `.0` is not a projection of the owner's integer, so a float
+            // operand keeps the unprojected reading (`let r = owner(..);
+            // assert!(r == 5.0)` still binds `r`, #19608 review).
+            let float_operand = [left, right].into_iter().any(|operand| {
+                let operand = operand.trim();
+                let unsigned = operand.strip_prefix('-').unwrap_or(operand).trim_start();
+                operand.ends_with(".0")
+                    && unsigned
+                        .bytes()
+                        .next()
+                        .is_some_and(|first| first.is_ascii_digit())
+            });
+            let (left, right, projection) = match (!is_guard && !float_operand)
+                .then(|| self.projected_operands([left.as_str(), right.as_str()], index, syntax))
+                .flatten()
+            {
+                Some([left, right]) => (left, right, ".0"),
+                None => (left.as_str(), right.as_str(), ""),
+            };
+            tuple_projected = !projection.is_empty();
             match (
                 self.awaited_call_shape(poll_context, left, &self.name),
                 self.awaited_call_shape(poll_context, right, &self.name),
             ) {
-                (Some(call), None) => (call, right.as_str(), Some(left.as_str())),
-                (None, Some(call)) => (call, left.as_str(), Some(right.as_str())),
+                (Some(call), None) => (call, right, Some(left)),
+                (None, Some(call)) => (call, left, Some(right)),
                 // `let v = owner(..); assert!(v == 4);` fails exactly when
                 // `assert_eq!(v, 4)` does, so the #6974 binding rules decide
                 // whether `v` is the call. A guard twin reads only its own
@@ -7854,7 +7884,7 @@ impl OwnerReturnPin {
                             test,
                             assertion,
                             operand,
-                            "",
+                            projection,
                             &self.name,
                             self.returns_scalar,
                             false,
@@ -7865,8 +7895,8 @@ impl OwnerReturnPin {
                         })
                     };
                     match (bound(left), bound(right)) {
-                        (Some((call, text)), None) => (call, right.as_str(), Some(text)),
-                        (None, Some((call, text))) => (call, left.as_str(), Some(text)),
+                        (Some((call, text)), None) => (call, right, Some(text)),
+                        (None, Some((call, text))) => (call, left, Some(text)),
                         _ => return false,
                     }
                 }

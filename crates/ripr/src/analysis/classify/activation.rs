@@ -98,6 +98,9 @@ pub(in crate::analysis) fn activation_and_boundary_input(
     workspace_complete: bool,
     value_facts: Option<&TestValueFacts>,
 ) -> ActivationWithBoundaryInput {
+    let settled = settled_owner_call_views(owner_fn, related_tests, index);
+    let settled_refs = settled.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    let related_tests = settled_refs.as_slice();
     let mut observed_values = related_tests
         .iter()
         .flat_map(|test| match value_facts {
@@ -155,6 +158,60 @@ pub(in crate::analysis) fn activation_and_boundary_input(
         literal_length_boundary: None,
         slice_counter_boundary: None,
     }
+}
+
+/// #19638: each related test as the activation readers see it. For an owner
+/// declared in an `impl` or `trait` block, a captured call of the owner's
+/// name counts as an owner call only where every spelling of that name on its
+/// line settles on the owner
+/// ([`text_calls_only_owner`](super::call_identity::text_calls_only_owner):
+/// a method call, or a type path that names the owner's self type). A bare `check(10)` of the test file's own `fn check`,
+/// or `L::check(10)` on another type, names another function, so its
+/// arguments are no input of the owner. Such calls are dropped from that
+/// test's view; a test with none is borrowed unchanged. Free and local owners
+/// keep today's reading (their bare and module-qualified spellings have their
+/// own identity rules), as does an owner whose container is not established.
+fn settled_owner_call_views<'t>(
+    owner_fn: Option<&FunctionSummary>,
+    related_tests: &[&'t TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Vec<std::borrow::Cow<'t, TestSummary>> {
+    use crate::analysis::facts::FunctionContainer;
+    let owner = owner_fn.filter(|owner| {
+        !owner.name.is_empty()
+            && matches!(
+                owner.item.container,
+                FunctionContainer::Inherent { .. }
+                    | FunctionContainer::TraitImpl { .. }
+                    | FunctionContainer::Trait { .. }
+            )
+    });
+    related_tests
+        .iter()
+        .map(|&test| {
+            let Some(owner) = owner else {
+                return std::borrow::Cow::Borrowed(test);
+            };
+            let unsettled = |call: &crate::analysis::facts::CallFact| {
+                call.name == owner.name
+                    && !super::call_identity::text_calls_only_owner(index, owner, test, &call.text)
+            };
+            if !test.body_calls().any(unsettled) {
+                return std::borrow::Cow::Borrowed(test);
+            }
+            let mut view = test.clone();
+            view.calls = crate::analysis::facts::SharedFactSlice::from_vec(
+                test.calls
+                    .iter()
+                    .filter(|call| {
+                        !(test.start_line..=test.end_line).contains(&call.line) || !unsettled(call)
+                    })
+                    .cloned()
+                    .collect(),
+            );
+            std::borrow::Cow::Owned(view)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -299,11 +356,66 @@ fn record_field_parts(
         .unwrap_or_else(|| vec![argument.to_string()])
 }
 
+/// #16114: the initializer a record literal `argument` writes for
+/// `parameter.field`, when `owner` reads `parameter` only through named
+/// fields, `field` is one of them, and the literal writes it explicitly (no
+/// `..base` spread). Fail-closed: any other shape gives `None`.
+pub(in crate::analysis) fn record_field_argument(
+    owner: &FunctionSummary,
+    parameter: &str,
+    field: &str,
+    argument: &str,
+) -> Option<String> {
+    let read = parameter_fields_read(owner, parameter)?;
+    if !read.contains(field) {
+        return None;
+    }
+    let only = std::iter::once(field.to_string()).collect();
+    let mut values = record_argument_fields(argument, &only)?;
+    (values.len() == 1).then(|| values.remove(0))
+}
+
 /// #17961: the fields of `parameter` that `owner`'s body reads, when it
 /// reads the parameter only as `parameter.field`. Any other use (passed on,
 /// matched, borrowed whole, a shorthand `W { p }` field, named inside a
 /// macro's tokens) or no field read at all gives `None`, and the argument keeps all
 /// its values.
+/// Whether `field` may be written rather than only read: after unwrapping
+/// parentheses, indexing and nested field access, the place is the target of
+/// an assignment or compound assignment, is borrowed `&mut`, or is the
+/// receiver of a method call (which may take `&mut self`, `add_assign`).
+/// Fail-closed: a read-only method receiver (`p.age.max(3)`) counts too.
+fn field_is_written(field: &ra_ap_syntax::ast::FieldExpr) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    let mut place = field.syntax().clone();
+    loop {
+        let Some(parent) = place.parent() else {
+            return false;
+        };
+        let wraps_place = ast::ParenExpr::cast(parent.clone()).is_some()
+            || ast::IndexExpr::cast(parent.clone())
+                .and_then(|index| index.base())
+                .is_some_and(|base| base.syntax() == &place)
+            || ast::FieldExpr::cast(parent.clone())
+                .and_then(|outer| outer.expr())
+                .is_some_and(|base| base.syntax() == &place);
+        if wraps_place {
+            place = parent;
+            continue;
+        }
+        if let Some(binary) = ast::BinExpr::cast(parent.clone()) {
+            return binary.lhs().is_some_and(|lhs| lhs.syntax() == &place)
+                && matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }));
+        }
+        if let Some(call) = ast::MethodCallExpr::cast(parent.clone()) {
+            return call
+                .receiver()
+                .is_some_and(|receiver| receiver.syntax() == &place);
+        }
+        return ast::RefExpr::cast(parent).is_some_and(|reference| reference.mut_token().is_some());
+    }
+}
+
 fn parameter_fields_read(
     owner: &FunctionSummary,
     parameter: &str,
@@ -342,7 +454,7 @@ fn parameter_fields_read(
         {
             continue;
         }
-        let field = path
+        let field_expr = path
             .syntax()
             .parent()
             .and_then(ast::FieldExpr::cast)
@@ -350,8 +462,14 @@ fn parameter_fields_read(
                 field
                     .expr()
                     .is_some_and(|expr| expr.syntax() == path.syntax())
-            })
-            .and_then(|field| field.name_ref())?;
+            })?;
+        // #16114 review: a field the owner writes (`p.age = 30;`,
+        // `p.age += 1`) or lends mutably (`&mut p.age`) no longer carries the
+        // argument's value, so the argument's initializer is not its input.
+        if field_is_written(&field_expr) {
+            return None;
+        }
+        let field = field_expr.name_ref()?;
         fields.insert(field.text().trim_start_matches("r#").to_string());
     }
     // No field read seen (a destructured or unused parameter) says nothing
@@ -3470,6 +3588,96 @@ fn name_rebound_in_owner(owner: &FunctionSummary, name: &str) -> bool {
     })
 }
 
+fn plain_integer(text: &str) -> Option<i128> {
+    let digits = text.trim().replace('_', "");
+    let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
+    if unsigned.is_empty() || !unsigned.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The compared parameter's position and a reader of whether an exact integer
+/// input of it separates the old and new returned comparison, when only the
+/// integer-literal threshold moved. Fail-closed: any shape this cannot read
+/// exactly returns `None`.
+fn threshold_move_separator(
+    view: &Probe,
+    owner: &FunctionSummary,
+) -> Option<(usize, impl Fn(i128) -> bool)> {
+    fn parts(expression: &str) -> Option<(&'static str, String, i128)> {
+        for operator in [">=", "<=", "==", "!=", ">", "<"] {
+            if let Some((left, right)) = expression.split_once(operator) {
+                let (left, right) = (clean_operand(left), clean_operand(right));
+                if left.is_empty() {
+                    return None;
+                }
+                return Some((operator, left, plain_integer(&right)?));
+            }
+        }
+        None
+    }
+    fn holds(operator: &str, value: i128, threshold: i128) -> bool {
+        match operator {
+            ">=" => value >= threshold,
+            "<=" => value <= threshold,
+            "==" => value == threshold,
+            "!=" => value != threshold,
+            ">" => value > threshold,
+            _ => value < threshold,
+        }
+    }
+    let before = view.before.as_deref()?;
+    let (Some((old_op, old_left, old_threshold)), Some((new_op, new_left, new_threshold))) =
+        (parts(before), parts(&view.expression))
+    else {
+        return None;
+    };
+    let parameters = function_parameters(owner);
+    if old_left != new_left
+        || !parameters.contains(&new_left)
+        || parameter_may_be_rebound(owner, &new_left, view.location.line)
+    {
+        return None;
+    }
+    let position = parameters.iter().position(|name| *name == new_left)?;
+    Some((position, move |value: i128| {
+        holds(old_op, value, old_threshold) != holds(new_op, value, new_threshold)
+    }))
+}
+
+/// Whether the assertion's one unqualified owner call passes a literal input
+/// of the compared parameter that separates the old and new returned
+/// comparison of an integer threshold move (`thr(101)` for `x > 100` to
+/// `x > 102`). The input and the asserted call are the same text, so another
+/// call in the same test cannot lend its input to this oracle.
+pub(in crate::analysis) fn assertion_call_separates_threshold_move(
+    view: &Probe,
+    owner: &FunctionSummary,
+    assertion_text: &str,
+) -> bool {
+    let Some((position, separates)) = threshold_move_separator(view, owner) else {
+        return false;
+    };
+    let masked = crate::analysis::extract::mask_comments_and_strings(assertion_text);
+    let needle = format!("{}(", owner.name);
+    let mut calls = masked.match_indices(&needle);
+    let (Some((start, _)), None) = (calls.next(), calls.next()) else {
+        return false;
+    };
+    if masked[..start]
+        .chars()
+        .next_back()
+        .is_some_and(|ch| ch == ':' || ch == '.' || ch == '_' || ch.is_alphanumeric())
+    {
+        return false;
+    }
+    call_arguments(assertion_text, &owner.name)
+        .and_then(|arguments| arguments.get(position).cloned())
+        .and_then(|text| plain_integer(&text))
+        .is_some_and(separates)
+}
+
 /// Whether an observed exact input of the compared parameter separates the old
 /// and new returned comparison when only its integer-literal threshold moved
 /// (`x > 100` to `x > 102`: `thr(101)` is true before and false after). Such an
@@ -3483,51 +3691,12 @@ fn observed_input_separates_threshold_move(
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
 ) -> bool {
-    fn parts(expression: &str) -> Option<(&'static str, String, i128)> {
-        for operator in [">=", "<=", "==", "!=", ">", "<"] {
-            if let Some((left, right)) = expression.split_once(operator) {
-                let (left, right) = (clean_operand(left), clean_operand(right));
-                if left.is_empty() {
-                    return None;
-                }
-                return Some((operator, left, plain_integer(&right)?));
-            }
-        }
-        None
-    }
-    fn plain_integer(text: &str) -> Option<i128> {
-        let digits = text.trim().replace('_', "");
-        let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
-        if unsigned.is_empty() || !unsigned.chars().all(|ch| ch.is_ascii_digit()) {
-            return None;
-        }
-        digits.parse().ok()
-    }
-    fn holds(operator: &str, value: i128, threshold: i128) -> bool {
-        match operator {
-            ">=" => value >= threshold,
-            "<=" => value <= threshold,
-            "==" => value == threshold,
-            "!=" => value != threshold,
-            ">" => value > threshold,
-            _ => value < threshold,
-        }
-    }
-    let Some(before) = view.before.as_deref() else {
-        return false;
-    };
-    let (Some((old_op, old_left, old_threshold)), Some((new_op, new_left, new_threshold))) =
-        (parts(before), parts(&view.expression))
-    else {
-        return false;
+    let (position, separates) = match threshold_move_separator(view, owner) {
+        Some(found) => found,
+        None => return false,
     };
     let parameters = function_parameters(owner);
-    if old_left != new_left
-        || !parameters.contains(&new_left)
-        || parameter_may_be_rebound(owner, &new_left, view.location.line)
-    {
-        return false;
-    }
+    let new_left = parameters[position].clone();
     // Only unqualified owner calls count: `rival::thr(101)` or `x.thr(101)`
     // may be another function, so a qualified call is never a separating
     // input. Helper-transferred rows are not read.
@@ -3550,7 +3719,7 @@ fn observed_input_separates_threshold_move(
     .iter()
     .filter_map(|row| parameter_value(row, &new_left))
     .filter_map(|cell| plain_integer(&cell.value))
-    .any(|value| holds(old_op, value, old_threshold) != holds(new_op, value, new_threshold))
+    .any(separates)
 }
 
 #[allow(
@@ -11493,7 +11662,10 @@ fn is_top_level_comparison(expression: &str) -> bool {
                 }
             }
             '=' if depth == 0 && chars.get(index) == Some(&'>') => return false,
-            '<' | '>' | '=' | '!' if depth == 0 => top_level += 1,
+            // A `!` counts only as `!=`: the `!` of `write!(..)` or a
+            // negation is no comparison (#16114 queue look-ahead).
+            '!' if depth == 0 && chars.get(index) == Some(&'=') => top_level += 1,
+            '<' | '>' | '=' if depth == 0 => top_level += 1,
             '<' | '>' => return false,
             _ => {}
         }

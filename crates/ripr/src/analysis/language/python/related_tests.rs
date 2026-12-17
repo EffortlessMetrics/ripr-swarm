@@ -39,9 +39,11 @@ pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
 pub(super) use dunder_protocol::body_exercises_dunder_protocol;
+#[cfg(test)]
+pub(super) use project_names::apply_project_module_names;
 use project_names::project_name_binds_rival_definition;
 pub(super) use project_names::{
-    ProjectNameIndex, apply_project_module_names, apply_project_module_names_with,
+    ProjectNameIndex, apply_project_module_names_with, owner_defining_modules_for,
     owner_import_modules_for,
 };
 pub(super) use route_response::{
@@ -188,6 +190,11 @@ impl PythonRelationKind {
 pub(super) struct PythonRelatedCandidate<'a> {
     pub(super) test: &'a PythonTest,
     pub(super) relation: PythonRelationKind,
+    /// The test calls this same-module forwarder of the owner instead of the
+    /// owner (`parse` in `def parse(s): return to_int(s)`), and its calls are
+    /// read as owner calls (`caller_rows.rs`, #19203). `None` for every
+    /// ordinary relation.
+    pub(super) forwarder: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -379,6 +386,7 @@ fn related_test_candidates_with<'a>(
                 } else {
                     relation
                 },
+                forwarder: None,
             }
         })
     };
@@ -1403,6 +1411,7 @@ fn push_candidates_from_callers<'a>(
                         } else {
                             PythonRelationKind::HelperOwnerCall
                         },
+                        forwarder: None,
                     },
                     caller: if (cross_module || via_route) && caller.file != owner.file {
                         format!(
@@ -3861,11 +3870,20 @@ fn reaches_operand_depth(
 /// (`assert rate == 0.15`), not as an argument of another call or an
 /// attribute of something else.
 pub(super) fn oracle_operand_names(text: &str, name: &str) -> bool {
+    oracle_operand_name_count(text, name) > 0
+}
+
+/// How many times [`oracle_operand_names`] finds `name` as an operand.
+pub(super) fn oracle_operand_name_count(text: &str, name: &str) -> usize {
     let Some(depth) = oracle_operand_depth(text) else {
-        return false;
+        return 0;
     };
-    !name.is_empty()
-        && text.match_indices(name).any(|(idx, _)| {
+    if name.is_empty() {
+        return 0;
+    }
+    text.match_indices(name)
+        .filter(|(idx, _)| {
+            let idx = *idx;
             let end = idx + name.len();
             !text[..idx]
                 .chars()
@@ -3875,6 +3893,7 @@ pub(super) fn oracle_operand_names(text: &str, name: &str) -> bool {
                 && !python_text_hides_code(text, idx)
                 && bracket_depth_at(text, idx) == depth
         })
+        .count()
 }
 
 /// Receivers that reach the owner's module through an import, by its full

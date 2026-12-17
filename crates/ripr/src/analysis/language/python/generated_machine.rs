@@ -305,6 +305,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         file: file.to_path_buf(),
         line: machine.line,
         body_text: machine.body_text.clone(),
+        dead_ranges: Vec::new(),
         imports: machine.imports.clone(),
         decorators: Vec::new(),
         activation_controls: Vec::new(),
