@@ -21,8 +21,9 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: return n + 2;
   Missing check (1 of 2): Related test reaches `score` but the strongest extracted oracle is
-    `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`)
-    assertion or a `toThrow` form with an exact payload (string, object, or class reference)
+    `relational_check`; upgrade by adding an exact-value equality assertion from the test's own
+    assertion library, or an error assertion with an exact payload (string, object, or class
+    reference)
   Related test: tests/m.test.ts:5 score is positive (assertion too weak to tell the old behavior from the new)
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `return value == n + 2`; no actionable repair packet is emitted until verify, receipt, and
