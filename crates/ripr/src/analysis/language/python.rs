@@ -324,6 +324,7 @@ mod dunder_truthiness;
 mod guard_activation;
 mod guard_atoms;
 mod guard_credit;
+mod handler_entry;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
@@ -2894,6 +2895,10 @@ mod wildcard_expected_tests;
 
 #[cfg(test)]
 mod arm_activation_tests;
+#[cfg(test)]
+mod enclosing_exit_tests;
+#[cfg(test)]
+mod handler_entry_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;
@@ -2903,6 +2908,8 @@ mod nested_result_tests;
 
 #[cfg(test)]
 mod guard_atoms_tests;
+#[cfg(test)]
+mod guard_or_len_tests;
 
 #[cfg(test)]
 mod guarded_statement_tests;
