@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_dunder_truthiness_replaced_test (20)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_replaced_test --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending
 
 Reason:
@@ -241,17 +252,6 @@ Updated:
 
 Reason:
 RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
-
-Command:
-`cargo xtask goldens bless python_dunder_truthiness_replaced_test --reason "..."`
-
-Updated:
-- `expected/human.txt`
-
-## Pending — python_dunder_truthiness_replaced_test (20)
-
-Reason:
-RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
 
 Command:
 `cargo xtask goldens bless python_dunder_truthiness_replaced_test --reason "..."`
