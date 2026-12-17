@@ -193,6 +193,15 @@ fn given_a_caller_past_the_depth_bound_then_the_edit_is_unresolved_not_a_gap() -
         Some(StaticLimitKind::PythonTransitiveReachUnresolved)
     );
     assert!(finding.related_tests.is_empty(), "no reach is credited");
+    // #19639: a caller past the bound may lead a test here, so the reach
+    // stage says reach is not established rather than "0 related tests".
+    let reach = &finding.ripr.reach;
+    assert_eq!(reach.state, crate::domain::StageState::Unknown, "{reach:?}");
+    assert!(
+        reach.summary.contains("test reach is not established")
+            && !reach.summary.contains("0 related"),
+        "{reach:?}"
+    );
     assert!(
         finding
             .missing

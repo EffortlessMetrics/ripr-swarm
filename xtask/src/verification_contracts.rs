@@ -433,6 +433,17 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
             1,
         )],
     ),
+    (
+        // `ripr reports gap-ledger` from records, a repo-exposure ledger or
+        // check output, the ledger `ripr first-pr` writes, and the blocked
+        // forms.
+        "gap-decision-ledger",
+        &[producer(
+            "crates/ripr/src/output/gap_decision_ledger.rs",
+            "const SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
 ];
 
 /// Which value inside `fixture_path` a contract validates.
@@ -1189,6 +1200,17 @@ const CONTRACTS: &[VerificationContract] = &[
         subject: ContractSubject::Document,
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["metrics.headline_eligible", "seams[].evidence_record"],
+    },
+    // `ripr reports gap-ledger` and the ledger `ripr first-pr` writes
+    // (#17458). The fixture is a real capture with a portable root; the
+    // producer-byte authority is `gap_decision_ledger_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/gap-decision-ledger.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/gap-decision-ledger.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["inputs.source_kind", "records[].projection_eligibility"],
     },
 ];
 

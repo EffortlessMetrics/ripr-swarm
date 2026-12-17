@@ -647,6 +647,28 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
             ),
         ],
     },
+    Binding {
+        schema_path: "schemas/ripr/gap-decision-ledger.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: gap_decision_ledger_json_conforms_to_the_published_schema in crates/ripr/tests/gap_decision_ledger_json_schema.rs validates the real CLI bytes of `ripr reports gap-ledger` from check output, a repo-exposure ledger, the records corpus and a records round trip, a nested Python project, the ledger `ripr first-pr` writes, and the blocked forms for an unreadable and a refusing source, command_spec_def_matches_the_repo_exposure_schema holds the copied definition equal to repo-exposure.schema.json, and published_gap_ledger_schema_rejects_documents_it_forbids is the negative experiment; the report path target/ripr/reports/gap-decision-ledger.json is gitignored and names the host root, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/gap-decision-ledger-blocked.valid.json",
+            "tests/fixtures/verification/ripr/gap-decision-ledger-repo-exposure.valid.json",
+            "tests/fixtures/verification/ripr/gap-decision-ledger.valid.json",
+        ],
+        excluded: &[
+            (
+                "fixtures/boundary_gap/expected/pr-review-front-panel/python-heuristic-only-no-action/",
+                "front-panel router stimulus captured before the ledger summary gained `unknown_total`, not current producer bytes",
+            ),
+            (
+                "fixtures/first_successful_pr/",
+                "hand-written `ripr first-pr` input stimuli (minimal ledgers without the run envelope, and a capture from before `unknown_total`), not `ripr reports gap-ledger` output",
+            ),
+        ],
+    },
 ];
 
 /// One `--artifact SCHEMA[#POINTER]=FILE[#POINTER]` input: live producer bytes
