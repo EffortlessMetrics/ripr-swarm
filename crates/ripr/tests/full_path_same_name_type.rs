@@ -163,13 +163,30 @@ fn a_full_path_call_of_another_modules_same_named_type_is_name_only() -> Result<
 
 #[test]
 fn calls_that_reach_the_owner_keep_the_direct_relation() -> Result<(), String> {
-    for (line, unit, integration) in [
+    for (line, unit, integration, expected) in [
         // The owner's own path.
-        (5, None, Some("assert_eq!(demo::a::C::check(10), false);")),
-        // A module that re-exports the owner's type.
-        (5, Some("assert_eq!(crate::r::C::check(10), false);"), None),
+        (
+            5,
+            None,
+            Some("assert_eq!(demo::a::C::check(10), false);"),
+            ExposureClass::Exposed,
+        ),
+        // A module that re-exports the owner's type. The relation stays
+        // direct; the class is one lower because #19648 reads the call as a
+        // possible rival's boundary input (under-credit, #19763).
+        (
+            5,
+            Some("assert_eq!(crate::r::C::check(10), false);"),
+            None,
+            REEXPORT_CLASS,
+        ),
         // The other type is the changed owner.
-        (15, None, Some("assert_eq!(demo::b::C::check(10), false);")),
+        (
+            15,
+            None,
+            Some("assert_eq!(demo::b::C::check(10), false);"),
+            ExposureClass::Exposed,
+        ),
         // One call of the owner beside the other type's call.
         (
             5,
@@ -177,6 +194,7 @@ fn calls_that_reach_the_owner_keep_the_direct_relation() -> Result<(), String> {
             Some(
                 "assert_eq!(demo::a::C::check(10), false);\n    assert_eq!(demo::b::C::check(10), false);",
             ),
+            ExposureClass::Exposed,
         ),
     ] {
         let (class, relations) = predicate(line, unit, integration)?;
@@ -185,10 +203,15 @@ fn calls_that_reach_the_owner_keep_the_direct_relation() -> Result<(), String> {
             vec![Some(RelationReason::DirectOwnerCall)],
             "{unit:?} {integration:?}"
         );
-        assert_eq!(class, ExposureClass::Exposed, "{unit:?} {integration:?}");
+        assert_eq!(class, expected, "{unit:?} {integration:?}");
     }
     Ok(())
 }
+
+/// The class a strong pin through the re-exporting `r` reads today: the
+/// relation is direct, but #19648 withholds the boundary input it supplies
+/// because a same-named rival exists. Pinned under-credit, #19763.
+const REEXPORT_CLASS: ExposureClass = ExposureClass::WeaklyExposed;
 
 const OTHER_C: &str = "pub struct C;
 
@@ -232,7 +255,7 @@ fn a_rival_outside_the_owners_crate_or_behind_a_path_remap_does_not_count() -> R
             vec![Some(RelationReason::DirectOwnerCall)],
             "{extra:?}"
         );
-        assert_eq!(class, ExposureClass::Exposed, "{extra:?}");
+        assert_eq!(class, REEXPORT_CLASS, "{extra:?}");
     }
     Ok(())
 }
