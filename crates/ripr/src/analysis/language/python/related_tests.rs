@@ -190,6 +190,11 @@ impl PythonRelationKind {
 pub(super) struct PythonRelatedCandidate<'a> {
     pub(super) test: &'a PythonTest,
     pub(super) relation: PythonRelationKind,
+    /// The test calls this same-module forwarder of the owner instead of the
+    /// owner (`parse` in `def parse(s): return to_int(s)`), and its calls are
+    /// read as owner calls (`caller_rows.rs`, #19203). `None` for every
+    /// ordinary relation.
+    pub(super) forwarder: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -381,6 +386,7 @@ fn related_test_candidates_with<'a>(
                 } else {
                     relation
                 },
+                forwarder: None,
             }
         })
     };
@@ -1405,6 +1411,7 @@ fn push_candidates_from_callers<'a>(
                         } else {
                             PythonRelationKind::HelperOwnerCall
                         },
+                        forwarder: None,
                     },
                     caller: if (cross_module || via_route) && caller.file != owner.file {
                         format!(

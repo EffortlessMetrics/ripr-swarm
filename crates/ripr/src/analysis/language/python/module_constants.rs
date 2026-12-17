@@ -1933,6 +1933,46 @@ pub(super) fn module_table_binding_at(
         })
 }
 
+/// The scalar literal elements of the tuple the module-scope `name` is bound
+/// to, with the stability the scalar constants need: bound once by a plain
+/// top-level `NAME = (..)` (or annotated) statement and never rebound. A tuple
+/// cannot be changed in place, so its elements are what any later read sees.
+/// None for any other binding, an empty tuple or a computed element.
+pub(super) fn module_tuple_elements(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    name: &str,
+) -> Option<Vec<String>> {
+    let stable = StableNames::of(source, statements, false)?;
+    if !stable.holds(name) {
+        return None;
+    }
+    let value = statements.iter().find_map(|stmt| {
+        let (target, value) = match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [target] => (target, assign.value.as_ref()),
+                _ => return None,
+            },
+            Stmt::AnnAssign(assign) if assign.simple => {
+                (assign.target.as_ref(), assign.value.as_deref()?)
+            }
+            _ => return None,
+        };
+        matches!(target, Expr::Name(target) if target.id.as_str() == name).then_some(value)
+    })?;
+    let Expr::Tuple(tuple) = value else {
+        return None;
+    };
+    if tuple.elts.is_empty() {
+        return None;
+    }
+    tuple
+        .elts
+        .iter()
+        .map(|element| literal_value(&text_for_range(source, element.range())))
+        .collect()
+}
+
 /// Every binding of a name in one scope, counted per occurrence. `opaque`
 /// marks a construct that can bind names this walk does not enumerate.
 #[derive(Default)]

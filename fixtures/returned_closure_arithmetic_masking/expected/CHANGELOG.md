@@ -299,3 +299,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — returned_closure_arithmetic_masking (26)
+
+Reason:
+RIPR-SPEC-0240: a same-file test that never calls the changed owner no longer lends its oracle through an unindexed derived or std call (#17469)
+
+Command:
+`cargo xtask goldens bless returned_closure_arithmetic_masking --reason "..."`
+
+Updated:
+- `expected/check.json`
