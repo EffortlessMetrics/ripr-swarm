@@ -43,6 +43,7 @@ const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a 
 
 mod side_flip;
 mod tuple_match;
+pub(in crate::analysis) use tuple_match::assertion_namespace_verified;
 
 pub(super) const PROPAGATION_BOUNDARY_UNVERIFIED: &str =
     "propagation_boundary_activation_unestablished";

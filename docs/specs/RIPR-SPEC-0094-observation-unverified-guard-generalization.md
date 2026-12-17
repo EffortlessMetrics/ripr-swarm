@@ -1755,3 +1755,22 @@ readings (`rust_repo_proximity_constant_token_path_written_macro_withheld`,
 the control `rust_repo_proximity_constant_token_own_trait_impl_conversion_grips`,
 which pins the trait impl `strongly_gripped` and the inherent seam
 `reachable_unrevealed`).
+
+A differently named trait method on the name path no longer stands the rule
+down for a free or inherent owner when its text shows no way to run that owner
+(#19631): every function of that name calls or mentions no other name on the
+path (a helper passed as `apply(scale, x)` counts), invokes
+no macro and holds no `use`, `type` or `as`, and mentions the owner's name only
+in calls `T::name(..)` where `T` is neither the owner's type nor `Self`, and is
+a primitive type (`u64::add(..)` in `impl Mul for Meters`) or a type with its
+own inherent function of that name declared in the caller's module
+(`Meters::add(..)`, which wins over any trait method). No workspace function of
+the owner's name may call that name again or any name on the path. A method
+call (`Size(n).add(..)`), `Size::add(..)` or `Self::add(..)` on the owner's
+type, an alias of it, a same-named type whose inherent function sits in another
+module, a type with no inherent function of the name, a path not called in
+place (`let f = Size::add;`), a module path, a same-named function that leads
+back to the owner, or a macro in the caller keeps the stand-down. A
+module-level alias that shadows a primitive name (`use Size as u64`) is not
+read; that is a known limit. The honesty corpus pins the reading
+(`rust_repo_proximity_constant_token_other_type_trait_caller_withheld`).

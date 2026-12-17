@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit inside an `except` handler, or inside the `else` clause of a `try`, no longer reads `exposed` when every observed test input provably stays out of it (`to_int("4") == 4` against `try: r = int(s)` / `except ValueError: r = -1`). The finding reads `weakly_exposed` and names the input that would enter (`int(s) raises`). The rule reads only `int(p)`, `float(p)` and a lookup in a module-level literal dict on an unrebound parameter; any other `try` body keeps its previous reading (#17965).

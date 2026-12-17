@@ -1537,6 +1537,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     literal `parametrize` or `@example` row (`threshold - 1`). A `return` of a comparison still reads as a
     return value unless both operands are plain names or literals, so
     `return total + 1 > limit` keeps its return-value probe.
+    A call the test writes only in code that never runs places no input
+    for the boundary rule: the body of an `if` or `while` whose condition
+    is a falsy literal (`if False:`, `if 0:`), the `else` of an `if` whose
+    condition is a truthy literal, and the rest of a block after an
+    unconditional `return`, `raise`, `break`, `continue` or test-framework
+    skip or fail. Any other condition is not evaluated, so a branch that
+    may run keeps its call (#19737, `python_dead_branch_boundary_row`).
 17. **An assertion on the written channel observes a changed effect.**
     When the changed line is a statement whose effect is a write rather
     than a value, a strong assertion in a related test that calls the
@@ -1766,12 +1773,25 @@ mutant calibrates the rule; ripr reports only the static shape.
     `+ 1` to `+ 2` under `approx(1000001)`. This needs every such
     `approx` argument to be one plain decimal literal; a named or
     computed expected value leaves the reading as it was.
+    The expected-value band does not apply when the edit replaces one
+    factor or divisor of a returned pure product (#19429):
+    `return int(text) * 2` to `* 3` under `approx(3000000)` moves the
+    literal by 1 but scales the whole result, so the pin tells the two
+    versions apart. This needs both lines to be `return <expr>` built
+    from `*`, `/` and unary minus down to the changed literal, every
+    other operand unchanged, exactly one literal changed, that literal
+    non-zero and moving by more than `1e-3` of itself, and an expected
+    value away from zero. Two changed factors can cancel
+    (`x * 2 / 2` to `x * 3 / 3`), so they keep the abstention, as do a
+    term beside the product (`x * 2 + 1`), a literal under a sum inside
+    a factor (`(x + 1) * 3`) and a call argument.
     Any other edit keeps rule 12's exact-value reading, so example 7
     (`+ 1` to `+ 2` under `approx(2.0)`) stays `exposed`.
     `python_approx_default_band_absorbs` and
     `python_approx_expected_scale_absorbs` pin the false exposed this
     replaces; `python_approx_expected_scale_rejects` keeps the `+ 9`
-    edit `exposed`.
+    edit `exposed`, and `python_approx_expected_scale_factor_credits`
+    keeps the scaled factor `exposed`.
 22. **A `caplog.text` membership check on a changed log call is
     evaluated where it is decidable, else abstains.** When the changed
     line is a logging call (`<receiver>.debug`, `.info`, `.warning`,

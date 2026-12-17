@@ -522,12 +522,25 @@ impl PointerReturnChange {
 
     /// Whether a pin on `call` is refused. A plain comparison refuses only
     /// a completed comparison that proves this call misses the change:
-    /// unknown folds and equivalent rewrites keep their reading. A comparison that reads module
-    /// integer consts (#19662) is the only thing admitting its pin, so it
-    /// also refuses a call it cannot evaluate (a variable argument, a loop
-    /// binding): credit needs both versions evaluated and different there.
+    /// unknown folds and equivalent rewrites keep their reading. A
+    /// comparison that reads module integer consts (#19662) is the only
+    /// thing admitting its pin, so it also refuses a call it cannot evaluate
+    /// (a variable argument, a loop binding): credit needs both versions
+    /// evaluated and different there.
     pub(in crate::analysis) fn refuses_call(&self, call: &str) -> bool {
-        match self.versions_agree_at_call(call) {
+        self.refuses_call_in(call, None)
+    }
+
+    /// [`Self::refuses_call`], with a plain-name argument read as the
+    /// integer literal its one immutable `let` binds in `test_body` (#17956,
+    /// see [`let_bound_argument`]), so a derived pin reads `owner(n)` under
+    /// `let n = 0;` as the bare call does.
+    pub(in crate::analysis) fn refuses_call_in_test(&self, call: &str, test_body: &str) -> bool {
+        self.refuses_call_in(call, Some(test_body))
+    }
+
+    fn refuses_call_in(&self, call: &str, test_body: Option<&str>) -> bool {
+        match self.versions_agree_at_call(call, test_body) {
             Some(agree) => agree,
             None => self.reads_module_constants,
         }
@@ -536,13 +549,18 @@ impl PointerReturnChange {
     /// Both versions folded at the literal arguments of `call`: `Some(true)`
     /// when they return one value, `Some(false)` when they differ, `None`
     /// when either version or an argument is not read.
-    fn versions_agree_at_call(&self, call: &str) -> Option<bool> {
+    fn versions_agree_at_call(&self, call: &str, test_body: Option<&str>) -> Option<bool> {
         let baseline = self.folded_baseline()?;
         let open = call.find('(')?;
         let inside = super::delimited_contents_at(call, open)?;
         let environment = BTreeMap::new();
         let mut values = Vec::new();
-        for argument in super::split_top_level_commas(&inside) {
+        let arguments = super::split_top_level_commas(&inside);
+        let arguments = match test_body {
+            Some(body) => let_bound_argument::with_let_bound_literals(body, arguments),
+            None => arguments,
+        };
+        for argument in arguments {
             values.push(fold_expression(&argument, &environment)?);
         }
         let changed = fold_function_text(&self.current, &values)?;
@@ -792,6 +810,10 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
             let Some((receiver, call_arguments)) = read else {
                 return false;
             };
+            // #17956: `let n = 0; assert_eq!(owner(n), 0)` is the call
+            // `owner(0)`.
+            let call_arguments =
+                let_bound_argument::with_let_bound_literals(test.body.as_str(), call_arguments);
             // #14840: each version flattens a record literal argument into
             // the fields it reads.
             let (Some(current_values), Some(baseline_values)) = (
@@ -2520,6 +2542,7 @@ mod branch_line;
 mod call_wrapper_peel;
 mod enum_cast_receiver;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
+mod let_bound_argument;
 mod module_const_inline;
 mod owner_fold;
 mod tuple_guard;

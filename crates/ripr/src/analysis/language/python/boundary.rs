@@ -771,6 +771,11 @@ fn boundary_evidence_from_test_calls(
     };
     let unplaced_call_input = gaps
         || rows.iter().any(|row| {
+            // A discarded call is not strong evidence, so its unresolved
+            // inputs do not choose the reason (#18243).
+            if discarded_call::result_is_discarded(row, related_candidates) {
+                return false;
+            }
             let mut operands: Vec<&str> = vec![&left, &right];
             if let Some((old_left, old_right)) = &old_equality_operands {
                 operands.push(old_left);
@@ -782,6 +787,11 @@ fn boundary_evidence_from_test_calls(
         });
     let mut same_result = false;
     for row in &rows {
+        // A call whose result no strong assertion reads places an input the
+        // test does not observe (#18243).
+        if discarded_call::result_is_discarded(row, related_candidates) {
+            continue;
+        }
         let left_candidates = candidates(&left, row);
         let right_candidates = candidates(&right, row);
         let placed_new = left_candidates.iter().find_map(|left_value| {
@@ -2364,12 +2374,27 @@ fn candidate_call_rows(
     // makes (RIPR-SPEC-0238 rule 13: `assertRaisesRegex(E, 'm', owner, 20)`
     // calls `owner(20)`).
     let mut sources = vec![(candidate.test.line, candidate.test.body_text.as_str())];
-    sources.extend(candidate.test.assertions.iter().filter_map(|assertion| {
-        assertion
-            .callable_call
-            .as_deref()
-            .map(|call| (assertion.line, call))
-    }));
+    // An assertion written only in dead code (#19737) makes no call.
+    sources.extend(
+        candidate
+            .test
+            .assertions
+            .iter()
+            .filter(|assertion| {
+                !assertion.source_range.is_some_and(|range| {
+                    super::dead_code::is_dead(
+                        &candidate.test.dead_ranges,
+                        usize::from(range.start()),
+                    )
+                })
+            })
+            .filter_map(|assertion| {
+                assertion
+                    .callable_call
+                    .as_deref()
+                    .map(|call| (assertion.line, call))
+            }),
+    );
     let mut candidate_rows = 0usize;
     // A method call on a receiver bound to another class does not run the
     // owner, so its arguments are no owner inputs (#11044).
@@ -2392,6 +2417,13 @@ fn candidate_call_rows(
                 // the call's position in it (#10707).
                 let call_start = std::ptr::eq(*text, candidate.test.body_text.as_str())
                     .then(|| arglist.as_ptr().addr() - text.as_ptr().addr());
+                // A call only in code that never runs is no test input
+                // (#19737): no row, and no gap either.
+                if call_start.is_some_and(|start| {
+                    super::dead_code::is_dead(&candidate.test.dead_ranges, start)
+                }) {
+                    continue;
+                }
                 let Some((
                     bindings,
                     case_arguments,
@@ -3303,6 +3335,8 @@ mod setup_side;
 
 #[cfg(test)]
 mod numeric_coercion_tests;
+
+mod discarded_call;
 
 #[cfg(test)]
 mod literals_equal_tests;
