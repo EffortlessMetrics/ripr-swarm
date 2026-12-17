@@ -1,0 +1,37 @@
+# Golden Output Changes
+
+## Pending — typescript_onpath_vimock_keeps_limit (1)
+
+Reason:
+RIPR-SPEC-0243: a mock of the owner's dependency keeps the mocked_module limit (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_onpath_vimock_keeps_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — typescript_onpath_vimock_keeps_limit (2)
+
+Reason:
+RIPR-SPEC-0243: add the human-full surface the honesty corpus reads (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_onpath_vimock_keeps_limit --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
+
+## Pending — typescript_onpath_vimock_keeps_limit (3)
+
+Reason:
+RIPR-SPEC-0243: adopt main's mocked_module recovery and safe-next-action wording after the main merge (#17574)
+
+Command:
+`cargo xtask goldens bless typescript_onpath_vimock_keeps_limit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
