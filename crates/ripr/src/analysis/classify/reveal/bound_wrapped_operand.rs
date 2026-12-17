@@ -16,10 +16,10 @@ use super::{
     twin_let_patterns, twin_tokens, whole_binding_operand,
 };
 
-/// `assert_eq!(left, right)` with one operand that is a local the test body
+/// `assert_eq!(left, right)` with each operand that is a local the test body
 /// binds once, by a plain `let NAME = ..;` without `mut`, replaced by that
-/// initializer. `None` when the assertion is not an `assert_eq!` or neither
-/// operand is such a local.
+/// initializer (one side or both). `None` when the assertion is not an
+/// `assert_eq!` or neither operand is such a local.
 pub(super) fn inline_bound_operand(text: &str, body: &str) -> Option<String> {
     if !text.trim_start().starts_with("assert_eq!") {
         return None;
@@ -37,7 +37,10 @@ pub(super) fn inline_bound_operand(text: &str, body: &str) -> Option<String> {
     match (initializer(left), initializer(right)) {
         (None, Some(init)) => Some(format!("assert_eq!({left}, {init})")),
         (Some(init), None) => Some(format!("assert_eq!({init}, {right})")),
-        _ => None,
+        (Some(left_init), Some(right_init)) => {
+            Some(format!("assert_eq!({left_init}, {right_init})"))
+        }
+        (None, None) => None,
     }
 }
 
