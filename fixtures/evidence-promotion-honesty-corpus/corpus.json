@@ -4125,7 +4125,7 @@
         },
         {
           "type": "expected_class",
-          "class": "weakly_exposed"
+          "class": "reachable_unrevealed"
         }
       ]
     },
@@ -6105,7 +6105,7 @@
         },
         {
           "type": "expected_class",
-          "class": "weakly_exposed"
+          "class": "reachable_unrevealed"
         },
         {
           "type": "maximum_class",
@@ -14099,7 +14099,7 @@
         {"type": "must_not_report_clean"},
         {"type": "expected_finding_count", "count": 1},
         {"type": "must_not_promote"},
-        {"type": "expected_class", "class": "weakly_exposed"}
+        {"type": "expected_class", "class": "reachable_unrevealed"}
       ]
     },
     {
@@ -14114,7 +14114,7 @@
         {"type": "must_not_report_clean"},
         {"type": "expected_finding_count", "count": 1},
         {"type": "must_not_promote"},
-        {"type": "expected_class", "class": "weakly_exposed"}
+        {"type": "expected_class", "class": "reachable_unrevealed"}
       ]
     },
     {
