@@ -56,11 +56,11 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `pack`", "infection yes: Changed Python predicate can alter branch selection: `if len(buffer) <= limit:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if len(buffer) <= limit: (line 3)", "related test tests/test_pack.py:4 test_pack_returns_buffered_output uses strong exact value oracle: assert buffered_output == [1, 2]", "source function argument value limit = 5 at line 5", "missing discriminator buffer == limit: changed Python equality-boundary at line 3 lacks a concrete repair discriminator"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `pack`", "infection yes: Changed Python predicate can alter branch selection: `if len(buffer) <= limit:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if len(buffer) <= limit: (line 3)", "related test tests/test_pack.py:4 test_pack_returns_buffered_output uses strong exact value oracle: assert buffered_output == [1, 2]", "source function argument value limit = 5 at line 5"],
       "flow_sinks": [
         {"kind":"unknown","text":"if len(buffer) <= limit:","line":3}
       ],
-      "evidence": ["owner: pack", "owner_kind: function", "missing_discriminator: buffer == limit", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_pack.py", "suggested_test_name: test_pack_returns_buffered_output", "suggested_test_node_id: tests/test_pack.py::test_pack_returns_buffered_output", "suggested_verify_command: python -m pytest tests/test_pack.py::test_pack_returns_buffered_output", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_pack_returns_buffered_output)", "test_verify_command: python -m pytest tests/test_pack.py::test_pack_returns_buffered_output (test_pack_returns_buffered_output)", "related_test_relation: syntactic_call (test_pack_returns_buffered_output)", "test_oracle: exact_value strong (test_pack_returns_buffered_output)"],
+      "evidence": ["owner: pack", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_pack.py", "suggested_test_name: test_pack_returns_buffered_output", "suggested_test_node_id: tests/test_pack.py::test_pack_returns_buffered_output", "suggested_verify_command: python -m pytest tests/test_pack.py::test_pack_returns_buffered_output", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_pack_returns_buffered_output)", "test_verify_command: python -m pytest tests/test_pack.py::test_pack_returns_buffered_output (test_pack_returns_buffered_output)", "related_test_relation: syntactic_call (test_pack_returns_buffered_output)", "test_oracle: exact_value strong (test_pack_returns_buffered_output)"],
       "missing": ["A strong Python oracle reaches `pack`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
       "assertion_texts": {
         "5": "buffered_output = list(pack([1, 2], 5)[:2])"
@@ -74,11 +74,6 @@
           }
         ],
         "missing_discriminators": [
-          {
-            "value": "buffer == limit",
-            "reason": "changed Python equality-boundary at line 3 lacks a concrete repair discriminator",
-            "flow_sink": {"kind":"unknown","text":"if len(buffer) <= limit:","line":3}
-          }
         ]
       },
       "observed_values": [
@@ -89,11 +84,6 @@
         }
       ],
       "missing_discriminators": [
-        {
-          "value": "buffer == limit",
-          "reason": "changed Python equality-boundary at line 3 lacks a concrete repair discriminator",
-          "flow_sink": {"kind":"unknown","text":"if len(buffer) <= limit:","line":3}
-        }
       ],
       "related_tests_total": 1,
       "related_tests": [
@@ -113,42 +103,11 @@
         "verify_command": "python -m pytest tests/test_pack.py::test_pack_returns_buffered_output",
         "verify_command_confidence": "high"
        },
-      "python_repair_card": {
-        "card_version": "python_repair_card.v1",
-        "source": "check_python_preview",
-        "canonical_gap_id": "gap:python:src/pack.py:pack:predicate_boundary:predicate:len_buffer<=limit",
-        "language": "python",
-        "language_status": "preview",
-        "authority_boundary": "preview_advisory_only",
-        "repair_action": "strengthen_existing_test",
-        "changed_owner": "pack",
-        "changed_behavior": "predicate_boundary changed at src/pack.py:3: `if len(buffer) <= limit:`",
-        "current_test_evidence": "tests/test_pack.py:4 test_pack_returns_buffered_output currently has oracle_strength=strong, oracle_kind=exact_value: assert buffered_output == [1, 2]",
-        "missing_discriminator": "buffer == limit",
-        "recommended_test_shape": "Strengthen the existing pytest boundary assertion for `buffer == limit`. Keep the equality case as the minimum repair; optional pytest parameterization can add `limit - 1`, `limit`, and `limit + 1` rows when expected values are clear.",
-        "suggested_assertion": "Assert the owner result or effect at `buffer == limit` first. Optional pytest shape: @pytest.mark.parametrize(\"buffer, expected\", [(limit - 1, ...), (limit, ...), (limit + 1, ...)]); fill expected values from domain behavior only.",
-        "suggested_location": {
-          "test_file": "tests/test_pack.py",
-          "test_name": "test_pack_returns_buffered_output",
-          "pytest_node_id": "tests/test_pack.py::test_pack_returns_buffered_output"
-         },
-        "verify": {
-          "command": "python -m pytest tests/test_pack.py::test_pack_returns_buffered_output",
-          "confidence": "high"
-         },
-        "receipt": {
-          "command": null,
-          "status": "unavailable_until_python_gap_ledger",
-          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
-         },
-        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit.", "Stop before adding parametrized below/above rows if their expected values are not clear; keep only the equality-boundary assertion."],
-        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
-       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `buffer == limit`.",
-      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `buffer == limit`.",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",
@@ -170,5 +129,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/pack.py","digest":"sha256:2b5185a7ce7c4e8808bcd13b49d774236a7bad08dd94ad5c0b2e2812f8361743"},{"path":"tests/test_pack.py","digest":"sha256:7f2b272f77032bb5920909fdb97d8a9f9691063ff57f65ec73d9d2ae85e46da4"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/pack.py","digest":"sha256:2b5185a7ce7c4e8808bcd13b49d774236a7bad08dd94ad5c0b2e2812f8361743"}]}
 }

@@ -1,0 +1,11 @@
+# A uv workspace member without its own venv keeps the root-relative route in
+# the root venv (#17535).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_nested_project_verify_cwd.rs::uv_workspace_member_runs_from_the_root_in_the_root_venv",
+  "crates/ripr/tests/python_nested_project_verify_cwd.rs::uv_workspace_route_needs_the_project_to_be_a_member",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/verify_interpreter/uv_workspace.rs",
+]

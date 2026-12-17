@@ -41,6 +41,8 @@ Linked issues:
 - #7266 (`ManifestInventory` skips a `[[test]]` whose `required-features`
   are unmet under cargo defaults; the same target stays live when those
   features are default-enabled)
+- #18800 (an assertion in the one `match` arm through which a test can finish
+  is on the eager path; rule 1)
 - #11810 (field assertions refuse a selected local literal macro export
   imported through `#[macro_use]`, preserving existing benign imports)
 
@@ -352,7 +354,9 @@ wrong credits.
    `async` block that is the only argument of a crate-qualified `block_on`
    free function is admitted too (#14106): `futures::executor::block_on`,
    `futures_executor::block_on`, `tokio_test::block_on`, `pollster::block_on`,
-   `smol::block_on` and `async_std::task::block_on` each poll the block to
+   `smol::block_on`, `async_std::task::block_on`,
+   `futures_lite::future::block_on` and `async_io::block_on` (#17398) each
+   poll the block to
    completion on the test thread before the call returns, so its panic is the
    test's own. The file must hold no item, binding or alias named like the
    path's crate, under the same `use` rule as `tokio::spawn`, and the block
@@ -434,6 +438,26 @@ wrong credits.
    call in the binding's same live statement block. Both the binding and call
    must have an ordinary statement path to the test. Aliases, mutation, rebinding,
    conditional calls, deferred calls and nested closure chains are unknown.
+   A `match` arm body is on the path only when the test cannot finish through
+   any other arm (#18800). A `match` is exhaustive, so some arm runs; when
+   every other arm's whole body is `panic!`, `todo!`, `unimplemented!` or
+   `unreachable!` (alone, or alone in a plain block, with no `return`,
+   `break`, `continue` or `?` in its arguments), a test that passes took this
+   arm, as the first iteration of a `loop` body runs. The assertion then
+   reads as a top-level one and keeps its full strength; a weaker class would
+   misstate a check that provably ran. Every other arm shape stays refused
+   as "a `match` arm" (`None => {}`, `return`, an unlisted call, a
+   conditional panic), like an `if` branch or a `for` loop that may run zero
+   times. The arm that holds the assertion must also have no guard, no
+   attribute and a head that binds no name: `Some(amount)`, `(Some(amount),
+   _)`, `ref amount`, `amount @ ..` or a record shorthand introduces a new
+   binding that shadows an owner result of the same name, so its body
+   observes a different value. An uppercase-initial identifier with no
+   sub-pattern reads as a unit variant or constant. Nested `match` arms
+   apply the rule at each level, and each arm on the path must pass it.
+   Limit: a panicking sibling arm makes the test fail for a different reason
+   than a wrong owner value; the pass that reaches the assertion is what the
+   rule reads.
    A spawned thread's closure counts only where its panic reaches the test
    thread (#6966): the plain closure is the only argument of
    `std::thread::spawn(..)` chained directly into `.join().unwrap()` or
@@ -754,7 +778,34 @@ wrong credits.
      match-arm pattern, a destructuring `let`, a nested `fn`, the test's
      parameters, a macro that mentions it) leaves the type unestablished. A
      named type must be a struct, enum or union declared in the workspace,
-     and the test's file must not import it from outside the workspace,
+     and a multi-segment annotation (`let q: T`, `q: &T`, a test parameter)
+     is read by its last segment unless its qualifier is shown foreign
+     (#19560). With FIRST the first path segment (after every `&` layer with
+     its optional lifetime and `mut`, and an optional leading `::`; a raw
+     `r#` spelling of FIRST, a `mod` name or a binding denotes the same
+     name), the qualifier is shown foreign when FIRST
+     is `std`, `core` or `alloc` and the file neither binds nor declares
+     that name; when the test's file binds FIRST by a `use`
+     or `extern crate` whose path root (through `as` aliases and brace groups)
+     is itself shown foreign, and no `mod FIRST` declares it; or when nothing
+     in the file binds FIRST, it is not `crate`, `self`, `super`, `Self`, a
+     workspace crate name (package or `[lib]` name, hyphens folded to
+     underscores) or the root library name, and the file has no glob import
+     that could bring a module of that name into scope, so only the extern
+     prelude can supply it. A module or alias bound to the workspace
+     (`use mycrate::models;`, `use mycrate as mc;`), a `mod` declared in the
+     file, a possible glob, `crate`/`self`/`super` and a workspace crate name
+     are not shown foreign and keep the last-segment reading, so
+     `let q: std::path::Path` is not a call on a workspace `Path` that shares
+     its last segment while `let q: models::Path` after
+     `use mycrate::models;` is; a single-segment annotation is unchanged.
+     Two limits follow from reading only the file's own items: a glob does
+     not rebind `std`, `core` or `alloc`, so a workspace module of such a
+     name reached only through `use mycrate::*;` is read as the sysroot
+     crate; and a crate bound to itself (`extern crate alloc;`,
+     `use std::{self};`) is not shown foreign and keeps the last-segment
+     reading.
+     The test's file must not import it from outside the workspace,
      rename another item to it, or declare a `type` alias of it. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a
      raw-identifier alias rebinds the same name (#7067). Related-test
@@ -773,6 +824,54 @@ wrong credits.
      shadows the same way (#6950): the test file's composed parent chain
      is its enclosing scope beyond its own file, except the parent root
      holding a root-level owner, which is the production scope. A
+     qualified call `Type::name(..)` whose type the test's own file
+     declares runs that type, so it keeps a name-only relation rather than
+     `direct_owner_call` (#19619), in one closed form only. The test fn is a
+     module-level `#[test] fn name() { .. }` (its only attribute exactly
+     `#[test]`, doc comments aside; not `async`, `unsafe`, `const` or
+     `extern`; no parameter, generics or return type) whose body, masked for
+     comments and strings, is nothing but assertion macros (`assert!`,
+     `assert_eq!`, `assert_ne!`, `debug_assert*`) over calls
+     `Type::name(..)`, literals, operators, parentheses and `!` (no `let`,
+     `use`, nested item, block, other macro or format capture). The type name
+     at that module is a `struct`, `enum` or `union` the file declares, by a
+     declaration in the module, an explicit `use`, or a glob of an inline
+     module of the file for a plain `pub` item (a `pub(crate)`, `pub(self)`,
+     `pub(super)` or `pub(in ..)` item is not read; a glob of an ancestor
+     module reads any item); the file holds exactly one
+     inherent `impl <Type>` method of the owner's name for it, and that
+     method is closed: no generics, `self` receiver, `where`, attribute other
+     than a doc comment, `async`, `unsafe` or `extern`; every parameter type
+     and the return type a plainly spelled primitive (`bool`, `char`,
+     `u8`..`u128`, `i8`..`i128`, `usize`, `isize`, `f32`, `f64`) with the file
+     declaring and importing no item of such a name; and every identifier of
+     its body a parameter name or one of `if else match true false return`
+     (a parameter directly before `{` is not read). The file spells no name
+     or `use` path segment like an assertion macro, imports no name `test`
+     or like an inert attribute (`derive`, `allow`, `doc`, ..), holds no
+     inner attribute below the file root and no non-inert one at the root,
+     and holds no `macro_use` or `extern crate`. A path through `crate::` is not
+     read, because the same file text can be compiled under another root
+     (`mod x;`, `#[path]` from `src/`, `include!`), and the package must read
+     paths as edition 2018 or later. The rival `impl` sits directly in
+     modules (not a fn body or `const` block) with only inert attributes. No indexed file may mount the test
+     file again or change its meaning (no `#[path]`, word `include`,
+     `macro_use`, assertion-named `macro_rules!`, macro-built `mod $n;` or
+     `#[$a]` in the workspace, no out-of-line `mod` named like the file,
+     case ignored, and no indexed file in an edition 2015 package), because the
+     mounting file brings its own macros, crate and edition. A file the index skips is not read (a known limit). The rival method is plainly `pub`, because method
+     resolution skips a method the test cannot see for a trait method.
+     Any other shape keeps its earlier reading: a body with an operator on a
+     crate type, a `Drop`, a `Deref`, a const or static read, a call, a `let`
+     or a cast; a test that also reaches the crate by a helper, a fn item
+     used as a value or another crate fn; a `type` alias; a longer path, a
+     method call, an out-of-line module, a `use ... as` rename, a cfg or
+     other rewriting attribute on a binding item, a macro definition or
+     item-position macro, a `#[path]`, a second candidate method, and more
+     than 32 declarations or `impl` blocks of the name. The form leaves the
+     test no wrapper (nested fn, closure, attribute) around its assertions,
+     because a name-only relation beside an inert assertion can rank above the
+     direct call it replaces; shapes outside the form read as before. A
      root-level `use ... as <name>` rebinds the name to a different type
      and shadows too; a plain root-level `use` may re-export production,
      so only renames refuse. An unresolved chain, an `include!` edge, or
@@ -782,7 +881,11 @@ wrong credits.
      a type with an `impl .. Trait for <type>` in the workspace. A trait
      method also needs its trait in scope: the test's file imports it by
      name from a workspace path (`crate`, `self`, `super`, a workspace
-     package, or its `::`-rooted form), or declares it. A byte-slice
+     package, or its `::`-rooted form), declares it, or globs the owner
+     crate's root (`use krate::*;`) while that trait is declared plain `pub`
+     at the top level of the root file and nowhere else in the workspace
+     (#17762); a private or `pub(crate)` root trait is not delivered. A
+     byte-slice
      receiver never credits a name `&[u8]` itself resolves (slice methods,
      prelude and `std::io` trait methods). A named receiver never credits
      a by-value prelude trait method name (`count`, `map`, `into`,
@@ -834,6 +937,26 @@ wrong credits.
      bare call (#7082): with the cfg off, `T::name` can reach a trait
      default the index never sees. A bare `name(..)` still never names the
      associated owner (shape 1 above).
+     A test beside the type in the owner's own file is the second
+     admitted placement (#17892), since the usual unit-test layout
+     (`mod tests { use super::*; }`) neither sits at the file's top level
+     nor imports `T` by crate name. The file must spell exactly one
+     `struct`, `enum` or `union T`, as a module-level item, and no
+     `trait`, `mod` or `type` alias of the name and no rename to it. The
+     test's module is the declaring module with no `use` binding `T`, or a
+     direct inline child of it that takes `T` through a `use super::*;`
+     glob or one plain `use super::T;` and no other `use` binding `T`. An
+     explicit item beats every glob and the prelude, and a second glob
+     that delivered another `T` would make the name ambiguous, which does
+     not compile. A module-level macro invocation or definition in the
+     test's module that mentions `T` refuses (it may emit a declaration
+     ripr does not read), as do a `use` binding `T` in the declaring
+     module, a `cfg`-conditional glob or import of `T` in the test's
+     module, a test `fn` nested in another `fn`, a deeper nesting, a
+     declaration in another
+     module reached through a re-export, a doctest and a generated
+     property test. The body rules above (no `use`, item of `T` or macro
+     mentioning `T` in the body) and the owner-side cfg rule stay.
 Replaced whole-body constant (#14852). A changed `return_value` tail with
 no text cue for a returned value (`false`, `!true`, `vec![]`, `'a'`) gets the
 owner's returned-value sink and a complete direct-return witness only when
@@ -874,6 +997,38 @@ provably: unequal `bool`, `char`, byte or string values, integers both in
 element. Equal folds (`false` → `!true`) refuse. The sink carries the raw
 tail text. Whether a related test pins the returned value stays the owner
 pin's decision, so a bare call reads `reachable_unrevealed`.
+Unit variant tail (#15274). A whole tail spelled `Enum::Variant` (two plain
+segments, no `Self`, `self`, `super` or `crate` qualifier, no generic
+argument or attribute) folds only as a whole tail, never inside another
+constant. It is admitted as a replaced constant only when both sides are
+such tails of the same `Enum` with different variants, and the owner's file
+declares exactly one `enum Enum` with both as unit variants and nothing else
+that could give the name another meaning (another item of the name, a
+rename, a non-local import or glob, or an item-position macro naming it,
+the shared `test_stub::match_inputs::unit_variants` reading). No `const`,
+`static` or `fn` in the file may be spelled like either variant, so an
+associated item cannot stand behind the path. The enum must also carry a
+plain `#[derive(..)]` naming both `PartialEq` and `Debug` (bare or as a
+`std`/`core` path), with no `use` in the file importing either name: a
+derived `PartialEq` compares variants and excludes any hand-written
+`impl PartialEq for Enum`, whose `eq` could answer `true` for every pair
+(the RIPR-SPEC-0228 hazard). A variant replaced by a literal or by another
+enum's variant, a tuple variant, an enum declared in another file, a
+hand-written or `cfg_attr`-gated equality, and `Self::Variant` refuse.
+An `assert_eq!(owner(..), Enum::Z)` against such an owner whose whole body
+is `Enum::Y`, with `Z` another unit variant passing the same reading, is a
+contradicted exact-value assertion (the test fails on the current owner), as
+an integer literal the owner does not fold to is: a pin on a third variant
+withholds credit (`infection_unknown`) instead of reading `exposed`.
+In every other assertion shape (a let-bound result, reversed operands, a
+qualified call or path), a return-value probe whose old and new text are two
+variants `Enum::Old` and `Enum::New` is confirmed only by an assertion whose
+compared operands name one of them (a message or its format arguments pin
+nothing); sharing the enum name alone (`Level::Off`) leaves observation
+unverified, so the finding stays `weakly_exposed`. That textual rule also
+leaves a correct pin unconfirmed when the operand reaches the variant
+through a binding (`let want = Level::Debug`), a glob import (`Debug`), a
+type alias or a `{:?}` string: a known under-credit, not a false promotion.
 Unit tail statement block (#15459). An owner with no `->` return type whose
 tail is a block (plain, `unsafe`, `async`, `const` or labelled) with no tail
 expression, because its last item is a `;`-terminated statement, yields `()`
@@ -1713,6 +1868,11 @@ expression and finds the smallest node covering the differing text.
    comparison or bitwise; not `&&`, `||` or an assignment), a parenthesis,
    prefix operator, cast or argument list, or a call to a named function or
    method that is not a skipping combinator and holds no closure anywhere.
+   A method call whose receiver holds the change also passes when its own
+   arguments hold no closure and it is not a skipping combinator, or is
+   `map`: a method evaluates its receiver on every call, so
+   `list.split(';').map(String::from).collect()` with only the separator
+   changed is read like `list.split(';').collect()` (#19471).
    A closure beside the change in a call can discard or transform it
    (`items.iter().map(|l| ..)` with `items` changed, `fold(51, |acc, l| ..)`),
    a skipping combinator may never run it (`x.map_or(51, |v| v)`), and a
@@ -1748,6 +1908,57 @@ read whole. Limit: a named call outside the skipping combinators can still
 collapse the changed value (`max`, `clamp`, `saturating_sub`, an `as u8`
 cast), as it can in a tail with no closure; this rule adds no new class of
 such calls.
+
+### Value-collapsing steps around a changed tail part (#17872)
+
+An exact pin reads a changed tail as observed because the tail's value comes
+through the changed part. A step that maps many inputs to one output breaks
+that reading:
+
+```rust
+pub fn increment(current: usize) -> usize {
+    from_usize(current + 1).max(Some(9)).unwrap()     // edit: current + 2
+}
+assert_eq!(increment(100), 9);
+```
+
+Both versions hand `max` a `None`, so the test passes on the code before and
+after the change.
+
+1. A collapsing step is a call to `max`, `min`, `clamp`, a `saturating_*`
+   method, `abs`, `unsigned_abs`, `signum`, `rem_euclid`, `len`, `count`,
+   `contains`, `starts_with`, `ends_with`, a comparison method (`eq`, `ne`,
+   `lt`, `le`, `gt`, `ge`, `cmp`, `partial_cmp`), any `is_*` predicate, the
+   function forms of the same names (`cmp::max(a, b)`), and the `%` operator.
+2. When the part of the tail that differs from its old text sits inside such
+   a step (as its receiver or an argument, at any depth), or the change adds
+   or removes the step itself, and the both-versions fold (#8659) does not
+   evaluate the owner, an `Any` return-path pin or an `unwrap_or` receiver
+   pin (#17345) is refused and the finding
+   keeps its observation gap. A tail that does not read as one expression is
+   searched whole for a collapsing call.
+3. Where the fold does evaluate both versions (`(current + 1).max(9)` on an
+   integer owner), it already separates a call at which the versions differ
+   from one at which they agree, and that reading stands unchanged. The same
+   holds when the fold reads both payloads of a shared constructor or
+   one-argument call peeled off both versions (`level(n)` to
+   `level(n.min(4))`, #17347).
+4. A rewrite of the whole tail (`name.len() >= 2` to `2 <= name.len()`, an
+   `if`/`else` to `(hi - lo).abs()`) has no changed part inside a step and
+   keeps its reading. An added or removed step (`lookup(key)` to
+   `lookup(key).min(4)`) is not a whole-tail rewrite.
+5. The rule applies to a changed return value. A changed `let` initializer
+   or condition is a different probe and keeps its reading.
+6. A change beside a collapsing step (`current.max(9) + 2`) is not inside it
+   and keeps its reading. A changed line with no paired old text is not
+   localized and keeps its reading.
+
+The rule can only withhold credit. Known limits: a pinned call that does
+separate the versions through a collapsing step the fold cannot evaluate
+(`from_usize(current.saturating_sub(1)).unwrap()` at `increment(5)`) is also
+left unconfirmed; a workspace function between the change and the tail is
+still read as passing its argument on (the limit stated above); `/`, shifts
+and `*` are not treated as collapsing.
 
 ### Same-named module-level functions (#6544)
 
@@ -1900,7 +2111,8 @@ change.
 3. Withhold. When both versions, run on those arguments, return a bare
    integer `a`, `Ok(a)` or `Some(a)` and the pin names the same shape with
    another integer, or take an `Err(..)` or `None` exit that the pin names as
-   `Ok(..)` or `Some(..)`, the pin does not credit. This applies to `assert_eq!`, `matches!` and the
+   `Ok(..)` or `Some(..)`, or return `Ok(a)` where the pin names `Err(..)` or
+   `Some(a)` where it names `None` (#19590), the pin does not credit. This applies to `assert_eq!`, `matches!` and the
    claims `assert_ok_eq!` / `assert_some_eq!` alike.
 4. Whole-value field pins (#12394 item 5). For a RIPR-SPEC-0225 whole-value
    field pin the same question is asked of the changed field alone: the text
@@ -1914,6 +2126,34 @@ change.
    neither version computes for the call's literal arguments, the pin does not
    credit; the other fields of the literal are not read. This applies to
    `assert_eq!` and the claims `assert_ok_eq!` / `assert_some_eq!` alike.
+   Both-version arithmetic panics (#19571). A zero divisor, and the signed
+   minimum of a fixed-width parameter type divided by `-1` (`/` or `%`),
+   panic in Rust under every overflow-check setting. A call no version
+   returns from is not evaluable as a value: `i32::MIN % -1` is not `0`.
+   When both versions stop on the same one of those four panics for the
+   call's arguments, with `&&` and `||` skipping their right side as Rust
+   does, the test has one outcome on either version and the pin does not
+   credit, whatever literal it names. An admitted pin sits in a test
+   without `should_panic`, where any panic fails it, so a version that stops
+   on one of those panics also counts as not returning the pin: a pin that
+   neither version returns does not credit when one version panics, or both
+   panic differently (#19591 review). The pin of the value the returning
+   version computes still credits. The overflow rule below covers an overflow
+   that panics only with overflow checks on; the 32-bit minimum of an `isize` owner (not that
+   type's minimum on a 64-bit target), keeps its current result.
+   Overflowing arithmetic (#19611). An operation that leaves the declared
+   type's range panics under the default test profile and wraps in a release
+   build. When either version's arithmetic leaves the range for the call's
+   arguments, the pin does not credit unless it equals one version's
+   release-build (wrapped) result, an in-range result counting as its own: a
+   pin neither version returns fails on both in every profile. The wrapped
+   value stays credited, since it tells the versions apart under
+   `--release`. The wrap is read only at the parameters' type, so an owner
+   whose signature returns another type (`fn f(a: u8) -> u32`, or a
+   `Result` / `Option` payload), an operation with no parameter under it,
+   a `u128` or 128-bit owner, a pointer-sized owner (`isize` / `usize`, read
+   here with a 32-bit range) and a call either version cannot be read for
+   keep their current result. This only withholds credit.
 5. Fail open to today's reading. A call or owner outside the subset, an
    `Err(..)` payload, a wrapper mismatch the compiler would reject and every
    pin either version agrees with keep their current result.
@@ -1928,7 +2168,28 @@ change.
    -2`, no assertion on that call can tell the change apart and the pin does
    not credit. A rewrite equal on every probed vector (`a + b` to `b + a`)
    and anything outside the subset keep their current result. This is a
-   bounded static check, not a proof of equivalence.
+   bounded static check, not a proof of equivalence. The neither-version
+   check of item 3 applies to the same lowered call (#19592): when the pin is
+   a plain decimal integer, bare behind a `.0` projection or inside the
+   struct's own constructor (`T(99)`), and both versions return another
+   integer for those operands, the pin does not credit. The constructor form
+   compares with the struct's `==`, so it is read only when that is the
+   derived `PartialEq` (one declaration, no hand-written impl) and the
+   call is not read through `.0`. A bare
+   integer compared with the whole struct, not its `.0`, runs through a
+   `PartialEq<integer>` impl and keeps its current result, as does a
+   computed, bound or suffixed pinned value. A float literal such as `15.0`
+   is not a `.0` projection. The rule covers the owners
+   rule 6 lowers.
+   The `.0` projection of such an owner's call (`owner(..).0`, or `r.0` for
+   a `let r = owner(..);` binding) is read through the same gates whether it
+   is spelled `assert_eq!(owner(..).0, v)` or as the lone top-level `==` of
+   one plain `assert!(owner(..).0 == v)` / `assert!(v == owner(..).0)` (a
+   trailing message argument is allowed; #19608). The `assert!` form hands
+   the pin evaluation the two operands its `assert_eq!` twin is handed, so
+   every refusal above applies unchanged and no new evaluator exists. `&&`,
+   `||`, `!`, `!=`, ordering comparisons, `matches!`, `debug_assert!` and an
+   Err-return guard twin keep their earlier reading.
 
 ### Bool-owner pins
 
@@ -2286,7 +2547,9 @@ and only per pinned call:
    index, cast, parenthesis, macro, constant, float, `+`/`-`/`*`) refuses.
 2. The pinned call evaluates every operand on some run. ripr reads each
    argument on each run: a plain literal, a column of a constant-row `for`
-   table in the test (RIPR-SPEC-0186) whose loop body holds the call, or, for an assertion borrowed from a
+   table in the test (RIPR-SPEC-0186) whose loop body holds the call (or of a
+   constant-row `[..].iter().for_each(|row| ..)` table, or of the literal
+   call rows of a bound closure, example 10), or, for an assertion borrowed from a
    check helper (rule 7), the helper's parameter at each of the test's
    eager calls. On at least one run every operand but the last must take
    the value that does not short-circuit (`true` for `&&`, `false` for
@@ -2371,13 +2634,27 @@ supplies `min`, and a generic parameter named like the integer type.
 For any primitive-scalar owner under the same check, `vec![call][0]`
 compared by `assert_eq!` pins the call (trap-pile-first-element-control):
 a one-element vector indexed at zero holds the call's own value. The
-assertion's only nested macros are plain, unqualified `vec!` calls; a
-second element, another index, the repeat form `vec![call; n]`, anything
+two compared operands may contain only plain, unqualified `vec!` macros.
+A `format!` or `vec!` over literals used solely in the failure message does
+not select a projection or supply a value pin. An opaque diagnostic may exit
+during evaluation or formatting. The syntax gate still checks the message for
+shadowed macros and early exits (#7953). A second element, another index, the repeat form `vec![call; n]`, anything
 around the index, `assert_ne!` and `assert!` refuse. As with `format!`,
 admitting a nested `vec!` is an execution fact shared by every
 `assert_eq!` the syntax gate reads: the trap twin
 `trap-stack-container-length` (`assert_eq!(vec![stack(2)].len(), 1)`) now
 reaches the ordinary token rule and reads `weakly_exposed`, still a gap.
+
+Input separation (#18860). Each derived pin above (`vec![call][0]`, the
+`format!` rendering of the call, and the exact integer
+projection) holds the call's own value, so it separates the two versions
+exactly where the bare call does. It is read through the same bare-call fold:
+a literal call at which the old and new owner fold to the same value
+(`vec![weight(0)][0] == 0` under `input * 2` and `input * 3`) passes on both
+versions and refuses, as `assert_eq!(weight(0), 0)` does; a separating input
+(`vec![weight(4)][0] == 12`) keeps the pin. A call whose arguments are not
+literals the fold reads, or an owner it cannot fold, keeps the pin: the check
+only withholds credit.
 
 ### Early error-variant pins (#7063)
 
@@ -2593,17 +2870,21 @@ arguments, in the test's own scope, when:
    different types may carry a `PartialEq` that ignores its operands. `&str`
    is refused: a `&W` whose `Deref` targets `str` coerces into it at the
    call, and `==` then compares only that view.
-3. The test's call is an eager statement `helper(..);` with nothing else
-   on its line and one argument per parameter. When the test calls the
-   helper more than once, the first call that satisfies rule 4 and the
-   owner identity and scope gates is the pin (an unrelated earlier
-   `check(0, 0);`, or a call of a different function that shares the
-   owner's name, does not hide a later one; the identity gate itself is
-   not relaxed). Each
-   argument is read as
-   written, or, when it is a plain name, through its one `let` under
+3. The test's call is an eager statement `helper(..);`, or the propagated
+   whole-statement form `helper(..)?;`, with nothing else on its line and one
+   argument per parameter. The propagated form is only one `?` applied
+   directly to the helper call as the whole expression statement; rule 7's
+   execution admission still decides whether that error propagation can reach
+   the test. When the test calls the helper more than once, the first call
+   that satisfies rule 4 and the owner identity and scope gates is the pin
+   (an unrelated earlier `check(0, 0);`, or a call of a different function
+   that shares the owner's name, does not hide a later one; the identity gate
+   itself is not relaxed). Each argument is read as written, or, when it is a
+   plain name, through its one `let` under
    RIPR-SPEC-0225 rule 1: bound once, never `mut`, in the test's own block,
-   and used nowhere but this call. Anything else refuses.
+   and used nowhere but this call. An assigned or discarded call, a qualified
+   helper path, a nested or chained call, multiple statements, or any other
+   shape refuses.
 4. One argument is the owner call shape of rule 1, or, for a primitive
    scalar owner, a rendered template under "Rendered scalar pins" rules 2
    and 3. The other is a literal (`4`, `-1.5`, `'x'`, `true`, `"text"`) or
@@ -2842,6 +3123,54 @@ read `no_assertion` until that expectation-handle oracle is recognized by the
 oracle producers themselves. Only helpers with a recognized assertion
 (`assert_eq!` and the other parser-backed macros) after the forward are named.
 
+#### Opaque parameter calls (#9478)
+
+A helper that calls a parameter outside the eager grammar above (inside a
+loop or an assertion) used to lose all credit, including its own calls. That
+dropped real reach: bitflags' `src/tests/contains.rs` passes
+`TestFlags::contains` to a helper `case(value, &rows, mut inherent: impl
+FnMut(&T, T) -> bool)` whose loop asserts both `inherent(&value, *input)` and
+`Flags::contains(&value, *input)`, and a mutant of `Flags::contains` that the
+test kills read `reachable_unrevealed` with no related test.
+
+Such a helper is credited when the test hands it no call-making closure (the
+#9997 check above, so a closure literal or a binding of one keeps the closure
+route's ordering rules), every name the helper both binds and calls is a plain
+identifier parameter bound nowhere else (`mut` admitted: whatever the call
+runs, it is credited to nothing), and the helper is otherwise plain. The
+parameter calls are opaque: they are not added to the test. An assertion is
+copied only when it calls a function the helper names and every name the
+helper binds that it reads is on an allowlist: an immutable plain parameter
+the helper does not call, bound once, whose type cannot be written through,
+or, to a fixed point, an immutable `for` binding whose iterable reads
+only such names or unbound paths. Paths, functions, constants and macro names
+the helper does not bind are free to read. `assert_eq!(*expected,
+Flags::contains(&value, *input))` is copied. `assert_eq!(*expected,
+inherent(&value, *input))`, `let got = f(v); assert_eq!(got, owner(v))` (a
+self-comparison when the test passes the owner as `f`), and any assertion
+reading a local a parameter call may have filled (`s.push(f(v))`,
+`m.insert(k, f(v))`, `Cell::set`, `extend`, a `&mut` alias, `iter_mut()`, a
+store inside a macro argument block) are not. A forward taint walk was
+reviewed and rejected: two rounds of review each found stores it missed, and
+the allowlist needs no list of stores. The type test is an allowlist too,
+because type text cannot show what a path names: `type Slot<'a> = &'a mut
+bool` or a struct holding `&'a mut bool` lets `*slot = f(v)` write through an
+immutable binding. Read-only by value are primitives, `String`, the helper's
+own type parameters, and tuples, arrays and slices of those; behind a shared
+reference any path is read-only unless its text names `mut`, `impl` or `dyn`.
+A by-value parameter of a workspace type therefore reads as unlendable. A
+write through interior mutability
+behind a shared borrow of an allowlisted parameter (`f(&value)`) is the
+documented residual. A local `let check = Flags::contains;` called in the helper is not a
+parameter and keeps the helper closed.
+
+This adds reach and observation facts only. The function value is not read
+as a call, so an owner reached only through it stays unrelated, and an owner
+the helper calls itself is classified by the ordinary rules (bitflags'
+`Flags::contains` reads `static_unknown` under
+`rust_assertion_context_unresolved`, because the pinned rows come from a loop
+over a slice).
+
 ### Selected tier literals through a returned binding (#13037)
 
 A changed decimal `u32` tier literal can be credited when a bounded source
@@ -2928,6 +3257,17 @@ values as the guards `C -> A`, `D -> B` and the tail `E`. A changed branch
 value on its own line (the #14385 branch probe) is credited by the same per-call
 rule when the diff changes only that line. A chain without a final `else`, a
 branch holding a statement, or code after the chain is outside the subset.
+
+A paired replacement can change both the condition and exactly one value
+of a tail `if C { A } else { B }` on its own line or inside a single-line
+function with an unchanged signature and no other statements (#17440). The closed
+evaluator rebuilds the old owner from the actual removed line. The arm
+receives credit only if the pinned input selects the same exit in both
+owners, the returned values differ, and one equals the expected value.
+For example, moving a shipping threshold from 20 to 25 and the charge
+from 15 to 18 gives a pin at weight 30 credit for the charge. A call at
+weight 22 switches exits and cannot isolate the charge. The predicate
+keeps its independent boundary verdict.
 
 ### Manifest-rebound standard assertion roots (#10150)
 
@@ -3042,6 +3382,118 @@ function-item alias outside the macro whose statement discards the result
 (#16258). A call that a statement keeps in any other way, a block tail
 (`{ pick(0) }`), a named binding (`let v = pick(0);`), a `?` or a further
 method, stays free and keeps the parsed reading.
+
+### A statement that fails whatever the owner returns (#19186)
+
+A pin beside a top-level statement that always fails is not a discriminator:
+the test fails on the old source and on the changed one, so it cannot notice a
+wrong value. Execution admission refuses every assertion of such a test
+(`AlwaysFailingStatement`), named in the "not credited" note, whether the
+statement comes before or after the pin. The reading is lexical and closed.
+Only the test body's own top-level statements and `let` initializers count,
+never an `if`, loop, closure or nested block, and only these literal forms:
+
+- a statement-position `panic!`, `todo!`, `unimplemented!` or `unreachable!`
+  (a `let` initializer such as `let expected: i32 = todo!(..)` keeps the stub
+  reading and its own note);
+- `assert_eq!(a, b)` over two unequal plain literals, `assert_ne!(a, b)` over
+  two equal ones, `assert!(false)` and `assert!(!true)` (`debug_assert*` is not
+  read: whether it runs depends on the build profile);
+- `None.unwrap()` and `None.expect(..)`;
+- indexing `vec![]` or `[]` by an integer literal, directly or through an
+  immutable top-level `let` of that literal no later `let` rebinds.
+
+The scan follows control flow conservatively. It stops at the first top-level
+statement that can leave the test early: a `return`, a `?`, a `let ... else`,
+a `break` or `continue`, a macro token tree holding a `return`, `?`, `break`
+or `continue` token, a macro outside the standard non-exiting set (the
+assertion, panic, formatting and printing macros, `vec!`, `dbg!`, `matches!`
+and the literal expansions such as `concat!` and `stringify!`, spelled bare or
+through a `std::`/`core::` root the file does not rebind),
+a call or method call named `exit` or `abort`, a call of a function the same
+file declares `-> !`, or a call whose callee is not a plain path. A failing
+statement before that point still runs and
+counts; one after it may never run and does not (`return; assert_eq!(1, 2);`
+and `if cond { return; } assert_eq!(1, 2);` stay `exposed`). A statement under
+`#[cfg(..)]` or `#[cfg_attr(..)]` is never counted as failing, because the
+build may drop it (`#[cfg(any())] assert_eq!(1, 2);` stays `exposed`).
+The failing statement itself is held to the same test: one whose own operands
+can leave the test (`None.expect(if c { return; } else { ".." })`) is not
+counted. A `let` under `#[cfg]` clears what the scan knew about its name and
+never records an empty collection, so `let v = vec![1]; #[cfg(any())] let v:
+Vec<i32> = vec![]; v[0]` is not read as failing. A test refused only for a
+nested third-party comparison macro (`assert!(approx_eq!(..))`, #10389) keeps
+that strict refusal when a later statement always fails, so a caller that
+trusts the comparison macro does not credit it.
+`None.unwrap()` and `None.expect(..)` are not read when the file declares an
+enum variant, `struct`, `const`, `static` or `fn` named `None`, or imports a `None`
+through any `use`; the name may then not be `Option::None`. A `None` brought in
+from another file by a glob import is not visible to this reading.
+
+The forms are matched by macro name as text. A test whose file rebinds one of
+those names keeps the earlier macro-binding refusal, which names the macro
+and not a test defect; a local macro that can return keeps the hidden-expansion
+refusal. As a second guard this reading is skipped in a file that holds any
+`macro_rules!` or `macro` definition, a `macro_use` or `no_implicit_prelude`
+token, or an import that binds one of the read names, and in a file that names
+`exit` or `abort` anywhere outside a string or comment (an alias such as
+`use std::process::exit as quit;` or a same-file helper that ends the process
+could leave the test early with a passing status). A string literal that
+spans lines is not compared. A function in another file that never returns
+without failing (`fn stop() -> ! { std::process::exit(0) }` behind an import)
+is not visible to the scan; that shape still reads the always-failing refusal
+and is a known boundary.
+
+The next step for this refusal names a test defect, not a placement problem:
+remove or fix the statement that fails on every run so the test can pass when
+the owner is right.
+
+A test that also holds `#[should_panic]` keeps its attribute refusal first, and
+is read as before. A rebound macro name keeps its binding refusal.
+
+The class follows the existing leading-`panic!` reading: the refused pin leaves
+no credited oracle, so the finding reads `reachable_unrevealed` (the test
+reaches the owner and no assertion is credited). A form with its own weak
+oracle (`None.unwrap()` is a smoke oracle) reads `weakly_exposed`. Neither can
+read `exposed`. Example:
+
+```rust
+assert_eq!(weight(4), 12);
+assert_eq!(1, 2); // the test fails before and after the change
+```
+
+Controls that keep reading `exposed`: the pin alone, a pin plus a passing
+literal assertion (`assert_eq!(2, 2)`), a pin plus `if cond { panic!() }`, and
+a `Vec` the test mutates before indexing.
+
+### Owner-body standard macros the owner's crate rebinds (#6900)
+
+The owner-side return-path gate trusts a fixed set of non-returning standard
+macros in the owner body (`vec!`, `format!`, `write!`, `assert!` and the
+rest of the trusted list) by spelling, because those macros cannot return a
+value from the enclosing function. A crate may rebind one of those names:
+`macro_rules! vec { ($($t:tt)*) => { return 6 } }` makes `let _ = vec![0u8];`
+a second exit that returns the pinned value on every call, so
+`assert_eq!(owner(2), 6)` passes on both versions of a changed tail.
+
+The pin is refused when the owner body invokes a trusted macro name that has
+a binding site where the owner is compiled. The sites are the ones the
+assertion-side scan already reports for those names: a `macro_rules!` or
+`macro` definition, an import, a non-crate glob, a `#[macro_use]` that does
+not resolve to an indexed module, `#![no_implicit_prelude]`, an opaque macro
+argument and an unparsed file. Unlike the assertion side, a drop-in import
+is never verified here, so it always counts. A site counts for the owner when:
+
+- it is scoped to an inline module, function or block of the owner's file
+  whose lines overlap the owner's; or
+- it is unscoped and its file shares a crate root with the owner's file, or
+  either file has no established module context (fails closed).
+
+A rebinding confined to another function, or one in another crate of the
+workspace, leaves the gate as before: another crate's export reaches the
+owner only through an import or `#[macro_use]` in the owner's own crate,
+which is itself a site. The workspace scan is memoized per index and skips
+files whose stored binding candidates rule out every trusted name.
 
 ## Required Evidence
 
@@ -3306,10 +3758,14 @@ method, stays free and keeps the parsed reading.
   withheld bytes: a withheld sibling that would use lexical fallback in the full
   index, and composition spelled through attribute-head comments or non-ASCII
   gap whitespace after `[`, so crate-root macro routing does not stay path-local
-  when the full index refuses it (#6919). Limits: a
-  `[lib]`/`[[bin]]`/`[[test]]` `path` that moves a target is not read, so a
-  file at a default target path that some other target includes through
-  `#[path]` is still judged by its default root.
+  when the full index refuses it (#6919). When a literal out-of-line module
+  mount names a withheld root with crate-confined macro bindings, named scope
+  retains that exact file, including another package's `src/lib.rs`. Its execution contexts
+  govern its assertion bindings. A separate library with the same filename
+  retains its own context. Raw `r#path` mounts participate in the same lookup.
+  The admission scan also recognizes the leading `::`
+  spelling accepted by the module attribute parser. This scope rule does
+  not establish rustc acceptance of that spelling.
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does
@@ -3320,14 +3776,25 @@ method, stays free and keeps the parsed reading.
   assertion retains credit despite a local bare-name shadow. Every approved execution
   context must be a binary root, read from the selected manifest epoch:
   ordinary binary layouts or a literal `[[bin]] path`, including paths outside
-  `src/`. A file also declared as any discovered package's library root,
+  `src/`. Integration test, bench and example roots qualify the same way,
+  whether automatic discovery or a literal `[[test]]`, `[[bench]]` or
+  `[[example]]` `path` makes them roots: ripgrep turns `autotests` off and
+  declares `tests/tests.rs`, so `rgtest!` in its module `tests/feature.rs`
+  stays in that crate (#5940). A file also declared as any discovered package's library root,
   including a sibling package's `../` target path, does not qualify. The bounded
   manifest inventory and library paths use the selected source epoch; an
   incomplete inventory cannot establish binary-only ownership. The
-  inventory walk fails closed: a symlink anywhere in the workspace, or more
-  than 200,000 walked entries, leaves it incomplete, so the exception
-  degrades to the conservative refusal on such checkouts rather than
-  crediting from a partial inventory. A composition (`#[path]`, `include!`)
+  inventory walk fails closed: a symlink that may hide a manifest or alias a
+  Rust file, or more than 200,000 walked entries, leaves it incomplete, so
+  the exception degrades to the conservative refusal on such checkouts
+  rather than crediting from a partial inventory. A symlink is inert for the
+  inventory only when it links a directory whose canonical path lies inside
+  the root, outside any `.git`, and no listed manifest directory or Rust file
+  lies at or below it (#17451: ripgrep's `HomebrewFormula -> pkg/brew`). A
+  file link is never inert, because its own name decides what Cargo reads
+  through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
+  back out of a symlink leaves the library-root inventory incomplete, since
+  its lexical spelling would name another file than the one Cargo opens. A composition (`#[path]`, `include!`)
   of a withheld binary from any admitted file, nested packages included,
   returns that binary's macros to workspace scope; quote-delimited
   segments are all read, so an unpaired quote cannot hide a composed name.
@@ -3666,6 +4133,43 @@ assertions. This repair shares the existing callback without that larger migrati
 9. Given a trait default `next_word` and `impl Reader for Fixed` overriding
    it, a test asserting `assert_eq!(reader.next_word(), 7)` on a `Fixed`
    receiver does not confirm a change to the default.
+10. Given `fn over(qty: u32) -> bool { qty >= 10 }` changed from
+    `qty > 10` and a test running
+    `[(10, true), (9, false)].iter().for_each(|(q, e)| assert_eq!(over(*q), *e));`
+    (or `.into_iter()` with `over(q)`), the finding reads `exposed`, as the
+    equivalent `for` table does (#14215): the closure runs once per row of a
+    non-empty literal array. The same closure after `filter`, `take` or
+    `skip`, over an empty array, over a non-literal iterable or a row
+    computed by a call, or holding a nested closure, `return`, `?`, `break`
+    or `continue` (also inside an assertion macro) stays below `exposed`.
+    A closure bound once with `let check = |q: u32, e: bool| assert_eq!(over(q), e);`
+    and called only as top-level statements with one scalar literal per
+    parameter (`check(10, true); check(9, false);`) reads the same, as each
+    call is a row of a table over the closure's parameters, like the helper
+    `fn` called that way. The closure stays below `exposed` when it is never
+    called; when a call sits in an `if`, `match` or loop, after an earlier
+    return, or has a non-literal argument or the wrong argument count; when
+    its name is used other than as a call (passed away, aliased, returned,
+    rebound or shadowed) or it is bound `mut`; when it captures a local
+    binding, takes a pattern parameter, declares a return type (`|q| -> bool {..}`),
+    is bound with a type annotation or attribute, is called as a tail
+    expression without `;`, is called with a `char`, byte or string cell
+    (only number and `bool` literals are rows), holds a `loop` or `while`
+    (which may never end once `break` is refused), holds any binding of its own (a `let`, `for`,
+    `match` arm, `use`, item or nested closure, which may shadow a parameter
+    or the owner, as in `{ let q = 3; assert_eq!(over(q), e) }` or
+    `{ use other::over; .. }`; also inside an assertion macro), holds an
+    `as` cast or uses a parameter other than as a whole call or macro
+    argument, which hides the value the owner receives (`over(q as u32)`,
+    `over(-q)`, `over(*&q)`, `assert!(over(q) == e)`), calls any function
+    besides the one owner call or any macro outside `assert!`,
+    `assert_eq!`, `assert_ne!` and `matches!` (a renamed
+    `std::process::exit` or a helper, also called through an expression
+    such as `(finish)(q)`, may end the test before the later rows), carries an attribute on a parameter or an argument (`#[cfg]` can
+    shift which cell reaches which parameter),
+    holds a nested closure, a `return`,
+    `?`, `break`, `continue` or a process exit (also inside an assertion
+    macro); and when the rows do not reach the changed boundary.
 
 ## Test Mapping
 
@@ -3744,6 +4248,14 @@ assertions. This repair shares the existing callback without that larger migrati
   a return or `?` written in the callback literal, and the benign
   `format!("hi {}", "bob")` operand positive) pin
   observation-fact admission, not a changed-sink or owner-return claim.
+
+- Opaque parameter calls (#9478): the controls in
+  `crates/ripr/src/analysis/facts/test_helpers/tests/opaque_parameters.rs`
+  (bitflags-shaped positive; call-making closure, assertion on a parameter
+  result, parameter-fed self-comparison, mutably borrowed argument, ten
+  local-store shapes from review, writes through a `&mut` alias or a struct
+  holding one, and called non-parameter binding
+  negatives; the parameter-name and lendable-name readers).
 
 - Forwarded closure callbacks (#9981 forwarding residual):
   `plain_helper_forwarding_a_closure_to_a_same_file_invoker_lends_its_later_assertion`
@@ -4202,13 +4714,19 @@ commas and unsupported syntax. A constructor name never supplies an oracle.
 
 Registry authority is limited to serde_json 1.0.151, crates.io checksum
 `c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14`,
-and 1.0.154, checksum
+1.0.154, checksum
 `e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6`,
+and 1.0.157, checksum
+`debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc`,
 whose macro expansion has no enclosing-function exit for this literal grammar.
 Each version is accepted only with its own checksum. The 1.0.154 audit (#14116)
 found `src/macros.rs` byte-identical to 1.0.151; its other source changes
 (`-0` text parsing, `as_f32` finiteness, the `preserve_order` hasher and
-raw-value error positions) are outside the `json!` literal expansion. A new
+raw-value error positions) are outside the `json!` literal expansion. The
+1.0.157 audit found `src/macros.rs` byte-identical to 1.0.154; its other
+source changes (the RUSTSEC-2026-0649, -0650 and -0659 fixes in `de.rs`,
+`raw.rs`, `read.rs` and `error.rs`, buffered `Display` for `Value`, and a
+build-script `private` module) are outside the `json!` literal expansion. A new
 release is added by re-reading `src/macros.rs` at that version and extending
 `AUDITED_JSON_RELEASES`; persisted classifications key on the analyzer build
 identity, so no cache generation bump is needed.
@@ -4273,6 +4791,15 @@ unmet condition keeps today's reading:
    under the current and the baseline body (`backoff_ms(3, 100) >
    backoff_ms(1, 100)` is true for `2^n` and `3^n`; `backoff_ms(3, 100) >
    1000` is not, so that test keeps the credit).
+   The owner's name inside a comment or a string of the test (an assertion
+   message, a `println!` format string) is prose, not a call: mentions are
+   counted with comment and string contents erased, so prose neither makes a
+   test name the owner nor counts as a call the fold did not see (#17956). An
+   argument that is a plain name resolves to an integer literal only when the
+   code of the test spells that name exactly twice: as the binder of one
+   immutable `let name = <integer literal>;` whose block is still open at
+   the call, and as the argument. Any other spelling leaves the fold unread
+   (#17956).
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
@@ -4281,13 +4808,17 @@ unmet condition keeps today's reading:
    which the two bodies fold to different values. An equivalent rewrite
    (`x * 3` to `3 * x`) has no such call and keeps today's reading: asking for
    a test that tells the versions apart would name one that cannot exist.
-5. The workspace does not rebind `assert`, `debug_assert`, `assert_eq` or
-   `assert_ne` (the #10386 parser-backed binding scan): both reasons read
-   assertion macros and comparison tokens by name, and a rebound `assert!`
-   may expand to an exact-value check its written relational tokens never
+5. The workspace does not rebind `assert`, `debug_assert`, `assert_eq`,
+   `assert_ne` or `matches` (the #10386 parser-backed binding scan). Both
+   reasons read assertion macros and comparison tokens by name, and a
+   rebound `assert!` may expand to an exact-value check its written relational tokens never
    show (`assert!(owner(3) > owner(1))` expanding to
    `assert_eq!(owner(3), 9)` distinguishes `2 * n` from `3 * n`), so a
-   workspace that may rebind any of them keeps today's reading.
+   workspace that may rebind any of them keeps today's reading. A
+   `#[macro_use] mod` that resolves to an indexed module imports the macro
+   definitions already checked there. An unrelated definition permits the
+   same-value reading. A replacement assertion, an unresolved module or an
+   opaque include still prevents it (#17911).
 
 The summary names the reason instead of one blanket wording (#10916): an
 equality-only reading says every related test calls the owner with literal
@@ -4302,6 +4833,67 @@ owner would already make condition 2 fail. The reading only downgrades; a
 fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
+
+#### A two-factor product pinned only at a zero factor (#19699)
+
+Condition 4 leaves an equivalent rewrite alone, so `unit * qty` rewritten as
+`qty * unit` kept its credit under `assert_eq!(order_cost(7, 0), 0)`. That
+test says only that zero times anything is zero: `cargo test` still passes
+with `qty / unit` in place of the product. The changed product therefore gets
+weak infection evidence when all of these hold:
+
+1. The probe is a `return_value` probe that carries its `before` text, and
+   the changed text occurs exactly once in the owner's body. The same guards
+   as the same-value reading apply: no other function calls the owner by
+   name, and the workspace rebinds no integer type name or assertion macro.
+2. The changed text and its `before` text are each `a * b`, where each side
+   is a bare name or an integer literal. Two factors only: a longer product
+   may overflow in an earlier step before the zero is read, and a call or a
+   field as a factor may do anything.
+3. One factor of both products is a parameter of the owner declared as a
+   plain immutable name of a primitive integer type. The owner is a free
+   function, no other pattern in it binds that name, and its body holds no
+   macro call.
+4. At least one related test names the owner, and every mention of the
+   owner in the code of every such test is a call, bare or behind a plain
+   module path, that passes a literal zero (`0`, `0u64`, `0x0`) for such a
+   parameter. A method call, a turbofish, the owner used as a value, a
+   wrong argument count, a zero behind a `let`, or a local `fn` or `let` with
+   the owner's name leaves the reading unchanged. The other arguments are not
+   read, so a loop variable or a helper call in their place does not matter.
+
+Both versions are then zero at every call whatever the other factor is. The
+summary says that every related test passes a literal zero for one factor of
+the changed product, so no test input shows how the factors combine. One call
+with both factors nonzero (`order_cost(7, 3)`) keeps the earlier reading. The
+reading only downgrades and is not a runtime claim. Float products, bit
+operators with an absorbing operand and `min`/`max` at a bound are not read.
+
+Proof: `crates/ripr/tests/zero_factor_product_19699.rs` and the unit rows in
+`value_contradiction/zero_factor/tests.rs`.
+
+#### Integer widths in range-shaped tails (#17067)
+
+A membership endpoint or match pattern fits the subject parameter’s declared
+width. A match arm’s result fits the declared return width. For a range sum or
+product the accumulator and the range elements share the return type. For a
+count, a named endpoint or a literal suffix determines the element type, and
+two unsuffixed literal endpoints default to `i32`. A cast of the count
+constrains the result alone. An out-of-range literal leaves the fold unread
+even under `#[allow(overflowing_literals)]`. Inclusive upper bounds are
+checked before conversion to a half-open interval.
+
+A verified one-line return edit between two otherwise identical literal
+counts can establish equality without computing either count (#18534).
+Both endpoints must convert to the same values in the same fixed-width
+element type, and at least one written literal must overflow that type.
+The direct assertion then gives weak infection evidence because the range
+is identical for every call. A changed bound, inclusivity or result cast,
+a named or computed endpoint, and an alternate prelude on the function's
+module chain do not establish this equality. Comments, strings and sibling
+module attributes do not affect the range comparison. The ordinary
+input-dependent agreement still requires a
+separating input elsewhere.
 
 #### Through one forwarding wrapper (#15034)
 
@@ -4364,8 +4956,8 @@ Two readings close them. Both only downgrade.
   type, unqualified, each field the owner reads spelled with an integer
   expression the fold evaluates. A binding, a constructor call, a field
   shorthand, another type's literal, `&mut self`, `mut self`, a typed receiver
-  (`self: Box<Self>`), `self.0`, `self.method()` or a `self` among a macro's
-  tokens keeps today's reading. A tail that is a tuple of two or more
+  (`self: Box<Self>`), `self.method()` or a `self` among a macro's
+  tokens keeps today's reading (`self.0` did too until #19009, below). A tail that is a tuple of two or more
   components under a declared tuple return type of the same arity is folded
   one component at a time, each at its declared type. Condition 1's fold reads
   both this way; a receiver field counts as a parameter of condition 4's grid.
@@ -4389,6 +4981,24 @@ own first line, so the second reading has no established base side for it;
 the first still reads a `return_value` probe there. An equivalent rewrite
 (`if x > 50 { 50 } else { x }` to `x >= 50`) keeps today's reading, as in
 condition 4.
+
+#### Tuple fields on a tuple-struct literal receiver (#19009)
+
+`self.0 * 2` changed to `self.0 + 2` under
+`assert_eq!(Unicode(2).doubled(), 4)` read `exposed`, although `2 * 2` and
+`2 + 2` are both `4`. The #15272 receiver reading left `self.0` and a
+`Type(2)` receiver unread.
+
+A tuple field read (`self.0`) is now an input keyed by its position, and the
+test may spell the receiver as `Type(literal, ..).name(args)`: the owner's
+self type by its unqualified name, without generic arguments, each argument
+an integer expression the fold evaluates. A binding, a constructor function,
+a named value (`Unicode(n)`), a qualified path or another type's literal
+keeps today's reading. The callee is matched by name: an owner that reads
+`self.0` has a tuple-struct self type whose constructor is that name, and a
+test scope that rebinds the name calls something other than the owner. Like
+the record-literal reading, this one only downgrades: a receiver at which the
+versions differ is left unread and grants nothing.
 
 ### A partly changed struct literal confirms only through its changed fields (#10916)
 
@@ -4570,3 +5180,62 @@ constant tail, which the same diff may also have changed; that change has
 its own probe. A deleted guard whose remaining tail returns a different constant
 (`vec![9]`) keeps its credit. The fixture is
 `fixtures/rust_deleted_guard_same_value`.
+
+## Through a same-file integer helper (#19142)
+
+`assert_eq!(inc(weight(4)), 13)` beside `fn inc(x: i32) -> i32 { x + 1 }`
+is red on the old `input * 2` and green on the new `input * 3`, but the owner
+pin reads a bare owner call, so the helper used to leave the finding
+`weakly_exposed` (`observation_unconfirmed`). The pin now reads one helper
+around the bare owner call under the same typed closed subset as the
+neither-version check (#12716), and only when every condition holds; each
+unmet condition keeps today's reading:
+
+1. The probe is a plain-tail integer owner called by its bare name and both
+   of its versions are read by the closed subset (`ClosedChange`).
+2. The assertion is the test's own `assert_eq!` (`debug_assert_eq!`,
+   `assert_ne!` and every other macro keep their reading), one operand is
+   exactly `helper(owner(<decimal literals>))` and the other a plain literal,
+   in either order. The wrapped call is the only mention of the helper name
+   and the only mention of the owner name in the whole test body (comments and
+   strings masked, whole words): a second assertion, a `let` or a discard that
+   names either keeps today's reading, because no other assertion is read
+   through the helper.
+3. `helper` is the only function of that name in the workspace; it is a free
+   plain `fn` with a body in the test's own file and inline module. Read from
+   the parsed syntax tree: not `unsafe`, `async`, `extern` or `default`
+   (`const fn` is allowed), no generics or `where`; one by-name parameter
+   whose type text equals the owner's declared return type on both owner
+   versions, and the helper's return type is that same bare integer, one of
+   `u8`..`u64`, `i8`..`i64`; every outer attribute on it, wherever it sits and
+   however many share a line, is `inline`, `must_use`, `allow`, `warn`, `deny`
+   or `doc` (a `cfg` or `cfg_attr` may hide another body); every enclosing
+   module carries no attribute other than `#[cfg(test)]` (a doc comment is
+   not an attribute). The file binds no integer type name
+   and glob-imports nothing but its parent (`type u32 = u8;` changes the
+   width); the shared same-file call identity settles the bare call on it; and
+   the test body mentions the name only as bare calls (no binding, closure,
+   nested `fn`, path or method).
+4. The closed subset reads the helper itself: one integer parameter, guards
+   and an integer tail, no call, loop, panic or method, and no overflow or
+   division by zero on either input.
+5. The helper maps the two versions' owner values to two different plain
+   integers, and the literal is one of them, so the assertion passes on one
+   version and fails on the other. The bare call is credited on either
+   version's value in the same way (`assert_eq!(weight(4), 8)` and `12` both
+   read `exposed`); the helper reading mirrors that and adds the difference
+   requirement, since a helper can collapse the versions (`x / 100`, `x % 4`,
+   a constant, `weight(0)` at an absorbing input).
+
+The literal is then restated as the owner-level value that produces it, and
+the bare-call identity, shadowing, import, expected-operand and
+self-comparison gates run on that restated pin. The bare path's
+cross-assertion neither-version check does not see a helper-wrapped assertion,
+which is why condition 2 requires the single mention instead. A helper the
+subset cannot read, a second assertion or `let` naming the helper or owner, a
+helper whose parameter or return type differs from the owner's return type, an
+`unsafe`/`async` helper, a helper with a `cfg` attribute, a second helper level
+(`inc(inc(weight(4)))`), a two-argument helper, `weight(4).inc()`,
+`assert!(inc(weight(4)) == 13)`, a helper in a parent module reached through a
+glob and a helper another module imports by name all keep `weakly_exposed`.
+The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.

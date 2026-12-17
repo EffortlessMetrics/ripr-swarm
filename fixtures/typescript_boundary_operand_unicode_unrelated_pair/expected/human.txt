@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `test/format.test.ts`, add a focused assertion for the missing check `時 == limit`, shaped like `expect(formatShort(0, 0, 10)).toBe(expected)`; run `npx --no-install jest test/format.test.ts`, then rerun `ripr check`
+  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `test/format.test.ts`, add a focused assertion for the missing check `時 == limit`, shaped like `expect(formatShort(0, 0, 10)).toBe(expected)`; run `npx --no-install jest --coverage=false test/format.test.ts`, then rerun `ripr check`
   File: src/format.ts:2
   Language: typescript
   Language status: preview

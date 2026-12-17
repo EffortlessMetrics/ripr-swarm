@@ -19,7 +19,9 @@ is set; an empty one runs the surface listing, not an action.
 `exposed` and `weakly_exposed` findings. A non-zero exit from `check` means the
 analysis did not complete, not that it disapproved of your diff. The blocking
 decision belongs to `ripr gate evaluate`, which exits `3` when the gate blocks
-after writing its report. `ripr gate check --base REV` runs `review-comments`
+after writing its report. Bare `ripr gate` prints help and exits `0`. With
+evaluator flags (for example, `ripr gate --pr-guidance PATH`), it runs
+the same evaluator and uses its exit codes. `ripr gate check --base REV` runs `review-comments`
 and then the same evaluation, with the same exit codes. If `review-comments`
 cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
@@ -54,7 +56,10 @@ verify-execute` declining a packet (the refusal JSON document is on stdout)
   journey offered. With `--json` the
   document is on stdout and the prose on stderr, except `agent start` and
   `agent repair --phase before`, whose
-  refusals are prose on stderr with empty stdout).
+  refusals are prose on stderr with empty stdout; the exception to that
+  exception is `agent repair --gap-id` on a gap whose repair packet is not
+  ready, which exits `3` and, with `--json`, prints the `cli_refusal` document
+  on stdout (#19533)).
 - `2`: the invocation or operation failed; retrying differently is
   appropriate.
 
@@ -100,7 +105,10 @@ reached the caller.
   one ordinary check or diff document, with `analysis_complete: false`; it is not
   replaced by a refusal envelope. This changes the earlier unsupported-input
   exit-`0` contract (#7440 for check, #7793 for diff). Empty or whitespace-only input stays complete
-  `no_scope` with exit `0`; it does not establish analyzed behavior.
+  `no_scope` with exit `0`; it does not establish analyzed behavior. A bare
+  UTF-16 byte-order mark with no text after it is refused with exit `2`, unlike
+  a zero-byte file; a mark followed only by whitespace still behaves like
+  whitespace-only input (#17739).
   An `unsupported_input` run with `--write-artifact` neither creates nor
   replaces the requested reusable artifact; its report keeps direct-input
   drill-in commands rather than pointing to that unwritten artifact.
@@ -156,7 +164,10 @@ reached the caller.
   together (#14925), a malformed number caught by the CLI's shared numeric readers
   (#11979), a `context` selector
   miss or ambiguity, an argv-named input that cannot be used (`receipt check`
-  receipt or `--ledger`, `cache status --root`: code `input_unusable`), and a
+  receipt or `--ledger`, `cache status --root`, and a missing or
+  non-directory `--root` on `agent card|start|stub|status|review-summary|repair|receipt`,
+  `swarm ingest|queue`, `feedback export|record`, `repair`, `continue`, `status`
+  and `pilot --format json` (#17754): code `input_unusable`), and a
   malformed `agent status --attempt` ID (`invalid_value`, #15260). The document carries
   `schema_version`, `tool`, `status: "refused"` and
   `error {code, message, token?, next}`. Exit code and stderr are
@@ -231,7 +242,8 @@ reached the caller.
 
 ## When you see exit code 3
 
-- **Gate failure**: `ripr gate evaluate` or `ripr gate check` evaluated
+- **Gate failure**: `ripr gate` with evaluator flags, `ripr gate evaluate`,
+  or `ripr gate check` evaluated
   successfully and blocked the PR; the full report was still written to
   `--out`. `ripr reports ci-packet` passes that exit through when the gate
   blocked and no other required step failed.
@@ -363,7 +375,7 @@ reached the caller.
   |---|---|---|---|
   | `item_names_no_seam` | 3 | `not_started` | `repair <item>` names no current seam |
   | `item_names_several_seams` | 3 | `needs_selection` | the item names several seams |
-  | `seam_not_repair_eligible` | 3 | `not_started` | the one seam named is not repair-eligible |
+  | `seam_not_repair_eligible` | 3 | `not_started` | the one seam named is not repair-eligible; also `agent repair --gap-id ... --phase before` on a gap whose repair packet is not ready (no bounded repair route and verify command, several findings sharing the gap id, or a static-limited finding). It prints the `cli_refusal` document under `--json`; a stale gap id, an unresolvable `--base`, an incomplete analysis and a dirty premise on that path keep exit `2` (#19533) |
   | `no_eligible_seam` | 3 | `not_started` | bare `repair`: no seam is eligible |
   | `several_eligible_seams` | 3 | `needs_selection` | bare `repair`: choose from the printed list |
   | `repair_needs_item` | 3 | `needs_selection` | bare `repair` binds no seam by itself |
@@ -403,6 +415,10 @@ cannot be read, or when `--gap` names a different gap than the receipt;
 `ripr agent receipt` when the attempt is not receipt-ready; `ripr agent
 repair --phase verify` without its explicit authorization or on a moved
 tree; and a repair `--phase after` whose edit cage recorded a violation.
+
+`ripr agent receipt` also exits `2` if the root `ripr.toml` is present
+but unreadable as a regular UTF-8 file of at most 2 MiB. If absent, the
+receipt records a null configuration fingerprint.
 
 ## `ripr doctor` exit codes
 
@@ -451,6 +467,11 @@ whole analysis in one step, and the step does not swallow its exit code:
         run: ripr reports ci-packet --root .
 ```
 
+If `GITHUB_EVENT_PATH` points to a non-regular file or a file over 256 MiB,
+`ripr reports ci-packet` exits `2` before running any step or writing a packet.
+An absent path setting is allowed. A missing event file or malformed JSON
+still triggers an advisory message when the gate labels step runs.
+
 `ripr reports ci-packet` runs the pilot, the pull request diff capture, the
 PR guidance, the comment plan, the SARIF and badge renders, the gate, the
 ledgers, start-here, the report index, and the changed-line annotations,
@@ -495,7 +516,10 @@ The next invocation uses fresh staging and never consumes that retained partial.
 Stdin (`--diff -`), FIFO/nonregular/unresolved inputs, `--output-dir`,
 `--write-artifact`, and `--gap-ledger` retain native SIGINT. Their blocking I/O or
 separate publication paths are outside cooperative single-output qualification.
-After analysis/rendering, stdout publication switches to native interruption;
+The artifact flags converted under #19227 refuse a path that is not a regular
+file before opening it, so such a path cannot block them; the `--diff` family
+keeps the FIFO form, because a process substitution is a FIFO by design. After
+analysis/rendering, stdout publication switches to native interruption;
 streamed bytes cannot be retracted. A second analysis SIGINT also permits native
 termination if I/O or cleanup stalls. Forced termination does not establish
 reaping or staging cleanup.

@@ -69,11 +69,7 @@ pub(crate) fn ts_unmodeled_infection(
         });
     }
     if default_parameter_changed(&old_code, &new_code) {
-        return Some(UnmodeledInfection {
-            shape: "default_parameter",
-            reason: "the edit changes a default parameter value, and the adapter does not model whether any test call omits the argument",
-            behavior_neutral: false,
-        });
+        return Some(unmodeled_default_parameter());
     }
     if literal_return_changed(&old_code, &new_code) {
         return Some(UnmodeledInfection {
@@ -82,7 +78,65 @@ pub(crate) fn ts_unmodeled_infection(
             behavior_neutral: false,
         });
     }
+    if !predicate_seam
+        && let Some((operand, before)) = floor_multiplier(&old_code)
+        && let Some((same, after)) = floor_multiplier(&new_code)
+        && operand == same
+        && before != after
+    {
+        return Some(UnmodeledInfection {
+            shape: "floor_multiplier",
+            reason: "the multiplier is written differently in `Math.floor`, and the adapter cannot establish whether the call returns a different result for any tested input",
+            behavior_neutral: false,
+        });
+    }
     None
+}
+
+pub(super) fn unmodeled_default_parameter() -> UnmodeledInfection {
+    UnmodeledInfection {
+        shape: "default_parameter",
+        reason: "the edit changes a default parameter value, and the adapter does not model whether any test call omits the argument",
+        behavior_neutral: false,
+    }
+}
+
+/// A literal initializer written alone on its parameter line (#18139). This
+/// is only a cheap syntax filter; the caller proves the edit belongs to the
+/// owner's own signature before treating it as a default.
+fn standalone_default_binding(line: &str) -> Option<&str> {
+    let line = without_comment(line).trim_end_matches(',').trim_end();
+    let (binding, value) = line.split_once('=')?;
+    let name = binding.split(':').next()?.trim();
+    (is_identifier(name) && is_literal(value)).then_some(name)
+}
+
+pub(super) fn standalone_literal_default_changed(
+    owner: &super::TypeScriptOwner,
+    line: usize,
+    new: &str,
+    old: Option<&str>,
+) -> bool {
+    if line <= owner.start_line || !new.contains('=') {
+        return false;
+    }
+    let (Some(old), Some(source), Some(name)) = (
+        old,
+        owner.source_text.as_deref(),
+        standalone_default_binding(new),
+    ) else {
+        return false;
+    };
+    standalone_default_binding(old) == Some(name)
+        && owner.params.iter().any(|param| param == name)
+        && super::unused_default_guard::changed_default_parameter(
+            &owner.file,
+            source,
+            line - owner.start_line,
+            new,
+            old,
+        )
+        .is_some()
 }
 
 /// Whether two lines have the same executable text (a trailing `//` comment
@@ -392,6 +446,20 @@ fn literal_return_changed(old: &str, new: &str) -> bool {
         (Some(o), Some(n)) => is_literal(o) && is_literal(n) && o.trim() != n.trim(),
         _ => false,
     }
+}
+
+/// Only a returned `Math.floor(name * decimal)` (#11034). A bare arithmetic
+/// edit such as `amount - 10` still follows the ordinary assertion rules.
+fn floor_multiplier(code: &str) -> Option<(&str, &str)> {
+    let (callee, args) = code.strip_prefix("return ")?.trim_start().split_once('(')?;
+    let (operand, factor) = args.strip_suffix(')')?.split_once('*')?;
+    let (operand, factor) = (operand.trim(), factor.trim());
+    (callee.trim_end() == "Math.floor"
+        && is_identifier(operand)
+        && !matches!(operand, "true" | "false" | "null" | "this")
+        && factor.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        && factor.parse::<f64>().is_ok_and(f64::is_finite))
+    .then_some((operand, factor))
 }
 
 /// A function or method declaration head, not a call such as `f(a = 1)` or

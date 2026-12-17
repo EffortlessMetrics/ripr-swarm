@@ -78,6 +78,27 @@ pub(super) fn ensure_command_root(root: &Path, command_name: &str) -> Result<(),
         .map_err(|error| format!("{command_name}: {error}"))
 }
 
+/// [`ensure_command_root`] for a command with no report envelope of its own:
+/// under `--json` the refusal is also the shared `cli_refusal` document
+/// (`input_unusable`, the root as typed), so an agent reading stdout is not
+/// left with nothing (#15260 did this for `cache status`). Commands that
+/// write their own refusal envelope for a bad root (`check`, `diff`,
+/// `context`, `rerun`, `agent brief`, `agent packet`) keep the plain gate, or
+/// stdout would carry two documents.
+pub(super) fn ensure_command_root_noted(root: &Path, command_name: &str) -> Result<(), String> {
+    ensure_command_root(root, command_name).map_err(|message| note_root_unusable(root, &message))
+}
+
+/// The directory-only form of [`ensure_command_root_noted`].
+pub(super) fn ensure_command_root_dir_noted(root: &Path, command_name: &str) -> Result<(), String> {
+    ensure_command_root_dir(root, command_name)
+        .map_err(|message| note_root_unusable(root, &message))
+}
+
+fn note_root_unusable(root: &Path, message: &str) -> String {
+    crate::cli::usage_refusal::input_unusable(Some(&root.to_string_lossy()), message)
+}
+
 /// The directory-only part of [`ensure_command_root`] (#15249): refuse a
 /// missing or non-directory `--root` with the shared wording naming the command
 /// actually run. A read-only command uses this form so a hostile `target` link
@@ -294,13 +315,13 @@ pub(super) fn write_stdout_chunked(text: &str) -> Result<(), String> {
         let stdout = std::io::stdout();
         let mut handle = stdout.lock();
         for chunk in text.as_bytes().chunks(CHUNK) {
-            handle
-                .write_all(chunk)
-                .map_err(|err| format!("write to stdout failed: {err}; check the reader of ripr's output is still open, then rerun"))?;
+            handle.write_all(chunk).map_err(|err| {
+                format!("write to stdout failed: {err}; check where ripr's output goes (a full disk, a closed or read-only file) and rerun; the output is incomplete")
+            })?;
         }
         handle
             .flush()
-            .map_err(|err| format!("flush stdout failed: {err}; check the reader of ripr's output is still open, then rerun"))
+            .map_err(|err| format!("flush stdout failed: {err}; check where ripr's output goes (a full disk, a closed or read-only file) and rerun; the output is incomplete"))
     }
 }
 
@@ -421,6 +442,57 @@ fn refuse_json_envelope_checked_with_format(
     );
     write_stdout_refusal_json(crate::output::compact_json::finish(rendered?, &format))?;
     Ok(error.to_string())
+}
+
+/// A supplied input path is read as typed from the current directory, while
+/// `--out` resolves against the resolved root (#18989). From a subdirectory
+/// the same relative spelling therefore names two files, and a file an
+/// earlier command wrote under the root is "not found" here. For each
+/// relative input that is absent as typed but present under `root`, say so
+/// and name the path that works. Nothing is redirected: the read that
+/// follows still uses the typed path and reports its own outcome. A path
+/// with a `..` component is left alone.
+pub(super) fn inputs_found_only_under_root(
+    root: &Path,
+    inputs: &[(&str, Option<&Path>)],
+) -> Vec<String> {
+    if root.as_os_str().is_empty() || root == Path::new(".") {
+        return Vec::new();
+    }
+    inputs
+        .iter()
+        .filter_map(|(flag, path)| {
+            let path = (*path)?;
+            // A `..` path can leave the root, so "under the root" would not
+            // be true of it; it gets no note.
+            let leaves_root = path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir));
+            if path.is_absolute() || leaves_root || path.exists() {
+                return None;
+            }
+            let under_root = root.join(path);
+            under_root.is_file().then(|| {
+                // Quoted like the other paste-able hints, so a path with a
+                // space survives the shell.
+                let working = crate::agent::loop_commands::shell_arg_for(
+                    &crate::output::path::human_path(&under_root),
+                    cfg!(windows),
+                );
+                format!(
+                    "ripr: {flag} {} is not in the current directory, where input paths are read, and this run still reads it there; the same path exists under the resolved root: pass {flag} {working}",
+                    crate::output::path::human_path(path)
+                )
+            })
+        })
+        .collect()
+}
+
+/// Print [`inputs_found_only_under_root`] on stderr, terminal-safe.
+pub(super) fn note_inputs_found_only_under_root(root: &Path, inputs: &[(&str, Option<&Path>)]) {
+    for note in inputs_found_only_under_root(root, inputs) {
+        eprintln!("{}", crate::terminal_text::terminal_safe(note));
+    }
 }
 
 #[cfg(test)]

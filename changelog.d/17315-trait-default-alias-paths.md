@@ -5,5 +5,5 @@
   re-export through another module (`pub mod pre { pub use
   crate::al::Circle; }`), a fully qualified call
   (`shapes::al::Circle::new(3)`) or a module import (`use shapes::al;
-  al::Circle::new(3)`). A test that spells both the alias and the real type
-  by the same name loses credit for both (#17315).
+  al::Circle::new(3)`). A path that names the real default type keeps its
+  credit (#17315).

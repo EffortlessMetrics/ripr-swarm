@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a React component a `.tsx`/`.jsx` test renders as JSX (`<Btn loading />`) and imports through a barrel (`export * from './btn'`, `export { Btn } from './btn'`) now relates the test, as a direct import or a call through the same barrel already did. An edit to the component no longer reads `no_static_path` with "0 related test(s)". A barrel that does not export the component under the rendered name, or a mocked barrel, still relates nothing (#18082).

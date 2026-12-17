@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 /// A changed finding bound by location to one strongly gripped seam at
 /// line 88 (#15926 gripped-seam reading).
 fn gripped_reading_fixture() -> crate::analysis::ClassifiedSeam {
@@ -63,6 +64,7 @@ fn a_gripped_seam_read_as_unreferenced_says_no_test_reaches_it() -> Result<(), S
     }
     if !reason.contains("finds no test that reaches this changed code")
         || reason.contains("tests reach it")
+        || reason.contains("could not confirm")
         || reason.contains("offers no repair start")
     {
         return Err(format!(
@@ -86,6 +88,56 @@ fn a_reached_gap_leads_an_unreferenced_reading_in_either_order() -> Result<(), S
         if class != reached.class || !reason.contains("tests reach it but do not clearly notice it")
         {
             return Err(format!("the reached gap must lead: {class:?}: {reason}"));
+        }
+    }
+    Ok(())
+}
+
+/// #18028: the open reason claims a reaching test only for a weak or
+/// reachable class whose reach stage is established; the class label prefix
+/// (the machine-facing `error.message` lead) is unchanged either way.
+#[test]
+fn open_reason_claims_reach_only_where_reach_is_established() -> Result<(), String> {
+    use crate::domain::{ExposureClass, StageState};
+    const REACHED: &str = "(tests reach it but do not clearly notice it)";
+    const UNCONFIRMED: &str = "(ripr could not confirm that a test reaches it, so it cannot tell whether tests notice it)";
+    for (class, label) in [
+        (ExposureClass::WeaklyExposed, "weak"),
+        (ExposureClass::ReachableUnrevealed, "unrevealed"),
+    ] {
+        let mut finding = located_finding("finding:reach", true);
+        finding.class = class.clone();
+        finding.ripr.reach.state = StageState::Yes;
+        let (_, reason) = open_reading(std::slice::from_ref(&finding))?;
+        if !reason.starts_with(&format!(
+            "`ripr check` reads this changed code as {label} ("
+        )) || !reason.contains(REACHED)
+            || reason.contains("could not confirm")
+        {
+            return Err(format!("{class:?} with confirmed reach: {reason}"));
+        }
+        // Negative control: the same class with an unconfirmed reach stage.
+        for state in [StageState::Weak, StageState::Unknown, StageState::Opaque] {
+            let mut unconfirmed = finding.clone();
+            unconfirmed.ripr.reach.state = state.clone();
+            let (_, reason) = open_reading(std::slice::from_ref(&unconfirmed))?;
+            if !reason.starts_with(&format!(
+                "`ripr check` reads this changed code as {label} ("
+            )) || !reason.contains(UNCONFIRMED)
+                || reason.contains("tests reach it")
+            {
+                return Err(format!("{class:?} with reach {state:?}: {reason}"));
+            }
+        }
+        // A callee-only "yes" disclaims owner invocation, so it is unconfirmed too.
+        let mut callee_only = finding.clone();
+        callee_only.ripr.reach.summary = format!(
+            "{} a helper the owner calls",
+            crate::domain::CALLEE_ONLY_REACH_PREFIX
+        );
+        let (_, reason) = open_reading(std::slice::from_ref(&callee_only))?;
+        if !reason.contains(UNCONFIRMED) || reason.contains("tests reach it") {
+            return Err(format!("{class:?} callee-only reach: {reason}"));
         }
     }
     Ok(())
@@ -1902,6 +1954,32 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
             && !note.contains("--phase before"),
         "{note}"
     );
+    // #17339: after an ended attempt, the work names the test it added, not
+    // the caged existing test, and the recheck carries an explicit base.
+    let ended = RepairStartRefusal {
+        edited_test: Some("tests/pricing.rs".to_string()),
+        recheck_base: None,
+        ..refusal
+    };
+    let ended_note = repair_start_withheld_note("/repo", "seam-1", &ended);
+    assert!(
+        ended_note.contains("the test you added (`tests/pricing.rs`)")
+            && ended_note.contains("leaving the existing tests unchanged")
+            && ended_note.contains("--base <commit before your source change>")
+            && !ended_note.contains("at_threshold_runs"),
+        "{ended_note}"
+    );
+    // A gap-bound attempt recorded its diff base: the recheck names it.
+    let gap_bound = RepairStartRefusal {
+        recheck_base: Some("abc123".to_string()),
+        ..ended
+    };
+    let gap_note = repair_start_withheld_note("/repo", "seam-1", &gap_bound);
+    assert!(
+        gap_note.contains("ripr check --root /repo --base abc123")
+            && !gap_note.contains("<commit before your source change>"),
+        "{gap_note}"
+    );
 
     // An already-gripped seam is refused with the exposed wording and,
     // having no related test, points at adding one by hand.
@@ -1932,6 +2010,8 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
     let other = RepairStartRefusal {
         reason: "not a headline repair target".to_string(),
         related_test: None,
+        edited_test: None,
+        recheck_base: None,
         kind: RefusalKind::Other,
     };
     let other_note = repair_start_withheld_note("/repo", "seam-3", &other);
@@ -2066,6 +2146,8 @@ fn held_by_uncommitted_target_reads_only_the_held_inline_reason() {
     let refusal = |reason: String| RepairStartRefusal {
         reason,
         related_test: None,
+        edited_test: None,
+        recheck_base: None,
         kind: RefusalKind::Other,
     };
     assert!(refusal(held_inline_reason("src/lib.rs")).held_by_uncommitted_target());
@@ -3074,20 +3156,68 @@ fn reuse_skips_an_attempt_that_spent_its_retry_budget() -> Result<(), String> {
     Ok(())
 }
 
-/// RIPR-SPEC-0310: only TypeScript has a gap-bound verify route; Python
-/// keeps the plain manual route of #9102.
+/// RIPR-SPEC-0026: routing is adapter identity, while user-facing repair
+/// ownership keeps JavaScript's output label for the TypeScript family's JS
+/// suffixes. This is the owner the terminal no-seam route and gap-bound
+/// record dispatch both read.
 #[test]
-fn terminal_reason_names_gap_bound_verify_only_for_typescript() {
+fn non_rust_language_preserves_javascript_output_label() {
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.js")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.mjs")),
+        Some("JavaScript")
+    );
+    assert_eq!(
+        non_rust_language(std::path::Path::new("src/pricing.ts")),
+        Some("TypeScript")
+    );
+    assert_eq!(non_rust_language(std::path::Path::new("src/lib.rs")), None);
+}
+
+/// RIPR-SPEC-0310: TypeScript-family languages have a gap-bound verify
+/// route; Python keeps the plain manual route of #9102.
+#[test]
+fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages() {
     let typescript = no_seam_inventory_reason("TypeScript", "src/pricing.ts");
     assert!(
         typescript.contains("--format check-findings-json"),
         "{typescript}"
     );
     assert!(typescript.contains("--gap-id"), "{typescript}");
+    let javascript = no_seam_inventory_reason("JavaScript", "src/pricing.js");
+    assert!(
+        javascript.contains("--format check-findings-json"),
+        "{javascript}"
+    );
+    assert!(javascript.contains("--gap-id"), "{javascript}");
+    // #18825: the route states each rule `agent verify` enforces on it, so
+    // following it cannot dead-end on a rule it never named.
+    for route in [&typescript, &javascript] {
+        for rule in [
+            "to a file inside this root",
+            "refuses a path outside the root",
+            "--gap-id <the finding's canonical_gap_id in the saved file>",
+            "records an incomplete analysis (its `analysis_outcome.analysis_complete` is not true)",
+            "ends at the hand-written test and the project's own test run",
+        ] {
+            assert!(route.contains(rule), "route lost {rule:?}: {route}");
+        }
+        // The check screen prints no `Gap ID` line for these findings, so the
+        // route must not send the reader there for the id.
+        assert!(!route.contains("printed by check"), "{route}");
+    }
     let python = no_seam_inventory_reason("Python", "pricing/core.py");
     assert!(!python.contains("check-findings-json"), "{python}");
+    assert!(!python.contains("analysis_complete"), "{python}");
     assert!(
-        python.contains("run the printed verify command"),
+        python.contains("If it names a missing discriminator"),
+        "{python}"
+    );
+    assert!(
+        python.contains("If it prints a verify command, run it."),
         "{python}"
     );
 }
@@ -3099,7 +3229,7 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript() {
 fn plain_terminal_reason_swaps_only_jargon() {
     for (language, file) in [
         ("TypeScript", "src/pricing.ts"),
-        ("Python", "pricing/core.py"),
+        ("JavaScript", "src/pricing.js"),
     ] {
         let shared = no_seam_inventory_reason(language, file);
         let plain = no_seam_inventory_reason_plain(language, file);
@@ -3250,6 +3380,19 @@ fn disabled_python_scope_languages_requires_all_routed_python_and_disabled() {
             "{scope:?} under {enabled:?} must not read as disabled-Python"
         );
     }
+}
+
+/// TypeScript-family and Python items carry the conditional gap-bound start;
+/// unsupported non-Rust languages do not.
+#[test]
+fn gap_bound_start_pointer_includes_javascript_and_excludes_perl() {
+    for language in ["TypeScript", "JavaScript", "Python"] {
+        assert!(
+            gap_bound_start_pointer(language).contains("--gap-id"),
+            "{language}"
+        );
+    }
+    assert!(gap_bound_start_pointer("Perl").is_empty());
 }
 
 /// #13791: the route names `check --format agent` first (the remedy a
@@ -3590,6 +3733,12 @@ fn ambiguous_candidates_describe_what_tells_them_apart() {
         text.starts_with(entry.seam.id().as_str())
             && text.contains("`amount >= discount_threshold`")
             && text.contains("in pricing::discounted_total"),
+        "{text}"
+    );
+    // #18062: the line tells apart candidates whose kind, expression and
+    // owner are identical (two `None =>` arms in one function).
+    assert!(
+        text.ends_with(&format!(", line {})", entry.seam.display_line())),
         "{text}"
     );
     let mut long = gate_entry(SeamGripClass::Ungripped, Vec::new());

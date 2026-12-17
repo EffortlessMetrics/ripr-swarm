@@ -16,6 +16,9 @@
 //! assertion, and the #16969 dropped boolean operand rule keeps an `exposed`
 //! verdict; an unsupported expression fails closed for both.
 //!
+//! The case and trim methods of a literal-bound plain ASCII string are folded
+//! too (#17985, `string_methods`).
+//!
 //! `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
 //! string are also folded (#12296), but only for the built-in globals: a
 //! parameter of the owner named `String` or `JSON` refuses the fold, and so
@@ -113,6 +116,54 @@ pub(crate) fn return_expressions_agree(
     .flatten()
 }
 
+/// #17759: `Some(true)` when, for the literal `arguments` bound to `params`,
+/// the `condition` selects the `removed` arm of a collapsed conditional
+/// (`selects_when_truthy` names the condition value that does) AND the removed
+/// and the `kept` arm evaluate to different values. `Some(false)` when the
+/// call never enters the removed arm or both arms agree there; `None` when
+/// any part is outside the supported subset. Only an argument that selects
+/// the removed arm can be a witness, so a condition read as a truthy string
+/// or number (`proto ? ..`) is judged on the argument's literal truthiness.
+pub(crate) fn collapsed_arm_differs(
+    file: &Path,
+    arms: (&str, &str, &str),
+    selects_when_truthy: bool,
+    params: &[String],
+    arguments: &[String],
+) -> Option<bool> {
+    if params.is_empty() || params.len() != arguments.len() {
+        return None;
+    }
+    let (condition, removed, kept) = (arms.0.to_string(), arms.1.to_string(), arms.2.to_string());
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let condition = parse_expression(file, allocator, &condition)?;
+        let removed = parse_expression(file, allocator, &removed)?;
+        let kept = parse_expression(file, allocator, &kept)?;
+        let mut values = Vec::new();
+        for argument in &arguments {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+        }
+        let env: Env = params.iter().cloned().zip(values.iter().cloned()).collect();
+        let truthy = match evaluate(&condition.expression, &env, 0)? {
+            Val::Bool(flag) => flag,
+            Val::Num(number) => number != 0.0 && !number.is_nan(),
+            Val::Str(text) => !text.is_empty(),
+        };
+        if truthy != selects_when_truthy {
+            return Some(false);
+        }
+        Some(!same_value(
+            &evaluate(&removed.expression, &env, 0)?,
+            &evaluate(&kept.expression, &env, 0)?,
+        ))
+    })
+    .ok()
+    .flatten()
+}
+
 /// The numbers the old and the new `return` expression evaluate to for the
 /// literal `arguments` bound to `params`, or `None` when either side or any
 /// argument is outside the supported subset or does not evaluate to a number.
@@ -202,8 +253,8 @@ pub(crate) fn expected_literal_splits_versions(
 }
 
 /// Whether some probe input makes the two expressions evaluate to different
-/// values. Only numeric arguments are varied; others keep their asserted
-/// value. Bounded so an owner with many parameters stays cheap.
+/// values. Numeric arguments are shifted; a boolean or string argument takes
+/// the few probe values of `string_methods::probe_axis`. Bounded so an owner with many parameters stays cheap.
 fn separated_on_probe_grid(
     old: &Expression<'_>,
     new: &Expression<'_>,
@@ -246,7 +297,10 @@ fn separated_on_probe_grid(
                 }
                 axis
             }
-            other => vec![other.clone()],
+            // #17985: a flag is flipped and a string re-cased, padded and
+            // emptied, so `a && b` against `a || b` and `s.toLowerCase()`
+            // against `s` are separated.
+            other => string_methods::probe_axis(other),
         })
         .collect();
     let mut combinations: usize = 1;
@@ -408,11 +462,34 @@ fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val>
                 evaluate(&conditional.alternate, env, next)
             }
         }
-        Expression::CallExpression(call) => {
-            math_call(call, env, next).or_else(|| conversion_call(call, env, next))
-        }
+        Expression::CallExpression(call) => math_call(call, env, next)
+            .or_else(|| conversion_call(call, env, next))
+            .or_else(|| string_methods::string_method_call(call, env, next)),
         _ => None,
     }
+}
+
+/// The direct option reader calls this only on a literal or a binary
+/// expression over literals. JavaScript string concatenation here also
+/// handles `true + "suffix"` without widening the general evaluator.
+pub(super) fn option_fallback_value(
+    expr: &Expression<'_>,
+) -> Option<spread_override_guard::LiteralValue> {
+    use spread_override_guard::LiteralValue;
+    let env = Env::new();
+    if let Expression::BinaryExpression(binary) = expr
+        && binary.operator == BinaryOperator::Addition
+        && (binary.left.is_string_literal() || binary.right.is_string_literal())
+    {
+        let left = to_text(&evaluate(&binary.left, &env, 0)?)?;
+        let right = to_text(&evaluate(&binary.right, &env, 0)?)?;
+        return Some(LiteralValue::Text(left + &right));
+    }
+    Some(match evaluate(expr, &env, 0)? {
+        Val::Bool(value) => LiteralValue::Word(if value { "true" } else { "false" }),
+        Val::Num(value) => LiteralValue::Number(value.to_bits()),
+        Val::Str(value) => LiteralValue::Text(value),
+    })
 }
 
 fn finite(value: f64) -> Option<Val> {
@@ -613,5 +690,6 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
     }
 }
 
+mod string_methods;
 #[cfg(test)]
 mod tests;
