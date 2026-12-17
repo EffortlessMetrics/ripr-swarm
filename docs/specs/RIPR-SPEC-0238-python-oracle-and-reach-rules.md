@@ -320,11 +320,20 @@ one changed raise only (#12952); the general class-only table row stays weak.
    name assigned more than once in the file is not resolved. Any other non-literal pattern keeps
    `exact_error_variant` / strong (Decision 5).
    Change-aware reading (#9185): when the changed line is a message-only edit
-   of one `raise Exc("...")` (same exception expression, one literal string
-   argument on each side, no f-string), the old and the new message are both
-   known. If EVERY strong `exact_error_variant` assertion of the strong related
-   tests is a `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with
-   a literal pattern made of literal characters (`.` is read as the regex
+   of one `raise Exc("...")` (same exception expression, one message
+   argument on each side), the old and the new message are both known. The
+   message is a string literal, an f-string, or a literal `"..." % value` /
+   `"...".format(...)` template whose interpolated values are names, dotted
+   attributes, literals or tuples of them (#17760). Each value is unknown
+   text, and the edit is read only when both sides interpolate the same values
+   with the same conversion and format spec, in the same order. A pattern
+   matches such a message when it matches inside one literal run, and matches
+   neither when no match can cover a literal character (its outcome then
+   depends on the values alone, which the edit does not change); a pattern
+   that may straddle a value and the literal text fails open. If EVERY
+   strong `exact_error_variant` assertion of the strong related tests is a
+   `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with a
+   literal pattern made of literal characters (`.` is read as the regex
    wildcard) that matches both messages, the patterns pin only the exception
    class and the finding is `weakly_exposed` with missing discriminator
    `message "<new message>"`. A literal pattern that matches NEITHER message
@@ -362,7 +371,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    for a test that does discriminate (a missed credit), never `exposed` for
    one that does not. One pattern that matches exactly one of the two
    messages, regex syntax in a pattern, a non-literal pattern, a comparison of
-   `str(exc.value)`, an f-string message, an exception class change and a
+   `str(exc.value)`, an unreadable interpolated message (a call, subscript or
+   operator value, a changed value, or an unreadable `%` / `format`
+   specifier), an exception class change and a
    matches-neither pattern under any other raised class fail open and keep
    the existing verdict.
    Argument evaluated first (#18850): when the changed line is a predicate
@@ -390,6 +401,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `eval`, `setattr`) or a non-function owner leaves the message unresolved
    and keeps the existing verdict (#9185, the attrs `default_if_none`
    instance).
+   A multi-line `raise Exc(` reads the same way when the changed line is its
+   one message argument between the opening `raise Exc(` line and a closing
+   `)` line, or that argument followed by the closing `)` on the same line
+   (the wcwidth form `    f"...")`, #17760).
    Class-attribute text (#15294): when the changed line is a message-only
    edit of a one-line `name = "..."` or `name: T = "..."` directly in a class
    body (the owner is the class), the change is `exposed` only if a related
@@ -1303,15 +1318,27 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    local the test binds once to the whole `<bound receiver>.m(...)` result,
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line
-   writes, or, for a changed condition, one the owner stores after it;
+   writes (a quoted key is a string, a decimal integer key is an integer,
+   and no other key spelling is read), or, for a changed condition, one
+   its own branches store, or, for a changed `name = ...`, one whose
+   stored value reads `name` or that the branches of a later condition
+   naming `name` store, #18730; a key or keyword counts only at the top
+   level of the result, so a change inside a nested display or a nested
+   call's arguments selects the key that holds it, never a same-named key
+   of the result, #18920;
    the test must not change `r` in place or pass it, positionally, starred
    or by keyword, to any call other than a bare read-only builtin such as
    `len` that neither the test nor its module rebinds, or a unittest
    `self.assertX` method, nor bind it to another name (`alias = r`, a tuple
-   target, a walrus), #18706; arguments are read from the
-   parsed test body, so `assert normalize((r))`, `normalize(payload=r)`,
-   `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
-   parse counts every call argument; and the assertion must follow the bind at the same
+   target, a walrus), #18706; every use of `r` is read from the parsed
+   test body and must be a comparison operand, a truth test, a read-only
+   key or attribute read, such an argument, a loop iterable, an f-string
+   value or a bare expression, so `assert normalize((r))`,
+   `normalize(payload=r)`, `alias = [r][0]`, a rebinding of `r` and a use
+   inside a lambda, comprehension or nested scope withhold, and a body that
+   does not parse withholds, #18730 (a value read out of `r` and then
+   changed, such as `r.get("a").clear()` or `inner = r["a"]` followed by
+   `inner.append(1)`, is not yet traced, #18742); and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
    body, #17865; the assertion must read such a local exactly once and
    must not call the method itself, since `first == second`,

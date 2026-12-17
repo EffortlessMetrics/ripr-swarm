@@ -3405,3 +3405,6 @@ fn agent_incomplete_run_names_the_triage_selected_explain_route() -> Result<(), 
     }
     Ok(())
 }
+
+/// #19556: changed files outside a nested `--root` on agent stdout.
+mod outside_root_tests;
