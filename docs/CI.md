@@ -37,9 +37,16 @@ Opted-in `run-context.txt` declares
 `command_semantics=normalized-test-selection` and
 `native_list_supervision=native-list-v1`. Its `command` is the selected test
 set, not the full argv. The verifier requires the exact scoped configuration
-and NUL-delimited actual argv for the partition list, full list on shard 1, and
-run. Ephemeral configuration paths may differ between shards; each shard must
-use one path consistently. The same four commit-bound input blobs remain
+and a NUL-delimited argv receipt for the partition list, full list on shard 1,
+and run. Each receipt is the step's declaration, written with `printf` on the
+line before the native call. It is not an observation of the process that ran
+(#17205). The verifier requires each declaration to equal the canonical argv,
+and `xtask/tests/rust_gate_workflow_contract.rs` requires the three native call
+lines in the committed step to be the canonical commands, so the declared and
+executed text agree in the authenticated workflow blob. Nothing in the lane
+records the argv a selection command received; the `discovery/` frames observe
+the listing of each test binary only. Ephemeral configuration paths may differ
+between shards; each shard must use one path consistently. The same four commit-bound input blobs remain
 mandatory. The required verifier caller supplies
 `--require-native-list-supervision`, so removing both mode fields cannot select
 the legacy contract. Unchanged legacy callers keep their original options and
