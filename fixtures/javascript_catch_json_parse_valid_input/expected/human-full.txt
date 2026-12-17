@@ -39,7 +39,7 @@ Preview actionability
   category: complete_repair_packet
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `result == null` in the related test, shaped like `expect(safeParse('{"a":1}')).toBe(expected)`
+  repair action: add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{"a":1}'), expected)`
   raw evidence: src/safe.js:6 (typescript_preview_probe) source=probe:src_safe.js:typescript_preview:5e30c851 owner=safeParse
 
 Static exposure
@@ -72,7 +72,7 @@ JavaScript preview card (advisory)
   verify: node --test tests/safe.test.js
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `result == null` in the related test, shaped like `expect(safeParse('{"a":1}')).toBe(expected)`
+  repair action: add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{"a":1}'), expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -82,7 +82,7 @@ JavaScript repair packet (advisory)
   canonical gap: gap:typescript:typescript_preview:5e30c851
   source: safeParse at src/safe.js:6
   related test: tests/safe.test.js::parses valid json
-  oracle: expect(safeParse('{"a":1}')).toBe(expected)
+  oracle: assert.strictEqual(safeParse('{"a":1}'), expected)
   edit surface: tests/safe.test.js
   verify: node --test tests/safe.test.js
   receipt: ripr receipt write --gap gap:typescript:typescript_preview:5e30c851 --verify-command 'node --test tests/safe.test.js' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-5e30c851.json
