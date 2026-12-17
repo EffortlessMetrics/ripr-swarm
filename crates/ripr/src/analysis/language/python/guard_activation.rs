@@ -25,7 +25,7 @@ use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
     CallRow, canonical_decimal, literals_equal, resolve_operand, simple_comparison_operands,
-    strong_owner_call_rows_with_gaps, unrebound_constants,
+    strong_owner_call_rows_expanding_loops, unrebound_constants,
 };
 use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
@@ -46,6 +46,9 @@ pub(super) struct GuardedArmGap {
     /// The gap is not an untaken arm: every strong assertion reads the owner
     /// only through a further method call (`arm_activation.rs`, #9429).
     pub(super) chained_receiver: bool,
+    /// The changed line sits in a clause no input can run (an `else` behind
+    /// a `try` body that always returns), so no test input is missing.
+    pub(super) no_input_runs: bool,
 }
 
 /// Evidence that a changed line sits inside guarding arm(s) no strong
@@ -173,7 +176,7 @@ fn guarded_arm_gap(
     let readable_chains = readable_whole(&else_chains);
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
-        strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
+        strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
     if rows.is_empty() {
         // No strong related test binds a readable literal input, so static
         // evidence cannot see reachability either way; the existing oracle
@@ -334,6 +337,7 @@ fn guarded_arm_gap(
         observed_values,
         reason,
         chained_receiver: false,
+        no_input_runs: false,
     })
 }
 
@@ -812,8 +816,9 @@ pub(super) fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
     mask
 }
 
-/// Conditions of simple `if X:` statements in the changed line's own block
-/// that precede it and always leave the owner (`return`/`raise` as the last
+/// Conditions of simple `if X:` statements that precede the changed line in
+/// its own block, or precede the header of a block that encloses it, and
+/// always leave the owner (`return`/`raise` as the last
 /// body statement, no `elif`/`else` chain). The changed line runs only for
 /// inputs that fail every such condition. Anything the reader cannot place
 /// honestly yields no entry, which keeps the existing verdict.
@@ -827,7 +832,7 @@ fn early_exit_conditions(
     let Some(changed_index) = changed_line.checked_sub(1) else {
         return Vec::new();
     };
-    let (Some(changed), Some(block_indent)) =
+    let (Some(changed), Some(mut block_indent)) =
         (lines.line(changed_index), lines.indent(changed_index))
     else {
         return Vec::new();
@@ -854,13 +859,26 @@ fn early_exit_conditions(
             continue;
         }
         if indent < block_indent {
-            // Left the changed line's block; enclosing levels are not read.
-            break;
+            // The header of the enclosing block (#17965). An exit that
+            // precedes it in its own block leaves the owner before the
+            // header runs, so the walk continues one level out. A line that
+            // is not a block header (a wrapped statement's first line) cannot
+            // be placed, and the read stops there.
+            if !super::arm_activation::strip_comment(trimmed)
+                .trim_end()
+                .ends_with(':')
+            {
+                break;
+            }
+            block_indent = indent;
+            continue;
         }
         if indent > block_indent {
             continue;
         }
-        let Some(condition) = trimmed
+        // A trailing comment on the header (`if n >= 90:  # top grade`) is
+        // not part of the condition.
+        let Some(condition) = super::arm_activation::strip_comment(trimmed)
             .strip_prefix("if ")
             .and_then(|rest| rest.trim_end().strip_suffix(':'))
         else {

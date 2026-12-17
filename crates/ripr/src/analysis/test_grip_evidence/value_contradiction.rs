@@ -488,6 +488,22 @@ impl PointerReturnChange {
     /// Refuse only a completed comparison that proves this call misses the
     /// change. Unknown folds and equivalent rewrites keep today's reading.
     pub(in crate::analysis) fn is_invisible_at_call(&self, call: &str) -> bool {
+        self.is_invisible_at_call_in(call, None)
+    }
+
+    /// [`Self::is_invisible_at_call`], with a plain-name argument read as the
+    /// integer literal its one immutable `let` binds in `test_body` (#17956,
+    /// see [`let_bound_argument`]), so a derived pin reads `owner(n)` under
+    /// `let n = 0;` as the bare call does.
+    pub(in crate::analysis) fn is_invisible_at_call_in_test(
+        &self,
+        call: &str,
+        test_body: &str,
+    ) -> bool {
+        self.is_invisible_at_call_in(call, Some(test_body))
+    }
+
+    fn is_invisible_at_call_in(&self, call: &str, test_body: Option<&str>) -> bool {
         let Some(baseline) = self.folded_baseline() else {
             return false;
         };
@@ -499,7 +515,12 @@ impl PointerReturnChange {
         };
         let environment = BTreeMap::new();
         let mut values = Vec::new();
-        for argument in super::split_top_level_commas(&inside) {
+        let arguments = super::split_top_level_commas(&inside);
+        let arguments = match test_body {
+            Some(body) => let_bound_argument::with_let_bound_literals(body, arguments),
+            None => arguments,
+        };
+        for argument in arguments {
             let Some(value) = fold_expression(&argument, &environment) else {
                 return false;
             };
@@ -513,6 +534,29 @@ impl PointerReturnChange {
             _ => false,
         }
     }
+}
+
+/// #17347: [`change_is_invisible_to_every_assertion`] after the module
+/// integer consts the owner names are read as their literals; see
+/// [`module_const_inline`]. `changed_new_lines` are the new-side lines the
+/// diff adds or removes in the owner's file. `None` when the owner names none
+/// or any refusal there applies.
+pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&TestSummary],
+    file_source: impl FnOnce() -> Option<&'s str>,
+    changed_new_lines: &[usize],
+) -> Option<InvisibilityReason> {
+    let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
+        owner,
+        before,
+        after,
+        file_source,
+        changed_new_lines,
+    )?;
+    change_is_invisible_to_every_assertion(&inlined, &before, &after, tests)
 }
 
 /// Whether the changed expression is invisible to every call the related
@@ -733,6 +777,10 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
             let Some((receiver, call_arguments)) = read else {
                 return false;
             };
+            // #17956: `let n = 0; assert_eq!(owner(n), 0)` is the call
+            // `owner(0)`.
+            let call_arguments =
+                let_bound_argument::with_let_bound_literals(test.body.as_str(), call_arguments);
             // #14840: each version flattens a record literal argument into
             // the fields it reads.
             let (Some(current_values), Some(baseline_values)) = (
@@ -2461,6 +2509,8 @@ mod branch_line;
 mod call_wrapper_peel;
 mod enum_cast_receiver;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
+mod let_bound_argument;
+mod module_const_inline;
 mod owner_fold;
 mod tuple_guard;
 pub(in crate::analysis) use branch_line::skipped_branch_change;

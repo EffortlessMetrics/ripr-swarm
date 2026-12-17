@@ -1495,6 +1495,16 @@ impl OwnerCallIdentity {
         if let Some(scopes) = index.proptest_name_scopes(test) {
             return Some(scopes);
         }
+        // A doc example's scopes are its own synthetic crate's, not those of
+        // the file that holds the comment (#19478).
+        if let Some(source) = index.doctest_source(test) {
+            return crate::analysis::syntax::name_scopes_for_fn(
+                source,
+                test.start_line,
+                crate::analysis::facts::DOCTEST_FUNCTION_NAME,
+            )
+            .map(Arc::new);
+        }
         index
             .source_syntax
             .get(index, &test.file)?
@@ -1506,7 +1516,9 @@ impl OwnerCallIdentity {
         // `crate::`, `self::`, `super::` and local modules name the owner's
         // modules only from the owner's own crate: same package, same crate
         // within it.
+        // A doc example is its own crate even though its file is the owner's.
         let same_crate = self.owner_crate.is_some()
+            && index.doctest_source(test).is_none()
             && self.layout.class(index, &test.file) == self.owner_crate
             && package_key_in(index, &test.file) == self.owner_package;
         TestScope {
@@ -4208,6 +4220,38 @@ fn call_sites(body: &str, name: &str, with_methods: bool) -> Vec<(Option<Vec<Str
         .collect()
 }
 
+/// The type each call of `name` in `body` is path-qualified to (#19631):
+/// the last segment of `T::name(..)` / `a::T::name(..)`, one per call site.
+/// `None` when any site is a bare call, a method call (`x.name(..)`), or a
+/// qualifier this scan cannot read (`<T as Tr>::name`, a generic segment),
+/// since then the call may name any same-named function, and when the name
+/// is mentioned anywhere else (a path not called in place, a nested `fn
+/// name`). Comments and strings are masked.
+pub(super) fn path_qualified_call_types(body: &str, name: &str) -> Option<Vec<String>> {
+    let sites = call_sites(body, name, true);
+    // Every mention must be such a call: a path not called in place
+    // (`let f = Size::add;`, `.map(Size::add)`) or a nested `fn name` may
+    // still run a same-named function.
+    let masked = mask_comments_and_strings(body);
+    let bare = name.strip_prefix("r#").unwrap_or(name);
+    let mentions = masked
+        .match_indices(bare)
+        .filter(|(start, _)| {
+            !ident_char_before(&masked, *start) && !ident_char_at(&masked, start + bare.len())
+        })
+        .count();
+    if mentions != sites.len() {
+        return None;
+    }
+    sites
+        .into_iter()
+        .map(|(qualifier, is_method)| match qualifier {
+            Some(mut segments) if !is_method => segments.pop(),
+            _ => None,
+        })
+        .collect()
+}
+
 /// [`call_sites`] with each site's byte offset of the name in `body`.
 fn call_site_offsets(
     body: &str,
@@ -4366,42 +4410,74 @@ pub(in crate::analysis) fn text_calls_owner(
 ) -> bool {
     call_sites(text, &owner.name, true)
         .into_iter()
-        .any(|(qualifier, is_method)| match qualifier {
-            None => false,
-            // A method call reaches only a method, a bare call a free function.
-            Some(segments) if segments.is_empty() => match owner.item.container {
-                FunctionContainer::Inherent { .. }
-                | FunctionContainer::TraitImpl { .. }
-                | FunctionContainer::Trait { .. } => is_method,
-                FunctionContainer::Free | FunctionContainer::Local => {
-                    !is_method && !test_file_defines_fn(index, test, owner)
-                }
-                FunctionContainer::Unknown => false,
-            },
-            // A method is reached as `Type::name(..)` only through its own
-            // self type; when another type of that name defines a method of
-            // that name, the module path must also resolve to the owner.
-            Some(segments) if owner.item.container != FunctionContainer::Free => {
-                match (&owner.impl_context, segments.last()) {
-                    (FunctionImplContext::Impl { self_type }, Some(last)) if self_type == last => {
-                        let rival = index.functions().iter().any(|other| {
+        .any(|(qualifier, is_method)| site_calls_owner(index, owner, test, qualifier, is_method))
+}
+
+/// #19638: whether `text` spells at least one call of the owner's name and
+/// every such call settles on the owner under [`text_calls_owner`]'s rules.
+/// A line that also calls a same-named rival (`C::check(50) && check(10)`)
+/// is refused: the single-site argument readers cannot tell which call's
+/// arguments they read. Method syntax never reaches an associated function
+/// without a `self` receiver, so a method site counts only for an owner that
+/// takes one.
+pub(in crate::analysis) fn text_calls_only_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    text: &str,
+) -> bool {
+    let sites = call_sites(text, &owner.name, true);
+    !sites.is_empty()
+        && sites.into_iter().all(|(qualifier, is_method)| {
+            (!is_method || owner.item.has_self_param)
+                && site_calls_owner(index, owner, test, qualifier, is_method)
+        })
+}
+
+/// One call site of [`text_calls_owner`].
+fn site_calls_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    qualifier: Option<Vec<String>>,
+    is_method: bool,
+) -> bool {
+    match qualifier {
+        None => false,
+        // A method call reaches only a method, a bare call a free function.
+        Some(segments) if segments.is_empty() => match owner.item.container {
+            FunctionContainer::Inherent { .. }
+            | FunctionContainer::TraitImpl { .. }
+            | FunctionContainer::Trait { .. } => is_method,
+            FunctionContainer::Free | FunctionContainer::Local => {
+                !is_method && !test_file_defines_fn(index, test, owner)
+            }
+            FunctionContainer::Unknown => false,
+        },
+        // A method is reached as `Type::name(..)` only through its own
+        // self type; when another type of that name defines a method of
+        // that name, the module path must also resolve to the owner.
+        Some(segments) if owner.item.container != FunctionContainer::Free => {
+            match (&owner.impl_context, segments.last()) {
+                (FunctionImplContext::Impl { self_type }, Some(last)) if self_type == last => {
+                    let rival = index.functions().iter().any(|other| {
                             other.name == owner.name
                                 && other.id != owner.id
                                 && matches!(&other.impl_context,
                                     FunctionImplContext::Impl { self_type: own } if own == self_type)
                         });
-                        let module = &segments[..segments.len() - 1];
-                        !rival
-                            || (!module.is_empty()
-                                && module_path_of(owner, true).is_some_and(|path| {
-                                    anchored_rest(index, owner, test, module) == Some(&path[..])
-                                }))
-                    }
-                    _ => false,
+                    let module = &segments[..segments.len() - 1];
+                    !rival
+                        || (!module.is_empty()
+                            && module_path_of(owner, true).is_some_and(|path| {
+                                anchored_rest(index, owner, test, module) == Some(&path[..])
+                            }))
                 }
+                _ => false,
             }
-            Some(segments) => qualified_call_names_owner(index, owner, test, &segments),
-        })
+        }
+        Some(segments) => qualified_call_names_owner(index, owner, test, &segments),
+    }
 }
 
 /// Like [`text_calls_owner`], but resolves bare production calls through
@@ -4640,6 +4716,22 @@ fn own_crate_names_of(
     test: &TestSummary,
     index: &RustIndex,
 ) -> BTreeSet<String> {
+    // rustdoc compiles a doc example as its own crate that depends on the
+    // library, so it names the library through its import names, though its
+    // file is under `src/` (#19478). They are read from the manifest
+    // snapshot that admitted the example, as its reach does
+    // (`doctest_calls_free_owner`), not from the checkout's package names.
+    if index.doctest_source(test).is_some() {
+        return super::owner_pin::target_root(owner_file, index, &BTreeSet::new())
+            .map(|owner_root| {
+                index
+                    .member_crates
+                    .test_import_names(&test.file, &owner_root, true)
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
     let test_package = package_key_in(index, &test.file);
     let same_package = test_package.as_deref() == owner_package;
     let mut names = BTreeSet::new();
@@ -6291,8 +6383,11 @@ fn qualified_call_names_owner(
         // `crate` names the test's own crate target: it is the owner's only
         // when the test file belongs to the owner's target (a `main.rs` or
         // `src/bin` test is another crate).
+        // A doc example is another crate: `crate::` there names the example
+        // itself, never the library (#19478).
         Some((first, rest)) if first == "crate" => (
-            package_key_in(index, &test.file) == owner_package
+            index.doctest_source(test).is_none()
+                && package_key_in(index, &test.file) == owner_package
                 && !under_tests_dir(&test.file)
                 && !under_tests_dir(&owner.file)
                 && layout.class(index, &test.file).as_deref() == Some(owner_crate.as_str()),
@@ -6300,9 +6395,14 @@ fn qualified_call_names_owner(
         ),
         Some((first, rest)) => (
             names.contains(first)
-                && !index.files().get(&test.file).is_some_and(|facts| {
-                    mentions_word(&facts.data().source, &format!("mod {first}"))
-                }),
+                && !index.doctest_source(test).map_or_else(
+                    || {
+                        index.files().get(&test.file).is_some_and(|facts| {
+                            mentions_word(&facts.data().source, &format!("mod {first}"))
+                        })
+                    },
+                    |source| mentions_word(source, &format!("mod {first}")),
+                ),
             rest,
         ),
         None => (false, qualifier),

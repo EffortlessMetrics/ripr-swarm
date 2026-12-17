@@ -667,6 +667,89 @@ fn an_anchored_output_that_lands_on_an_input_is_refused() -> Result<(), String> 
     Ok(())
 }
 
+/// #18989: a relative input that an earlier command wrote under the root is
+/// not in the subdirectory. The read still uses the typed path, and the
+/// command now names the path that works. No note when the path is absent in
+/// both places, or when `--root .` pins the subdirectory.
+#[test]
+fn a_relative_input_found_only_under_the_root_is_named() -> Result<(), String> {
+    let fixture = Fixture::new("root-anchored-input-note")?;
+    let gate = fixture.input("gate.json")?;
+    fixture.run_ok(&fixture.subdir, &["baseline", "create", "--from", &gate])?;
+    fixture.assert_file(".ripr/gate-baseline.json")?;
+    // The printed path uses display separators, so the assertions name the
+    // repository directory and the file rather than one host spelling.
+    let note = "is not in the current directory";
+    let working = "repo/.ripr/gate-baseline.json";
+
+    for args in [
+        vec![
+            "baseline",
+            "update",
+            "--baseline",
+            ".ripr/gate-baseline.json",
+            "--current",
+            &gate,
+            "--remove-resolved",
+        ],
+        vec![
+            "baseline",
+            "diff",
+            "--baseline",
+            ".ripr/gate-baseline.json",
+            "--current",
+            &gate,
+        ],
+        vec![
+            "zero",
+            "status",
+            "--delta",
+            &gate,
+            "--baseline",
+            ".ripr/gate-baseline.json",
+        ],
+        vec!["plus", "--gap-ledger", ".ripr/gate-baseline.json"],
+    ] {
+        let output = fixture.run(&fixture.subdir, &args)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !stderr.contains(note) || !stderr.contains(working) {
+            return Err(format!(
+                "{args:?}: the miss must name the file under the root:\n{stderr}"
+            ));
+        }
+    }
+
+    // Controls: absent in both places, and a pinned root.
+    for args in [
+        vec![
+            "baseline",
+            "diff",
+            "--baseline",
+            ".ripr/absent.json",
+            "--current",
+            &gate,
+        ],
+        vec![
+            "baseline",
+            "diff",
+            "--root",
+            ".",
+            "--baseline",
+            ".ripr/gate-baseline.json",
+            "--current",
+            &gate,
+        ],
+    ] {
+        let output = fixture.run(&fixture.subdir, &args)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.contains(note) {
+            return Err(format!("{args:?}: no note expected:\n{stderr}"));
+        }
+    }
+    ignore_remove_dir_all(&fixture.base);
+    Ok(())
+}
+
 /// F3: `--out-jsonl` is compared with the reports after anchoring, so an
 /// absolute `--out` in another directory and a relative `--out-jsonl` that
 /// shares its file name are different files under `--root`, while identical
@@ -877,6 +960,41 @@ mod linked_output_trees {
         )?;
         fixture.assert_file("target/ripr/reports/ripr-zero-status.json")?;
         fixture.assert_untouched(&fixture.subdir, "zero status control")
+    }
+
+    /// #19644: `rerun --out` joined a typed relative path onto the resolved
+    /// root with no containment check, so a committed `.ripr` link redirected
+    /// the report.
+    #[test]
+    fn rerun_refuses_a_linked_ripr_tree_under_the_root() -> Result<(), String> {
+        let fixture = Fixture::new("root-linked-rerun")?;
+        write(
+            &fixture.root.join("crates/core/tests/pick.rs"),
+            "#[test]\nfn picks_one() {\n    assert_eq!(core::pick(2), 1);\n}\n",
+        )?;
+        let outside = fixture.base.join("outside");
+        std::fs::create_dir_all(&outside).map_err(|error| format!("mkdir: {error}"))?;
+        link(&outside, &fixture.root.join(".ripr"))?;
+        let rerun = [
+            "rerun",
+            "--changed-test",
+            "crates/core/tests/pick.rs",
+            "--out",
+            ".ripr/rerun.txt",
+        ];
+        // Discovered root from a subdirectory, and a typed relative root.
+        refused(&fixture, &fixture.subdir, &rerun)?;
+        let mut typed_root = rerun.to_vec();
+        typed_root.extend(["--root", "../.."]);
+        refused(&fixture, &fixture.subdir, &typed_root)?;
+        outside_is_empty(&outside)?;
+
+        // Control: a normal directory is written under the root.
+        std::fs::remove_file(fixture.root.join(".ripr"))
+            .map_err(|error| format!("unlink: {error}"))?;
+        fixture.run_ok(&fixture.subdir, &rerun)?;
+        fixture.assert_file(".ripr/rerun.txt")?;
+        fixture.assert_untouched(&fixture.subdir, "rerun control")
     }
 
     #[test]

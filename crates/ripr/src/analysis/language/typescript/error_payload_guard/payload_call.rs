@@ -20,7 +20,9 @@ use super::*;
 /// owner is reached through another function or an alias, which this guard
 /// does not read), or when `observed` names the owner. A plain local
 /// (`assert.throws(bad, ...)`) is read through its one-line binding in the
-/// body. Anything else, including an unread `observed`, is `false`.
+/// body, with or without a type annotation. A string-literal member key
+/// (`lib['parse']`) names the owner too. Anything else, including an
+/// unread `observed`, is `false`.
 pub(crate) fn payload_call_may_reach_owner(
     test_body: &str,
     observed: Option<&str>,
@@ -30,9 +32,13 @@ pub(crate) fn payload_call_may_reach_owner(
     if !names_word(&body, owner_name) {
         return true;
     }
-    let Some(observed) = observed.map(ts_mask_literals_and_comments) else {
+    let Some(raw_observed) = observed else {
         return false;
     };
+    if names_bracket_key(raw_observed, owner_name) {
+        return true;
+    }
+    let observed = ts_mask_literals_and_comments(raw_observed);
     if names_word(&observed, owner_name) {
         return true;
     }
@@ -68,8 +74,11 @@ fn binding_line<'a>(body: &'a str, local: &str) -> Option<&'a str> {
             .iter()
             .find_map(|keyword| line.strip_prefix(keyword))
         {
-            let rest = rest.trim_start().strip_prefix(local)?;
-            let rest = rest.trim_start().strip_prefix('=')?;
+            let rest = rest.trim_start().strip_prefix(local)?.trim_start();
+            if let Some(annotated) = rest.strip_prefix(':') {
+                return initializer_after_annotation(annotated);
+            }
+            let rest = rest.strip_prefix('=')?;
             return (!rest.starts_with('=')).then_some(rest);
         }
         let rest = line
@@ -80,6 +89,39 @@ fn binding_line<'a>(body: &'a str, local: &str) -> Option<&'a str> {
     });
     let line = found.next()?;
     found.next().is_none().then_some(line)
+}
+
+/// Whether `observed` selects `word` through a string-literal member key
+/// (`lib['parse'](...)`, `lib["parse"]`, `` lib[`parse`] ``). The literal
+/// masker hides such a key, though it names the called member.
+fn names_bracket_key(observed: &str, word: &str) -> bool {
+    !word.is_empty()
+        && ['\'', '"', '`'].iter().any(|quote| {
+            let key = format!("[{quote}{word}{quote}]");
+            observed.match_indices(&key).any(|(start, _)| {
+                // A member access follows a receiver (`lib[...]`, `f()[...]`),
+                // not an operator or `(`: `other(['parse'])` is data.
+                observed[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']'))
+            })
+        })
+}
+
+/// The initializer after a type annotation (`bad: () => void = () => ...`):
+/// the text after the first assignment `=` of `annotated`, skipping `=>`,
+/// `==` and comparison operators. `None` when there is none.
+fn initializer_after_annotation(annotated: &str) -> Option<&str> {
+    let bytes = annotated.as_bytes();
+    bytes.iter().enumerate().find_map(|(index, byte)| {
+        let previous = index.checked_sub(1).map(|at| bytes[at]);
+        let next = bytes.get(index + 1).copied();
+        (*byte == b'='
+            && !matches!(next, Some(b'>' | b'='))
+            && !matches!(previous, Some(b'=' | b'!' | b'<' | b'>')))
+        .then(|| &annotated[index + 1..])
+    })
 }
 
 #[cfg(test)]
