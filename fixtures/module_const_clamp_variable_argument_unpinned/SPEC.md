@@ -6,9 +6,11 @@ Spec: RIPR-SPEC-0197
 
 Issue #19662, review of PR #19690. The `.min(5_000)` clamp over a
 `BASE_MS`-based value of `module_const_clamp_separating_input_exposed`, but the
-related test calls `delay_ms(n)` with a `let`-bound `n = 1`, where both
-versions return 200. The both-versions comparison does not read a variable
-argument, so it cannot show that this call separates the versions.
+related test calls `delay_ms(n)` in a table loop over the inputs 0 and 1, where
+both versions return 100 and 200. The both-versions comparison does not read a
+loop binding, so it cannot show that this call separates the versions. (A
+`let n = 1;` argument is read since #19691 and is lowered by the
+every-assertion reading before the pin is asked.)
 
 ## When
 

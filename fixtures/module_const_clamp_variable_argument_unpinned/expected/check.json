@@ -35,7 +35,7 @@
         "expression": "BASE_MS * 2u64.pow(attempt)"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach delay_ms: the_second_delay_doubles"},
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach delay_ms: the_first_delays_double"},
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence call effect: BASE_MS * 2u64.pow(attempt)"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
@@ -48,21 +48,42 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach delay_ms: the_second_delay_doubles", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence call effect: BASE_MS * 2u64.pow(attempt)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches call effect: BASE_MS * 2u64.pow(attempt) (line 4)", "related test tests/backoff.rs:2 the_second_delay_doubles uses strong exact value oracle: assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), 200);", "source assertion argument value 200 at line 4", "source function argument value attempt = 1 at line 4"],
+      "evidence_path": ["reach yes: Related tests appear to reach delay_ms: the_first_delays_double", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence call effect: BASE_MS * 2u64.pow(attempt)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches call effect: BASE_MS * 2u64.pow(attempt) (line 4)", "related test tests/backoff.rs:2 the_first_delays_double uses strong exact value oracle: assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), want);", "source table row value 0 at line 3", "source table row value 1 at line 3", "source table row value 100 at line 3", "source table row value 200 at line 3", "source function argument value attempt = 0 at line 4", "source function argument value attempt = 1 at line 4"],
       "flow_sinks": [
         {"kind":"call_effect","text":"BASE_MS * 2u64.pow(attempt)","line":4}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence call effect: BASE_MS * 2u64.pow(attempt)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach delay_ms: the_second_delay_doubles"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence call effect: BASE_MS * 2u64.pow(attempt)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach delay_ms: the_first_delays_double"],
       "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
-        "4": "assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), 200);"
+        "3": "for (n, want) in [(0, 100), (1, 200)] {",
+        "4": "assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), want);"
       },
       "activation": {
         "observed_values": [
           {
-            "line": 4,
+            "line": 3,
+            "value": "0",
+            "context": "table_row"
+          },
+          {
+            "line": 3,
+            "value": "1",
+            "context": "table_row"
+          },
+          {
+            "line": 3,
+            "value": "100",
+            "context": "table_row"
+          },
+          {
+            "line": 3,
             "value": "200",
-            "context": "assertion_argument"
+            "context": "table_row"
+          },
+          {
+            "line": 4,
+            "value": "attempt = 0",
+            "context": "function_argument"
           },
           {
             "line": 4,
@@ -75,9 +96,29 @@
       },
       "observed_values": [
         {
-          "line": 4,
+          "line": 3,
+          "value": "0",
+          "context": "table_row"
+        },
+        {
+          "line": 3,
+          "value": "1",
+          "context": "table_row"
+        },
+        {
+          "line": 3,
+          "value": "100",
+          "context": "table_row"
+        },
+        {
+          "line": 3,
           "value": "200",
-          "context": "assertion_argument"
+          "context": "table_row"
+        },
+        {
+          "line": 4,
+          "value": "attempt = 0",
+          "context": "function_argument"
         },
         {
           "line": 4,
@@ -90,12 +131,12 @@
       "related_tests_total": 1,
       "related_tests": [
         {
-          "name": "the_second_delay_doubles",
+          "name": "the_first_delays_double",
           "file": "tests/backoff.rs",
           "line": 2,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), 200);",
+          "oracle": "assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), want);",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "observation_unconfirmed",
@@ -137,7 +178,7 @@
         "expression": "(BASE_MS * 2u64.pow(attempt)).min(5_000)"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach delay_ms: the_second_delay_doubles"},
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach delay_ms: the_first_delays_double"},
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
@@ -150,21 +191,42 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach delay_ms: the_second_delay_doubles", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000) (line 4)", "related test tests/backoff.rs:2 the_second_delay_doubles uses strong exact value oracle: assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), 200);", "source assertion argument value 200 at line 4", "source function argument value attempt = 1 at line 4"],
+      "evidence_path": ["reach yes: Related tests appear to reach delay_ms: the_first_delays_double", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000) (line 4)", "related test tests/backoff.rs:2 the_first_delays_double uses strong exact value oracle: assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), want);", "source table row value 0 at line 3", "source table row value 1 at line 3", "source table row value 100 at line 3", "source table row value 200 at line 3", "source function argument value attempt = 0 at line 4", "source function argument value attempt = 1 at line 4"],
       "flow_sinks": [
         {"kind":"return_value","text":"(BASE_MS * 2u64.pow(attempt)).min(5_000)","line":4}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach delay_ms: the_second_delay_doubles"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach delay_ms: the_first_delays_double"],
       "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
-        "4": "assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), 200);"
+        "3": "for (n, want) in [(0, 100), (1, 200)] {",
+        "4": "assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), want);"
       },
       "activation": {
         "observed_values": [
           {
-            "line": 4,
+            "line": 3,
+            "value": "0",
+            "context": "table_row"
+          },
+          {
+            "line": 3,
+            "value": "1",
+            "context": "table_row"
+          },
+          {
+            "line": 3,
+            "value": "100",
+            "context": "table_row"
+          },
+          {
+            "line": 3,
             "value": "200",
-            "context": "assertion_argument"
+            "context": "table_row"
+          },
+          {
+            "line": 4,
+            "value": "attempt = 0",
+            "context": "function_argument"
           },
           {
             "line": 4,
@@ -177,9 +239,29 @@
       },
       "observed_values": [
         {
-          "line": 4,
+          "line": 3,
+          "value": "0",
+          "context": "table_row"
+        },
+        {
+          "line": 3,
+          "value": "1",
+          "context": "table_row"
+        },
+        {
+          "line": 3,
+          "value": "100",
+          "context": "table_row"
+        },
+        {
+          "line": 3,
           "value": "200",
-          "context": "assertion_argument"
+          "context": "table_row"
+        },
+        {
+          "line": 4,
+          "value": "attempt = 0",
+          "context": "function_argument"
         },
         {
           "line": 4,
@@ -192,12 +274,12 @@
       "related_tests_total": 1,
       "related_tests": [
         {
-          "name": "the_second_delay_doubles",
+          "name": "the_first_delays_double",
           "file": "tests/backoff.rs",
           "line": 2,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), 200);",
+          "oracle": "assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), want);",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "observation_unconfirmed",
@@ -207,8 +289,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "The related test `the_second_delay_doubles` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
-      "suggested_next_action": "The related test `the_second_delay_doubles` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "recommended_next_step": "The related test `the_first_delays_double` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
+      "suggested_next_action": "The related test `the_first_delays_double` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns.",
       "language": "rust",
       "source_currentness": "candidate_current"
     }

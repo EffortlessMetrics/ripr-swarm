@@ -32,14 +32,18 @@ Static exposure
   weakly_exposed (note, confidence 0.92)
 
 Evidence
-  - reach yes: Related tests appear to reach delay_ms: the_second_delay_doubles
+  - reach yes: Related tests appear to reach delay_ms: the_first_delays_double
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Changed behavior appears to influence call effect: BASE_MS * 2u64.pow(attempt)
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches call effect: BASE_MS * 2u64.pow(attempt) (line 4)
-  - related test tests/backoff.rs:2 the_second_delay_doubles uses strong exact value oracle: assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), 200); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  - source assertion argument value 200 at line 4
+  - related test tests/backoff.rs:2 the_first_delays_double uses strong exact value oracle: assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), want); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - source table row value 0 at line 3
+  - source table row value 1 at line 3
+  - source table row value 100 at line 3
+  - source table row value 200 at line 3
+  - source function argument value attempt = 0 at line 4
   - source function argument value attempt = 1 at line 4
 
 Weakness
@@ -70,21 +74,25 @@ Static exposure
   weakly_exposed (warning, confidence 0.92)
 
 Evidence
-  - reach yes: Related tests appear to reach delay_ms: the_second_delay_doubles
+  - reach yes: Related tests appear to reach delay_ms: the_first_delays_double
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000)
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches returned value: (BASE_MS * 2u64.pow(attempt)).min(5_000) (line 4)
-  - related test tests/backoff.rs:2 the_second_delay_doubles uses strong exact value oracle: assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), 200); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  - source assertion argument value 200 at line 4
+  - related test tests/backoff.rs:2 the_first_delays_double uses strong exact value oracle: assert_eq!(module_const_clamp_variable_argument_unpinned::delay_ms(n), want); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - source table row value 0 at line 3
+  - source table row value 1 at line 3
+  - source table row value 100 at line 3
+  - source table row value 200 at line 3
+  - source function argument value attempt = 0 at line 4
   - source function argument value attempt = 1 at line 4
 
 Weakness
   - No strong discriminator was detected
 
 Next step
-  The related test `the_second_delay_doubles` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
+  The related test `the_first_delays_double` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/module_const_clamp_variable_argument_unpinned/input --diff <cwd>/fixtures/module_const_clamp_variable_argument_unpinned/diff.patch --mode fast probe:src_lib.rs:return_value:423ffab2
