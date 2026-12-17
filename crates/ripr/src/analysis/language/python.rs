@@ -342,6 +342,7 @@ mod math_infinity;
 #[cfg(test)]
 mod may_reach;
 mod membership_activation;
+mod membership_constant;
 mod message_pin;
 mod module_value;
 mod range_activation;
@@ -2919,6 +2920,8 @@ mod handler_entry_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;
+#[cfg(test)]
+mod membership_constant_tests;
 
 #[cfg(test)]
 mod nested_result_tests;
