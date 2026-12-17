@@ -3292,6 +3292,13 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let shadowed_dataclass = format!(
         "import dataclasses\n\n\ndef dataclass(cls):\n    return dataclasses.dataclass(cls)\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
     );
+    // A relative import can name a local module of the same name.
+    let relative_dataclass = format!(
+        "from .dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let relative_typing = format!(
+        "from dataclasses import dataclass\nfrom .typing import Optional\n\n\n@dataclass\nclass Config:\n    retries: Optional[int] = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
     let decorated_init = format!(
         "def wrap(f):\n    return f\n\n\nclass Config:\n    @wrap\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
     );
@@ -3330,6 +3337,8 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (rebound_object.as_str(), 12),
         (plain_object.as_str(), 4),
         (shadowed_dataclass.as_str(), 13),
+        (relative_dataclass.as_str(), 9),
+        (relative_typing.as_str(), 10),
         (class_match.as_str(), 9),
         (receiver_call.as_str(), 5),
         (receiver_property.as_str(), 5),
