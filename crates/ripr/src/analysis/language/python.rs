@@ -2908,6 +2908,8 @@ mod nested_result_tests;
 
 #[cfg(test)]
 mod guard_atoms_tests;
+#[cfg(test)]
+mod guard_or_len_tests;
 
 #[cfg(test)]
 mod guarded_statement_tests;
