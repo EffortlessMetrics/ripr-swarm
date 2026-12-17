@@ -103,12 +103,12 @@ const BOUNDED_EVIDENCE_LEGEND: &str = concat!(
 const BOUNDED_EVIDENCE_POINTER: &str =
     "    Terms: rerun with `--legend` for the stage, state and summary definitions\n";
 
-/// Heading of the first-run legend block, printed once after the top finding
-/// and its routes (#10481).
+/// Heading of the first-run legend block, printed once above `Start here:`
+/// (#10481, #17835).
 const EVIDENCE_TERMS_HEADING: &str = "  Evidence terms:\n";
 
 /// Project the current selected-digest legend surface out of human output:
-/// the one `Evidence terms:` block that follows the selected Evidence line.
+/// the one `Evidence terms:` block above the selected Evidence line (#17835).
 /// Refuse old/malformed output, including a `--legend` pointer beside the
 /// block it duplicates, rather than letting normalization hide a missing
 /// legend or another rendering change. JSON/full never use this.
@@ -127,7 +127,7 @@ fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let start = selected_end.ok_or("missing selected Evidence line")?;
     let block = format!("{EVIDENCE_TERMS_HEADING}{BOUNDED_EVIDENCE_LEGEND}");
     let refused = || {
-        "expected no pointer and exactly one literal Evidence terms block after selected Evidence"
+        "expected no pointer and exactly one literal Evidence terms block before selected Evidence"
             .to_string()
     };
     if value.contains("rerun with `--legend`")
@@ -138,10 +138,7 @@ fn strip_bounded_evidence_legend(bytes: &[u8]) -> Result<Vec<u8>, String> {
     {
         return Err(refused());
     }
-    let block_at = value[start..]
-        .find(&block)
-        .map(|at| start + at)
-        .ok_or_else(refused)?;
+    let block_at = value[..start].find(&block).ok_or_else(refused)?;
     let mut projected = value[..block_at].to_string();
     projected.push_str(&value[block_at + block.len()..]);
     Ok(projected.into_bytes())
@@ -158,7 +155,7 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
     let tail = "\nMore:\n  Full evidence: rerun with --format human-full\n";
     let block = format!("{EVIDENCE_TERMS_HEADING}{BOUNDED_EVIDENCE_LEGEND}");
     let retained = format!("{before}{after}{routes}{tail}");
-    let current = format!("{before}{after}{routes}{block}{tail}");
+    let current = format!("{block}{before}{after}{routes}{tail}");
     assert_eq!(
         strip_bounded_evidence_legend(current.as_bytes())?,
         retained.as_bytes()
@@ -191,13 +188,13 @@ fn bounded_legend_capture_projection_is_exact_and_preserves_evidence() -> Result
         format!("{before}{BOUNDED_EVIDENCE_LEGEND}{after}{routes}{tail}"),
         // The pointer beside the block it duplicates, wherever it sits, and
         // the pointer without the block.
-        format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{block}{tail}"),
-        format!("{before}{after}{BOUNDED_EVIDENCE_POINTER}{routes}{block}{tail}"),
+        format!("{block}{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
+        format!("{block}{before}{after}{BOUNDED_EVIDENCE_POINTER}{routes}{tail}"),
         format!("{before}{BOUNDED_EVIDENCE_POINTER}{after}{routes}{tail}"),
-        // Block before the finding.
-        format!("{block}{before}{after}{routes}{tail}"),
+        // Block after the routes (the layout before #17835).
+        format!("{before}{after}{routes}{block}{tail}"),
         // Repeated block, repeated legend, repeated Evidence.
-        format!("{before}{after}{routes}{block}{block}{tail}"),
+        format!("{block}{block}{before}{after}{routes}{tail}"),
         format!("{current}unrelated prose:\n{BOUNDED_EVIDENCE_LEGEND}"),
         format!("{current}{before}"),
         block.clone(),

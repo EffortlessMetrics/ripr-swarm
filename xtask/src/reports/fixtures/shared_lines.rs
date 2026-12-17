@@ -14,6 +14,12 @@
 //!   caveat, the caveat is replaced by its class. The count, the language, the
 //!   middle and the empty-result versus findings class stay compared.
 //!
+//! - [`LEGEND_BLOCK`]: the first-run `Evidence terms:` block (heading and
+//!   eleven definition lines) is dropped when all twelve lines match, so its
+//!   position in the report is not compared (#17835 moved it above
+//!   `Start here:`). A block with any edited, missing or extra line is not a
+//!   match and is compared as written.
+//!
 //! Nothing else is touched: an unlisted variant, or any finding, class or
 //! verdict line, is compared as written. [`PINNED_FIXTURES`] are compared
 //! verbatim, so they still catch a wording regression or a lost line. Bless
@@ -24,6 +30,25 @@
 /// carry it, and this class comparison lets them pass until their next bless.
 pub(super) const LEGEND_POINTER_LINES: [&str; 1] =
     ["    Terms: rerun with `--legend` for the stage, state and summary definitions"];
+
+/// The first-run legend block, exactly as `ripr check` prints it: the heading
+/// and the eleven lines of `HUMAN_EVIDENCE_LEGEND`
+/// (`crates/ripr/src/output/human/sections.rs`). The unit tests bind this copy
+/// to the pinned golden that carries it.
+pub(super) const LEGEND_BLOCK: [&str; 12] = [
+    "  Evidence terms:",
+    "    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;",
+    "      propagation = changed effect reaches output; observation = related test/assertion evidence;",
+    "      assertion = a test assertion tells intended from wrong behavior",
+    "    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;",
+    "      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused",
+    "    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;",
+    "      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;",
+    "      both can rest on a test link ripr could not confirm; the reach stage says which;",
+    "      no test path = no test path found; unclear = analysis limited, not a verdict;",
+    "      found = listed for review; suppressed by your settings = hidden by your suppression policy;",
+    "      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers",
+];
 
 /// The fixed text between the file count and the caveat.
 pub(super) const PREVIEW_NOTE_MIDDLE: &str =
@@ -60,22 +85,42 @@ pub(super) fn mask_shared_report_lines(fixture: &str, text: &str) -> String {
     if PINNED_FIXTURES.contains(&fixture) {
         return text.to_string();
     }
+    let segments: Vec<&str> = text.split_inclusive('\n').collect();
     let mut out = String::with_capacity(text.len());
-    for segment in text.split_inclusive('\n') {
-        let body = segment.trim_end_matches(['\r', '\n']);
-        if LEGEND_POINTER_LINES.contains(&body) {
+    let mut index = 0;
+    while index < segments.len() {
+        let segment = segments[index];
+        let line = body(segment);
+        // The whole block or nothing: a partial or edited block stays.
+        if line == LEGEND_BLOCK[0]
+            && segments.len() - index >= LEGEND_BLOCK.len()
+            && LEGEND_BLOCK
+                .iter()
+                .zip(&segments[index..])
+                .all(|(expected, found)| body(found) == *expected)
+        {
+            index += LEGEND_BLOCK.len();
             continue;
         }
-        match preview_note_class(body) {
+        index += 1;
+        if LEGEND_POINTER_LINES.contains(&line) {
+            continue;
+        }
+        match preview_note_class(line) {
             Some((head, class)) => {
                 out.push_str(head);
                 out.push_str(class);
-                out.push_str(&segment[body.len()..]);
+                out.push_str(&segment[line.len()..]);
             }
             None => out.push_str(segment),
         }
     }
     out
+}
+
+/// One `split_inclusive` segment without its line ending.
+fn body(segment: &str) -> &str {
+    segment.trim_end_matches(['\r', '\n'])
 }
 
 /// For an exact preview note line, the text before the caveat and the

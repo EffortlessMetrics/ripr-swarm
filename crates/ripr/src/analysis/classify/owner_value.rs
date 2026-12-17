@@ -134,6 +134,18 @@ enum Expr {
     Binary(Box<Expr>, char, Box<Expr>),
 }
 
+impl Expr {
+    /// Whether a parameter appears anywhere under this expression.
+    fn names_a_parameter(&self) -> bool {
+        match self {
+            Expr::Literal(_) => false,
+            Expr::Param(_) => true,
+            Expr::Negate(inner) => inner.names_a_parameter(),
+            Expr::Binary(left, _, right) => left.names_a_parameter() || right.names_a_parameter(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Cond {
     Compare(Expr, &'static str, Expr),
@@ -563,6 +575,135 @@ impl ClosedOwner {
         returned(&self.tail)
     }
 
+    /// `expr` as a release build computes it: an operation that leaves the
+    /// declared range wraps, and `overflowed` records that one did (a default
+    /// test build panics there). `None` is anything the subset cannot read,
+    /// including the arithmetic panics every profile raises and a type whose
+    /// width this evaluator does not wrap.
+    fn wrapped(&self, expr: &Expr, arguments: &[i128], overflowed: &mut bool) -> Option<i128> {
+        let (low, high) = self.range;
+        let width = high.checked_sub(low)?.checked_add(1)?;
+        // An operation with no parameter under it is typed by its context,
+        // not by the parameters (`fn f(a: u8) -> u32 { 100 * 100 }`, or an
+        // `i32` literal-only guard), and a constant overflow does not
+        // compile: either way, a literal-only overflow is unread.
+        let typed_by_parameters = expr.names_a_parameter();
+        let fit = |value: i128, overflowed: &mut bool| {
+            if (low..=high).contains(&value) {
+                return Some(value);
+            }
+            if !typed_by_parameters {
+                return None;
+            }
+            *overflowed = true;
+            value
+                .checked_sub(low)
+                .map(|offset| low + offset.rem_euclid(width))
+        };
+        match expr {
+            Expr::Literal(value) => (low..=high).contains(value).then_some(*value),
+            Expr::Param(position) => arguments.get(*position).copied(),
+            Expr::Negate(inner) => {
+                let inner = self.wrapped(inner, arguments, overflowed)?;
+                match low < 0 {
+                    true => fit(inner.checked_neg()?, overflowed),
+                    false => None,
+                }
+            }
+            Expr::Binary(left, operator, right) => {
+                let left = self.wrapped(left, arguments, overflowed)?;
+                let right = self.wrapped(right, arguments, overflowed)?;
+                let value = match operator {
+                    '+' => left.checked_add(right)?,
+                    '-' => left.checked_sub(right)?,
+                    '*' => left.checked_mul(right)?,
+                    '/' | '%' => {
+                        if right == 0 || (right == -1 && low < 0 && left == low) {
+                            return None;
+                        }
+                        match operator {
+                            '/' => left.checked_div(right)?,
+                            _ => left.checked_rem(right)?,
+                        }
+                    }
+                    _ => return None,
+                };
+                fit(value, overflowed)
+            }
+        }
+    }
+
+    /// A condition as a release build evaluates it, `&&` and `||` skipping
+    /// their right side when the left decides.
+    fn wrapped_holds(
+        &self,
+        cond: &Cond,
+        arguments: &[i128],
+        overflowed: &mut bool,
+    ) -> Option<bool> {
+        Some(match cond {
+            Cond::Compare(left, operator, right) => {
+                let left = self.wrapped(left, arguments, overflowed)?;
+                let right = self.wrapped(right, arguments, overflowed)?;
+                match *operator {
+                    "==" => left == right,
+                    "!=" => left != right,
+                    "<=" => left <= right,
+                    ">=" => left >= right,
+                    "<" => left < right,
+                    ">" => left > right,
+                    _ => return None,
+                }
+            }
+            Cond::And(left, right) => {
+                self.wrapped_holds(left, arguments, overflowed)?
+                    && self.wrapped_holds(right, arguments, overflowed)?
+            }
+            Cond::Or(left, right) => {
+                self.wrapped_holds(left, arguments, overflowed)?
+                    || self.wrapped_holds(right, arguments, overflowed)?
+            }
+        })
+    }
+
+    /// #19611: the outcome a release build returns for `arguments`, and
+    /// whether any step left the declared range on the way (so a default test
+    /// build panics instead). A pointer-sized owner's range here is the
+    /// 32-bit one, which is not where that type wraps, so it is unread.
+    fn run_wrapped(&self, arguments: &[i128]) -> Option<(Outcome, bool)> {
+        // The arithmetic wraps at the parameters' type, which is the
+        // returned value's type only when the signature returns that same
+        // plain type: `fn f(a: u8) -> u32` widens, and a `Result`/`Option`
+        // payload type is not read. `u128` stops at `i128::MAX` here, which
+        // is not where it wraps, so it is unread too.
+        if self.returns.as_deref().and_then(range_of) != Some(self.range)
+            || self.range == (0, i128::MAX)
+            || self.pointer_sized
+            || arguments.len() != self.parameters.len()
+            || arguments
+                .iter()
+                .any(|argument| !(self.range.0..=self.range.1).contains(argument))
+        {
+            return None;
+        }
+        let mut overflowed = false;
+        let mut returned = &self.tail;
+        for (cond, ret) in &self.guards {
+            if self.wrapped_holds(cond, arguments, &mut overflowed)? {
+                returned = ret;
+                break;
+            }
+        }
+        let outcome = match returned {
+            Ret::Plain(expr) => Outcome::Plain(self.wrapped(expr, arguments, &mut overflowed)?),
+            Ret::Ok(expr) => Outcome::Ok(self.wrapped(expr, arguments, &mut overflowed)?),
+            Ret::Some(expr) => Outcome::Some(self.wrapped(expr, arguments, &mut overflowed)?),
+            Ret::Err => Outcome::Err,
+            Ret::None => Outcome::None,
+        };
+        Some((outcome, overflowed))
+    }
+
     fn holds(&self, cond: &Cond, arguments: &[i128]) -> Option<bool> {
         Some(match cond {
             Cond::Compare(left, operator, right) => {
@@ -633,26 +774,32 @@ impl ClosedOwner {
         else {
             return false;
         };
-        match (returned, pinned) {
-            (Outcome::Ok(a), Outcome::Ok(b))
-            | (Outcome::Some(a), Outcome::Some(b))
-            | (Outcome::Plain(a), Outcome::Plain(b)) => a != b,
-            // The owner's own exit is the other variant of the pinned one.
-            (Outcome::Err | Outcome::None, Outcome::Ok(_) | Outcome::Some(_)) => true,
-            (Outcome::Ok(_), Outcome::Some(_))
-            | (Outcome::Some(_), Outcome::Ok(_))
-            | (Outcome::Plain(_), _)
-            | (_, Outcome::Plain(_)) => false,
-            // #19590: the owner returned the value-carrying variant and the
-            // pin names the other one of the same enum.
-            (Outcome::Ok(_), Outcome::Err) | (Outcome::Some(_), Outcome::None) => true,
-            // The payload of an `Err(..)` is not evaluated, and a variant the
-            // owner returns matches a pin on that variant. A pin on the other
-            // enum (`None` against `Ok(..)`) does not compile.
-            (Outcome::Err | Outcome::None, Outcome::Err | Outcome::None)
-            | (Outcome::Ok(_), Outcome::None)
-            | (Outcome::Some(_), Outcome::Err) => false,
-        }
+        outcome_differs(returned, pinned)
+    }
+}
+
+/// Whether `returned` is provably not the pinned outcome. `false` is "no
+/// evidence", or they agree.
+fn outcome_differs(returned: Outcome, pinned: Outcome) -> bool {
+    match (returned, pinned) {
+        (Outcome::Ok(a), Outcome::Ok(b))
+        | (Outcome::Some(a), Outcome::Some(b))
+        | (Outcome::Plain(a), Outcome::Plain(b)) => a != b,
+        // The owner's own exit is the other variant of the pinned one.
+        (Outcome::Err | Outcome::None, Outcome::Ok(_) | Outcome::Some(_)) => true,
+        (Outcome::Ok(_), Outcome::Some(_))
+        | (Outcome::Some(_), Outcome::Ok(_))
+        | (Outcome::Plain(_), _)
+        | (_, Outcome::Plain(_)) => false,
+        // #19590: the owner returned the value-carrying variant and the
+        // pin names the other one of the same enum.
+        (Outcome::Ok(_), Outcome::Err) | (Outcome::Some(_), Outcome::None) => true,
+        // The payload of an `Err(..)` is not evaluated, and a variant the
+        // owner returns matches a pin on that variant. A pin on the other
+        // enum (`None` against `Ok(..)`) does not compile.
+        (Outcome::Err | Outcome::None, Outcome::Err | Outcome::None)
+        | (Outcome::Ok(_), Outcome::None)
+        | (Outcome::Some(_), Outcome::Err) => false,
     }
 }
 
@@ -1020,7 +1167,33 @@ impl ClosedChange {
                 || call_arguments(call, name)
                     .is_some_and(|arguments| owner.arithmetic_panic(&arguments).is_some())
         };
-        misses(&self.after) && misses(&self.before)
+        (misses(&self.after) && misses(&self.before))
+            || self.overflow_unpinned(name, call, expected)
+    }
+
+    /// #19611: a version whose arithmetic leaves the declared integer range
+    /// panics under the default test profile and wraps in a release build.
+    /// The pin is refused when it is neither version's release-build result,
+    /// which covers every in-range result and every wrapped one, so a pin of
+    /// a wrapped value (which tells the versions apart under `--release`)
+    /// keeps its credit. A call either version cannot be read for keeps its
+    /// current result.
+    fn overflow_unpinned(&self, name: &str, call: &str, expected: &str) -> bool {
+        let Some(arguments) = call_arguments(call, name) else {
+            return false;
+        };
+        let (Some((after, after_overflowed)), Some((before, before_overflowed))) = (
+            self.after.run_wrapped(&arguments),
+            self.before.run_wrapped(&arguments),
+        ) else {
+            return false;
+        };
+        let Some(pinned) = literal_outcome(expected) else {
+            return false;
+        };
+        (after_overflowed || before_overflowed)
+            && outcome_differs(after, pinned)
+            && outcome_differs(before, pinned)
     }
 
     /// #19190 review round 6: for an old version read exactly from the

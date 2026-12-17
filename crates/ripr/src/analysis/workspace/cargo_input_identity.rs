@@ -178,8 +178,12 @@ const IN_ROOT_CONFIGURATION_FILES: [&str; 4] = [
 /// is set, or a `.cargo/config` / `.cargo/config.toml` in `root`, one of its
 /// ancestors or the Cargo home sets `[build] target`. A configuration file
 /// that cannot be read or parsed, or a home that cannot be resolved, answers
-/// yes. These are the inputs [`cargo_input_identity`] binds into the seam
-/// cache key, so a configuration change cannot reuse an answer it changes.
+/// yes. So does a file with a top-level `include` key (#17877): Cargo merges
+/// the files it names, any of which may set `[build] target`, and this
+/// reader does not follow them. These are the inputs
+/// [`cargo_input_identity`] binds into the seam cache key, so a
+/// configuration change cannot reuse an answer it changes; an included
+/// file is not among them, which is why its content is never read here.
 pub(crate) fn cargo_configuration_may_select_a_target(root: &Path) -> bool {
     if std::env::var_os("CARGO_BUILD_TARGET").is_some() {
         return true;
@@ -206,9 +210,10 @@ pub(crate) fn cargo_configuration_may_select_a_target(root: &Path) -> bool {
                     .ok()
                     .and_then(|text| text.parse::<toml::Table>().ok())
                     .is_none_or(|config| {
-                        config
-                            .get("build")
-                            .is_some_and(|build| build.get("target").is_some())
+                        config.contains_key("include")
+                            || config
+                                .get("build")
+                                .is_some_and(|build| build.get("target").is_some())
                     })
             }
             _ => true,
