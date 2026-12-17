@@ -1,0 +1,49 @@
+{
+  "subject_id": "authored-ts-jest-snapshot-effect",
+  "origin": "authored",
+  "version_label": "authored@2026-12-11",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "jest.config.js",
+      "sha256": "06ffef8b53b4cb850f7bf2691d6fe2f3ad3bce674d2aa636ad1e29dcd22152a5"
+    },
+    {
+      "path": "package.json",
+      "sha256": "ccba8a0f9c3fe3e578f972afa27deefffea7139c38ec806ca4c0084558df440d"
+    },
+    {
+      "path": "ripr.toml",
+      "sha256": "27f3758ca9cce54d063a7f0daddc95f0940433563d4869a9e5a7c622ae961381"
+    },
+    {
+      "path": "src/enqueue.ts",
+      "sha256": "829bf4773a3b331a7f4a091316bb8c25ee6aea04bbff37458c57743aad75e333"
+    },
+    {
+      "path": "src/outbox.ts",
+      "sha256": "13bcc2aa48270c1c913c135b683ae6c0703e0383e66b569b45a0429b918d83df"
+    },
+    {
+      "path": "test/__snapshots__/enqueue.test.ts.snap",
+      "sha256": "81d5313d19fc902b6e4dc2e5c781ac3f2f5708285336c33a098641bc925ef194"
+    },
+    {
+      "path": "test/__snapshots__/outbox.test.ts.snap",
+      "sha256": "5ba375e6b6bd80f7c190ab959955c7dce33ffa69ea4343504f79f1d664717237"
+    },
+    {
+      "path": "test/enqueue.test.ts",
+      "sha256": "2da2d5aa48dbf8d9f371f60eb8c9853bb51a98929496316807ce465334d73e10"
+    },
+    {
+      "path": "test/outbox.test.ts",
+      "sha256": "0ce7f6a3b445c33d62ebe37deebfa43f57bcb1869c0c45fa1abb711df2e81652"
+    },
+    {
+      "path": "tsconfig.json",
+      "sha256": "f6cc3423554323dafa1e27b7726571abbb8f612680393f198b11ce352aace598"
+    }
+  ]
+}

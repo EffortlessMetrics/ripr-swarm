@@ -1,0 +1,3 @@
+<!-- section: Fixed -->
+- A Rust integration test that calls a method on a value built through a facade crate's re-export (`app::Meta::new(1).is_event()`, where `app`'s library has `pub use mk::Meta;`) now reaches the changed method. A renamed re-export, or a facade whose root may generate its own type of that name, stays a name-only match (#17528).
+- A Rust test's method call inside a closure the test binds with `let` and then calls (`let check = || m.is_event(); assert!(check());`, or `let is_event = |k| mk::Meta::new(k).is_event();`) now reaches the changed method. A closure that is never called, is handed to another function, or whose parameter type comes only from the callee (`with(1, |m| m.is_event())`) is still not credited (#17528).
