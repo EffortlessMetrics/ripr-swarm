@@ -107,6 +107,9 @@ fn ledger() {
     let mut gathered = Vec::new();
     gathered.extend(inv.low_skus());
     let count: usize = 3;
+    let other = Other { low_stock: BTreeSet::new(), names: vec!["A".to_string()] };
+    let mirror = Other { low_stock: inv.low_skus().into_iter().collect(), names: Vec::new() };
+    let shown = Other { low_stock: BTreeSet::new(), names: vec![format!("{inv:?}")] };
     assert_eq!(inv.history(), &[Event::Received { sku: "BOLT-M8".to_string(), qty: 10 }]);
     assert_eq!(receipt, Receipt { sku: "BOLT-M8".to_string(), qty: 3, remaining: 7 });
     assert_eq!(inv.history().to_vec(), Vec::new());
@@ -267,6 +270,19 @@ fn whole_object_equality_confirms_only_when_it_can_hold_the_written_field() {
         // A primitive annotation on a literal still cannot.
         ("assert_eq!(count, Vec::new());", false),
         ("assert_eq!(inv.low_stock, BTreeSet::new());", true),
+        // #19159: a written field's name on another value is no identity.
+        // A let-bound receiver whose initializer cannot hold the receiver
+        // reads another value's field; one built from the receiver, one
+        // with a masking macro, a chained receiver and an unbound one may.
+        ("assert_eq!(other.low_stock, BTreeSet::new());", false),
+        (
+            "assert_eq!((count, other.low_stock), (3, BTreeSet::new()));",
+            false,
+        ),
+        ("assert_eq!(mirror.low_stock, BTreeSet::new());", true),
+        ("assert_eq!(shown.low_stock, BTreeSet::new());", true),
+        ("assert_eq!(fresh.inner.low_stock, BTreeSet::new());", true),
+        ("assert_eq!(elsewhere.low_stock, BTreeSet::new());", true),
         // A binding with no `let` in the test is unknown: it may carry.
         (
             r#"assert_eq!(unbound, Receipt { sku: "X".to_string(), qty: 1, remaining: 0 });"#,
