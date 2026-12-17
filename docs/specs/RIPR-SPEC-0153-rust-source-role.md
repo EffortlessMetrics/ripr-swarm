@@ -582,15 +582,15 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   only by a shadowed `tests/gate/main.rs` is not evidence, while the same
   layout without the shadowing entry, with an explicit target of another
   name, or with the built explicit target loading the file keeps its reading.
+- Comment/string module mentions (#6979): an unchanged orphan named only
+  inside a block comment, nested block comment, doc comment, plain string or
+  raw string supplies no related test; real `cfg(test)` and renamed
+  literal-path modules retain their test, and incomplete walks retain credit.
 - Unbuilt declarers (#19651): `tests/common/inner.rs` declared only by a
   `tests/common/mod.rs` that nothing declares, and `tests/common/mod.rs`
   declared only by a stray `notes/stray.rs`, are not evidence, while the same
   files declared through a built `#[path]` module or a nested `mod` chain from
   `src/lib.rs` stay related.
-- Comment/string module mentions (#6979): an unchanged orphan named only
-  inside a block comment, nested block comment, doc comment, plain string or
-  raw string supplies no related test; real `cfg(test)` and renamed
-  literal-path modules retain their test, and incomplete walks retain credit.
 - Unresolved `#[path]` routes (#4435): a file reached only through a
   `cfg_attr` path target, its child, or the `cfg_attr`-only default
   resolution records the limitation naming the declaration, while a
