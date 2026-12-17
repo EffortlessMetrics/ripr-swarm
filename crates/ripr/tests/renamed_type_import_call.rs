@@ -1,0 +1,388 @@
+//! End-to-end witness for #19634: a test that calls a changed inherent
+//! associated function through a renaming import of its type
+//! (`use demo::C as D; D::check(10)`) is credited exactly when the spelled
+//! call `demo::C::check(10)` is, even beside a same-named `fn check` of the
+//! test file, and is not credited when the alias is not one plain import of
+//! the owner's own type.
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempRepo {
+    root: PathBuf,
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// The owner `C::check` at the crate root; `qty >= 10` replaces `qty > 10`.
+const LIB: &str = "pub struct C;\n\nimpl C {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n";
+
+/// The owner in a nested module of the crate.
+const LIB_MOD: &str = "pub mod m {\n    pub struct C;\n\n    impl C {\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }\n}\n";
+
+/// The owner `C::check` beside an unchanged `Other::check`.
+const LIB_OTHER: &str = "pub struct C;\n\nimpl C {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n\npub struct Other;\n\nimpl Other {\n    pub fn check(qty: u32) -> bool {\n        qty > 10\n    }\n}\n";
+
+/// The owner `a::C::check` beside an unchanged `b::C::check`.
+const LIB_TWO: &str = "pub mod a {\n    pub struct C;\n\n    impl C {\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }\n}\n\npub mod b {\n    pub struct C;\n\n    impl C {\n        pub fn check(qty: u32) -> bool {\n            qty > 10\n        }\n    }\n}\n";
+
+/// A free function a test file declares beside the call.
+const FREE: &str = "fn check(q: u32) -> bool {\n    q > 10\n}\n\n";
+
+/// A method of a type unrelated to the owner's.
+const METHOD: &str =
+    "struct X;\n\nimpl X {\n    fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\n";
+
+/// The test file's own `struct C` with an `impl C { fn check }`.
+const OWN_TYPE: &str =
+    "pub struct C;\n\nimpl C {\n    pub fn check(q: u32) -> bool {\n        q > 10\n    }\n}\n\n";
+
+/// The same type and method declared in a module of the test file.
+fn local_module(name: &str) -> String {
+    format!(
+        "mod {name} {{\n    pub struct C;\n\n    impl C {{\n        pub fn check(q: u32) -> bool {{\n            q > 10\n        }}\n    }}\n}}\n\n"
+    )
+}
+
+/// One `#[test]` asserting `call` is false, after `inner` (a statement).
+fn test_fn(inner: &str, call: &str) -> String {
+    format!("#[test]\nfn t() {{\n{inner}    assert_eq!({call}, false);\n}}\n")
+}
+
+/// The class of the predicate finding of the changed line of `lib` (whose
+/// changed line holds `>= 10`, from `> 10`) when the integration test is
+/// `test`.
+fn predicate_class(lib: &str, test: &str) -> Result<ExposureClass, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let repo = TempRepo {
+        root: std::env::temp_dir().join(format!(
+            "ripr-renamed-type-import-{}-{sequence}",
+            std::process::id()
+        )),
+    };
+    let root = &repo.root;
+    std::fs::create_dir_all(root.join("src")).map_err(|error| format!("src dir: {error}"))?;
+    std::fs::create_dir_all(root.join("tests")).map_err(|error| format!("tests dir: {error}"))?;
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )?;
+    write("src/lib.rs", lib)?;
+    write("tests/t.rs", test)?;
+    // A whole-file hunk: every line is context except the changed one.
+    let lines = lib.lines().collect::<Vec<_>>();
+    let mut hunk = String::new();
+    let mut changed = 0;
+    for line in &lines {
+        if line.contains("qty >= 10") && changed == 0 {
+            hunk.push_str(&format!("-{}\n+{line}\n", line.replace(">= 10", "> 10")));
+            changed += 1;
+        } else {
+            hunk.push_str(&format!(" {line}\n"));
+        }
+    }
+    if changed == 0 {
+        return Err("lib has no changed line".to_string());
+    }
+    let count = lines.len();
+    write(
+        "diff.patch",
+        &format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\nindex 0000000..1111111 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{count} +1,{count} @@\n{hunk}"
+        ),
+    )?;
+    let output = check_workspace(CheckInput {
+        root: root.clone(),
+        base: None,
+        diff_file: Some(root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })
+    .map_err(|error| format!("check failed: {error}"))?;
+    output
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.family.as_str() == "predicate")
+        .map(|finding| finding.class)
+        .ok_or_else(|| "no predicate finding".to_string())
+}
+
+fn assert_credited(lib: &str, test: &str, what: &str) -> Result<(), String> {
+    let class = predicate_class(lib, test)?;
+    assert_eq!(class, ExposureClass::Exposed, "{what}:\n{test}");
+    Ok(())
+}
+
+fn assert_not_credited(lib: &str, test: &str, what: &str) -> Result<(), String> {
+    let class = predicate_class(lib, test)?;
+    assert_ne!(class, ExposureClass::Exposed, "{what}:\n{test}");
+    Ok(())
+}
+
+const USE_C_AS_D: &str = "use demo::C as D;";
+
+#[test]
+fn a_renamed_type_import_keeps_the_credit_beside_a_same_named_function() -> Result<(), String> {
+    // Controls: without a same-named `fn check` in the file, and with the
+    // spelled path, the call is credited today.
+    let plain = test_fn(&format!("    {USE_C_AS_D}\n"), "D::check(10)");
+    assert_credited(LIB, &plain, "no rival in the file")?;
+    for rival in [FREE, METHOD, OWN_TYPE] {
+        let spelled = format!("{rival}{}", test_fn("", "demo::C::check(10)"));
+        assert_credited(LIB, &spelled, "the spelled path beside a rival")?;
+        // The renamed import is the same call.
+        let aliased = format!(
+            "{rival}{}",
+            test_fn(&format!("    {USE_C_AS_D}\n"), "D::check(10)")
+        );
+        assert_credited(LIB, &aliased, "the renamed import beside a rival")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_renamed_type_import_in_a_module_or_a_brace_group_keeps_the_credit() -> Result<(), String> {
+    let module_level = format!("{FREE}{USE_C_AS_D}\n\n{}", test_fn("", "D::check(10)"));
+    assert_credited(LIB, &module_level, "module-level rename")?;
+    let brace = format!(
+        "{FREE}{}",
+        test_fn("    use demo::{C as D};\n", "D::check(10)")
+    );
+    assert_credited(LIB, &brace, "rename in a brace group")?;
+    let brace_beside_other = format!(
+        "{FREE}{}",
+        test_fn("    use demo::{Other as O, C as D};\n", "D::check(10)")
+    );
+    assert_credited(LIB_OTHER, &brace_beside_other, "rename beside another leaf")?;
+    let in_tests_module = format!(
+        "mod tests {{\n    use demo::C as D;\n\n{}    #[test]\n    fn t() {{\n        assert_eq!(D::check(10), false);\n    }}\n}}\n",
+        "    fn check(q: u32) -> bool {\n        q > 10\n    }\n\n"
+    );
+    assert_credited(LIB, &in_tests_module, "rename in the tests module")?;
+    Ok(())
+}
+
+#[test]
+fn a_renamed_type_import_of_a_nested_module_owner_keeps_the_credit() -> Result<(), String> {
+    for import in [
+        "use demo::m::C as D;",
+        "use demo::m::{C as D};",
+        "use demo::{m::C as D};",
+    ] {
+        let test = format!(
+            "{FREE}{}",
+            test_fn(&format!("    {import}\n"), "D::check(10)")
+        );
+        assert_credited(LIB_MOD, &test, import)?;
+    }
+    // The twin in another module is told apart by the spelled path.
+    let wanted = format!(
+        "{OWN_TYPE}{}",
+        test_fn("    use demo::a::C as D;\n", "D::check(10)")
+    );
+    assert_credited(LIB_TWO, &wanted, "the changed module's type")?;
+    let twin = format!(
+        "{FREE}{}",
+        test_fn("    use demo::b::C as D;\n", "D::check(10)")
+    );
+    assert_not_credited(LIB_TWO, &twin, "the unchanged module's type")?;
+    Ok(())
+}
+
+#[test]
+fn an_alias_that_resolves_to_a_test_file_type_is_not_credited() -> Result<(), String> {
+    // A module of the test file named like the crate takes `demo::C`.
+    let local_demo = format!(
+        "{}{}",
+        local_module("demo"),
+        test_fn(&format!("    {USE_C_AS_D}\n"), "D::check(10)")
+    );
+    assert_not_credited(LIB, &local_demo, "local module named like the crate")?;
+    for import in ["use self::other::C as D;", "use crate::other::C as D;"] {
+        let test = format!(
+            "{}{}",
+            local_module("other"),
+            test_fn(&format!("    {import}\n"), "D::check(10)")
+        );
+        assert_not_credited(LIB, &test, import)?;
+    }
+    for import in ["use self::C as D;", "use crate::C as D;"] {
+        let test = format!(
+            "{OWN_TYPE}{}",
+            test_fn(&format!("    {import}\n"), "D::check(10)")
+        );
+        assert_not_credited(LIB, &test, import)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_alias_that_is_not_one_plain_import_is_not_credited() -> Result<(), String> {
+    let rows = [
+        (
+            "alias bound twice (module and test)",
+            format!(
+                "{FREE}use demo::Other as D;\n\n{}",
+                test_fn(&format!("    {USE_C_AS_D}\n"), "D::check(10)")
+            ),
+            LIB_OTHER,
+        ),
+        (
+            "rename in a nested block",
+            format!(
+                "{FREE}#[test]\nfn t() {{\n    {{\n        {USE_C_AS_D}\n        assert_eq!(D::check(10), false);\n    }}\n}}\n"
+            ),
+            LIB,
+        ),
+        (
+            "rename in a nested fn",
+            format!(
+                "{FREE}#[test]\nfn t() {{\n    fn inner() -> bool {{\n        {USE_C_AS_D}\n        D::check(10)\n    }}\n    assert_eq!(inner(), false);\n}}\n"
+            ),
+            LIB,
+        ),
+        (
+            "rename in another fn",
+            format!(
+                "{FREE}fn helper() -> bool {{\n    {USE_C_AS_D}\n    D::check(10)\n}}\n\n#[test]\nfn t() {{\n    assert_eq!(helper(), false);\n}}\n"
+            ),
+            LIB,
+        ),
+        (
+            "rename in a macro argument",
+            format!(
+                "{FREE}#[test]\nfn t() {{\n    assert_eq!({{ {USE_C_AS_D} D::check(10) }}, false);\n}}\n"
+            ),
+            LIB,
+        ),
+        (
+            "rename under cfg(any())",
+            format!(
+                "{FREE}#[test]\nfn t() {{\n    #[cfg(any())]\n    {USE_C_AS_D}\n    assert_eq!(D::check(10), false);\n}}\n"
+            ),
+            LIB,
+        ),
+        (
+            "rename under another attribute",
+            format!(
+                "{FREE}#[rustfmt::skip]\n{USE_C_AS_D}\n\n{}",
+                test_fn("", "D::check(10)")
+            ),
+            LIB,
+        ),
+        (
+            "alias of an alias",
+            format!(
+                "{FREE}{}",
+                test_fn("    use demo::C as D;\n    use D as E;\n", "E::check(10)")
+            ),
+            LIB,
+        ),
+        (
+            "local type alias",
+            format!(
+                "{FREE}type Dd = demo::C;\n\n{}",
+                test_fn("", "Dd::check(10)")
+            ),
+            LIB,
+        ),
+        (
+            "item declared with the alias name",
+            format!(
+                "{FREE}struct D;\n\n{}",
+                test_fn(&format!("    {USE_C_AS_D}\n"), "D::check(10)")
+            ),
+            LIB,
+        ),
+        (
+            "macro_rules! in the file",
+            format!(
+                "{FREE}macro_rules! noop {{\n    () => {{}};\n}}\n\n{}",
+                test_fn(&format!("    {USE_C_AS_D}\n"), "D::check(10)")
+            ),
+            LIB,
+        ),
+        (
+            "glob import beside the rename",
+            format!(
+                "{FREE}use demo::*;\n\n{}",
+                test_fn(&format!("    {USE_C_AS_D}\n"), "D::check(10)")
+            ),
+            LIB,
+        ),
+        (
+            "absolute path",
+            format!(
+                "{FREE}{}",
+                test_fn("    use ::demo::C as D;\n", "D::check(10)")
+            ),
+            LIB,
+        ),
+    ];
+    for (what, test, lib) in &rows {
+        assert_not_credited(lib, test, what)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_alias_of_another_type_or_a_local_call_is_not_credited() -> Result<(), String> {
+    // `Other::check` is a different function of the crate.
+    let other = format!(
+        "{FREE}{}",
+        test_fn("    use demo::Other as D;\n", "D::check(10)")
+    );
+    assert_not_credited(LIB_OTHER, &other, "a different crate type")?;
+    // The alias is imported but the call is the test file's own type.
+    let local = format!(
+        "{OWN_TYPE}{}",
+        test_fn(&format!("    {USE_C_AS_D}\n"), "check(10)")
+    );
+    assert_not_credited(LIB, &local, "a bare local call beside the import")?;
+    // An alias call beside the pinned local call lends the local call no credit.
+    let pinned = format!(
+        "{FREE}{}",
+        test_fn(
+            &format!("    {USE_C_AS_D}\n    let _ = D::check(10);\n"),
+            "check(10)"
+        )
+    );
+    assert_not_credited(LIB, &pinned, "the assertion pins the local function")?;
+    Ok(())
+}
+
+#[test]
+fn a_nested_function_or_a_turbofish_call_reads_as_before() -> Result<(), String> {
+    // The classes are the ones the unmodified analyzer gives: an assertion in
+    // a nested function is not credited by a direct call, so settling the
+    // alias there would only lower the reading the test has.
+    let nested = format!(
+        "{FREE}#[test]\nfn t() {{\n    {USE_C_AS_D}\n    fn helper() {{\n        assert_eq!(D::check(10), false);\n    }}\n    helper();\n}}\n"
+    );
+    assert_eq!(
+        predicate_class(LIB, &nested)?,
+        ExposureClass::WeaklyExposed,
+        "an alias call inside a nested function:\n{nested}"
+    );
+    let turbofish = format!(
+        "{FREE}{}",
+        test_fn(&format!("    {USE_C_AS_D}\n"), "D::check::<>(10)")
+    );
+    assert_eq!(
+        predicate_class(LIB, &turbofish)?,
+        ExposureClass::ReachableUnrevealed,
+        "a turbofish alias call:\n{turbofish}"
+    );
+    Ok(())
+}
