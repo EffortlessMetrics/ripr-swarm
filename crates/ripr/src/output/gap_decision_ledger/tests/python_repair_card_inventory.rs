@@ -219,6 +219,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         FamilySelection,
         1,
     ),
+    ("python_installed_package_path_rival_weak", Orthogonal, 1),
     (
         "python_isinstance_guard_container_input_no_exposed_credit",
         Direct,
