@@ -15,11 +15,11 @@ use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
 use super::literal_patch::{literal_patch_calls, without_calls};
 use super::related_tests::{
-    HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, PythonRelatedCandidate, PythonRelationKind,
-    body_calls_owner, body_exercises_dunder_protocol, dunder_method_class,
-    import_source_module_matches_owner, is_python_identifier_char,
-    line_prefix_looks_like_comment_or_string, test_imports_owner_module,
-    test_may_reach_owner_class, test_references_owner_class,
+    HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
+    MAX_HELPER_CALLERS, PythonRelatedCandidate, PythonRelationKind, body_calls_owner,
+    body_exercises_dunder_protocol, dunder_method_class, import_source_module_matches_owner,
+    is_python_identifier_char, line_prefix_looks_like_comment_or_string, related_test_relation,
+    test_imports_owner_module, test_may_reach_owner_class, test_references_owner_class,
 };
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
@@ -1143,7 +1143,9 @@ fn receiver_is_rebound_from_non_stdlib_functools(imports: &[PythonImport], recei
 /// stdlib qualified spelling unless `functools` is rebound (`import wrappers
 /// as functools` or `from helpers import functools`). `import functools as
 /// ft` then `@ft.lru_cache` is the same binding unless `ft` is also rebound.
-/// Call arguments are already dropped by `expr_full_name`.
+/// Call arguments are already dropped by `expr_full_name`. Credit that
+/// follows a decorated function into the helpers it calls needs the stricter
+/// [`has_explicit_functools_memoization_provenance`].
 pub(super) fn is_imported_functools_memoization_decorator(
     decorator: &str,
     imports: &[PythonImport],
@@ -1171,6 +1173,47 @@ pub(super) fn is_imported_functools_memoization_decorator(
         .iter()
         .any(|import| import.alias == decorator && import.source_module != "functools");
     from_functools && !competing_alias
+}
+
+/// [`is_imported_functools_memoization_decorator`] plus explicit import
+/// provenance for a qualified spelling: an `import functools` (or `as`) must
+/// bind the receiver, since a bare `functools` name with no import may be any
+/// local object. Used where a memoization decorator grants helper reach
+/// (#19076); the owner's own decorator limit keeps the lenient reading.
+pub(super) fn has_explicit_functools_memoization_provenance(
+    decorator: &str,
+    imports: &[PythonImport],
+) -> bool {
+    if !is_imported_functools_memoization_decorator(decorator, imports) {
+        return false;
+    }
+    match decorator.rsplit_once('.') {
+        Some((receiver, _)) => imports
+            .iter()
+            .any(|import| import_binds_stdlib_functools_module(import) && import.alias == receiver),
+        None => true,
+    }
+}
+
+/// The canonical `functools` member a decorator spelling resolves to: the
+/// attribute of a `functools` module receiver, or the imported member a bare
+/// alias binds (`from functools import cache as lru_cache` is `cache`). A bare
+/// alias bound to more than one member resolves to none. Callers keying on the
+/// member must still require
+/// `has_explicit_functools_memoization_provenance` for the provenance.
+pub(super) fn functools_memoization_member<'a>(
+    decorator: &'a str,
+    imports: &'a [PythonImport],
+) -> Option<&'a str> {
+    if let Some((_, method)) = decorator.rsplit_once('.') {
+        return Some(method);
+    }
+    let mut members = imports
+        .iter()
+        .filter(|import| import.alias == decorator && import.source_module == "functools")
+        .map(|import| import.imported.as_str());
+    let first = members.next()?;
+    members.all(|member| member == first).then_some(first)
 }
 
 /// A deleted decorator line of a function owner (#18097). Removing a
@@ -2237,6 +2280,131 @@ pub(super) fn cross_module_reach_limit(
         ),
         missing: format!(
             "Static limit `missing_import_graph`: related tests reach `{}` only through functions of other modules that import it ({shown}); the Python preview adapter does not evaluate values across the module boundary, so it does not grade this edit as a gap.",
+            owner.name
+        ),
+    })
+}
+
+/// A helper no test reaches that a same-file function calls through a
+/// decorator the adapter cannot read as running its function (#19076). Such a
+/// decorator may call, replace or swallow the call, so a test of that caller
+/// neither reaches nor misses the helper: the edit is unresolved, never
+/// `no_static_path`. The walk climbs same-file bare-name callers (followable or
+/// opaque) within the helper-caller depth; only a path that crosses an opaque
+/// edge whose caller some test relates to names the limit. It never grants
+/// reach, so an opaque decorator keeps its row empty and its verdict capped.
+pub(super) fn opaque_decorated_caller_limit(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &[super::PythonTest],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    if !related_candidates.is_empty()
+        || owner.is_module_owner()
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+        || owner.qualified_name != owner.name
+    {
+        return None;
+    }
+    let mut frontier: Vec<&str> = vec![owner.name.as_str()];
+    let mut seen: Vec<&PythonOwner> = Vec::new();
+    for _ in 0..MAX_HELPER_CALLER_DEPTH {
+        let mut next: Vec<&str> = Vec::new();
+        for caller in owners {
+            if caller.is_module_owner()
+                || caller.file != owner.file
+                || caller.owner_kind != Some(OwnerKind::Function)
+                || !caller.class_path.is_empty()
+                || std::ptr::eq(caller, owner)
+                || seen.iter().any(|known| std::ptr::eq(*known, caller))
+            {
+                continue;
+            }
+            let followable = frontier
+                .iter()
+                .any(|name| caller.module_callees.iter().any(|callee| callee == name));
+            let opaque = frontier
+                .iter()
+                .any(|name| caller.opaque_callees.iter().any(|callee| callee == name));
+            if !followable && !opaque {
+                continue;
+            }
+            seen.push(caller);
+            if opaque
+                && all_tests.iter().any(|test| {
+                    related_test_relation(test, caller)
+                        .is_some_and(|relation| relation.uses_oracle())
+                })
+            {
+                let decorator = caller.opaque_decorator.as_deref()?;
+                return Some(PythonStaticLimit {
+                    kind: StaticLimitKind::DecoratorIndirection,
+                    evidence: format!(
+                        "static_limit decorator_indirection: `{}` reaches `{}` through decorator `{decorator}`",
+                        caller.name, owner.name
+                    ),
+                    missing: format!(
+                        "Static limit `decorator_indirection`: `{}` reaches `{}` (directly or through same-file helpers) but is decorated with `{decorator}`, which the preview adapter cannot read as running the function unchanged; a test of `{}` may or may not reach this edit, so static evidence does not grade it as having no test path.",
+                        caller.name, owner.name, caller.name
+                    ),
+                });
+            }
+            if followable {
+                next.push(caller.name.as_str());
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    None
+}
+
+/// A changed helper whose caller walk stopped at a bound with a caller left
+/// unfollowed, while no test relates to the helper or to any caller the walk
+/// did follow (#18927). A test may call the unfollowed caller, so the edit is
+/// read as unresolved: never `no_static_path`, and never credited with reach.
+///
+/// `chain_cut` is [`helper_caller_chain_cut`] for the owner, computed by the
+/// caller only when no test relates to it. `method_caller` is
+/// `unfollowed_method_caller` for the owner, read only when `chain_cut` holds.
+///
+/// [`helper_caller_chain_cut`]: super::related_tests::helper_caller_chain_cut
+pub(super) fn caller_chain_cut_limit(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    chain_cut: bool,
+    method_caller: Option<&str>,
+) -> Option<PythonStaticLimit> {
+    if !related_candidates.is_empty() || !chain_cut {
+        return None;
+    }
+    // #19633: a method is on a path to the owner through a typed receiver's
+    // attribute. The parse shows that path and ripr does not walk a method's
+    // callers, so this is no bound and names the method.
+    if let Some(method) = method_caller {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+            evidence: format!(
+                "static_limit python_transitive_reach_unresolved: a path to `{}` through an attribute of a typed receiver runs through the method `{method}`, and ripr does not follow the callers of a method",
+                owner.name
+            ),
+            missing: format!(
+                "Static limit `python_transitive_reach_unresolved`: ripr related no test to `{}` or to any caller it followed, but a path to it through an attribute of a typed receiver runs through the method `{method}`, and ripr does not follow the callers of a method; a test may reach it through `{method}`, so ripr does not read this edit as having no test path.",
+                owner.name
+            ),
+        });
+    }
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+        evidence: format!(
+            "static_limit python_transitive_reach_unresolved: the callers of `{}` go further than ripr follows ({MAX_HELPER_CALLER_DEPTH} calls deep, {MAX_HELPER_CALLERS} callers)",
+            owner.name
+        ),
+        missing: format!(
+            "Static limit `python_transitive_reach_unresolved`: ripr related no test to `{}` or to any caller it followed, but its chain of callers goes further than ripr follows ({MAX_HELPER_CALLER_DEPTH} calls deep, {MAX_HELPER_CALLERS} callers); a test may reach it through a caller past that bound, so ripr does not read this edit as having no test path.",
             owner.name
         ),
     })

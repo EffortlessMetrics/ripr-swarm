@@ -184,13 +184,79 @@ of an argument (`10 + 10` against `20`) read as different and keep the
 credit; chained sides refuse whatever their arguments. The owner call is
 found as a
 `binding.owner(..)` statement by method name only, so a twin cannot be shown
-fed when it is built any other way. Fail closed (#18003): when one compared
+fed when it is built any other way. For whole-field equality, an inline helper result or a local
+initialized from the result’s field must also be independent of the owner.
+Each owner-fed side's history starts at its last unconditional full rewrite of
+the compared field (#19220): `b.items.clear()`, `b.items = rhs`, `b = rhs` or
+`*b = rhs`, at the declaring block's brace depth, so a rewrite inside an `if`, loop
+or closure (or any nested block, even one that always runs) does not count, and
+a rewrite that reads the binding or another compared binding does not either.
+A `b.items = rhs` rewrite stays in the restarted history as its own text, so it
+restarts a match only against a side that writes the same text. An owner
+reassignment `b = rhs` (or `*b = rhs`) instead restarts the history as a new
+declaration `let b = rhs`, so it matches a side declared with the same `rhs`
+that was never reassigned;
+`truncate`, `mem::take`, aliases and rebinding `let` are not read as rewrites.
+A `clear()` or `b.items = rhs` erases only back to the
+declaration, and only when every statement it erases touched nothing but that
+field: a `b.items…` statement, or a bare owner call that is the whole
+statement (no chained call after it) and whose every workspace body names no
+`self` state but `self.items` (returning `self` for chaining is allowed). An
+owner that also sets a counter or scale, another method, or an owner whose body
+cannot be read keeps the full history. A `clear()` also needs the declaration
+to be a no-argument `Type::new()` / `Type::default()` whose every workspace body
+is a single struct literal setting the field to an empty std sequence
+(`Vec::new()`, `Vec::default()`, `vec![]`, `VecDeque::new()`,
+`VecDeque::default()`), closing at the body's end with the field at its top
+level; a seeded,
+delegating or derived constructor, or one that pushes after building the
+value, is not proof. Interior mutability and statics stay outside this reading,
+as for the rest of the twin rule. `b = rhs` replaces the whole owner
+and with it the declaration. A twin that clears and runs
+the owner again then matches one that only ran it, and the credit is withheld;
+histories that still differ after the rewrite keep it. The pair is refused
+when either the full histories or the restarted ones match, so a rewrite
+honoured on one side only (the other guarded by an `if`) never turns a refused
+pair into a credited one: the restart only withholds.
+Both operand orders use the same rule (#18413). A helper result
+wrapped in a struct-literal field initialiser (`Bag { items: make_bag(20).items }.items`)
+or a wrapper call (`Ok::<_, ()>(make_bag(20)).unwrap().items`) is the same
+operand, and a whole receiver compared as one value (`assert_eq!(c, Bag { .. })`)
+is judged the same way; the whole-object effect observer applies this rule
+too, so it cannot credit what the field read refuses. A turbofish generic
+list is one argument group, so its comma does not split the operands (#19097).
+Operands wrapped alike on both sides are judged as the unwrapped operands
+(#19582): `format!("{:?}", X)` against `format!("{:?}", Y)`, the same with
+`{:#?}` or `{}`, and `X.as_slice()` against
+`Y.as_slice()` (the same pure wrapper on equal or co-moving values keeps them
+so, and the forms may nest two deep). Only a refusal is added, and only on a
+test's last assertion, because the wrapped operands read as a possible
+rewrite of the binding for any assertion after them, so a later pin earns
+nothing on its own: a wrapper on one side
+only, a different or unreadable format, an operand calling a function through
+a module path (`other::make_bag(20)`, which may not be the helper that runs
+the owner), and every other wrapper (`.len()`, `.first()`) keep the plain
+verdict, so a literal such as `format!("{:?}", c.items)` against `"[20]"` is
+still credited. Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
-later plain reassignment (`d = make_bag(20)`). It is independent only when
-that right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
-`0..n`), a struct literal, `vec![..]` or a call whose callee
+later plain reassignment (`d = make_bag(20)`) of that same binding. A
+definition at another block depth (an inner-block shadow, a write inside an
+`if` or a loop) leaves the live value unresolved, so the comparison refuses.
+An alias reads the value visible at its initializer. Parentheses preserve the
+enclosed value.
+A whole-object assertion that holds a block, `if`, `match` or other
+control-flow expression (`assert_eq!(c.items, { make_bag(20).items })`) cannot
+confirm the write: ripr does not follow the value a block builds (#18413
+follow-up). The check is syntactic over the whole equality assertion, so a
+braced closure body, a block in a message argument, a generic struct literal or
+a control-flow keyword (`if`, `match`, `const`, `move`, a loop) also refuses;
+that over-narrowing never credits. Mock and snapshot observers are not
+equalities and keep their own route.
+The binding is independent only when
+its right-hand side is a plain numeric literal (`20`, `1_000u64`; not a range
+`0..n`), a struct or array literal, `vec![..]` or a call whose callee
 is resolvable and owner-free: every same-named same-crate body (a same-file
 fixture helper `expected()`, `Bag::with_items(vec![21])`) contains no call or
 bare path (a function pointer such as `Bag::add`) naming the owner and calls
@@ -212,7 +278,17 @@ the twin or in a helper body hides its expansion and refuses. A right-hand side
 holding a closure or a value read from a string literal (`"20".parse()`)
 refuses too (an over-narrowing that never credits). Every argument
 and receiver binding and every alias (`let e = d;`) must itself be
-independent, transitively, and not owner-fed. Any later statement that mentions the twin together with an owner-fed binding
+independent, transitively, and not owner-fed. A call written inline in an
+argument of a statement that touches the twin (`d.items.extend(make_bag(20).items)`,
+`d.items.push(items_of(20)[0])`, also through a local such as `make_bag(n)`) is
+judged like a let-bound value: its callee must be resolvable and owner-free,
+otherwise the twin is dependent and the credit is withheld (#19377). A
+CamelCase name with no crate body (`EmbSku(..)`, `Some(..)`) is read as a
+tuple-struct or variant constructor whose arguments are judged in turn; a local
+closure or an all-caps name (a static fn pointer) is not. Known limits: an
+import renamed to a CamelCase name (`use make_bag as Make`) passes as a
+constructor, and an owner-free std free function outside the recognized std
+names (`drop`, `std::mem::take`) withholds. Any later statement that mentions the twin together with an owner-fed binding
 (`std::mem::swap(&mut d, &mut c)`, `mem::replace`, `d.items.extend(c.items..)`,
 `d.items = c.items.clone()`) or with the owner's name makes it dependent, and
 a struct update `Bag { ..c.clone() }` or field `items: c` is a use of `c` (only

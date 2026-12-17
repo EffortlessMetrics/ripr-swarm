@@ -185,6 +185,10 @@ pub(crate) use ripr_contract::domain::pytest_verify_interpreter;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::python_pytest_verify_display;
 pub(crate) use ripr_contract::domain::python_pytest_verify_display_for;
+
+/// Alternate cwd for the Windows Python project route. The legacy command
+/// continues to use the workspace root.
+pub(crate) const WINDOWS_PYTEST_PROJECT_CWD: &str = "suggested_pytest_project_cwd: ";
 pub(crate) use ripr_contract::domain::python_unittest_verify_display;
 #[cfg(feature = "lang-python")]
 pub(crate) use ripr_contract::domain::row_exact_discriminator_fact;
@@ -300,3 +304,25 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
+
+/// Evidence-line prefix the TypeScript preview classifier writes on a
+/// `weakly_exposed` finding whose related tests already hold a strong oracle
+/// on the changed owner, where the only shortfall is that static evidence
+/// cannot tie that oracle to the changed line: the line shape is not
+/// recognised, or the predicate boundary is not witnessed and no missing
+/// boundary input is named (#19531). On the Stryker corpus these readings are
+/// missed at about the `exposed` rate, so reader-facing surfaces show them as
+/// a possible gap (`note`) ranked behind other findings. The class, counts and
+/// JSON severity are unchanged.
+pub(crate) const UNTIED_STRONG_ORACLE_PREFIX: &str = "untied_strong_oracle: ";
+
+/// Whether `finding` is a `weakly_exposed` finding the producer marked with
+/// [`UNTIED_STRONG_ORACLE_PREFIX`]. Any other class never qualifies, so a later
+/// pass that changes the class drops the demotion with it.
+pub(crate) fn is_untied_strong_oracle(finding: &Finding) -> bool {
+    finding.class == ExposureClass::WeaklyExposed
+        && finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with(UNTIED_STRONG_ORACLE_PREFIX))
+}

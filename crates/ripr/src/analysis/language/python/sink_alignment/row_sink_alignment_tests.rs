@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use crate::domain::{OracleKind, OracleStrength, RelatedTestRole};
 use std::path::PathBuf;
@@ -29,8 +30,11 @@ fn row_align_owner(name: &str) -> PythonOwner {
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        opaque_callees: Vec::new(),
+        opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),

@@ -36,7 +36,14 @@ fn case(surface: &str) -> Result<Case, Box<dyn std::error::Error>> {
     let out = &fixture.out;
     std::fs::create_dir_all(root)?;
     let arguments = match surface {
-        "index" => vec!["reports".into(), "index".into()],
+        // The temp checkout can sit inside an enclosing repository; pin the
+        // root so implicit workspace resolution does not widen it (#18181).
+        "index" => vec![
+            "reports".into(),
+            "index".into(),
+            "--root".into(),
+            ".".into(),
+        ],
         "pilot" => {
             std::fs::create_dir_all(root.join("src"))?;
             std::fs::write(

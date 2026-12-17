@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: adding or removing a member of a literal membership collection whose left operand is arithmetic of a parameter (`value % 100 in (11, 12, 13)`) no longer reads `exposed` when no test input evaluates to the altered member. The finding names the member (`value%100 == 13`) as the missing check; a test passing `13` or `113` still credits the edit, negative inputs follow Python's floor semantics, and an expression static evidence cannot evaluate (`len(value)`, `value ** 2`) withholds credit (#18094).

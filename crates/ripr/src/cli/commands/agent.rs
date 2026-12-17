@@ -1493,13 +1493,15 @@ fn run_agent_receipt_for_attempt(
     // and the focused-finish custody check compares against those bytes.
     // Only the parse reads them decoded, so a PowerShell 5.1 redirect
     // (UTF-16 or a UTF-8 mark) parses as the UTF-8 file (#15936).
-    let (verify_bytes, verify_json) =
-        crate::bounded_input::read_artifact_bytes_and_text(&verify_path).map_err(|err| {
-            format!(
-                "read agent receipt verify JSON {} failed: {err}",
-                output::outcome::display_path(&verify_path)
-            )
-        })?;
+    let (verify_bytes, verify_json) = crate::bounded_input::read_regular_artifact_bytes_and_text(
+        &verify_path,
+    )
+    .map_err(|err| {
+        format!(
+            "read agent receipt verify JSON {} failed: {err}",
+            output::outcome::display_path(&verify_path)
+        )
+    })?;
     let validated =
         app::agent_receipt::validate_agent_receipt_verify_json(&options.root, &verify_json)?;
     // #9103 (RIPR-SPEC-0311): a receipt for a gap is issued only over a verify
@@ -4835,6 +4837,7 @@ fn write_agent_repo_exposure_snapshot_with_report(
     )?
     .with_rust_inventory(
         report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
         &report.analyzed_production_files,
     );
     if let Some(parent) = path
@@ -5636,12 +5639,19 @@ fn run_gap_bound_before_phase(
             ));
         }
         GapStartLookup::NotReady { reason } => {
-            refusal.start_refused = true;
+            // #19533: a gap the shared validator declines is a typed
+            // not-started refusal (exit 3, `cli_refusal` under `--json`), the
+            // same answer `ripr repair` gives for a seam that is not
+            // repair-eligible. It is typed rather than `start_refused`, which
+            // would map back to the operational exit 2 on this spelling.
+            let reason = crate::app::gap_bound_repair::plain_not_ready_reason(&reason);
+            refusal.typed = true;
+            refusal.code = Some(crate::app::task_first::RepairRefusalCode::SeamNotRepairEligible);
             // Python check output prints the gap and test node as its
             // manual route, and a verify command only when it has one;
             // TypeScript prints a Next step. Each message is one literal so
             // the refusal floor test reads its next step.
-            return Err(if python {
+            let message = if python {
                 format!(
                     "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap and test node `ripr check` prints remain the manual route; use the verify command it printed, and if it printed none (`no verified command`), select and run a project test yourself; no repair attempt was started."
                 )
@@ -5649,7 +5659,12 @@ fn run_gap_bound_before_phase(
                 format!(
                     "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. `ripr check` offers no repair start for this finding: add or strengthen the test by hand from the finding's Next step, then rerun `ripr check`; no repair attempt was started."
                 )
-            });
+            };
+            crate::cli::usage_refusal::note_typed_refusal(
+                crate::app::task_first::RepairRefusalCode::SeamNotRepairEligible,
+                &message,
+            );
+            return Err(message);
         }
     };
     // An unknown or not-ready gap keeps its own, more specific refusal; a
@@ -5672,7 +5687,7 @@ fn run_gap_bound_before_phase(
     // refuse an obviously production dirty file before the packet; any doubt
     // falls through to the exact policy check below. #16958: this runs only
     // after the gap lookup and analysis-completeness refusals, so a gap that
-    // can never start reports its own `not_repairable` text instead of a
+    // can never start reports its own not-ready reason instead of a
     // "commit your source changes first" hold that a commit cannot satisfy.
     if let Ok(preflight_head) = crate::agent::artifact::current_git_head(root)
         && let Ok(preflight_attempt) =

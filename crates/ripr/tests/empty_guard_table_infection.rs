@@ -553,3 +553,262 @@ fn a_call_inside_the_owner_argument_still_stays_unknown() -> Result<(), String> 
     assert!(!infection_credited(&findings), "{findings:?}");
     Ok(())
 }
+
+fn direct_text(calls: &[(&str, &str)]) -> String {
+    let body = calls
+        .iter()
+        .map(|(name, want)| format!("    assert_eq!(initial({name}), {want});\n"))
+        .collect::<String>();
+    format!("use empty_guard::initial;\n\n#[test]\nfn initials() {{\n{body}}}\n")
+}
+
+fn table_text(rows: &[(&str, &str)]) -> String {
+    let rows = rows
+        .iter()
+        .map(|(name, want)| format!("({name}, {want})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "use empty_guard::initial;\n\n#[test]\nfn initials() {{\n    let cases = [{rows}];\n    for (name, want) in cases {{\n{ASSERT_ROW}    }}\n}}\n"
+    )
+}
+
+fn test_with(body: &str) -> String {
+    format!("use empty_guard::initial;\n\n#[test]\nfn initials() {{\n{body}}}\n")
+}
+
+fn assert_withheld(test: &str, label: &str) -> Result<(), String> {
+    for guard in [NEW, "    if name.len() != 0 {"] {
+        let findings = guard_findings(guard, test)?;
+        assert!(
+            !infection_credited(&findings),
+            "{label} ({guard}): {findings:?}"
+        );
+    }
+    Ok(())
+}
+
+fn assert_credited(test: &str, label: &str) -> Result<(), String> {
+    let findings = guard_findings(NEW, test)?;
+    assert!(infection_credited(&findings), "{label}: {findings:?}");
+    Ok(())
+}
+
+#[test]
+fn direct_calls_asserted_at_one_value_on_both_sides_stay_unknown() -> Result<(), String> {
+    // #19477: both rows expect `'?'`, so the guard negated, forced either way
+    // or untouched passes this test at runtime.
+    assert_withheld(&direct(&[("\"\"", '?'), ("\"?a\"", '?')]), "direct")
+}
+
+#[test]
+fn a_table_asserted_at_one_value_on_both_sides_stays_unknown() -> Result<(), String> {
+    assert_withheld(
+        &table(&[("\"\"", '?'), ("\"?a\"", '?')], ASSERT_ROW),
+        "table",
+    )
+}
+
+#[test]
+fn one_differing_pair_among_agreeing_rows_still_credits() -> Result<(), String> {
+    let rows = [("\"\"", '?'), ("\"?a\"", '?'), ("\"ada\"", 'A')];
+    assert_credited(&direct(&rows), "direct")?;
+    assert_credited(&table(&rows, ASSERT_ROW), "table")
+}
+
+#[test]
+fn an_expected_value_on_the_left_of_the_assertion_still_credits() -> Result<(), String> {
+    let test = "use empty_guard::initial;\n\n#[test]\nfn initials() {\n    assert_eq!('?', initial(\"\"));\n    assert_eq!('A', initial(\"ada\"));\n}\n";
+    assert_credited(test, "left")
+}
+
+#[test]
+fn spellings_of_one_value_are_shown_equal_and_stay_unknown() -> Result<(), String> {
+    // `'?'` is `'\u{3f}'`; `1` is `1u8` is `0x1`; `"a"` is `r"a"` and
+    // `r#"a"#`; `"don't"` holds the other quote kind, as `'"'` does: each
+    // pair is one value in two spellings, so the rows are shown to agree.
+    for (empty_want, other_want) in [
+        ("'?'", "'\\u{3f}'"),
+        ("\"a\"", "r\"a\""),
+        ("\"a\"", "r#\"a\"#"),
+        ("\"don't\"", "\"don\\'t\""),
+        ("'\"'", "'\\x22'"),
+        ("\"a\"", "\"\\u{61}\""),
+        ("1", "0x1"),
+        ("1", "1u8"),
+        ("('?')", "'?'"),
+    ] {
+        let label = format!("{empty_want}/{other_want}");
+        assert_withheld(
+            &direct_text(&[("\"\"", empty_want), ("\"ada\"", other_want)]),
+            &label,
+        )?;
+        assert_withheld(
+            &table_text(&[("\"\"", empty_want), ("\"ada\"", other_want)]),
+            &format!("table {label}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn one_spelling_that_is_no_literal_is_not_shown_equal() -> Result<(), String> {
+    // One spelling can hold two values: a `let` evaluated on each loop turn
+    // and a string whose inner spaces differ are both real discriminators.
+    let looped = test_with(
+        "    for (input, expected) in [(\"\", '?'), (\"ada\", 'A')] {\n        let want = expected;\n        assert_eq!(initial(input), want);\n    }\n",
+    );
+    assert_credited(&looped, "let in a loop body")?;
+    for (empty_want, other_want) in [("\"  \"", "\" \""), ("r\"a  b\"", "r\"a b\"")] {
+        let label = format!("{empty_want}/{other_want}");
+        assert_credited(
+            &direct_text(&[("\"\"", empty_want), ("\"ada\"", other_want)]),
+            &label,
+        )?;
+        assert_credited(
+            &table_text(&[("\"\"", empty_want), ("\"ada\"", other_want)]),
+            &format!("table {label}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_debug_assert_eq_row_asserted_at_one_value_stays_unknown() -> Result<(), String> {
+    let test = test_with(
+        "    debug_assert_eq!(initial(\"\"), '?');\n    debug_assert_eq!(initial(\"ada\"), '?');\n",
+    );
+    assert_withheld(&test, "debug_assert_eq")
+}
+
+#[test]
+fn an_identifier_rebound_between_the_asserts_still_credits() -> Result<(), String> {
+    let rebound = test_with(
+        "    let want = '?';\n    assert_eq!(initial(\"\"), want);\n    let want = 'A';\n    assert_eq!(initial(\"ada\"), want);\n",
+    );
+    assert_credited(&rebound, "shadowed let")?;
+    let mutated = test_with(
+        "    let mut want = '?';\n    assert_eq!(initial(\"\"), want);\n    want = 'A';\n    assert_eq!(initial(\"ada\"), want);\n",
+    );
+    assert_credited(&mutated, "mut")?;
+    let looped = test_with(
+        "    for want in ['?', 'A'] {\n        assert_eq!(initial(\"\"), want);\n        assert_eq!(initial(\"ada\"), want);\n    }\n",
+    );
+    assert_credited(&looped, "loop variable")
+}
+
+#[test]
+fn expected_values_that_differ_or_are_not_shown_equal_still_credit() -> Result<(), String> {
+    // A call or a variable on the expected side may be one value on both
+    // sides, but nothing shows it, so the main reading credits.
+    for (empty_want, other_want) in [
+        ("'?'", "other"),
+        ("a", "b"),
+        ("Kind::Empty", "Kind::Full"),
+        ("1.0", "1.5"),
+        ("(0, false)", "(1, true)"),
+        ("String::from(\"\")", "String::from(\"ada\")"),
+        ("\"\".to_string()", "\"A\".to_string()"),
+        ("u8::MAX", "0"),
+        ("NONE", "1"),
+        ("vec![]", "vec![1]"),
+        ("'?'", "'\\u{41}'"),
+        ("1", "0x2"),
+        ("','", "')'"),
+        ("'\\''", "'?'"),
+        ("'\\n'", "'?'"),
+        ("&'?'", "&'A'"),
+        ("('?')", "('A')"),
+    ] {
+        let label = format!("{empty_want}/{other_want}");
+        assert_credited(
+            &direct_text(&[("\"\"", empty_want), ("\"ada\"", other_want)]),
+            &label,
+        )?;
+        // A table cell that is not a plain literal makes the table unread,
+        // which main never credited either.
+        let unread = |want: &str| {
+            !want
+                .starts_with(|ch: char| ch.is_ascii_digit() || matches!(ch, '\'' | '"' | '(' | '&'))
+                || want.contains("::")
+                || want.contains(".to_")
+        };
+        if unread(empty_want) || unread(other_want) {
+            continue;
+        }
+        assert_credited(
+            &table_text(&[("\"\"", empty_want), ("\"ada\"", other_want)]),
+            &format!("table {label}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn different_let_bound_values_still_credit() -> Result<(), String> {
+    let test = test_with(
+        "    let none = '?';\n    let some = 'A';\n    assert_eq!(initial(\"\"), none);\n    assert_eq!(initial(\"ada\"), some);\n",
+    );
+    assert_credited(&test, "two lets")
+}
+
+#[test]
+fn different_plain_literals_of_each_kind_still_credit() -> Result<(), String> {
+    for (empty_want, other_want) in [
+        ("'?'", "'A'"),
+        ("\"none\"", "\"some\""),
+        ("0", "1"),
+        ("0", "-1i32"),
+        ("false", "true"),
+    ] {
+        let label = format!("{empty_want}/{other_want}");
+        assert_credited(
+            &direct_text(&[("\"\"", empty_want), ("\"ada\"", other_want)]),
+            &label,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_remainder_guard_with_one_expected_value_on_both_sides_is_withheld() -> Result<(), String> {
+    // "??" has remainder 0 and "?ad" remainder 1, and both rows expect '?':
+    // the guard negated, forced either way or left alone passes the test.
+    let test = direct_text(&[("\"??\"", "'?'"), ("\"?ad\"", "'?'")]);
+    for guard in [EVEN, "    if name.len() % 2 != 0 {"] {
+        let findings = guard_findings(guard, &test)?;
+        assert!(!infection_credited(&findings), "{guard}: {findings:?}");
+    }
+    let findings = guard_findings(
+        EVEN,
+        &table_text(&[("\"??\"", "'?'"), ("\"?ad\"", "'\\u{3f}'")]),
+    )?;
+    assert!(!infection_credited(&findings), "table: {findings:?}");
+    Ok(())
+}
+
+#[test]
+fn a_remainder_guard_with_differing_expected_values_keeps_the_credit() -> Result<(), String> {
+    let findings = guard_findings(EVEN, &direct_text(&[("\"ab\"", "'?'"), ("\"ada\"", "'A'")]))?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    Ok(())
+}
+
+#[test]
+fn agreeing_rows_name_the_agreement_instead_of_asking_for_inputs() -> Result<(), String> {
+    // The tests already pass inputs on both sides; the unknown says the
+    // expected values agree rather than asking for literal inputs.
+    let findings = guard_findings(NEW, &direct_text(&[("\"\"", "'?'"), ("\"?a\"", "'?'")]))?;
+    assert!(!infection_credited(&findings), "{findings:?}");
+    let summary = &findings[0].ripr.infect.summary;
+    assert!(
+        summary.contains("every one asserts the same expected value"),
+        "{summary}"
+    );
+    assert!(!summary.contains("passes literal inputs"), "{summary}");
+    // Rows on one side only keep the request for an input on the other.
+    let findings = guard_findings(NEW, &direct_text(&[("\"ab\"", "'A'"), ("\"cd\"", "'C'")]))?;
+    let summary = &findings[0].ripr.infect.summary;
+    assert!(!summary.contains("same expected value"), "{summary}");
+    Ok(())
+}

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 // Argv entry points live in the CLI adapter; these tests drive the same
 // end-to-end path through it. The only output -> cli edge left is this
 // cfg(test) wrapper plus `detect_languages` (tracked in #5193).
@@ -3041,7 +3042,9 @@ fn python_finding_without_repair_card_names_limitation_and_manual_step() -> Resu
         "{reason}"
     );
     assert!(
-        reason.contains("add or strengthen a test by hand, then rerun `ripr check`"),
+        reason.contains(
+            "inspect the related test inputs and run the focused test, then rerun `ripr check`"
+        ),
         "{reason}"
     );
     assert!(packet["commands"].get("agent_packet").is_none(), "{packet}");
@@ -6139,4 +6142,15 @@ fn javascript_gap_record_is_selected_with_javascript_wording() -> Result<(), Str
         assert!(!why.contains(other) && !strength.contains(other));
     }
     Ok(())
+}
+
+#[test]
+fn a_selected_saved_ledger_is_recorded_with_stable_slashes_on_windows() {
+    let pushed = r"target/ripr/reports\first-run-gap-decision-ledger.json";
+    assert_eq!(
+        super::recorded_locator(pushed, true),
+        "target/ripr/reports/first-run-gap-decision-ledger.json"
+    );
+    // A Unix backslash is a literal file byte, not a separator.
+    assert_eq!(super::recorded_locator(pushed, false), pushed);
 }

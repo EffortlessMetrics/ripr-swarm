@@ -130,8 +130,10 @@ settings`; with zero changed behaviors, `Summary: 0 changed behaviors checked`, 
 into a single bucket named only when non-zero. "Partly noticed" and "reached
 but not noticed" both say a test gets to the change, so when a finding in
 either bucket has a reach stage that is not `yes` (or callee-only reach), the
-bucket says how many: `2 partly noticed (1 through a test link ripr could not
-confirm)`. The count uses the same rule as the per-finding reason `test reach
+bucket says how many and what that means for the bucket's word: `2 partly
+noticed (1 only through a test link ripr could not confirm, so no test is known
+to notice it)`, and `... so no test is known to reach it` for "reached but not
+noticed" (#18346). The count uses the same rule as the per-finding reason `test reach
 to this change is not established`, so the Summary and the finding under it
 cannot disagree (#15295); a bucket with no such finding is unchanged. A
 finding withheld by a suppression policy or an owner opt-out has left its
@@ -328,11 +330,15 @@ decisive stages behind a remainder count (#4324):
     Terms: rerun with `--legend` for the stage, state and summary definitions
 ```
 
-The digest keeps that one `Terms:` pointer beside the compact line on every run,
-so the finding, its missing evidence and its next step stay adjacent. On a
-first run the full legend prints once, after the top finding and its routes
-(`Next:` drill-down and any repair or stub start), under an `Evidence terms:`
-heading (#10481):
+The digest keeps that one `Terms:` pointer beside the compact line on runs that
+print no legend block, so the finding, its missing evidence and its next step
+stay adjacent. On a first run (and on `--legend`) the full legend prints once,
+under an `Evidence terms:` heading (#10481), and the `Terms:` pointer is
+omitted: telling the reader to rerun with `--legend` beside the legend the same
+output already shows is a doubled, circular line (#17342). The block closes the
+report header, above `Start here:`, so the last rows of the report are the
+finding's own routes (`Next:` drill-down and any repair or stub start) and an
+80x24 terminal ends on the next action, not on the glossary (#17835):
 
 ```text
   Evidence terms:
@@ -366,8 +372,9 @@ rendered; later runs omit the block and keep only the `Terms:` pointer to
 callers and an unwritable output tree always get the full legend (#10481).
 No legend block renders when there is no selected digest (empty, all-suppressed,
 base-side-only, or unresolved-currentness-only findings). The block adds a fixed
-twelve lines (the `Evidence terms:` heading and eleven legend lines) after the
-routes; it does not expand the per-stage detail window. Full human and
+twelve lines (the `Evidence terms:` heading and eleven legend lines) above
+`Start here:` and replaces the one `Terms:` pointer line, so a first run is eleven lines
+longer than a later run; it does not expand the per-stage detail window. Full human and
 machine formats retain their existing contracts. This addresses item 1 and #9244
 item 4 only; the shared class vocabulary and per-class discoverability in items 2
 and 3 are unchanged.
@@ -417,6 +424,34 @@ unchanged. The first-run Evidence legend, explicit `--legend` and the
 to a test, and say both can rest on a test link ripr could not confirm, with
 the reach stage saying which. Class, counts, JSON, SARIF, GitHub annotations,
 LSP diagnostics, `missed.txt` and gate decisions are unchanged.
+
+A TypeScript `weakly_exposed` finding whose related tests already hold a strong
+oracle the analyzer cannot tie to the changed line is also a possible gap
+(#19531). The producer marks exactly two readings with the evidence fact
+`untied_strong_oracle: line_shape_unrecognised` or `untied_strong_oracle:
+boundary_unwitnessed`, only when the finding's missing line is still the generic
+"cannot tie an assertion" text: no named static limit, no named or comparable
+boundary input, no spread-argument limitation, and no change-specific reason
+such as literal inputs that give both versions the same value. A finding whose
+related assertion compares against a dynamic expected value
+(`typescript_dynamic_assertion_unresolved`) is included on purpose: that subset
+covered 578 of the 877 corpus mutants in these two readings and was missed 12.1%
+of the time, the same no-signal level as the rest. On the retained Stryker
+corpus those readings were missed 8.4% and 14.2% of the time, against 7.2% for
+`exposed`, 17.1% for the corpus and 24-25% for weak readings that name a missing
+input or have no strong assertion. The shared effective severity shows a
+configured `warning` for them as `note` (human digest and full render, `ripr
+explain`, GitHub annotations, SARIF, LSP finding diagnostics), `Start here`
+ranks them behind every other `weakly_exposed` or `reachable_unrevealed` gap of
+the same file role and preview tier (those keys still lead, and a marked
+finding's own repair route does not lift it) and ahead of `no_static_path`, the
+unknown classes and `exposed`, and the check-JSON budget and the `Hidden:`
+window use the same order. They stay ahead of `no_static_path` and the unknowns
+because a TypeScript `no_static_path` reading often named a gap the tests did
+cover on the Stryker corpus, and an unknown names an analyzer limitation with no
+repair route. Class, counts, the JSON `severity` field and gate decisions are
+unchanged; the JSON `evidence` array gains the fact, and the canonical next
+action follows the new `Start here` choice.
 
 The digest states each fact once (#14308). A stage detail whose prose equals
 the digest's `Missing check` / `Analyzer limit` value (after collapsing
@@ -604,8 +639,16 @@ ordering comparison; equal and different compared values for an equality with
 no ordering operator; the true and false sides for a condition with no
 comparison. String literal contents are ignored, and an angle bracket left
 after removing `=>`, `->`, `<<` and `>>` (an ordering operator, a generic
-argument or a mixed predicate) keeps the limit wording (#14349). A refusal that already names the existing test to
-strengthen (the weak-assertion pointer) gets no such line. When several seams
+argument or a mixed predicate) keeps the limit wording (#14349). When test
+reach to the change is not confirmed (reach is not `yes`, or is callee-only),
+the line instead opens `Check the existing tests first: ripr could not confirm
+that any test reaches this change, ... If none checks it, write this test by
+hand: ...`, so it agrees with the Next step above it; real mutation runs caught
+most changes read this way (#2379). A refusal that already names the existing test to
+strengthen (the weak-assertion pointer) gets no such line. When the proposed
+boundary input has the same known return value under both comparison operators,
+the guidance asks the reader to inspect the intended behavior and look for a
+distinguishing input or observable side effect before adding a test. When several seams
 share the line and exactly one is the finding's changed expression, the block
 prints the stub command for that seam (`--seam-id`) instead of listing the
 others, so every printed `ripr agent stub` command produces a stub. When the
@@ -918,8 +961,14 @@ completeness, with the shared repair-packet validator as the only authority:
   verified independently before acting.
 - When the packet is blocked but no actionability fields are missing and the
   finding carries a structured static-limit kind, the action names the real
-  blocker: the named static limitation holds the packet, and the operator
-  must resolve the limitation and rerun preview evidence before acting.
+  blocker: a named analysis limit, not a missing field, holds the packet, and
+  the operator follows the Next step by hand, then reruns `ripr check`
+  (#17401). For TypeScript and JavaScript limits raised from the changed
+  production code (`dynamic_dispatch`, `metaprogramming`,
+  `decorator_indirection`, `missing_import_graph`) the line instead says a
+  test change will not clear the limit (#17693), and the Next step is the
+  limit's `next_step_for_language` guidance; other limits use their shared
+  user-facing guidance.
   Without a structured static-limit kind the finding falls through to the
   exposed and closed-packet rules below.
 - When that limit is `dynamic_dispatch`, `metaprogramming`,
@@ -1624,6 +1673,17 @@ drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.
 
+### Owner Lines On Every Agent Record
+
+Every `check --format agent` record (gap, `open=` limited, and `stop=` limited
+alike, with or without `missing=`) is followed after its `stages=` row by an
+`owner=NAME` line when its owner differs from the directly preceding record's,
+compared by the producer's full owner id so a same-named function in another
+file still gets its own line (#19717). A row whose `missing=` already names the check needs no `ripr
+explain`, so without this line an agent reading only the find output could not
+tell which function its test must call. The line names the producer's probe
+owner and nothing else; it adds no verdict.
+
 ## Test Mapping
 
 - `crates/ripr/src/output/human/triage/removal_action.rs::tests::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
@@ -1641,6 +1701,11 @@ assert.
 - `crates/ripr/src/output/human/sections.rs::unrevealed_weak_reach_names_the_link_only_for_proximity_summaries` — marker gate: non-marker weak, `No` and callee-only reach keep their hints (#15336).
 - `crates/ripr/src/output/human.rs::unconfirmed_reach_finding_renders_at_note_severity` — unsupported reach renders `note` on the digest, full and explain renders; reach `yes` keeps `warning`; configured `off` passes through (#15336).
 - `crates/ripr/src/output/human.rs::unconfirmed_reach_state_and_glossaries_do_not_claim_reach` — possible-gap `State:` words through first-run and repeat legend renders; legend and `human-full` `Terms:` never say these buckets prove reach; machine classes and counts are identical to the confirmed control (#15336).
+- `crates/ripr/src/output/human.rs::untied_strong_oracle_finding_renders_at_note_severity` — a marked weak finding renders `note`; the marker on another class is ignored; configured `off` passes through (#19531).
+- `crates/ripr/src/output/human/triage.rs::start_here_ranks_untied_strong_oracle_behind_other_weak_gaps` — an unmarked weak gap leads a marked one; the marked one still leads `no_static_path`, a static unknown and `exposed`; without the marker path order returns (#19531).
+- `crates/ripr/src/output/json/findings_priority.rs::untied_strong_oracle_ranks_behind_other_weak_findings` — budget and `Hidden:` order (#19531).
+- `crates/ripr/src/analysis/language/typescript/tests.rs::untied_strong_oracle_marker_only_on_the_two_untied_readings` — the producer marks the unrecognised-shape and unwitnessed-boundary readings only; a named boundary input, same-value literal inputs and `exposed` stay unmarked (#19531).
+- `fixtures/typescript_vitest_ternary_boundary_off_input` and `fixtures/javascript_boundary_flip_returns_compared_operand` — negative controls: same-value literal inputs and a named comparable boundary keep `warning` and carry no marker; `fixtures/typescript_boundary_operand_arithmetic` and `fixtures/ts_field_update_getter_backed` — positive: `note` with the marker (#19531).
 
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next`
 - `crates/ripr/src/output/human/agent_tests.rs::explain_agent_undiscriminated_gap_carries_owner_and_before_and_skips_context`

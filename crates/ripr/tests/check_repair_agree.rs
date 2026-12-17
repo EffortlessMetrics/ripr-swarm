@@ -1164,7 +1164,7 @@ fn pilot_never_says_no_test_to_add_while_check_reports_a_weak_gap() -> Result<()
 
 const PRICING_OLD: &str = "pub fn discount(rate: f64) -> f64 {\n    if rate > 0.5 {\n        0.5\n    } else {\n        rate\n    }\n}\n\npub fn label(total: f64) -> String {\n    format!(\"total: {total}\")\n}\n";
 
-const PRICING_TEST: &str = "use ar::discount;\n\n#[test]\nfn small_rate_is_kept() {\n    assert_eq!(discount(0.2), 0.2);\n}\n";
+const PRICING_TEST: &str = "use ar::discount;\n\n#[test]\nfn small_rate_is_kept() {\n    assert_eq!(discount(0.2), 0.2);\n}\n\n#[test]\nfn large_rate_is_capped() {\n    assert!(discount(0.9) > 0.0);\n}\n";
 
 /// `pilot`'s terminal `current change:` line.
 fn pilot_change_line(pilot: &str) -> Result<&str, String> {
@@ -1175,7 +1175,9 @@ fn pilot_change_line(pilot: &str) -> Result<&str, String> {
 }
 
 /// #16230: one commit changes `discount`'s capped return and `label`'s
-/// text, and the one test observes neither. `ripr check` reads the changed
+/// text, and the tests observe neither. The capped-rate test enters the
+/// `if` with a loose assertion, so the seam view still credits `discount`
+/// (#18636 reads an `if` no related call enters as activation unknown). `ripr check` reads the changed
 /// return as weak and leads with it; pilot's whole-spot reading credits the
 /// test's exact pin on `discount` and leads with the unreached `label`. Pilot
 /// must say that check reads another changed spot as a gap, so the two first

@@ -70,6 +70,12 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- When a run completes but some findings name a static analysis limit, the
+  status bar reads `ripr: static limit` in the default colour
+  instead of a yellow `ripr: limited` warning, and Show Status no longer says
+  to refresh for full evidence. A refresh re-derives the same limit
+  ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
 - After a save, the status bar no longer turns yellow `ripr: limited`. Saves
   always defer the spot inventory to stay fast, so that warning was the normal
   state. The status now reads `ripr: spots deferred` in the default colour,
@@ -97,6 +103,13 @@ shows through its diagnostics and commands, are in the
   and Copy Current Repair Packet commands. A manifest test fails if status
   text names a palette-hidden command
   ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+
+- The copied repo gap map tells you to use `ripr: Start or Continue Repair`
+  instead of the palette-hidden Copy Current Repair Packet. The "open a
+  workspace" message for the report and the queue's next-step line no longer
+  name hidden commands either. The manifest test now checks every
+  `ripr: <title>` mention in the extension source, whatever word comes before
+  it ([#18812](https://github.com/EffortlessMetrics/ripr-swarm/issues/18812)).
 
 - On Windows, the copy actions for agent loop commands accept the server's
   Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They

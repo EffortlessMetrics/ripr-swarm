@@ -4340,7 +4340,7 @@ impl Backend {
                 .collect();
             // A line-level diagnostic covers its whole line, so it must not
             // shadow a column-precise one the cursor is on.
-            overlapping.sort_by_key(|d| super::hover::is_line_level_range(&d.range));
+            overlapping.sort_by_key(|d| super::hover::is_line_level_diagnostic(d));
             for diagnostic in &overlapping {
                 if let Some(seam) = snapshot.classified_seam_for_diagnostic(diagnostic) {
                     return Some(with_status(
@@ -4711,7 +4711,9 @@ fn root_relative_components_on(
             continue;
         }
         if name == ".." {
-            relative.pop();
+            // A `..` with nothing left to pop climbs above the root (for a
+            // relative root such as `..` or ``): not under it (#19173).
+            relative.pop()?;
             continue;
         }
         relative.push(name.clone());
