@@ -306,10 +306,12 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
         PythonRelatedCandidate {
             test: &tests[0],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
         PythonRelatedCandidate {
             test: &tests[1],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
     ];
     let error = python_repair_placement(
@@ -342,14 +344,17 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
         PythonRelatedCandidate {
             test: &tests[0],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
         PythonRelatedCandidate {
             test: &sibling[0],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
         PythonRelatedCandidate {
             test: &sibling[1],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
     ];
     let broad_first = python_repair_placement(
