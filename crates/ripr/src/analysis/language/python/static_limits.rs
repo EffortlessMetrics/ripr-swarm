@@ -2290,8 +2290,10 @@ pub(super) fn cross_module_reach_limit(
 /// decorator may call, replace or swallow the call, so a test of that caller
 /// neither reaches nor misses the helper: the edit is unresolved, never
 /// `no_static_path`. The walk climbs same-file bare-name callers (followable or
-/// opaque) within the helper-caller depth; only a path that crosses an opaque
-/// edge whose caller some test relates to names the limit. It never grants
+/// opaque) within the helper-caller depth, through opaque callers too
+/// (#19678); a path that crosses an opaque edge names the limit at the first
+/// caller on it, the decorated one or any caller above it, that some test
+/// relates to. It never grants
 /// reach, so an opaque decorator keeps its row empty and its verdict capped.
 pub(super) fn opaque_decorated_caller_limit(
     owner: &PythonOwner,
@@ -2307,10 +2309,13 @@ pub(super) fn opaque_decorated_caller_limit(
     {
         return None;
     }
-    let mut frontier: Vec<&str> = vec![owner.name.as_str()];
+    // Each frontier entry carries the first opaque-decorated caller its path
+    // crossed, if any (#19678): the walk continues upstream through that
+    // caller, so `test -> entry -> opaque_worker -> leaf` names the limit too.
+    let mut frontier: Vec<(&str, Option<&PythonOwner>)> = vec![(owner.name.as_str(), None)];
     let mut seen: Vec<&PythonOwner> = Vec::new();
     for _ in 0..MAX_HELPER_CALLER_DEPTH {
-        let mut next: Vec<&str> = Vec::new();
+        let mut next: Vec<(&str, Option<&PythonOwner>)> = Vec::new();
         for caller in owners {
             if caller.is_module_owner()
                 || caller.file != owner.file
@@ -2321,38 +2326,38 @@ pub(super) fn opaque_decorated_caller_limit(
             {
                 continue;
             }
-            let followable = frontier
-                .iter()
-                .any(|name| caller.module_callees.iter().any(|callee| callee == name));
-            let opaque = frontier
-                .iter()
-                .any(|name| caller.opaque_callees.iter().any(|callee| callee == name));
-            if !followable && !opaque {
-                continue;
-            }
+            // A followable edge keeps the path's crossing; an opaque edge
+            // makes this caller the crossing unless the path already had one.
+            let followed = frontier.iter().find_map(|(name, crossed)| {
+                caller
+                    .module_callees
+                    .iter()
+                    .any(|callee| callee == name)
+                    .then_some(*crossed)
+            });
+            let opaque = frontier.iter().find_map(|(name, crossed)| {
+                caller
+                    .opaque_callees
+                    .iter()
+                    .any(|callee| callee == name)
+                    .then_some(crossed.unwrap_or(caller))
+            });
+            let crossed = match (followed, opaque) {
+                (None, None) => continue,
+                (Some(Some(earlier)), _) => Some(earlier),
+                (_, Some(decorated)) => Some(decorated),
+                (Some(None), None) => None,
+            };
             seen.push(caller);
-            if opaque
+            if let Some(decorated) = crossed
                 && all_tests.iter().any(|test| {
                     related_test_relation(test, caller)
                         .is_some_and(|relation| relation.uses_oracle())
                 })
             {
-                let decorator = caller.opaque_decorator.as_deref()?;
-                return Some(PythonStaticLimit {
-                    kind: StaticLimitKind::DecoratorIndirection,
-                    evidence: format!(
-                        "static_limit decorator_indirection: `{}` reaches `{}` through decorator `{decorator}`",
-                        caller.name, owner.name
-                    ),
-                    missing: format!(
-                        "Static limit `decorator_indirection`: `{}` reaches `{}` (directly or through same-file helpers) but is decorated with `{decorator}`, which the preview adapter cannot read as running the function unchanged; a test of `{}` may or may not reach this edit, so static evidence does not grade it as having no test path.",
-                        caller.name, owner.name, caller.name
-                    ),
-                });
+                return decorator_indirection_limit(owner, caller, decorated);
             }
-            if followable {
-                next.push(caller.name.as_str());
-            }
+            next.push((caller.name.as_str(), crossed));
         }
         if next.is_empty() {
             break;
@@ -2360,6 +2365,41 @@ pub(super) fn opaque_decorated_caller_limit(
         frontier = next;
     }
     None
+}
+
+/// The `decorator_indirection` limit for a test of `caller`, whose path to
+/// `owner` crosses the opaque-decorated `decorated` (the caller itself, or a
+/// function between them, #19678).
+fn decorator_indirection_limit(
+    owner: &PythonOwner,
+    caller: &PythonOwner,
+    decorated: &PythonOwner,
+) -> Option<PythonStaticLimit> {
+    let decorator = decorated.opaque_decorator.as_deref()?;
+    if std::ptr::eq(caller, decorated) {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::DecoratorIndirection,
+            evidence: format!(
+                "static_limit decorator_indirection: `{}` reaches `{}` through decorator `{decorator}`",
+                caller.name, owner.name
+            ),
+            missing: format!(
+                "Static limit `decorator_indirection`: `{}` reaches `{}` (directly or through same-file helpers) but is decorated with `{decorator}`, which the preview adapter cannot read as running the function unchanged; a test of `{}` may or may not reach this edit, so static evidence does not grade it as having no test path.",
+                caller.name, owner.name, caller.name
+            ),
+        });
+    }
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::DecoratorIndirection,
+        evidence: format!(
+            "static_limit decorator_indirection: `{}` reaches `{}` through `{}`, decorated with `{decorator}`",
+            caller.name, owner.name, decorated.name
+        ),
+        missing: format!(
+            "Static limit `decorator_indirection`: `{}` reaches `{}` through `{}`, which is decorated with `{decorator}`; the preview adapter cannot read that decorator as running the function unchanged, so a test of `{}` may or may not reach this edit, and static evidence does not grade it as having no test path.",
+            caller.name, owner.name, decorated.name, caller.name
+        ),
+    })
 }
 
 /// A changed helper whose caller walk stopped at a bound with a caller left
