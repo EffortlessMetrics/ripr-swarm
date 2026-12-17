@@ -28,6 +28,23 @@ fn fixture_command(root: &Path, role: &str) -> Result<Command, String> {
 
 fn fixture(role: &str) -> Result<(), String> {
     let root = PathBuf::from(std::env::var_os(FIXTURE_ROOT).ok_or("fixture root missing")?);
+    if role == "stall_always" {
+        std::thread::sleep(Duration::from_secs(25));
+        return Ok(());
+    }
+    if role == "stall_once" {
+        // The first attempt stalls past the budget; the retry answers at once.
+        if std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join("stall_once.started"))
+            .is_ok()
+        {
+            std::thread::sleep(Duration::from_secs(25));
+        }
+        println!("answered after a stall");
+        return Ok(());
+    }
     let mut marker = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -291,6 +308,78 @@ fn timeout_retains_primary_and_every_cleanup_error() -> Result<(), String> {
     } else {
         Err(failures.join("\n"))
     }
+}
+
+fn counted_fixture(
+    root: &Path,
+    role: &'static str,
+    spawns: &std::cell::Cell<u32>,
+) -> impl FnMut() -> Result<Command, String> {
+    move || {
+        spawns.set(spawns.get() + 1);
+        fixture_command(root, role)
+    }
+}
+
+#[test]
+fn a_stalled_help_command_is_retried_once_with_the_longer_budget() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("help-stall-retry")?;
+    let spawns = std::cell::Cell::new(0);
+    let output = ripr_help::capture_retrying_a_stall(
+        counted_fixture(&scratch.0, "stall_once", &spawns),
+        Duration::from_secs(2),
+        BUDGET,
+    )?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if spawns.get() != 2 || !output.status.success() || !stdout.contains("answered after a stall") {
+        return Err(format!(
+            "stall retry did not answer on its second spawn: spawns={}, {output:?}",
+            spawns.get()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_help_command_that_stalls_twice_fails_naming_both_attempts() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("help-stall-twice")?;
+    let spawns = std::cell::Cell::new(0);
+    let result = ripr_help::capture_retrying_a_stall(
+        counted_fixture(&scratch.0, "stall_always", &spawns),
+        Duration::from_secs(1),
+        Duration::from_secs(2),
+    );
+    let error = match result {
+        Err(error) => error,
+        Ok(output) => return Err(format!("a twice-stalled command answered: {output:?}")),
+    };
+    if spawns.get() != 2
+        || !error.starts_with("help proof command exceeded 2s or could not be observed: Ok(None)")
+        || !error.contains("this was the one retry")
+        || !error.contains("(help proof command exceeded 1s or could not be observed: Ok(None))")
+    {
+        return Err(format!("spawns={}: {error}", spawns.get()));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_help_command_that_exits_is_not_retried() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("help-no-retry")?;
+    let spawns = std::cell::Cell::new(0);
+    // An unknown role makes the fixture test fail at once with a non-zero exit.
+    let output = ripr_help::capture_retrying_a_stall(
+        counted_fixture(&scratch.0, "unknown-role", &spawns),
+        BUDGET,
+        BUDGET,
+    )?;
+    if spawns.get() != 1 || output.status.success() {
+        return Err(format!(
+            "an exited command was retried or succeeded: spawns={}, {output:?}",
+            spawns.get()
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -678,7 +767,7 @@ fn guide_prepared_help_handoff_requires_fresh_source_and_product() -> Result<(),
         "prepared guide help native fixture controls",
     )?;
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("Ran 20 tests in"), "{stderr}");
+    assert!(stderr.contains("Ran 21 tests in"), "{stderr}");
     assert!(stderr.contains("\nOK\n"), "{stderr}");
     Ok(())
 }

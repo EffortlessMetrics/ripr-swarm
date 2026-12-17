@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "owner_pin_execution/case_table_budget.rs"]
+mod case_table_budget;
 #[path = "owner_pin_execution/cfg_if_macro_use.rs"]
 mod cfg_if_macro_use;
 
@@ -23,6 +25,9 @@ mod literal_json_output;
 
 #[path = "owner_pin_execution/operand_callee_identity.rs"]
 mod operand_callee_identity;
+
+#[path = "owner_pin_execution/always_failing_statement.rs"]
+mod always_failing_statement;
 
 #[path = "owner_pin_execution/boundary_call_identity.rs"]
 mod boundary_call_identity;
@@ -44,6 +49,8 @@ mod propagated_helper_try;
 mod matches_panic;
 #[path = "owner_pin_execution/polling_helper.rs"]
 mod polling_helper;
+#[path = "owner_pin_execution/shadowed_owner_macro.rs"]
+mod shadowed_owner_macro;
 
 struct Scratch(PathBuf);
 

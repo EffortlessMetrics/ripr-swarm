@@ -4,8 +4,10 @@
 //! `if (n === 5) { return x; } return x + n + n;` against `... x + n;`: the
 //! call `wrap(1, 5)` folds `n` to 5, yet it takes the early return, so the
 //! changed line never runs and an exact assertion passes on both versions.
-//! Every case runs `ripr check`, the production path; every credited case has
-//! a withheld twin that differs only in the tested arguments.
+//! Every case runs `ripr check`, the production path. Since #18280 and #18872
+//! earlier rules withhold most of these; the clause itself is pinned on the
+//! unguarded exits and assertion calls that read `exposed` without it, and
+//! on the `other-call` control that keeps full credit.
 
 #![cfg(feature = "lang-typescript")]
 
@@ -159,15 +161,51 @@ fn assert_class(
     guard: &str,
     call: &str,
     expected: &str,
-    class: &str,
+    want: Want,
 ) -> Result<(), String> {
     let (got, limited) = classify(label, guard, call, expected)?;
-    if got != class || limited != (class == "weakly_exposed") {
-        return Err(format!(
-            "{label}: expected {class}, got {got} (early-exit limitation shown: {limited})"
-        ));
+    want.check(label, &got, limited)
+}
+
+/// What a case must read. Since #18280 and #18872 earlier rules already
+/// withhold credit for most taken exits (`reachable_unrevealed` for an
+/// unentered path) and for a sum behind any conditional exit, so the
+/// early-exit clause is pinned by what it must never allow.
+#[derive(Clone, Copy)]
+enum Want {
+    /// The call may skip the changed line: never `exposed`.
+    NotExposed,
+    /// The call provably passes every exit: the early-exit clause must not
+    /// withdraw it (other rules may still withhold credit).
+    NotWithdrawn,
+    /// No exit precedes the changed line: full credit.
+    Exposed,
+    /// Only the early-exit clause sees this exit (it read `exposed` before
+    /// the clause): `weakly_exposed` naming the earlier exit.
+    Withdrawn,
+}
+
+impl Want {
+    fn check(self, label: &str, got: &str, limited: bool) -> Result<(), String> {
+        let ok = match self {
+            Want::NotExposed => got != "exposed",
+            Want::NotWithdrawn => !limited,
+            Want::Exposed => got == "exposed" && !limited,
+            Want::Withdrawn => got == "weakly_exposed" && limited,
+        };
+        if ok {
+            return Ok(());
+        }
+        Err(format!(
+            "{label}: wanted {}, got {got} (early-exit limitation shown: {limited})",
+            match self {
+                Want::NotExposed => "not exposed",
+                Want::NotWithdrawn => "no early-exit withdrawal",
+                Want::Exposed => "exposed",
+                Want::Withdrawn => "weakly_exposed naming the early exit",
+            }
+        ))
     }
-    Ok(())
 }
 
 #[test]
@@ -184,13 +222,13 @@ fn a_witnessing_call_that_takes_the_early_return_is_no_witness() -> Result<(), S
         ),
     ] {
         // `wrap(1, 5)` is 1 on both versions: the changed line never runs.
-        assert_class(label, guard, "wrap(1, 5)", "1", "weakly_exposed")?;
+        assert_class(label, guard, "wrap(1, 5)", "1", Want::NotExposed)?;
     }
     Ok(())
 }
 
 #[test]
-fn a_witnessing_call_that_passes_the_early_return_keeps_credit() -> Result<(), String> {
+fn a_witnessing_call_that_passes_the_early_return_is_not_withdrawn() -> Result<(), String> {
     for (label, guard) in [
         ("braced", "  if (n === 5) { return x; }"),
         ("braceless", "  if (n === 5) return x;"),
@@ -204,7 +242,7 @@ fn a_witnessing_call_that_passes_the_early_return_keeps_credit() -> Result<(), S
         ("other-parameter", "  if (x > 100) { return x; }"),
     ] {
         // `wrap(1, 2)` is 3 before and 5 after.
-        assert_class(label, guard, "wrap(1, 2)", "5", "exposed")?;
+        assert_class(label, guard, "wrap(1, 2)", "5", Want::NotWithdrawn)?;
     }
     Ok(())
 }
@@ -220,7 +258,7 @@ fn an_exit_the_reader_cannot_bound_is_no_witness() -> Result<(), String> {
         ),
         ("loop", "  for (const k of [x]) { return k; }"),
     ] {
-        assert_class(label, guard, "wrap(1, 2)", "5", "weakly_exposed")?;
+        assert_class(label, guard, "wrap(1, 2)", "5", Want::NotExposed)?;
     }
     Ok(())
 }
@@ -232,7 +270,7 @@ fn assert_owner_class(
     owner: &str,
     (line, old): (usize, &str),
     (call, expected): (&str, &str),
-    class: &str,
+    want: Want,
 ) -> Result<(), String> {
     let found = owner_finding(
         label,
@@ -241,14 +279,7 @@ fn assert_owner_class(
         "wrap",
         &test_file(call, expected),
     )?;
-    let limited = found.text.contains(LIMITATION);
-    if found.class != class || limited != (class == "weakly_exposed") {
-        return Err(format!(
-            "{label}: expected {class}, got {} (early-exit limitation shown: {limited})",
-            found.class
-        ));
-    }
-    Ok(())
+    want.check(label, &found.class, found.text.contains(LIMITATION))
 }
 
 const HEAD: &str = "export function wrap(x: number, n: number): number {\n";
@@ -264,9 +295,9 @@ fn a_labeled_break_before_the_changed_line_is_no_witness() -> Result<(), String>
         &exiting,
         (5, "    total = x + n;"),
         ("wrap(1, 5)", "1"),
-        "weakly_exposed",
+        Want::NotExposed,
     )?;
-    // The same block without the `break` keeps the credit.
+    // The same block without the `break` is not withdrawn.
     let plain = format!(
         "{HEAD}  let total = x;\n  outer: {{\n    if (n === 5) total = 0;\n    total = x + n + n;\n  }}\n  return total;\n}}\n"
     );
@@ -275,7 +306,7 @@ fn a_labeled_break_before_the_changed_line_is_no_witness() -> Result<(), String>
         &plain,
         (5, "    total = x + n;"),
         ("wrap(1, 2)", "5"),
-        "exposed",
+        Want::NotWithdrawn,
     )
 }
 
@@ -284,17 +315,24 @@ fn a_process_exit_before_the_changed_line_is_an_exit() -> Result<(), String> {
     for (label, guard) in [
         ("process-exit", "  if (n === 5) process.exit(1);"),
         ("deno-exit", "  if (n === 5) { Deno.exit(1); }"),
-        ("bare-exit", "  process.exit(1);"),
     ] {
-        assert_class(label, guard, "wrap(1, 5)", "1", "weakly_exposed")?;
+        assert_class(label, guard, "wrap(1, 5)", "1", Want::NotExposed)?;
     }
-    // A guard the call provably misses keeps the credit.
+    // An unguarded exit reads `exposed` without the clause.
+    assert_class(
+        "bare-exit",
+        "  process.exit(1);",
+        "wrap(1, 5)",
+        "1",
+        Want::Withdrawn,
+    )?;
+    // A guard the call provably misses is not withdrawn.
     assert_class(
         "process-exit-passed",
         "  if (n === 5) process.exit(1);",
         "wrap(1, 2)",
         "5",
-        "exposed",
+        Want::NotWithdrawn,
     )
 }
 
@@ -305,7 +343,7 @@ fn an_assertion_call_before_the_changed_line_may_throw() -> Result<(), String> {
         ("invariant", "  invariant(n !== 5, 'five');"),
         ("assert-ok", "  assert.ok(n !== 5);"),
     ] {
-        assert_class(label, guard, "wrap(1, 2)", "5", "weakly_exposed")?;
+        assert_class(label, guard, "wrap(1, 2)", "5", Want::Withdrawn)?;
     }
     // An unrelated call earlier in the owner is not an assertion.
     assert_class(
@@ -313,7 +351,7 @@ fn an_assertion_call_before_the_changed_line_may_throw() -> Result<(), String> {
         "  const seen = [x].map(String);",
         "wrap(1, 2)",
         "5",
-        "exposed",
+        Want::Exposed,
     )
 }
 
@@ -327,13 +365,13 @@ fn crlf_owners_read_their_early_exits() -> Result<(), String> {
         &crlf(guard),
         (3, "  return x + n;"),
         ("wrap(1, 5)", "1"),
-        "weakly_exposed",
+        Want::NotExposed,
     )?;
     assert_owner_class(
         "crlf-passed",
         &crlf(guard),
         (3, "  return x + n;"),
         ("wrap(1, 2)", "5"),
-        "exposed",
+        Want::NotWithdrawn,
     )
 }

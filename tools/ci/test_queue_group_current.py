@@ -17,6 +17,9 @@ REPOSITORY = "EffortlessMetrics/ripr-swarm"
 API = "https://api.github.com/repos/" + REPOSITORY
 SUITE = Path(tempfile.mkdtemp(prefix="ripr-queue-current-controls-"))
 BOUNDARIES = {
+    ".github/workflows/routed-rust.yml": (
+        "Doc/spec gates (full precommit table)",
+    ),
     ".github/workflows/rust-gates.yml": (
         "Verify admitted integration before proof",
         "Repository policy preflight",
@@ -69,15 +72,30 @@ def condition_allows(step, outcomes, shard=2, cancelled=False, prior_failure=Fal
     return all(values) and ("!cancelled()" in terms or not prior_failure)
 
 
-def actual_guard():
+def run_blocks():
     text = ACTION.read_text()
     marker = "      run: |\n"
-    if text.count(marker) != 1:
-        raise AssertionError("expected one real composite run block")
-    lines = text.split(marker, 1)[1].splitlines()
-    if not lines or any(line and not line.startswith("        ") for line in lines):
-        raise AssertionError("unexpected composite run block boundary")
-    return "\n".join(line[8:] if line else "" for line in lines)
+    if text.count(marker) != 2:
+        raise AssertionError("expected the ref guard and the predecessor guard run blocks")
+    blocks = []
+    for part in text.split(marker)[1:]:
+        lines = []
+        for line in part.splitlines():
+            if line and not line.startswith("        "):
+                break
+            lines.append(line[8:] if line else "")
+        if not lines:
+            raise AssertionError("unexpected composite run block boundary")
+        blocks.append("\n".join(lines))
+    return blocks
+
+
+def actual_guard():
+    return run_blocks()[0]
+
+
+def predecessor_guard():
+    return run_blocks()[1]
 
 
 def phase_guard(workflow, phase):
@@ -491,6 +509,518 @@ class QueueGroupCurrent(unittest.TestCase):
             self.assertIn("        " + name + ": ${{ " + value + " }}\n", text)
         self.assertNotIn("continue-on-error:", text)
         self.assertNotIn("actions: write", text)
+
+
+
+SWEEP_STEP = "Cancel runs whose native queue ref is gone"
+
+
+def sweep_script():
+    step = named_step(".github/workflows/routed-rust.yml", SWEEP_STEP)
+    lines = []
+    for line in step.split("        run: |\n", 1)[1].splitlines(True):
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        lines.append(line[10:])
+    return "".join(lines)
+
+
+class SupersededSweep(unittest.TestCase):
+    """#17438: execute the routed sweep's real Bash against a fixture gh."""
+
+    OWN = 900
+
+    OWN_REF = "refs/heads/gh-readonly-queue/main/pr-9-" + "b" * 40
+    OWN_SHA = "9" * 40
+
+    def sweep(self, runs, refs, refs_fail=(), runs_fail=(), cancel_fail=(), own=True,
+              diagnostic_404=(), two_frames=()):
+        """Fixture gh: paged run lists and exact single-ref reads, as the step calls them.
+
+        refs rows are (ref, sha) or (ref, raw response object) for malformed answers.
+        refs_fail names branches whose exact read fails with a non-404 error, and
+        runs_fail names (status, page) pairs whose run-list read fails."""
+        refs = [*refs, (self.OWN_REF, self.OWN_SHA)] if own else refs
+        root = Path(tempfile.mkdtemp(prefix="sweep-", dir=SUITE))
+        (root / "bin").mkdir()
+        old = "2026-12-08T10:00:00Z"
+        rows = ["\t".join(map(str, row if len(row) == 4 else (*row, old))) for row in runs]
+        (root / "runs.json").write_text(json.dumps(rows))
+        (root / "refs.json").write_text(json.dumps(
+            {ref.removeprefix("refs/heads/"): sha for ref, sha in refs}))
+        (root / "spec.json").write_text(json.dumps({
+            "refs_fail": list(refs_fail), "runs_fail": [list(x) for x in runs_fail],
+            "diagnostic_404": list(diagnostic_404), "two_frames": list(two_frames),
+            "cancel_fail": [str(x) for x in cancel_fail]}))
+        (root / "gh.py").write_text(r"""
+import json, re, sys
+from pathlib import Path
+root = Path(sys.argv[1]); args = sys.argv[2:]
+spec = json.loads((root / "spec.json").read_text())
+if args[:2] == ["run", "cancel"]:
+    if args[2] in spec["cancel_fail"]:
+        sys.exit(1)
+    with open(root / "cancelled", "a") as out:
+        out.write(args[2] + "\n")
+    sys.exit(0)
+path = args[1]
+m = re.search(r"/runs\?.*status=(queued|in_progress).*&page=([0-9]+)$", path)
+if m:
+    status, page = m.group(1), int(m.group(2))
+    if [status, page] in spec["runs_fail"]:
+        print("gh: Server Error (HTTP 502)", file=sys.stderr); sys.exit(1)
+    rows = json.loads((root / "runs.json").read_text()) if status == "in_progress" else []
+    chunk = rows[(page - 1) * 100:page * 100]
+    print(len(chunk)); print("\n".join(chunk)); sys.exit(0)
+m = re.fullmatch(r"repos/[^/]+/[^/]+/git/ref/heads/(.+)", args[2]) if path == "--include" else None
+if m:
+    branch = m.group(1)
+    refs = json.loads((root / "refs.json").read_text())
+    def frame(status, body, code):
+        sys.stdout.write("HTTP/2.0 " + status + "\r\nContent-Type: application/json\r\n\r\n" + body)
+        sys.exit(code)
+    if branch in spec["refs_fail"]:
+        frame("502 Bad Gateway", '{"message":"Server Error"}', 1)
+    if branch in spec["diagnostic_404"]:
+        print("gh: Not Found (HTTP 404)", file=sys.stderr); sys.exit(1)
+    if branch in spec["two_frames"]:
+        sys.stdout.write("HTTP/2.0 404 Not Found\r\n\r\n{}\nHTTP/2.0 404 Not Found\r\n\r\n{}")
+        sys.exit(1)
+    if branch not in refs:
+        frame("404 Not Found", '{"message":"Not Found","status":"404"}', 1)
+    value = refs[branch]
+    if not isinstance(value, dict):
+        value = {"ref": "refs/heads/" + branch, "object": {"type": "commit", "sha": value}}
+    frame("200 OK", json.dumps(value), 0)
+sys.exit(9)
+""")
+        stub = root / "bin" / "gh"
+        stub.write_text(f'#!/usr/bin/env bash\nexec python3 -I "{root}/gh.py" "{root}" "$@"\n')
+        stub.chmod(0o755)
+        env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", GH_TOKEN="t",
+                   RUN_ID=str(self.OWN), REPO=REPOSITORY, OWN_REF=self.OWN_REF, OWN_SHA=self.OWN_SHA)
+        result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", sweep_script()], env=env,
+                                capture_output=True, text=True, timeout=60)
+        cancelled = (root / "cancelled").read_text().split() if (root / "cancelled").exists() else []
+        return result, sorted(map(int, cancelled))
+
+    @staticmethod
+    def branch(pr, base="b"):
+        return f"gh-readonly-queue/main/pr-{pr}-" + base * 40
+
+    def test_only_runs_whose_exact_ref_is_gone_or_moved_are_cancelled(self):
+        live, gone, moved = self.branch(1), self.branch(2), self.branch(3)
+        runs = [(101, live, "1" * 40), (102, gone, "2" * 40), (103, moved, "3" * 40),
+                (self.OWN, self.branch(9), "9" * 40)]
+        refs = [("refs/heads/" + live, "1" * 40), ("refs/heads/" + moved, "4" * 40)]
+        result, cancelled = self.sweep(runs, refs)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([102, 103], cancelled)
+        self.assertIn("superseded_queue_runs_cancelled=2", result.stdout)
+
+    def test_a_run_younger_than_two_minutes_is_not_judged(self):
+        import datetime
+        fresh = (datetime.datetime.now(datetime.timezone.utc)
+                 - datetime.timedelta(seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        runs = [(102, self.branch(2), "2" * 40, fresh), (103, self.branch(3), "3" * 40),
+                (104, self.branch(4), "4" * 40, "not-a-time")]
+        result, cancelled = self.sweep(runs, [])
+        self.assertEqual((0, [103]), (result.returncode, cancelled), result.stderr)
+
+    def test_never_cancels_its_own_run_even_when_its_ref_is_gone(self):
+        result, cancelled = self.sweep([(self.OWN, self.branch(9), "9" * 40)], [])
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_prefix_neighbour_does_not_keep_or_cancel_a_run(self):
+        short = "gh-readonly-queue/main/pr-1-" + "b" * 40
+        refs = [("refs/heads/" + short + "x", "1" * 40), ("refs/heads/" + short, "1" * 40)]
+        result, cancelled = self.sweep([(101, short, "1" * 40)], refs)
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_unreadable_runs_or_refs_cancel_nothing_and_succeed(self):
+        runs = [(102, self.branch(2), "2" * 40)]
+        for kwargs in ({"runs_fail": [("queued", 1)]}, {"runs_fail": [("in_progress", 1)]},
+                       {"refs_fail": [self.branch(2)]},
+                       {"refs_fail": [self.OWN_REF.removeprefix("refs/heads/")]}):
+            with self.subTest(**kwargs):
+                result, cancelled = self.sweep(runs, [], **kwargs)
+                self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_only_a_confirmed_404_or_moved_exact_ref_is_staleness(self):
+        live, gone, moved = self.branch(1), self.branch(2), self.branch(3)
+        odd = {name: self.branch(n) for n, name in enumerate(
+            ("broken", "diagnostic", "frames", "no_sha", "bad_sha", "upper_sha", "tag",
+             "wrong_ref", "array", "no_object"), start=10)}
+        runs = [(101, live, "1" * 40), (102, gone, "2" * 40), (103, moved, "3" * 40),
+                *((200 + i, branch, "5" * 40) for i, branch in enumerate(odd.values()))]
+        refs = [("refs/heads/" + live, "1" * 40), ("refs/heads/" + moved, "4" * 40)]
+        raw = {
+            "no_sha": {"ref": "refs/heads/" + odd["no_sha"], "object": {"type": "commit"}},
+            "bad_sha": {"ref": "refs/heads/" + odd["bad_sha"], "object": {"type": "commit", "sha": "6" * 39}},
+            "upper_sha": {"ref": "refs/heads/" + odd["upper_sha"], "object": {"type": "commit", "sha": "A" * 40}},
+            "tag": {"ref": "refs/heads/" + odd["tag"], "object": {"type": "tag", "sha": "6" * 40}},
+            "wrong_ref": {"ref": "refs/heads/" + live, "object": {"type": "commit", "sha": "6" * 40}},
+            "array": [{"ref": "refs/heads/" + odd["array"], "object": {"type": "commit", "sha": "6" * 40}}],
+            "no_object": {"ref": "refs/heads/" + odd["no_object"]},
+        }
+        refs += [("refs/heads/" + odd[name], value) for name, value in raw.items()]
+        # Only the confirmed 404 and the exact ref at another commit are stale;
+        # every failed, ambiguous or malformed answer leaves its run alone.
+        result, cancelled = self.sweep(runs, refs, refs_fail=[odd["broken"]],
+                                       diagnostic_404=[odd["diagnostic"]], two_frames=[odd["frames"]])
+        self.assertEqual((0, [102, 103]), (result.returncode, cancelled), result.stderr)
+        script = sweep_script()
+        self.assertNotIn("matching-refs", script)
+        self.assertIn('gh api --include "repos/$REPO/git/ref/heads/$1"', script)
+
+    def test_own_ref_must_read_back_exactly_before_any_cancel(self):
+        runs = [(102, self.branch(2), "2" * 40)]
+        own = self.OWN_REF.removeprefix("refs/heads/")
+        for name, kwargs in (
+            ("absent", {"own": False}),
+            ("failed", {"refs_fail": [own]}),
+            ("diagnostic", {"diagnostic_404": [own]}),
+            ("wrong ref", {"own": False, "refs": [(self.OWN_REF, {
+                "ref": "refs/heads/" + self.branch(7), "object": {"type": "commit", "sha": self.OWN_SHA}})]}),
+            ("moved", {"own": False, "refs": [(self.OWN_REF, "8" * 40)]}),
+        ):
+            with self.subTest(name):
+                refs = kwargs.pop("refs", [])
+                result, cancelled = self.sweep(runs, refs, **kwargs)
+                self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_every_page_of_the_run_lists_is_judged_or_none_is(self):
+        live = [(1000 + n, self.branch(1000 + n), "1" * 40) for n in range(140)]
+        refs = [("refs/heads/" + branch, sha) for _, branch, sha in live]
+        runs = [*live, (2000, self.branch(2000), "2" * 40)]
+        # The stale run sits on the second page of in-progress runs.
+        result, cancelled = self.sweep(runs, refs)
+        self.assertEqual((0, [2000]), (result.returncode, cancelled), result.stderr)
+        # A failed second page cancels nothing, even what the first page showed stale.
+        stale_first = [(2001, self.branch(2001), "2" * 40), *runs]
+        result, cancelled = self.sweep(stale_first, refs, runs_fail=[("in_progress", 2)])
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_non_queue_or_malformed_rows_are_ignored(self):
+        runs = [(104, "main", "4" * 40), (105, "gh-readonly-queue/main/pr-0-" + "b" * 40, "5" * 40),
+                (106, self.branch(6), "not-a-sha")]
+        result, cancelled = self.sweep(runs, [])
+        self.assertEqual((0, []), (result.returncode, cancelled), result.stderr)
+
+    def test_a_refused_cancel_does_not_fail_the_job(self):
+        runs = [(102, self.branch(2), "2" * 40), (103, self.branch(3), "3" * 40)]
+        result, cancelled = self.sweep(runs, [], cancel_fail=(102,))
+        self.assertEqual((0, [103]), (result.returncode, cancelled), result.stderr)
+
+    def test_job_is_queue_only_and_runs_no_candidate_code(self):
+        text = (ROOT / ".github/workflows/routed-rust.yml").read_text()
+        job = text.split("\n  cancel-superseded-queue-runs:\n", 1)[1].split("\n\n  # ", 1)[0]
+        self.assertIn("    if: ${{ github.event_name == 'merge_group' }}\n", job)
+        for forbidden in ("checkout", "cargo", "uses:", "needs:", "always()"):
+            self.assertNotIn(forbidden, job)
+        result_job = text.split("\n  result:\n", 1)[1]
+        self.assertNotIn("cancel-superseded-queue-runs", result_job.split("\n    steps:", 1)[0])
+
+
+RESULT = "Ripr Rust Small Result"
+
+
+class AheadFixture(Fixture):
+    """Main plus three queue groups; HEAD is the third group.
+
+    As GitHub reports it, the native base of a group is its parent: the head of
+    the group directly ahead, not main (read on merge_group runs, 2026-12-13).
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.base = self.sha
+        self.groups = []
+        for _ in range(3):
+            self.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "group")
+            self.groups.append(self.git("rev-parse", "HEAD").strip())
+        self.sha = self.groups[-1]
+        self.runs = self.root / "runs"
+        self.checks = self.root / "checks"
+        self.main = self.root / "main"
+        stub = self.bin / "gh"
+        stub.write_text(
+            "#!/usr/bin/env bash\nset -u\n"
+            "printf '%s\\0' \"$@\" >> \"$FIXTURE_CALLS\"\n"
+            "case \"$*\" in\n"
+            "  *git/ref/heads/main*) cat \"$FIXTURE_MAIN\"; exit \"${FIXTURE_MAIN_EXIT:-0}\" ;;\n"
+            "  *actions/workflows/routed-rust.yml/runs*) cat \"$FIXTURE_RUNS\"; exit \"${FIXTURE_RUNS_EXIT:-0}\" ;;\n"
+            "  *check-runs*) cat \"$FIXTURE_CHECKS\"; exit \"${FIXTURE_CHECKS_EXIT:-0}\" ;;\n"
+            "esac\nexit 9\n"
+        )
+        stub.chmod(0o700)
+        self.env.update({
+            "QUEUE_PREDECESSORS": "true",
+            "QUEUE_BASE_SHA": self.groups[-2],
+            "QUEUE_HEAD_SHA": self.sha,
+            "QUEUE_RESULT_NAME": RESULT,
+            "FIXTURE_RUNS": str(self.runs),
+            "FIXTURE_CHECKS": str(self.checks),
+            "FIXTURE_MAIN": str(self.main),
+        })
+        self.set_main(self.base)
+        self.set_runs([])
+        self.set_checks([])
+
+    def run_row(self, sha, conclusion="failure", run=7001, **changes):
+        row = {
+            "id": run, "event": "merge_group", "status": "completed", "conclusion": conclusion,
+            "head_sha": sha, "head_branch": "gh-readonly-queue/main/pr-17-" + "b" * 40,
+        }
+        return row | changes
+
+    def check_row(self, sha, conclusion="failure", run=7001, **changes):
+        row = {
+            "name": RESULT, "head_sha": sha, "status": "completed", "conclusion": conclusion,
+            "app": {"slug": "github-actions"},
+            "details_url": "https://github.com/" + REPOSITORY + "/actions/runs/" + str(run) + "/job/1",
+        }
+        return row | changes
+
+    def set_main(self, sha, **changes):
+        row = {"ref": "refs/heads/main", "object": {"type": "commit", "sha": sha}}
+        self.main.write_text(json.dumps(row | changes))
+
+    def set_runs(self, rows):
+        self.runs.write_text(json.dumps({"total_count": len(rows), "workflow_runs": rows}))
+
+    def set_checks(self, rows, total=None):
+        self.checks.write_text(json.dumps({"total_count": len(rows) if total is None else total, "check_runs": rows}))
+
+    def run_ahead(self, updates=None):
+        return self.run(code=predecessor_guard(), updates=updates)
+
+    def call_count(self):
+        return self.calls.read_bytes().count(b"api\0") if self.calls.exists() else 0
+
+
+class QueuePredecessorResult(unittest.TestCase):
+    def assert_continues(self, fixture, result, status, reason=None):
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(fixture.marker.exists(), "the retained next phase did not execute")
+        self.assertIn("queue_predecessor_result=" + status + (" reason=" + reason if reason else ""), result.stdout)
+
+    def assert_withheld(self, fixture, result, sha):
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(fixture.marker.exists(), "a composition behind a failed entry reached the next producer")
+        self.assertIn("queue_predecessor_result=failed reason=required_result_failed_ahead:" + sha + ":run_7001", result.stdout)
+
+    def test_failed_required_result_ahead_withholds_the_next_phase(self):
+        for index in (0, 1):
+            with self.subTest(index=index):
+                f = AheadFixture()
+                f.set_runs([f.run_row(f.groups[index])])
+                f.set_checks([f.check_row(f.groups[index]), f.check_row(f.groups[index], name="vscode")])
+                self.assert_withheld(f, f.run_ahead(), f.groups[index])
+                self.assertEqual(f.call_count(), 3)
+
+    def test_cancelled_run_with_failed_required_result_withholds(self):
+        f = AheadFixture()
+        f.set_runs([f.run_row(f.groups[0], conclusion="cancelled")])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_withheld(f, f.run_ahead(), f.groups[0])
+
+    def test_not_requested_and_non_queue_events_read_nothing(self):
+        for updates, status in (({"QUEUE_PREDECESSORS": "false"}, "not_requested"), ({"QUEUE_EVENT": "pull_request"}, "not_applicable")):
+            with self.subTest(status=status):
+                f = AheadFixture()
+                f.set_runs([f.run_row(f.groups[0])])
+                f.set_checks([f.check_row(f.groups[0])])
+                self.assert_continues(f, f.run_ahead(updates), status)
+                self.assertEqual(f.call_count(), 0)
+
+    def test_first_group_has_nothing_ahead(self):
+        f = AheadFixture()
+        f.git("checkout", "-q", "--detach", f.groups[0])
+        updates = {"QUEUE_HEAD_SHA": f.groups[0], "QUEUE_BASE_SHA": f.base}
+        self.assert_continues(f, f.run_ahead(updates), "clear", "no_group_ahead")
+        self.assertEqual(f.call_count(), 1)
+
+    def test_native_base_is_the_parent_and_every_group_up_to_main_is_read(self):
+        f = AheadFixture()
+        self.assertEqual(f.env["QUEUE_BASE_SHA"], f.git("rev-parse", f.sha + "^").strip())
+        self.assertNotEqual(f.env["QUEUE_BASE_SHA"], f.base)
+        f.set_runs([f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_withheld(f, f.run_ahead(), f.groups[0])
+
+    def test_main_further_back_than_the_bound_is_not_judged(self):
+        f = AheadFixture()
+        for _ in range(63):
+            f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "group")
+        head = f.git("rev-parse", "HEAD").strip()
+        updates = {"QUEUE_HEAD_SHA": head, "QUEUE_BASE_SHA": f.git("rev-parse", "HEAD^").strip()}
+        f.set_runs([f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_continues(f, f.run_ahead(updates), "unknown", "main_not_in_chain")
+        f.set_main(f.groups[0])
+        self.assert_continues(f, f.run_ahead(updates), "clear", "no_finished_failure_ahead")
+
+    def test_groups_that_main_already_holds_are_not_ahead(self):
+        f = AheadFixture()
+        f.set_main(f.groups[0])
+        f.set_runs([f.run_row(f.groups[0]), f.run_row(f.base)])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
+        f.set_main(f.groups[1])
+        self.assert_continues(f, f.run_ahead(), "clear", "no_group_ahead")
+
+    def test_failures_that_are_not_ahead_do_not_withhold(self):
+        f = AheadFixture()
+        rows = [
+            f.run_row(f.sha),                                    # this composition's own run
+            f.run_row(f.base),                                   # the base is not a group ahead
+            f.run_row("c" * 40),                                 # another composition
+            f.run_row(f.groups[0], conclusion="success"),
+            f.run_row(f.groups[0], status="in_progress", conclusion=None),
+            f.run_row(f.groups[0], event="pull_request"),
+            f.run_row(f.groups[0], head_branch="main"),
+        ]
+        f.set_runs(rows)
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
+        self.assertEqual(f.call_count(), 2)
+
+    def test_newer_run_on_the_same_group_supersedes_an_older_failure(self):
+        for status, conclusion in (("in_progress", None), ("queued", None), ("completed", "success")):
+            with self.subTest(status=status):
+                f = AheadFixture()
+                f.set_runs([
+                    f.run_row(f.groups[0]),
+                    f.run_row(f.groups[0], run=7002, status=status, conclusion=conclusion),
+                ])
+                f.set_checks([f.check_row(f.groups[0])])
+                self.assert_continues(f, f.run_ahead(), "clear", "no_finished_failure_ahead")
+                self.assertEqual(f.call_count(), 2)
+        f = AheadFixture()
+        f.set_runs([f.run_row(f.groups[0], run=6999, conclusion="success"), f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_withheld(f, f.run_ahead(), f.groups[0])
+
+    def test_predecessor_read_follows_a_passing_ref_check_only(self):
+        text = ACTION.read_text()
+        self.assertEqual(text.count("    - name: "), 2)
+        self.assertLess(text.index("Read exact native queue ref"), text.index("Read required results of the groups ahead"))
+        # No step condition: the second step runs only after the first succeeds.
+        self.assertNotRegex(text, r"(?m)^\s+if:")
+
+    def test_failed_run_without_a_failed_required_result_does_not_withhold(self):
+        f = AheadFixture()
+        other_run = "https://github.com/" + REPOSITORY + "/actions/runs/7002/job/1"
+        cases = {
+            "green": [f.check_row(f.groups[0], conclusion="success")],
+            "cancelled": [f.check_row(f.groups[0], conclusion="cancelled")],
+            "running": [f.check_row(f.groups[0], status="in_progress", conclusion=None)],
+            "absent": [f.check_row(f.groups[0], name="vscode")],
+            "other_subject": [f.check_row("d" * 40)],
+            "other_run": [f.check_row(f.groups[0], details_url=other_run)],
+            "other_app": [f.check_row(f.groups[0], app={"slug": "third-party"})],
+            "duplicated": [f.check_row(f.groups[0]), f.check_row(f.groups[0], conclusion="success")],
+        }
+        for name, rows in cases.items():
+            with self.subTest(name=name):
+                f.set_runs([f.run_row(f.groups[0])])
+                f.set_checks(rows)
+                self.assert_continues(f, f.run_ahead(), "clear", "no_failed_required_result_ahead")
+
+    def test_unreadable_metadata_retains_the_existing_proof(self):
+        def broken_runs(f):
+            f.runs.write_text("[]")
+
+        def partial_checks(f):
+            f.set_checks([f.check_row(f.groups[0])], total=2)
+
+        cases = (
+            ("runs_read_failed", {"FIXTURE_RUNS_EXIT": "1"}, None),
+            ("runs_read_failed", {}, broken_runs),
+            ("invalid_run_collection", {}, lambda f: f.runs.write_text('{"workflow_runs": 3}')),
+            ("result_read_failed", {"FIXTURE_CHECKS_EXIT": "1"}, None),
+            ("invalid_result_collection", {}, partial_checks),
+            ("missing_native_token", {"GH_TOKEN": ""}, None),
+            ("native_repository", {"QUEUE_REPOSITORY": "other/repo"}, None),
+            ("native_subject", {"QUEUE_BASE_SHA": "main"}, None),
+            ("checkout_subject", {"QUEUE_HEAD_SHA": "e" * 40}, None),
+            ("history_not_linear", {"QUEUE_BASE_SHA": "f" * 40}, None),
+            ("main_read_failed", {"FIXTURE_MAIN_EXIT": "1"}, None),
+            ("main_read_failed", {}, lambda f: f.main.write_text("[]")),
+            ("invalid_main_ref", {}, lambda f: f.set_main(f.base, ref="refs/heads/other")),
+            ("invalid_main_ref", {}, lambda f: f.set_main(f.base, object={"type": "tag", "sha": f.base})),
+            ("invalid_main_ref", {}, lambda f: f.set_main("main")),
+            ("main_not_in_chain", {}, lambda f: f.set_main("a" * 40)),
+            ("main_not_in_chain", {}, lambda f: f.set_main(f.sha)),
+        )
+        for reason, updates, mutate in cases:
+            with self.subTest(reason=reason):
+                f = AheadFixture()
+                f.set_runs([f.run_row(f.groups[0])])
+                f.set_checks([f.check_row(f.groups[0])])
+                if mutate:
+                    mutate(f)
+                self.assert_continues(f, f.run_ahead(updates), "unknown", reason)
+
+    def test_a_base_or_main_off_the_first_parent_chain_is_not_judged(self):
+        f = AheadFixture()
+        f.git("checkout", "-q", "--detach", f.base)
+        f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "side")
+        side = f.git("rev-parse", "HEAD").strip()
+        f.git("checkout", "-q", "--detach", f.sha)
+        f.set_runs([f.run_row(f.groups[0])])
+        f.set_checks([f.check_row(f.groups[0])])
+        self.assert_continues(f, f.run_ahead({"QUEUE_BASE_SHA": side}), "unknown", "history_not_linear")
+        self.assert_continues(f, f.run_ahead({"QUEUE_BASE_SHA": f.base}), "unknown", "history_not_linear")
+        f.set_main(side)
+        self.assert_continues(f, f.run_ahead(), "unknown", "main_not_in_chain")
+
+    def test_a_second_parent_is_not_read_as_main_or_as_a_group(self):
+        f = AheadFixture()
+        f.git("checkout", "-q", "--detach", f.base)
+        f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "side")
+        side = f.git("rev-parse", "HEAD").strip()
+        f.git("checkout", "-q", "--detach", f.sha)
+        f.git("-c", "core.hooksPath=/dev/null", "merge", "-q", "--no-ff", "-m", "group", side)
+        head = f.git("rev-parse", "HEAD").strip()
+        updates = {"QUEUE_HEAD_SHA": head, "QUEUE_BASE_SHA": f.sha}
+        f.set_runs([f.run_row(side)])
+        f.set_checks([f.check_row(side)])
+        self.assert_continues(f, f.run_ahead(updates), "clear", "no_finished_failure_ahead")
+        f.set_main(side)
+        self.assert_continues(f, f.run_ahead(updates), "unknown", "main_not_in_chain")
+
+    def test_all_digit_commit_names_compare_as_text(self):
+        source = predecessor_guard()
+        self.assertIn('$0 "" == main ""', source)
+
+    def test_only_requested_phases_read_the_groups_ahead(self):
+        requested = {
+            ".github/workflows/rust-gates.yml": (
+                "Check native queue group before repository policy",
+                "Check native queue group before goldens",
+                "Check native queue group before Clippy",
+            ),
+            SHARDS: (
+                "Check native queue group before test build",
+                "Check native queue group before required tests",
+            ),
+        }
+        for workflow, names in requested.items():
+            steps = [step for step in workflow_steps(workflow) if "uses: ./.github/actions/queue-group-current\n" in step]
+            opted = tuple(step.split("\n", 1)[0].removeprefix("name: ") for step in steps if "          predecessors: 'true'\n" in step)
+            self.assertEqual(sorted(opted), sorted(names))
+            for step in steps:
+                if "          predecessors: 'true'\n" in step:
+                    self.assertNotRegex(step, r"(?m)^        (?:if|continue-on-error):")
+
+    def test_predecessor_guard_has_no_write_or_cancel_authority(self):
+        source = predecessor_guard()
+        self.assertEqual(source.count("--method GET"), 1)
+        self.assertNotRegex(source, r"gh (?!api --hostname github\.com --method GET)")
+        self.assertNotIn("run cancel", source)
+        self.assertIn("        QUEUE_BASE_SHA: ${{ github.event.merge_group.base_sha }}\n", ACTION.read_text())
 
 
 if __name__ == "__main__":

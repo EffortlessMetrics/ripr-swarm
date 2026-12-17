@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 fn narrowed_ambiguity(
     root: &Path,
     config: &RiprConfig,
@@ -1265,6 +1266,67 @@ fn kind_ranks_the_matching_seam_ahead_of_a_nearer_one() -> Result<(), String> {
     Ok(())
 }
 
+/// #18472: `--at` names the changed line, but a seam's `display_line` is
+/// where its expression starts. A predicate written across two lines starts
+/// on the first one, so the seam whose span contains the named line is the
+/// one the finding means; a seam that merely starts there is not.
+#[test]
+fn at_prefers_the_seam_whose_span_contains_the_named_line() -> Result<(), String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-stub-span-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"span\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    // `self.limit >= amount` starts on line 7 and continues on line 8, where
+    // the one-line predicate `amount > 0` also lives. `positive` holds a
+    // one-line predicate of its own on line 16.
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub struct Limit {\n    limit: u32,\n}\n\nimpl Limit {\n    pub fn allows(&self, amount: u32) -> bool {\n        if self.limit\n            >= amount && amount > 0 {\n            true\n        } else {\n            false\n        }\n    }\n\n    pub fn positive(amount: u32) -> bool {\n        amount > 0\n    }\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let config = RiprConfig::default();
+    let resolved_line = |line: usize, kind: Option<&str>| -> Result<(bool, usize), String> {
+        let resolution = resolve_at_location(&root, &config, "src/lib.rs", line, kind, &mut None)
+            .map_err(|error| format!("{error:?}"))?;
+        if resolution.outcome.is_err() {
+            return Ok((false, 0));
+        }
+        let seams =
+            analysis::scoped_file_seams(&root, &config, Path::new("src/lib.rs"), &mut None)?;
+        let seam = seams
+            .iter()
+            .find(|seam| seam.id().as_str() == resolution.seam_id)
+            .ok_or("resolved seam is in the file")?;
+        Ok((true, seam.display_line()))
+    };
+    // The two-line predicate: line 8 is inside the span of the seam that
+    // starts on line 7, so `--at 8 --kind predicate` routes there.
+    let (resolved, start) = resolved_line(8, Some("predicate"))?;
+    assert!(resolved, "the two-line predicate resolves to a seam");
+    assert_eq!(
+        start, 7,
+        "the seam whose span contains line 8 is the one that starts on line 7"
+    );
+    // The control: a one-line predicate still routes to its own line.
+    let (resolved, start) = resolved_line(16, Some("predicate"))?;
+    assert!(resolved, "the one-line predicate resolves to a seam");
+    assert_eq!(
+        start, 16,
+        "a one-line predicate still routes to its own line"
+    );
+    Ok(())
+}
+
 #[test]
 fn scoped_file_names_only_a_file_under_the_root() -> Result<(), String> {
     let root = std::env::temp_dir().join(format!(
@@ -1396,8 +1458,7 @@ fn inventory_entry_facts_evaluates_only_the_selected_seam() -> Result<(), String
 #[test]
 fn failed_evidence_warm_refuses_scoped_test_stub() -> Result<(), String> {
     use crate::analysis::test_grip_evidence::WarmPanicGuard;
-    const SOURCE: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+    const SOURCE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let config = RiprConfig::default();
     let selector = TestStubSelector::parse_at("src/lib.rs:2")?;
 
@@ -1503,7 +1564,7 @@ fn failed_evidence_warm_refuses_scoped_test_stub() -> Result<(), String> {
 /// inventory class so the CLI can disclose it.
 #[test]
 fn at_kind_stub_discloses_a_strongly_gripped_inventory_class() -> Result<(), String> {
-    const SOURCE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 100);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 100);\n    }\n}\n";
+    const SOURCE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 0);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 0);\n    }\n}\n";
     let root = scratch_stub_crate("strongly-gripped", SOURCE)?;
     let config = RiprConfig::default();
     let inventory = analysis::inventory_diff_scoped_classified_seams_at_with_config(
@@ -1604,7 +1665,7 @@ impl Size {
     let substituted = {
         let root = scratch_stub_crate(
             "at-note-predicate",
-            "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n",
+            "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n",
         )?;
         let selector = TestStubSelector::parse_at("src/lib.rs:3")?.with_kind("predicate")?;
         let resolution =
@@ -1697,8 +1758,7 @@ fn return_value_direct_stub_refuses_an_owner_under_a_cfg_gated_parent() -> Resul
 /// class is not the strongly-gripped omission case.
 #[test]
 fn at_kind_stub_on_an_open_gap_is_not_strongly_gripped() -> Result<(), String> {
-    const SOURCE: &str =
-        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
+    const SOURCE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
     let root = scratch_stub_crate("open-gap", SOURCE)?;
     let config = RiprConfig::default();
     let selector = TestStubSelector::parse_at("src/lib.rs:2")?.with_kind("predicate")?;
@@ -1766,8 +1826,8 @@ fn repair_ready_entry(line: usize, offset: usize, owner: &str) -> ClassifiedSeam
 }
 
 const FREE_FN_SOURCE: &str =
-    "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n";
-const IMPL_METHOD_SOURCE: &str = "pub struct Clamp;\nimpl Clamp {\n    pub fn clamp_to(&self, x: i32) -> i32 {\n        if x >= 100 { 100 } else { x }\n    }\n}\n";
+    "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+const IMPL_METHOD_SOURCE: &str = "pub struct Clamp;\nimpl Clamp {\n    pub fn clamp_to(&self, x: i32) -> i32 {\n        if x >= 100 { 0 } else { x }\n    }\n}\n";
 
 fn seam_offset(source: &str) -> Result<usize, String> {
     source

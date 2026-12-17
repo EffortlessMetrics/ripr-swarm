@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Swallowing wrappers (#13723, the negative side of RIPR-SPEC-0238 rule
 //! 27): `wrapper(lambda: helper(...))`, where the wrapper provably discards
 //! the assert-only helper's `AssertionError`, holds no assertion that can

@@ -1,0 +1,9 @@
+diff --git a/routeclients/shelf.py b/routeclients/shelf.py
+--- a/routeclients/shelf.py
++++ b/routeclients/shelf.py
+@@ -5,4 +5,4 @@ app = MiniApp()
+ 
+ @app.get("/shelf")
+ def shelf():
+-    return {"rows": 3}
++    return {"rows": 4}
