@@ -7,9 +7,8 @@ use super::{
     add_cache_stats, apply_before, cache_from, compare_selector_scoped_seams,
     entry_matches_selected_gap, graph_provenance_unavailable_fields, input_fingerprint_changes,
     normalize_changed_test, parity_mismatch_fields, parse_options, render_human,
-    rerun_changed_test, rerun_gap, resolve_gap_records, resolve_output_path,
-    route_from_gap_records, same_root, scopes_from_gap_records, seam_from,
-    seam_matches_resolved_scope, write_text_file,
+    rerun_changed_test, rerun_gap, resolve_gap_records, route_from_gap_records, same_root,
+    scopes_from_gap_records, seam_from, seam_matches_resolved_scope, write_text_file,
 };
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::classify_seam;
@@ -2206,21 +2205,6 @@ fn normalize_changed_test_refuses_absolute_paths_outside_the_root() -> Result<()
     assert_eq!(
         normalize_changed_test(&root, Path::new("tests/a.rs"))?,
         PathBuf::from("tests/a.rs")
-    );
-    Ok(())
-}
-
-#[test]
-fn resolve_output_path_joins_relative_and_keeps_absolute() -> Result<(), String> {
-    let root = unique_temp_root("out-root")?;
-    assert_eq!(
-        resolve_output_path(&root, Path::new("target/r.json")),
-        root.join("target/r.json")
-    );
-    let absolute = root.join("elsewhere.json");
-    assert_eq!(
-        resolve_output_path(Path::new("/ignored"), &absolute),
-        absolute
     );
     Ok(())
 }
