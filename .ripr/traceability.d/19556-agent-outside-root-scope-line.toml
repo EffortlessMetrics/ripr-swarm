@@ -7,5 +7,6 @@ tests = [
   "crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::a_partly_analyzed_diff_names_the_files_left_out_before_the_terminal",
   "crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::an_unchanged_root_names_the_outside_files_as_the_only_changes",
   "crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::separators_in_a_file_name_stay_inside_the_scope_record",
+  "crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::a_checkout_path_with_a_newline_or_pipe_keeps_the_rerun_on_the_record",
   "crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::a_run_with_no_outside_changes_has_no_scope_line",
 ]

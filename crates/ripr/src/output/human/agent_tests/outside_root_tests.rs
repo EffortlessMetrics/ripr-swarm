@@ -61,6 +61,58 @@ fn separators_in_a_file_name_stay_inside_the_scope_record() -> Result<(), String
     Ok(())
 }
 
+/// Undo `record_value`'s four escapes, as a consumer of the record would.
+fn decode(value: &str) -> String {
+    let mut out = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+#[test]
+fn a_checkout_path_with_a_newline_or_pipe_keeps_the_rerun_on_the_record() -> Result<(), String> {
+    for top in ["/tmp/re\npo", "/tmp/re|po", "/tmp/a\\b\rc"] {
+        let root = format!("{top}/pkg");
+        let scope = OutsideRootChanges::for_test(&root, top, &["src/lib.rs"], Some("main"), true);
+        let mut output = outcome_output(CompleteNoFindings, Vec::new())?;
+        output.outside_root_changes = Some(scope.clone());
+        let text = agent_dispatch(&output, &RiprConfig::default())?;
+        let records: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("scope="))
+            .collect();
+        let [record] = records.as_slice() else {
+            return Err(format!("expected one scope record for {top:?}: {text}"));
+        };
+        let rerun = record
+            .split_once("|rerun=")
+            .map(|(_, rerun)| rerun)
+            .ok_or_else(|| format!("no rerun field: {record}"))?;
+        assert_eq!(decode(rerun), scope.command(), "{record}");
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.starts_with("po") || line.starts_with("c ")),
+            "the rerun command spilled onto another line: {text}"
+        );
+    }
+    // The ordinary path is written unchanged.
+    let plain = changes(&["src/lib.rs"], true);
+    assert!(!plain.agent_line().contains('\\'), "{}", plain.agent_line());
+    Ok(())
+}
+
 #[test]
 fn a_run_with_no_outside_changes_has_no_scope_line() -> Result<(), String> {
     let output = outcome_output(

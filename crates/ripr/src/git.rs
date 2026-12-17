@@ -1117,18 +1117,13 @@ impl OutsideRootChanges {
             "outside_root_only"
         };
         // A newline or carriage return in a file name would end the record
-        // early, and a `|` or `,` would split a field; escape all four.
+        // early, and a `|` or `,` would split a field; escape them, and the
+        // backslash itself so the escapes decode back to the original name.
         let mut files = self
             .paths
             .iter()
             .take(3)
-            .map(|path| {
-                path.replace('\\', "\\\\")
-                    .replace('\n', "\\n")
-                    .replace('\r', "\\r")
-                    .replace('|', "\\|")
-                    .replace(',', "\\,")
-            })
+            .map(|path| record_value(path).replace(',', "\\,"))
             .collect::<Vec<_>>()
             .join(",");
         let more = self.paths.len().saturating_sub(3);
@@ -1138,7 +1133,7 @@ impl OutsideRootChanges {
         format!(
             "scope={kind}|outside_root={}|files={files}|rerun={}",
             self.paths.len(),
-            self.command()
+            record_value(&self.command())
         )
     }
 
@@ -1153,6 +1148,18 @@ impl OutsideRootChanges {
             self.command()
         )
     }
+}
+
+/// One `agent_line` field value on one physical line: `\`, newline, carriage
+/// return and `|` are written as `\\`, `\n`, `\r` and `\|`, so a checkout or
+/// file name holding any of them neither ends the record nor splits a field,
+/// and undoing the four escapes gives the value back.
+fn record_value(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('|', "\\|")
 }
 
 /// Files changed outside `root` when `root` is nested below the work-tree top
