@@ -256,3 +256,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_free_helper_identity (23)
+
+Reason:
+RIPR-SPEC-0114: #18998 the reaching test lives in the owner's own file, so the next step names the direct-test route instead of saying tests through the public API cannot close the limitation; class unchanged
+
+Command:
+`cargo xtask goldens bless inherent_receiver_free_helper_identity --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
