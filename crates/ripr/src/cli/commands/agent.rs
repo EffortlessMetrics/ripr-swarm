@@ -6406,7 +6406,10 @@ fn validate_focused_run_input(
     })?;
     let head = crate::agent::artifact::current_git_head(root)?;
     let file = policy.selected_target.path();
-    let source = crate::bounded_input::read_regular_input(root.join(file))
+    // The selected test file is a checkout path the attempt chose, not a
+    // user-named input, and the edit cage reads it with `open`; keep that
+    // reader so the gate and the cage judge the same file (#19542).
+    let source = crate::bounded_input::read_to_string(root.join(file))
         .map_err(|error| format!("read the selected test file `{file}` failed: {error}"))?;
     let baseline =
         crate::app::repair_attempt::load_edit_cage_baseline_from(root, store, attempt_id)?;
