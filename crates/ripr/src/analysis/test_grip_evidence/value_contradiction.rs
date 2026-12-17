@@ -550,10 +550,34 @@ impl PointerReturnChange {
         }
     }
 
+    /// #19662 review: whether `expected` is an integer the fold reads that
+    /// neither version returns at `call` (`assert_eq!(delay_ms(6), 999)`
+    /// against 6400 and 5000). Such an assertion fails on the code before
+    /// and after the change, so it does not tell them apart. An expected
+    /// operand the fold does not read (a named value, a call) says nothing.
+    pub(in crate::analysis) fn expected_matches_neither_version(
+        &self,
+        call: &str,
+        expected: &str,
+    ) -> bool {
+        let Some((changed, unchanged)) = self.versions_at_call(call, None) else {
+            return false;
+        };
+        fold_expression(expected, &BTreeMap::new())
+            .is_some_and(|expected| expected != changed && expected != unchanged)
+    }
+
     /// Both versions folded at the literal arguments of `call`: `Some(true)`
     /// when they return one value, `Some(false)` when they differ, `None`
     /// when either version or an argument is not read.
     fn versions_agree_at_call(&self, call: &str, test_body: Option<&str>) -> Option<bool> {
+        self.versions_at_call(call, test_body)
+            .map(|(changed, unchanged)| changed == unchanged)
+    }
+
+    /// The changed and the baseline owner folded at the literal arguments
+    /// of `call`.
+    fn versions_at_call(&self, call: &str, test_body: Option<&str>) -> Option<(i128, i128)> {
         let baseline = self.folded_baseline()?;
         let read_call = byte_literal::read_byte_literals(call);
         let call = read_call.as_deref().unwrap_or(call);
@@ -571,7 +595,7 @@ impl PointerReturnChange {
         }
         let changed = fold_function_text(&self.current, &values)?;
         let unchanged = fold_function_text(baseline, &values)?;
-        Some(changed == unchanged)
+        Some((changed, unchanged))
     }
 }
 
