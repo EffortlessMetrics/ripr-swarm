@@ -952,6 +952,143 @@ fn field_collection_compared_side_owner_dependent(
     owner_fed.len() > 1 && equivalent_owner_histories(test, &owner_fed, path, assertion.line)
 }
 
+/// How the owner-fed reads of an assertion are taken: whether a count-only
+/// read (`.len()`) and an appending write's first-element read are kept, as
+/// the probe's family and write shape decide.
+#[derive(Clone, Copy)]
+struct FieldReadMode {
+    count_reads: bool,
+    append_write: bool,
+}
+
+/// #19582: the same refusal as `field_collection_compared_side_owner_dependent`
+/// for an equality whose two operands are both wrapped in the same
+/// value-preserving form (`format!("{:?}", c.items)` against
+/// `format!("{:?}", make_bag(20).items)`, or `c.items.as_slice()` against
+/// `make_bag(20).items.as_slice()`). The wrapper hides the field read from
+/// `assertion_field_collection_reads`, so the compared sides are judged as the
+/// unwrapped operands. Only a refusal is added here: an assertion that is not a
+/// two-sided equality wrapped identically on both sides is left to the plain
+/// check, and the plain verdict of the unwrapped operands decides the rest.
+fn field_collection_wrapped_side_owner_dependent(
+    path: &str,
+    mode: FieldReadMode,
+    owner: OwnerCall<'_>,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    getter_reads_field: &dyn Fn(&str, &str, &str) -> bool,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> bool {
+    let Some(text) = unwrap_identically_wrapped_equality(&assertion.text) else {
+        return false;
+    };
+    // The wrapped operands sit between the owner call and any later
+    // assertion, where `owner_call_reaches_read_unrewritten` reads them as a
+    // possible rewrite of the binding. A later pin that does tell the
+    // versions apart then earns nothing on its own, so withholding this
+    // assertion would lower a test that notices the change. Only the test's
+    // last assertion is withheld.
+    if test
+        .assertions
+        .iter()
+        .any(|other| other.line >= assertion.line && !std::ptr::eq(other, assertion))
+    {
+        return false;
+    }
+    // A module-qualified call (`other::make_bag(20)`) may name another
+    // function than the same-named helper that runs the owner; ripr cannot
+    // show which, so the plain verdict stands.
+    if has_module_qualified_call(&text) {
+        return false;
+    }
+    let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
+    let unwrapped = OracleFact {
+        text,
+        ..assertion.clone()
+    };
+    field_collection_compared_side_owner_dependent(
+        path,
+        &reads,
+        owner,
+        test,
+        &unwrapped,
+        getter_reads_field,
+        callee_bodies,
+    )
+}
+
+/// Whether `text` calls a function through a lowercase module path
+/// (`other::make_bag(..)`, `crate::util::build(..)`), outside strings.
+fn has_module_qualified_call(text: &str) -> bool {
+    let masked = mask_comments_and_strings(text);
+    masked.match_indices("::").any(|(at, _)| {
+        let before = &masked[..at];
+        let qualifier_start = before
+            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .map_or(0, |index| index + 1);
+        let after = &masked[at + 2..];
+        let name_len = after
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(after.len());
+        before[qualifier_start..]
+            .chars()
+            .next()
+            .is_some_and(char::is_lowercase)
+            && name_len > 0
+            && after[name_len..].trim_start().starts_with('(')
+    })
+}
+
+/// The value-preserving forms `unwrap_identically_wrapped_equality` reads off
+/// a compared operand. The same pure function applied to two operands that are
+/// equal (or move together) leaves them equal (or moving together), so a
+/// comparison wrapped alike on both sides has the verdict of the unwrapped one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OperandWrapper<'a> {
+    /// `format!("{:?}", X)` or `format!("{}", X)`: the format string.
+    Format(&'a str),
+    /// `X.as_slice()`.
+    AsSlice,
+}
+
+fn unwrap_operand(operand: &str) -> Option<(OperandWrapper<'_>, &str)> {
+    let operand = operand.trim();
+    if let Some(inner) = operand.strip_suffix(".as_slice()")
+        && !inner.trim().is_empty()
+    {
+        return Some((OperandWrapper::AsSlice, inner.trim()));
+    }
+    let args = operand.strip_prefix("format!(")?.strip_suffix(')')?;
+    let [format, value] = split_top_level_arguments(args)?[..] else {
+        return None;
+    };
+    matches!(format, "\"{:?}\"" | "\"{:#?}\"" | "\"{}\"")
+        .then_some((OperandWrapper::Format(format), value))
+}
+
+/// `assert_eq!(left, right)` with the one wrapper both operands carry removed
+/// (repeatedly, to a small bound), or `None` when the assertion is not a plain
+/// `assert_eq!` whose operands carry the same wrapper.
+fn unwrap_identically_wrapped_equality(text: &str) -> Option<String> {
+    if !text.trim_start().starts_with("assert_eq!") {
+        return None;
+    }
+    let [mut left, mut right] = assertion_comparison_operands(text)?;
+    let mut unwrapped = false;
+    for _ in 0..2 {
+        let (Some((left_wrapper, left_inner)), Some((right_wrapper, right_inner))) =
+            (unwrap_operand(left), unwrap_operand(right))
+        else {
+            break;
+        };
+        if left_wrapper != right_wrapper {
+            break;
+        }
+        (left, right, unwrapped) = (left_inner, right_inner, true);
+    }
+    unwrapped.then(|| format!("assert_eq!({left}, {right})"))
+}
+
 /// A plain local name (`c`), the shape a whole-receiver comparison reads.
 fn whole_binding_operand(side: &str) -> bool {
     side.chars()
@@ -995,6 +1132,17 @@ fn field_collection_observer_confirms(
     if field_collection_compared_side_owner_dependent(
         path,
         &reads,
+        owner,
+        test,
+        assertion,
+        getter_reads_field,
+        callee_bodies,
+    ) || field_collection_wrapped_side_owner_dependent(
+        path,
+        FieldReadMode {
+            count_reads,
+            append_write,
+        },
         owner,
         test,
         assertion,
@@ -4835,15 +4983,27 @@ fn analyze_related_assertions(
                     field_write
                         .zip(override_owner)
                         .is_some_and(|(path, owner)| {
+                            let mode = FieldReadMode {
+                                count_reads: matches!(probe.family, ProbeFamily::CallDeletion),
+                                append_write: field_collection_write_appends(&probe.expression),
+                            };
                             let reads = assertion_field_collection_reads(
                                 &assertion.text,
                                 path,
-                                matches!(probe.family, ProbeFamily::CallDeletion),
-                                field_collection_write_appends(&probe.expression),
+                                mode.count_reads,
+                                mode.append_write,
                             );
                             field_collection_compared_side_owner_dependent(
                                 path,
                                 &reads,
+                                owner,
+                                test,
+                                assertion,
+                                return_admission.getter_reads_field,
+                                return_admission.callee_bodies,
+                            ) || field_collection_wrapped_side_owner_dependent(
+                                path,
+                                mode,
                                 owner,
                                 test,
                                 assertion,

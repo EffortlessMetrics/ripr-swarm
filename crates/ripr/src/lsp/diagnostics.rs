@@ -2399,6 +2399,16 @@ pub(super) fn withheld_preview_row_diagnostic(
         .collect::<Vec<_>>();
     classes.sort_unstable();
     classes.dedup();
+    // #19689: the message names each class in plain words (the vocabulary of
+    // the Rust withheld marker); `data.class`/`data.classes` keep the tokens.
+    let mut phrases = Vec::<&str>::new();
+    for member in line_findings {
+        let phrase = withheld_preview_wording::class_phrase(&member.class);
+        if !phrases.contains(&phrase) {
+            phrases.push(phrase);
+        }
+    }
+    let phrase_list = phrases.join(" or ");
     let count = line_findings.len();
     let language = finding.language.map_or("preview-language", |l| l.as_str());
     // Distinct subjects on the line, in finding order, bounded (#13442).
@@ -2421,7 +2431,7 @@ pub(super) fn withheld_preview_row_diagnostic(
                     format!("`{clipped}`")
                 }
             },
-            |owner| format!("`{owner}`"),
+            |owner| format!("`{}`", withheld_preview_wording::owner_name(&owner.0)),
         );
         if !subjects.contains(&subject) {
             subjects.push(subject);
@@ -2441,14 +2451,10 @@ pub(super) fn withheld_preview_row_diagnostic(
         )),
         source: Some("ripr".to_string()),
         message: if count == 1 {
-            format!(
-                "preview {language}: {} for {subject}, not an actionable gap",
-                finding.class.as_str()
-            )
+            format!("preview {language}: {phrase_list} for {subject}, not an actionable gap")
         } else {
             format!(
-                "preview {language}: {} for {subject} ({count} changes on this line), not an actionable gap",
-                classes.join(", ")
+                "preview {language}: {phrase_list} for {subject} ({count} changes on this line), not an actionable gap"
             )
         },
         data: Some(serde_json::json!({
@@ -5402,6 +5408,8 @@ fn absolute_related_test_path(root: &Path, test: &RelatedTest) -> PathBuf {
     absolute_join(root, &test.file)
 }
 
+mod withheld_preview_wording;
+
 #[cfg(test)]
 mod seam_diagnostic_tests;
 
@@ -5439,5 +5447,5 @@ mod camel_case_words_tests;
 #[cfg(test)]
 mod editor_root_remedy_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod saved_line_tests;

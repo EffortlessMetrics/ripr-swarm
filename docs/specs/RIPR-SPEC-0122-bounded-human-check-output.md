@@ -643,7 +643,10 @@ the line instead opens `Check the existing tests first: ripr could not confirm
 that any test reaches this change, ... If none checks it, write this test by
 hand: ...`, so it agrees with the Next step above it; real mutation runs caught
 most changes read this way (#2379). A refusal that already names the existing test to
-strengthen (the weak-assertion pointer) gets no such line. When several seams
+strengthen (the weak-assertion pointer) gets no such line. When the proposed
+boundary input has the same known return value under both comparison operators,
+the guidance asks the reader to inspect the intended behavior and look for a
+distinguishing input or observable side effect before adding a test. When several seams
 share the line and exactly one is the finding's changed expression, the block
 prints the stub command for that seam (`--seam-id`) instead of listing the
 others, so every printed `ripr agent stub` command produces a stub. When the

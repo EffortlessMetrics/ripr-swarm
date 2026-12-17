@@ -192,7 +192,20 @@ or a wrapper call (`Ok::<_, ()>(make_bag(20)).unwrap().items`) is the same
 operand, and a whole receiver compared as one value (`assert_eq!(c, Bag { .. })`)
 is judged the same way; the whole-object effect observer applies this rule
 too, so it cannot credit what the field read refuses. A turbofish generic
-list is one argument group, so its comma does not split the operands (#19097). Fail closed (#18003): when one compared
+list is one argument group, so its comma does not split the operands (#19097).
+Operands wrapped alike on both sides are judged as the unwrapped operands
+(#19582): `format!("{:?}", X)` against `format!("{:?}", Y)`, the same with
+`{:#?}` or `{}`, and `X.as_slice()` against
+`Y.as_slice()` (the same pure wrapper on equal or co-moving values keeps them
+so, and the forms may nest two deep). Only a refusal is added, and only on a
+test's last assertion, because the wrapped operands read as a possible
+rewrite of the binding for any assertion after them, so a later pin earns
+nothing on its own: a wrapper on one side
+only, a different or unreadable format, an operand calling a function through
+a module path (`other::make_bag(20)`, which may not be the helper that runs
+the owner), and every other wrapper (`.len()`, `.first()`) keep the plain
+verdict, so a literal such as `format!("{:?}", c.items)` against `"[20]"` is
+still credited. Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
