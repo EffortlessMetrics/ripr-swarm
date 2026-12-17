@@ -1,4 +1,4 @@
-use super::changed_part_may_collapse;
+use super::{bare_owner_call, changed_part_may_collapse};
 
 #[test]
 fn a_collapsing_step_around_the_changed_part_is_found() {
@@ -78,5 +78,29 @@ fn a_change_beside_or_outside_a_collapsing_step_is_not() {
             !changed_part_may_collapse(expression, before),
             "{expression}"
         );
+    }
+}
+
+#[test]
+fn a_bare_owner_call_is_read_only_when_a_path_alone_precedes_the_name() {
+    for (operand, call) in [
+        ("delay_ms(0)", Some("delay_ms(0)")),
+        (" krate::delay_ms(0) ", Some("delay_ms(0)")),
+        (
+            "crate::retry::delay_ms(0).unwrap()",
+            Some("delay_ms(0).unwrap()"),
+        ),
+        ("delay_ms (0)", Some("delay_ms (0)")),
+        // A receiver, a wrapper, a borrow, a parenthesis or another name.
+        ("policy(1).delay_ms(0)", None),
+        ("wrap(delay_ms(0))", None),
+        ("&delay_ms(0)", None),
+        ("(delay_ms(0))", None),
+        ("my_delay_ms(0)", None),
+        ("other::my_delay_ms(0)", None),
+        ("delay_ms", None),
+        ("-delay_ms(0)", None),
+    ] {
+        assert_eq!(bare_owner_call(operand, "delay_ms"), call, "{operand}");
     }
 }
