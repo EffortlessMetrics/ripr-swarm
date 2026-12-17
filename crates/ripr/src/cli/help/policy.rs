@@ -445,8 +445,14 @@ Readiness options:
                                         resolves against the root.
 
 Operations options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths are read as
+                                        typed from the current directory.
   --policy-readiness PATH               Policy-readiness JSON from `ripr policy
                                         readiness`.
   --waiver-aging PATH                   Optional waiver-aging JSON.
@@ -464,8 +470,19 @@ Operations options:
                                         target/ripr/reports/policy-operations.md.
 
 History options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths (including
+                                        --history) are read as typed from the
+                                        current directory; a relative
+                                        --out-jsonl resolves against the root,
+                                        and a --history spelling the same path
+                                        as --out-jsonl (a rolling history) is
+                                        read from that same file.
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
@@ -482,8 +499,14 @@ History options:
                                         does not pass this flag.
 
 Promotion options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths are read as
+                                        typed from the current directory.
   --to MODE                             Target mode: visible-only,
                                         acknowledgeable, baseline-check, or
                                         calibrated-gate.
@@ -497,8 +520,14 @@ Promotion options:
                                         target/ripr/reports/policy-promotion-<mode>.md.
 
 Preview promotion options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths are read as
+                                        typed from the current directory.
   --language LANGUAGE                   Preview language under review:
                                         typescript or python.
   --class CLASS                         Preview evidence class under review
@@ -512,8 +541,14 @@ Preview promotion options:
                                         target/ripr/reports/preview-promotion-<language>-<class>.md.
 
 Waiver aging options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths are read as
+                                        typed from the current directory.
   --ledger PATH                         Optional current PR evidence ledger
                                         JSON.
   --history PATH                        Optional PR evidence ledger JSONL
@@ -524,8 +559,13 @@ Waiver aging options:
                                         target/ripr/reports/waiver-aging.md.
 
 Suppression health options:
-  --root PATH                           Workspace root for reading the manifest.
-                                        Defaults to current directory.
+  --root PATH                           Workspace root: where the manifest is
+                                        read and the base of the default and
+                                        relative --out / --out-md paths.
+                                        Defaults to the current directory, then
+                                        walks up to the enclosing workspace or
+                                        package, or the git top level;
+                                        `--root .` pins this directory.
   --manifest PATH                       Suppression manifest path. Defaults to
                                         .ripr/suppressions.toml.
   --out PATH                            JSON output path. Defaults to

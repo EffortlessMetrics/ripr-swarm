@@ -324,6 +324,10 @@ fn extract_tests_expanding_suite_factories(
                 source,
                 &imports,
             ),
+            file_has_focus: super::focused_registration::file_has_focused_registration(
+                &ret.program,
+                &imports,
+            ),
             ..TestScope::default()
         };
         scope.fixtures = super::fixture_receivers::PlaywrightFixtures::of_program(
@@ -1299,10 +1303,14 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             );
             scope.iterables.push(Vec::new());
             scope.describe_names.push(describe_name);
+            let focused_suite =
+                statement_call(stmt).is_some_and(super::focused_registration::call_is_focused);
+            scope.focused_suites += usize::from(focused_suite);
             let inherited_strict = scope.admission.block_functions_are_lexical;
             scope.admission.block_functions_are_lexical |= statement_callback_is_strict(stmt);
             collect_tests_from_statements(body, file, source, imports, scope, tests);
             scope.admission.block_functions_are_lexical = inherited_strict;
+            scope.focused_suites -= usize::from(focused_suite);
             scope.describe_names.pop();
             scope.iterables.pop();
             scope.levels.pop();
@@ -1507,20 +1515,24 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 resolved.into()
             };
             test.setup_hook_bodies = scope.hook_levels.iter().flatten().cloned().collect();
-            if !scope.guards.is_empty() || alias_guard.is_some() {
+            // #17986: a focused registration elsewhere in the file keeps the
+            // runner from running this test.
+            let unfocused = scope.file_has_focus
+                && scope.focused_suites == 0
+                && !statement_call(stmt).is_some_and(super::focused_registration::call_is_focused);
+            if !scope.guards.is_empty() || alias_guard.is_some() || unfocused {
                 // Fail-closed cap: the test still reaches its owner, but a
                 // registration that may not happen cannot credit an oracle.
                 // A conditional runner alias (`cond ? test.skip : test`) is
                 // one more guard (#18016 review).
-                test.conditional_registration = Some(
-                    scope
-                        .guards
-                        .iter()
-                        .map(String::as_str)
-                        .chain(alias_guard.as_deref())
-                        .collect::<Vec<_>>()
-                        .join(" && "),
-                );
+                let conditions: Vec<&str> = scope
+                    .guards
+                    .iter()
+                    .map(String::as_str)
+                    .chain(alias_guard.as_deref())
+                    .chain(unfocused.then_some(super::focused_registration::FOCUSED_ELSEWHERE))
+                    .collect();
+                test.conditional_registration = Some(conditions.join(" && "));
                 test.assertions.clear();
                 test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
             }
@@ -1700,6 +1712,11 @@ pub(crate) struct TestScope {
     /// File-level tables of namespace imports a loop may run a suite over
     /// (#13592, unjs/ohash).
     implementation_tables: super::implementation_tables::ImplementationTables,
+    /// #17986: the file holds a focused (`.only`) registration its runner
+    /// honours, so its unfocused tests do not run.
+    file_has_focus: bool,
+    /// How many enclosing suites of the statements being walked are focused.
+    focused_suites: usize,
 }
 
 /// One binding a scope-level statement makes, and when it runs.
