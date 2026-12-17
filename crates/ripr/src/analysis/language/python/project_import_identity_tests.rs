@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Project-relative module names (#13675) at the sites that matched only
 //! repository-relative paths: a nested project's package initializer that
 //! re-exports through an absolute project-relative import (#13737), and the
