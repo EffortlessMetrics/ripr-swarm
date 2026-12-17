@@ -1018,11 +1018,22 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
     let shadowed = shadowed_names(test);
     // A call whose callee is not a name (`builders[0](0)`, `get()(0)`) can
-    // run a factory the name scan never sees (#18123 review).
+    // run a factory the name scan never sees (#18123 review). Inside
+    // brackets the callee and its `(` may sit on different lines, with a
+    // comment between, so look back past whitespace, newlines and comments
+    // to the last code character.
     for (position, ch) in body.char_indices() {
         if ch == '(' && !python_text_hides_code(body, position) {
-            let before = body[..position].trim_end_matches([' ', '\t']);
-            if before.ends_with([']', ')']) {
+            let callee_end = body[..position]
+                .char_indices()
+                .rev()
+                // A `#` outside a string opens a comment; the lexer hides
+                // only the text after it.
+                .find(|(at, ch)| {
+                    !ch.is_whitespace() && *ch != '#' && !python_text_hides_code(body, *at)
+                })
+                .map(|(_, ch)| ch);
+            if matches!(callee_end, Some(']' | ')')) {
                 return true;
             }
         }
