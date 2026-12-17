@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a `vi.mock(...)` / `jest.mock(...)` of a module off the changed owner's import path (neither the owner's module, a module it imports, nor one that imports it) no longer relabels the finding `mocked_module` with "add mock-shape support" advice; the finding keeps its own reason. Mocks on the owner's path, and any mock the adapter cannot place, keep the limit (#17574).

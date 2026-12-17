@@ -113,10 +113,16 @@ pub(super) fn tuple_pattern(
     ))
 }
 
+/// The unqualified names a tuple input component may use as a variant. A
+/// component has no scrutinee type to resolve a bare name against, so any
+/// other CamelCase name (`Zero`, `Make(1)`) may be a test-side constant or
+/// function whose value is not its name (#18789 review).
+const PRELUDE_VARIANTS: [&str; 4] = ["Some", "None", "Ok", "Err"];
+
 /// A tuple input as one owner call passes it (`(None, Some(0))`, built from
-/// the call's arguments), each component read as a literal or an unqualified
-/// constructor of literals. Anything else in a component reads as
-/// `Opaque`, which no pattern component selects.
+/// the call's arguments), each component read as a literal or a prelude
+/// variant (`PRELUDE_VARIANTS`) of literals. Anything else in a component
+/// reads as `Opaque`, which no pattern component selects.
 pub(super) fn tuple_input(input: &str) -> PatternHead {
     let Some(entries) = components_of(input) else {
         return PatternHead::Opaque;
@@ -128,10 +134,13 @@ pub(super) fn tuple_input(input: &str) -> PatternHead {
                 if input_qualifier(entry).is_some() || input_path_root(entry).is_some() {
                     return PatternHead::Opaque;
                 }
-                match input_head(entry) {
-                    head @ (PatternHead::Literal(_) | PatternHead::Variant { .. }) => head,
-                    _ => PatternHead::Opaque,
-                }
+                let head = input_head(entry);
+                let readable = match &head {
+                    PatternHead::Literal(_) => true,
+                    PatternHead::Variant { name, .. } => PRELUDE_VARIANTS.contains(&name.as_str()),
+                    _ => false,
+                };
+                if readable { head } else { PatternHead::Opaque }
             })
             .collect(),
     )

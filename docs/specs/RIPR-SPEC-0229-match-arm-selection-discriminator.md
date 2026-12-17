@@ -98,14 +98,25 @@ For a tuple scrutinee the call's input is the tuple of the arguments at
 those parameter positions, and a tuple alternative is judged component by
 component: it matches when every component provably matches, does not match
 when some component provably does not, and is otherwise unknown. An arity
-difference, or a component that cannot be read, stays unknown. A tuple that
+difference, or a component that cannot be read, stays unknown. A
+component has no scrutinee type, so an input component reads only as a
+literal or as the prelude's `Some`, `None`, `Ok` or `Err`; another bare
+name (`Zero`, `Make(1)`) may be a test-side constant or function and
+cannot be read. A tuple that
 repeats a parameter, names `self`, a field, a call or one element is not
 read as a tuple scrutinee, and its arms stay unknown.
+A tuple scrutinee's calls are read only in a test file whose bare
+assertion macros its own parse can see: the owner's crate-root file or a
+direct `tests/<target>.rs` root, with no composition provenance (the rule the
+#1714 tuple witness already applies). A call in a child module file may
+assert through a parent's `assert_eq!`, so it selects no arm there.
 
 Provable matching is defined for this pattern grammar and no other:
 
-- integer, char, bool and string literals;
-- integer ranges with literal bounds (`a..=b`, `a..b`, `..=b`, `a..`);
+- integer, char, bool and string literals, and ASCII byte literals, which
+  are their `u8` value (`b'a'` is `97`; #18957);
+- integer ranges with integer or byte literal bounds (`a..=b`, `a..b`,
+  `..=b`, `a..`, `b'a'..=b'z'`);
 - enum variant paths, qualified (`Kind::A`) or bare imported, including the
   prelude constructors `Some`, `None`, `Ok` and `Err`;
 - tuple-variant and tuple patterns whose subpatterns are in this grammar,
@@ -536,6 +547,16 @@ implies but does not spell out:
   file declares no `const` or `static` of that name, imports no item by
   that name, and has no glob import of a module, since Rust compares a
   pattern that names a constant by value;
+- a bare CamelCase pattern with no path and no payload (`Zero =>`) is a
+  variant only when the owner's file declares no `const` or `static` of
+  that name, imports no item by that name except from a CamelCase type
+  (`use Kind::Zero`), renames no import to it, has no glob import of a
+  module (a glob of a CamelCase type's variants does not count) and no
+  item macro, since Rust resolves such a name to a constant first and
+  compares it by value: with `const Zero: Option<u32> = Some(0);` the
+  `Zero` arm takes `Some(0)`, so that input cannot rule it out (#18857).
+  `None` is demoted only by an explicit declaration or import of that
+  name. Otherwise the arm is not provable;
 - only an `assert_eq!` operand confirms a selected arm: any `assert_ne!`
   form (`debug_assert_ne!`, `prop_assert_ne!`) passes for many arm results
   (`assert_ne!(reason(None), 2)` holds whether the arm yields 0 or 1);
@@ -550,6 +571,28 @@ implies but does not spell out:
   call on the closing brace, or `let x = match ..;` followed by anything but
   the bare `x`) can remap the arm's result, so no assertion confirms that
   arm (#12143). A bare `let`-then-return and a tail `match` do not remap.
+- A diff that changes only the arm's one-line body, in a part the arm does
+  not evaluate on every run (a branch of `A => if strict { 10 } else { 21 }`,
+  a closure, a short-circuit operand, a skipping combinator), is read the
+  same way (#17871): the input shows the arm ran, not that the changed part
+  did, so no assertion confirms that arm. A body edit the arm always
+  evaluates (`A => bonus + 11`) keeps its reading. Which branch a call takes
+  is not evaluated, so a call that does take the changed branch is also left
+  unconfirmed.
+- The same holds when the changed part of the one-line body sits inside a
+  value-collapsing step (`A => cap.min(10)` to `cap.min(11)`; the steps are
+  those of RIPR-SPEC-0197, #17872): a small `cap` returns `cap` on both
+  versions, so no assertion confirms that arm (#17871). The arm is not
+  evaluated, so a call that does separate the versions is also left
+  unconfirmed.
+- A diff that rewrites the arm's whole one-line body keeps the arm's
+  reading, except where the old body reappears whole in a part of the new
+  body that the arm does not evaluate on every run (`A => 7` to
+  `A => if strict { 7 } else { 21 }`, or to `fallback.unwrap_or(7)`)
+  (#19182): a run through that part returns the old value on both versions,
+  so no assertion confirms that arm. The old text is matched as a whole
+  sub-expression, not by value, so `A => 7` to `A => if strict { 3 + 4 }
+  else { 21 }` keeps its reading; that is a known limit.
 - the read macros (`assert_eq!`, `println!`, `dbg!`, ...) are trusted by
   name, so the unselected arm is not named when the workspace defines,
   imports or may glob in another macro under a name that the owner, a
@@ -653,6 +696,10 @@ the diff changes `None => 1` to `None => 0`.
 
 - `fixtures/match_arm_result_method_tail_not_credited`,
   `fixtures/match_arm_let_bound_returned_bare_credited` (#12143)
+- `fixtures/match_arm_selected_untaken_inner_branch_control`,
+  `fixtures/match_arm_selected_whole_body_edit_credited`,
+  `fixtures/match_arm_selected_collapsing_body_step_control` (#17871)
+- `fixtures/match_arm_selected_kept_value_branch_control` (#19182)
 - `fixtures/match_arm_blind` (example 1, with the arm added rather than
   changed; the expected result is the same)
 - `fixtures/match_arm_selected_credit` (example 2, with the arm added)

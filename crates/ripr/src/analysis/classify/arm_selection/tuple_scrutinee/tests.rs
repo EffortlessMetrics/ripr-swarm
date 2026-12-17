@@ -127,6 +127,35 @@ fn an_unreadable_tuple_component_stays_unknown() {
     assert_eq!(judge("(x)", "(None, Some(0))"), ArmSelection::Unknown);
 }
 
+/// #18789 review: a bare name other than a prelude variant may be a
+/// test-side constant (`const Zero: Option<u32> = Some(0);`) or function, so
+/// it rules no alternative out and selects none; the prelude spelling still
+/// does both.
+#[test]
+fn a_bare_non_prelude_input_name_is_unreadable() {
+    assert_eq!(
+        judge("(Some(_), true)", "(Zero, true)"),
+        ArmSelection::Unknown
+    );
+    assert_eq!(
+        judge("(Some(_), true)", "(None, true)"),
+        ArmSelection::SelectsOther
+    );
+    assert_eq!(judge("(Zero, true)", "(Zero, true)"), ArmSelection::Unknown);
+    assert_eq!(
+        judge("(Some(_), true)", "(Make(1), true)"),
+        ArmSelection::Unknown
+    );
+    assert_eq!(
+        judge("(Some(_), true)", "(Some(1), true)"),
+        ArmSelection::Selects
+    );
+    assert_eq!(
+        judge("(Err(_), _)", "(Ok(1), 2)"),
+        ArmSelection::SelectsOther
+    );
+}
+
 #[test]
 fn the_scrutinee_itself_is_not_a_rebinding() {
     let body = "    match (a, b) {\n        (Some(0), None) => 1,\n        _ => 0,\n    }\n}";
@@ -141,9 +170,24 @@ fn the_scrutinee_itself_is_not_a_rebinding() {
         "(a, b)",
         &[("a", false), ("b", false)]
     ));
-    assert!(parameters_may_change(
+    // A `mut` parameter read only as the scrutinee cannot change before
+    // the match, as with a single-parameter scrutinee.
+    assert!(!parameters_may_change(
         body,
         "(a, b)",
         &[("a", true), ("b", false)]
+    ));
+    // Any other use of a `mut` parameter refuses; the same use of an
+    // immutable one does not.
+    let read = "    let c = a;\n    match (a, b) {\n        _ => c,\n    }\n}";
+    assert!(parameters_may_change(
+        read,
+        "(a, b)",
+        &[("a", true), ("b", false)]
+    ));
+    assert!(!parameters_may_change(
+        read,
+        "(a, b)",
+        &[("a", false), ("b", false)]
     ));
 }

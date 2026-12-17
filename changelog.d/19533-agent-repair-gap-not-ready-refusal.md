@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr agent repair --gap-id ... --phase before` on a gap whose repair packet is not ready (for example a Python gap with no bounded repair route) now exits `3` like `ripr repair`, prints the `cli_refusal` document on stdout under `--json` (code `seam_not_repair_eligible`, disposition `not_started`), and says why in plain words instead of `is not agent-packet eligible: not_repairable`. The manual route is unchanged, and a malformed or stale gap id still exits `2` (#19533).
