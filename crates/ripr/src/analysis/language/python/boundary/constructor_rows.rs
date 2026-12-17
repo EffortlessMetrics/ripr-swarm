@@ -259,10 +259,12 @@ fn dataclass_inputs(
     // or inside a class-level `if`) changes the default the field reader
     // took (#18123 review): each field must be bound exactly once.
     let module = parse_module_result(&owner.file, owner_source).ok()?;
-    if !decorators
-        .first()
-        .is_some_and(|decorator| standard_dataclass_decorator(&module, decorator))
-    {
+    // `plain_dataclass_header` found exactly one decorator line above it.
+    let decorator = header
+        .checked_sub(1)
+        .and_then(|above| lines.get(above))
+        .map(|line| line.trim())?;
+    if !standard_dataclass_decorator(&module, decorator) {
         return None;
     }
     if parameters
