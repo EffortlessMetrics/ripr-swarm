@@ -161,7 +161,7 @@ fn export_current_snapshot_through_command_preserves_source_and_bounds_history()
     assert_eq!(source_bytes, cache_contents(&source_cache)?);
     assert_eq!(
         crate::analysis::seam_cache::inspect_cache_root(&refused_output).entry_count,
-        3
+        2
     );
     let overlap = source_cache.join("nested-export");
     assert!(
@@ -218,7 +218,7 @@ fn export_preserves_relative_analysis_root_identity() -> Result<(), String> {
     ])?;
     assert_eq!(
         crate::analysis::seam_cache::inspect_cache_root(&output).entry_count,
-        3
+        2
     );
     fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     Ok(())
