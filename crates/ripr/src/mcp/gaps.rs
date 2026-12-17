@@ -1043,6 +1043,27 @@ fn gap_evidence_core(
         "probe_family": finding.probe.family.as_str(),
         "expected_sinks": finding.probe.expected_sinks,
     });
+    // #19768: the function the changed line belongs to, the probe owner the
+    // agent format's `owner=` line names (`path::` prefix dropped). Present
+    // only when the producer recorded one, so other gaps keep their bytes;
+    // a preview finding has no `causal_attribution`, so this is its only
+    // owner outside the evidence prose.
+    if let (Some(owner), Some(object)) = (
+        finding
+            .probe
+            .owner
+            .as_ref()
+            .map(|owner| {
+                owner
+                    .0
+                    .split_once("::")
+                    .map_or(owner.0.as_str(), |(_, name)| name)
+            })
+            .filter(|name| !name.is_empty()),
+        changed_behavior.as_object_mut(),
+    ) {
+        object.insert("owner".to_string(), Value::from(owner));
+    }
     // #14420: a head-only match arm (`Size::Medium =>`) also names the result
     // the flow model read on its line (`450`), the value a test must pin.
     // Present only when read, so other gaps keep their bytes.

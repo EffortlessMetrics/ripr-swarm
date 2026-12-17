@@ -2215,6 +2215,25 @@ fn gap_projection_keeps_an_out_of_root_file_stable() -> Result<(), String> {
     Ok(())
 }
 
+/// #19768: `changed_behavior.owner` is the probe owner without its path
+/// prefix, and absent when the probe recorded none.
+#[test]
+fn get_gap_names_the_probe_owner_in_changed_behavior() -> Result<(), String> {
+    let mut finding = finding()?;
+    finding.probe.owner = Some(crate::domain::SymbolId("src/lru.ts::insert".to_string()));
+    let root = Path::new("repo");
+    let core = gap_evidence_core(&finding, "gap:test:1", root, &ready_readiness())?;
+    if core["changed_behavior"]["owner"] != "insert" {
+        return Err(format!("owner not named: {}", core["changed_behavior"]));
+    }
+    finding.probe.owner = None;
+    let core = gap_evidence_core(&finding, "gap:test:1", root, &ready_readiness())?;
+    if core["changed_behavior"].get("owner").is_some() {
+        return Err(format!("owner invented: {}", core["changed_behavior"]));
+    }
+    Ok(())
+}
+
 /// #14420: `ripr_get_gap` names a head-only arm's result beside its
 /// head, so an agent sees the value a test must pin. The field is absent
 /// when the flow model read none, and the expression stays the head.

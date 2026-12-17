@@ -748,6 +748,9 @@ says so, because those tests are not in `structuredContent` either. A test
 with no oracle reads `none` after its colon. `changed`
 falls back to the expression when `before` or `after` is absent and adds `arm
 result: <result>` when the document carries `changed_behavior.arm_result`.
+The first line's `owner=` reads `causal_attribution.owner`, and falls back to
+`changed_behavior.owner` when there is no causal attribution, as for every
+TypeScript and Python preview finding (#19768).
 `missing` falls back to the producer's `missing` prose when no discriminator is
 listed, and says `missing: none listed` when neither exists. A gap with no
 related test says `test: none related`, and a document with neither the
@@ -853,7 +856,8 @@ input selection, which reads saved tracked edits on a dirty tree.
 returns one canonical item's complete bounded evidence bound to its snapshot
 identity: identity and location, the changed behavior (expression,
 before/after, delta kind, probe family, and for a head-only match arm the
-`arm_result` its line names, #14683), causal attribution (canonical gap
+`arm_result` its line names, #14683, and as `owner` the function the
+changed line belongs to, when the producer recorded one, #19768), causal attribution (canonical gap
 owner, behavior kind, probe kind, normalized discriminator), discriminator
 availability and the producer's observed/missing evidence, related tests with
 oracle kind and strength, the nonnegative `related_tests_total` before the
