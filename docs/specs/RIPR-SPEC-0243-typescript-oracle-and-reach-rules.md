@@ -1638,6 +1638,17 @@ replacement in such a file is not seen. A receiver the body declares with
 `new Class(...)` and assigns again (`c = new Other()`, `c ??= x`) is not a
 receiver; a block-scoped redeclaration of the name is a shadow and leaves the
 first binding a receiver.
+An `Object.assign` onto an object the file already holds (#19707) is a
+replacement too: for each `Object.assign(target, ...)`, `_.assign` or bare
+`assign` call whose first argument is not an object or array literal, every
+identifier of a later object-literal argument joins the file-wide
+replacement names, and a later argument that is not an object literal (a
+variable, a spread, a call), a literal holding a spread or a computed key,
+a call whose text holds a comment marker, or `Object.assign` read without a
+call may
+replace any method, so no instance or static method of the file keeps its
+tier-1 relation. `Object.assign({}, ...)` builds a fresh object and replaces
+nothing.
 
 Replaced object-literal method (#17990): an owner whose initializer is an
 object literal (`export const api = { rate(region) { ... } }`) is related on

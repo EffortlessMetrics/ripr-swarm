@@ -371,6 +371,7 @@ mod exception_body_call_tests;
 mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
+mod forwarded_param;
 mod generated_machine;
 mod hypothesis;
 #[cfg(test)]
@@ -2958,6 +2959,8 @@ mod constant_arithmetic_tests;
 mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
+#[cfg(test)]
+mod forwarded_param_tests;
 #[cfg(test)]
 mod owner_reentry_tests;
 #[cfg(test)]

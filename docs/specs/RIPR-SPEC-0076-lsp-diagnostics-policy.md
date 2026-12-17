@@ -152,7 +152,9 @@ and withheld disclosure; actionability is unchanged.
 Withheld preview-language findings (#11296) are disclosed passively: one Hint
 marker per file with the count, plus (#13442) one Hint row per distinct changed
 line (`preview <language>: <class> for <subject>, not an actionable gap`) under
-the same governed code and the same 50 cap. Rows never use Warning, carry no
+the same governed code and the same 50 cap. Since #19689 the row names each
+class in plain words (for example `weak static evidence`) and the subject by
+its function name only; `data.class` and `data.classes` keep the class tokens. Rows never use Warning, carry no
 finding id, repair, witness or `preview_actionability` data, and are not
 published in the `full` profile; the Rust-only actionable profile is unchanged.
 
