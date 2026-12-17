@@ -1790,6 +1790,20 @@ fn a_const_reading_comparison_credits_only_a_call_it_evaluates_as_separating() -
 }
 
 #[test]
+fn an_expected_integer_neither_version_returns_is_recognized() -> Result<(), String> {
+    let (_, read) = clamp_comparisons(&[3])?;
+    let read = read.ok_or("the module const is read")?;
+    // 6400 before the change and 5000 after it at attempt 6.
+    assert!(read.expected_matches_neither_version("owner(6)", "999"));
+    assert!(!read.expected_matches_neither_version("owner(6)", "5_000"));
+    assert!(!read.expected_matches_neither_version("owner(6)", "6_400"));
+    // An expected operand or a call the fold does not read says nothing.
+    assert!(!read.expected_matches_neither_version("owner(6)", "CAP"));
+    assert!(!read.expected_matches_neither_version("owner(n)", "999"));
+    Ok(())
+}
+
+#[test]
 fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
     // The literal spelling keeps its reading: only an established agreement is
     // refused, an unread argument is not.

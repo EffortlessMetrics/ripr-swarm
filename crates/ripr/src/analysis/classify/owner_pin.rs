@@ -5959,9 +5959,10 @@ impl OwnerReturnPin {
     /// differ. Without the const reading the collapse gate left this owner
     /// unpinned, so everything else stays unpinned: an operand that is not
     /// one path-spelled call of a bare owner, an argument the fold does not
-    /// read, or a call both versions answer alike. Withhold-only, and no
-    /// reading of a comparison built from the plain owner text changes.
-    fn const_read_call_is_unconfirmed(&self, operand: Option<&str>) -> bool {
+    /// read, a call both versions answer alike, or an expected integer
+    /// neither version returns there. Withhold-only, and no reading of a
+    /// comparison built from the plain owner text changes.
+    fn const_read_call_is_unconfirmed(&self, operand: Option<&str>, expected: &str) -> bool {
         self.pointer_return_change
             .as_ref()
             .filter(|change| change.reads_module_constants())
@@ -5969,7 +5970,10 @@ impl OwnerReturnPin {
                 !(matches!(self.call, PinCall::Bare)
                     && operand
                         .and_then(|operand| value_collapse::bare_owner_call(operand, &self.name))
-                        .is_some_and(|call| !change.refuses_call(call)))
+                        .is_some_and(|call| {
+                            !change.refuses_call(call)
+                                && !change.expected_matches_neither_version(call, expected)
+                        }))
             })
     }
 
@@ -6424,6 +6428,17 @@ impl OwnerReturnPin {
             if !change
                 .as_ref()
                 .is_some_and(|change| change.folds_both_versions())
+            {
+                return None;
+            }
+            // #19662 review: the const reading evaluates each integer type
+            // in its built-in range, so a file that rebinds one
+            // (`type u64 = u8;`) or glob-imports beyond its parent keeps
+            // the owner unpinned, as before the const was read.
+            if change
+                .as_ref()
+                .is_some_and(|change| change.reads_module_constants())
+                && !owner_file_keeps_integer_names(owner, index)
             {
                 return None;
             }
@@ -8039,7 +8054,7 @@ impl OwnerReturnPin {
         } else {
             return false;
         };
-        if self.const_read_call_is_unconfirmed(call_text) {
+        if self.const_read_call_is_unconfirmed(call_text, expected) {
             return false;
         }
         if !syntax.admits(test, assertion, index) {
