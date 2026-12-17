@@ -10158,3 +10158,92 @@ fn values_fed_into_a_twin_are_traced() {
         &["c"]
     ));
 }
+
+/// #19658 item 3: a wrapped expected value bound once to a plain local is
+/// read in place, so it is judged like the inline form. A `mut`, shadowed,
+/// destructured or differently wrapped local keeps the plain verdict.
+#[test]
+fn a_bound_wrapped_expected_value_is_read_in_place() -> Result<(), String> {
+    for (setup, assertion, dependent) in [
+        (
+            r#"let exp = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            true,
+        ),
+        (
+            r#"let exp: String = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(exp, format!("{:?}", c.items));"#,
+            true,
+        ),
+        (
+            "let exp = make_bag(20).items.len();",
+            "assert_eq!(c.items.len(), exp);",
+            true,
+        ),
+        (
+            r#"let exp = format!("{:?}", vec![21]);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let exp = format!("{:#?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let mut exp = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let exp = format!("{:?}", vec![21]); let exp = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let (exp, _) = (format!("{:?}", make_bag(20).items), 0);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+        let test = TestSummary {
+            start_line: 1,
+            ..test_with_body_assertions(
+                "t",
+                &body,
+                vec![OracleFact {
+                    line: 5,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        let bodies = |name: &str| {
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let owner =
+            OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+        assert_eq!(
+            field_collection_wrapped_side_owner_dependent(
+                "items",
+                FieldReadMode {
+                    count_reads: true,
+                    append_write: true,
+                },
+                owner,
+                &test,
+                &test.assertions[0],
+                &|_, _, _| false,
+                &bodies,
+            ),
+            dependent,
+            "{setup} {assertion}"
+        );
+    }
+    Ok(())
+}
