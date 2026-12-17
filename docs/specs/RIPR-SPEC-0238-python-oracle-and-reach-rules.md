@@ -1303,15 +1303,27 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    local the test binds once to the whole `<bound receiver>.m(...)` result,
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line
-   writes, or, for a changed condition, one the owner stores after it;
+   writes (a quoted key is a string, a decimal integer key is an integer,
+   and no other key spelling is read), or, for a changed condition, one
+   its own branches store, or, for a changed `name = ...`, one whose
+   stored value reads `name` or that the branches of a later condition
+   naming `name` store, #18730; a key or keyword counts only at the top
+   level of the result, so a change inside a nested display or a nested
+   call's arguments selects the key that holds it, never a same-named key
+   of the result, #18920;
    the test must not change `r` in place or pass it, positionally, starred
    or by keyword, to any call other than a bare read-only builtin such as
    `len` that neither the test nor its module rebinds, or a unittest
    `self.assertX` method, nor bind it to another name (`alias = r`, a tuple
-   target, a walrus), #18706; arguments are read from the
-   parsed test body, so `assert normalize((r))`, `normalize(payload=r)`,
-   `assert_valid(r)` and `obj.len(r)` withhold, and a body that does not
-   parse counts every call argument; and the assertion must follow the bind at the same
+   target, a walrus), #18706; every use of `r` is read from the parsed
+   test body and must be a comparison operand, a truth test, a read-only
+   key or attribute read, such an argument, a loop iterable, an f-string
+   value or a bare expression, so `assert normalize((r))`,
+   `normalize(payload=r)`, `alias = [r][0]`, a rebinding of `r` and a use
+   inside a lambda, comprehension or nested scope withhold, and a body that
+   does not parse withholds, #18730 (a value read out of `r` and then
+   changed, such as `r.get("a").clear()` or `inner = r["a"]` followed by
+   `inner.append(1)`, is not yet traced, #18742); and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
    body, #17865; the assertion must read such a local exactly once and
    must not call the method itself, since `first == second`,
@@ -1537,6 +1549,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     literal `parametrize` or `@example` row (`threshold - 1`). A `return` of a comparison still reads as a
     return value unless both operands are plain names or literals, so
     `return total + 1 > limit` keeps its return-value probe.
+    A call the test writes only in code that never runs places no input
+    for the boundary rule: the body of an `if` or `while` whose condition
+    is a falsy literal (`if False:`, `if 0:`), the `else` of an `if` whose
+    condition is a truthy literal, and the rest of a block after an
+    unconditional `return`, `raise`, `break`, `continue` or test-framework
+    skip or fail. Any other condition is not evaluated, so a branch that
+    may run keeps its call (#19737, `python_dead_branch_boundary_row`).
 17. **An assertion on the written channel observes a changed effect.**
     When the changed line is a statement whose effect is a write rather
     than a value, a strong assertion in a related test that calls the

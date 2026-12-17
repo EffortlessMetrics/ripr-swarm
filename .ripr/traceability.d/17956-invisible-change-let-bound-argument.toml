@@ -1,0 +1,24 @@
+# Registers the #17956 let-bound argument fixtures and the public-API test
+# under RIPR-SPEC-0197 and the honesty corpus.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change_let_bound_argument.rs::a_let_bound_literal_argument_is_folded_like_the_literal",
+  "crates/ripr/tests/invisible_change_let_bound_argument.rs::a_let_bound_input_that_separates_the_versions_stays_exposed",
+  "crates/ripr/tests/invisible_change_let_bound_argument.rs::a_name_that_may_hold_another_value_keeps_its_verdict",
+]
+fixtures = [
+  "fixtures/invisible_change_let_bound_argument",
+  "fixtures/invisible_change_let_bound_argument_control",
+]
+outputs = [
+  "fixtures/invisible_change_let_bound_argument/expected/check.json",
+  "fixtures/invisible_change_let_bound_argument_control/expected/check.json",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/invisible_change_let_bound_argument",
+  "fixtures/invisible_change_let_bound_argument_control",
+]

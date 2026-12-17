@@ -168,6 +168,11 @@ fn render_report(
     );
     out.push_str(&incomplete_lines);
     out.push_str(&requested_scope_note_line(output));
+    // #19556: changed files outside a nested --root, on stdout too.
+    if let Some(changes) = output.outside_root_changes.as_ref() {
+        out.push_str(&super::terminal_safe(changes.agent_line()));
+        out.push('\n');
+    }
     let unanalyzed = render_unanalyzed_changes(&mut out, output);
     // The first printed row, which is the first gap unless that gap is a
     // predicate folded into its field row (#14713).

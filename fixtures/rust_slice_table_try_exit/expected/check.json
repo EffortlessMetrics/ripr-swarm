@@ -25,7 +25,7 @@
       },
       "classification": "infection_unknown",
       "severity": "warning",
-      "confidence": 0.66,
+      "confidence": 0.51,
       "probe": {
         "id": "probe:src_lib.rs:predicate:2639b14d",
         "family": "predicate",
@@ -38,22 +38,22 @@
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach mean_latency: mean_lies_between_min_and_max"},
         "infect": {"state":"unknown","confidence":"low","summary":"Changed boundary input is unresolved: slice length `samples.len()` is outside the bounded eager immutable literal table family; not every input cardinality is established; activation/infection is unknown"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: 0"},
-        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+        "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"yes","confidence":"medium"}
+        {"stage":"observe","state":"no","confidence":"medium"},
+        {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach mean_latency: mean_lies_between_min_and_max", "infection unknown: Changed boundary input is unresolved: slice length `samples.len()` is outside the bounded eager immutable literal table family; not every input cardinality is established; activation/infection is unknown", "propagation yes: Changed behavior appears to influence returned value: 0", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: 0 (line 19)", "related test src/lib.rs:57 mean_lies_between_min_and_max uses no oracle", "related test src/lib.rs:43 average_of_nothing_is_zero uses strong exact value oracle: assert_eq!(average(&[]), 0);", "related test src/lib.rs:43 average_of_nothing_is_zero uses strong exact value oracle: assert_eq!(average(&[2, 4]), 3);", "related test src/lib.rs:49 initial_table uses strong exact value oracle: assert_eq!(initial(name), want, \"{name:?}\");", "related test src/lib.rs:79 ratio_smoke uses no oracle", "source assertion argument value 0 at line 44", "source assertion argument value 2 at line 45", "source assertion argument value 3 at line 45", "source assertion argument value 4 at line 45", "source table row value \"\" at line 50", "source table row value \"Bob\" at line 50", "source table row value \"ada\" at line 50", "source table row value '?' at line 50"],
+      "evidence_path": ["reach yes: Related tests appear to reach mean_latency: mean_lies_between_min_and_max", "infection unknown: Changed boundary input is unresolved: slice length `samples.len()` is outside the bounded eager immutable literal table family; not every input cardinality is established; activation/infection is unknown", "propagation yes: Changed behavior appears to influence returned value: 0", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: 0 (line 19)", "related test src/lib.rs:57 mean_lies_between_min_and_max uses no oracle", "related test src/lib.rs:43 average_of_nothing_is_zero uses strong exact value oracle: assert_eq!(average(&[]), 0);", "related test src/lib.rs:43 average_of_nothing_is_zero uses strong exact value oracle: assert_eq!(average(&[2, 4]), 3);", "related test src/lib.rs:49 initial_table uses strong exact value oracle: assert_eq!(initial(name), want, \"{name:?}\");", "related test src/lib.rs:79 ratio_smoke uses no oracle", "source assertion argument value 0 at line 44", "source assertion argument value 2 at line 45", "source assertion argument value 3 at line 45", "source assertion argument value 4 at line 45", "source table row value \"\" at line 50", "source table row value \"Bob\" at line 50", "source table row value \"ada\" at line 50", "source table row value '?' at line 50"],
       "flow_sinks": [
         {"kind":"return_value","text":"0","line":19}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: 0", "Changed boundary input is unresolved: slice length `samples.len()` is outside the bounded eager immutable literal table family; not every input cardinality is established; activation/infection is unknown", "Related tests appear to reach mean_latency: mean_lies_between_min_and_max", "Strong oracle found: exact value or pattern assertion"],
-      "missing": ["Changed boundary input is unresolved: slice length `samples.len()` is outside the bounded eager immutable literal table family; not every input cardinality is established; activation/infection is unknown", "No detected boundary input for the changed predicate"],
+      "evidence": ["Changed behavior appears to influence returned value: 0", "Changed boundary input is unresolved: slice length `samples.len()` is outside the bounded eager immutable literal table family; not every input cardinality is established; activation/infection is unknown", "Related tests appear to reach mean_latency: mean_lies_between_min_and_max", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "missing": ["Changed boundary input is unresolved: slice length `samples.len()` is outside the bounded eager immutable literal table family; not every input cardinality is established; activation/infection is unknown", "No detected boundary input for the changed predicate", "No relevant oracle was detected", "No strong discriminator was detected"],
       "assertion_texts": {
         "44": "assert_eq!(average(&[]), 0);",
         "45": "assert_eq!(average(&[2, 4]), 3);",

@@ -184,12 +184,12 @@ fn panel_input(
     let load = |key: &str| {
         let name = path(key)?;
         Some(match panel_checkout_path(root, panel, &name) {
-            Some(path) => {
-                crate::bounded_input::read_artifact_text(path).map_err(|err| PanelInputError {
+            Some(path) => crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
+                PanelInputError {
                     not_found: err.kind() == std::io::ErrorKind::NotFound,
                     message: err.to_string(),
-                })
-            }
+                }
+            }),
             None => Err(PanelInputError {
                 not_found: true,
                 message: format!("Unavailable checkout input: {name}"),
@@ -287,7 +287,7 @@ fn panel_presentation(
                 .canonicalize()
                 .is_ok_and(|expected| expected == *path)
         })
-        .and_then(|path| crate::bounded_input::read(path).ok());
+        .and_then(|path| crate::bounded_input::read_regular_bytes(path).ok());
     let json_only = PanelPresentation {
         json: true,
         ..Default::default()

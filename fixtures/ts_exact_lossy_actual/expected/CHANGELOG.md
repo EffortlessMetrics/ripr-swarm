@@ -23,3 +23,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — ts_exact_lossy_actual (3)
+
+Reason:
+RIPR-SPEC-0085: exact-value advice names Jest matchers only for Jest-style tests (#17786)
+
+Command:
+`cargo xtask goldens bless ts_exact_lossy_actual --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

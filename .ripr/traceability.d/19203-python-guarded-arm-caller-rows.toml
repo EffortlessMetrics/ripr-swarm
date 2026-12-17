@@ -1,0 +1,21 @@
+# Registers the pure-forwarder caller rows for guarded-arm readings (#19203) under RIPR-SPEC-0260.
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::strong_caller_test_entering_the_arm_refuses_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::strong_caller_test_refuses_the_unreached_get_default_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::weak_caller_test_keeps_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::no_caller_test_keeps_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::skipped_strong_caller_test_keeps_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::unrelated_exact_assertion_beside_a_weak_caller_check_keeps_the_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::cross_module_strong_caller_test_keeps_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::strong_forwarder_test_missing_the_arm_keeps_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::caller_that_replaces_its_input_keeps_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::caller_with_its_own_guard_keeps_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::aliased_forwarder_entering_the_arm_refuses_the_unentered_reading",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/caller_rows.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+]

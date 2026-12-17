@@ -134,9 +134,16 @@ outcome saying that N file(s) changed elsewhere are outside the analysis root
 and were not analyzed, with the same rerun (`human` and `human-full`), and the
 all-clear headline and "none needed" next action are withheld in favor of the
 narrower wording, because the result does not cover the whole diff. Other
-formats print one stderr note with that fact; their stdout and the JSON schema
-are unchanged, so a reader of `--format agent` stdout alone still sees
-`verify=complete` for the root that was analyzed. The `Analysis outcome`
+formats print one stderr note with that fact. `--format agent` stdout also
+carries one `scope=` line after the header (#19556):
+`scope=partial|outside_root=N|files=<up to three names>[,+M]|rerun=<command>`
+when the root's own diff was analyzed, and `scope=outside_root_only|...` when
+it was not. In the file names and the rerun command, `\`, newline, carriage
+return and `|` are written as `\\`, `\n`, `\r` and `\|` (and `,` as `\,` in a
+file name), so the record stays one line and undoing those escapes gives the
+value back. The JSON schema, GitHub and SARIF stdout are unchanged, and
+`verify=` still reports `complete` for the root that was analyzed; the
+`scope=` line is what says the diff was only partly covered. The `Analysis outcome`
 wording is unchanged. Untracked files under the root do not count as the
 root's own changes here.
 
@@ -508,6 +515,7 @@ parse label.
 - `crates/ripr/tests/cli_smoke.rs::check_clean_base_branch_with_parent_analyzes_last_commit_in_human_only` (#13644: human-only last-commit fallback, stderr label, drill-ins on `HEAD~1`, JSON unchanged, explicit `--base` not rescoped, clone with `origin/main`, ignored source keeps the empty result)
 - `crates/ripr/tests/cli_smoke/leftover_check_honesty.rs::discarded_last_commit_retry_prints_no_deletion_note` (#15330: a discarded deletion-only retry prints no "diff deleted" note; explicit `--base HEAD~1` keeps it)
 - `crates/ripr/tests/cli_smoke/leftover_check_honesty.rs::adopted_last_commit_retry_prints_its_buffered_disclosures` (#15330: an adopted retry prints its buffered rename note before the last-commit label)
+- `crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::a_partly_analyzed_diff_names_the_files_left_out_before_the_terminal` (#19556: `scope=partial` with the count, names and rerun precedes `done=`; `verify=` stays last and unchanged), `::an_unchanged_root_names_the_outside_files_as_the_only_changes` (`scope=outside_root_only`, three names then `+N`), `::separators_in_a_file_name_stay_inside_the_scope_record`, `::a_checkout_path_with_a_newline_or_pipe_keeps_the_rerun_on_the_record` (one record per run; the decoded rerun equals the command), and `::a_run_with_no_outside_changes_has_no_scope_line`; end to end, `crates/ripr/tests/nested_root_outside_changes.rs::agent_stdout_names_the_outside_files_with_a_scope_record` (built binary: `outside_root_only`, then `partial`, and no record from the top level)
 
 ## Implementation Mapping
 
