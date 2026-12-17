@@ -171,6 +171,7 @@ pub(super) fn python_unreached_arm_gap(
         observed_values,
         reason,
         chained_receiver: false,
+        no_input_runs: false,
     })
 }
 
@@ -1114,7 +1115,9 @@ pub(super) fn literal_table_keys(source: &str, table: &str) -> Option<Vec<String
     }
     let body: String = text[open + 1..close]
         .lines()
-        .map(|line| line.split('#').next().unwrap_or(""))
+        // A `#` inside a quoted value is not a comment: cutting there would
+        // drop every key after it on the line (#19204 review).
+        .map(strip_comment)
         .collect::<Vec<_>>()
         .join(" ");
     if body.contains(" for ") || body.trim_start().starts_with("**") {
@@ -1287,6 +1290,7 @@ pub(super) fn python_chained_receiver_gap(
             owner.name
         ),
         chained_receiver: true,
+        no_input_runs: false,
     })
 }
 
