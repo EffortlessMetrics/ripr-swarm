@@ -241,6 +241,18 @@ impl OwnerPinAssertions {
             .is_some_and(|admission| admission.context && admission.source_preserved)
     }
 
+    /// The refusal the reading holds for `function` as a whole, before any
+    /// per-assertion gate; `None` when it holds none or does not know it.
+    pub(crate) fn function_refusal(
+        &self,
+        function: (usize, usize, &str),
+    ) -> Option<&AssertionContextRefusal> {
+        self.functions
+            .get(&(function.0, function.1, function.2.to_string()))?
+            .refusal
+            .as_ref()
+    }
+
     /// The first gate that refuses this assertion, or `None` when it is
     /// admitted on an established execution path.
     pub(crate) fn refusal(

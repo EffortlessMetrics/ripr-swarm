@@ -163,6 +163,16 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ),
     ("python_forwarded_param_dropped", Direct, 1),
     (
+        "python_fstring_message_pin_no_exposed_credit",
+        FamilySelection,
+        1,
+    ),
+    (
+        "python_fstring_sibling_raise_message_no_credit",
+        FamilySelection,
+        1,
+    ),
+    (
         "python_functools_memoization_not_indirection",
         NoStrongOracle,
         1,

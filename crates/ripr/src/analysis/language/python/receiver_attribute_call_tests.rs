@@ -414,6 +414,13 @@ fn given_a_method_makes_the_call_then_it_is_no_caller_and_the_walk_is_incomplete
     let missing = unread.missing.join("\n");
     assert!(missing.contains("the method `Output.check`"), "{missing}");
     assert!(!missing.contains("calls deep"), "{missing}");
+    // #19639: the reach stage reads unknown, not "0 related tests".
+    let reach = &unread.ripr.reach;
+    assert_eq!(reach.state, crate::domain::StageState::Unknown, "{reach:?}");
+    assert!(
+        reach.summary.contains("test reach is not established"),
+        "{reach:?}"
+    );
 
     // A static method has no receiver in its first parameter: nothing is
     // recorded, so nothing is left unread.
@@ -432,6 +439,7 @@ fn given_a_method_makes_the_call_then_it_is_no_caller_and_the_walk_is_incomplete
     let silent = finding(&static_source, tests_source)?;
     assert_eq!(silent.class, ExposureClass::NoStaticPath);
     assert_eq!(silent.static_limit_kind, None);
+    assert_eq!(silent.ripr.reach.state, crate::domain::StageState::No);
     Ok(())
 }
 
