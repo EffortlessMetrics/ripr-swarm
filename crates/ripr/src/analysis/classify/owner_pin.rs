@@ -2769,13 +2769,17 @@ impl OwnerPinSyntax {
         })
     }
 
-    /// Whether the per-file reading refuses `test` as a whole for a
-    /// top-level statement that always fails (#19186). A cheap pre-check
-    /// for the repo-seam reading (#19208): it reads only `test`'s own file,
-    /// never the workspace macro-site tables (#9211), so a test it clears
-    /// costs no workspace scan. A doctest, a property test or a generated
-    /// test reads `false`.
-    pub(in crate::analysis) fn function_reads_always_failing(
+    /// Whether the shared gate may withhold `test`'s repo grip
+    /// ([`AssertionRefusal::withholds_repo_grip`]). A cheap pre-check for
+    /// the repo-seam reading (#19208, #19756): it reads only `test`'s own
+    /// file, never the workspace macro-site tables (#9211), so a test it
+    /// clears costs no workspace scan. It holds when the per-file reading
+    /// refuses the whole function for a withholding reason, or when the file
+    /// itself can define or import a macro that rebinds an assertion
+    /// (`macro_rules!`, `macro_use`). A rebinding that only another file
+    /// supplies is not seen here, and the test keeps its grip as before. A
+    /// doctest, a property test or a generated test reads `false`.
+    pub(in crate::analysis) fn function_may_withhold_repo_grip(
         &self,
         test: &TestSummary,
         index: &RustIndex,
@@ -2790,11 +2794,12 @@ impl OwnerPinSyntax {
         else {
             return false;
         };
+        if facts.source.contains("macro_rules!") || facts.source.contains("macro_use") {
+            return true;
+        }
         self.file_admissions(test, &facts, index, false)
             .function_refusal((test.start_line, test.end_line, &test.name))
-            .is_some_and(|refusal| {
-                matches!(refusal, AssertionContextRefusal::AlwaysFailingStatement(_))
-            })
+            .is_some_and(|refusal| AssertionRefusal::Syntax(refusal.clone()).withholds_repo_grip())
     }
 
     fn context_refusal_inner(
