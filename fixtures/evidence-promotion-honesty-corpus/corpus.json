@@ -76,6 +76,7 @@
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-helper-path.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-path-macro.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-unrelated-trait-name.json",
+    "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-other-type-trait-caller.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-own-trait-name.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-message-constant.json",
     "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-owner-value-if-condition-masked.json",
@@ -1076,6 +1077,60 @@
         {
           "type": "expected_class",
           "class": "exposed"
+        }
+      ]
+    },
+    {
+      "id": "python_forwarded_param_dropped",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_forwarded_param_dropped",
+      "vector": "a_dropped_forwarded_parameter_no_test_binds_is_not_exposed",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "python:src/lib.py::load"
+        }
+      ]
+    },
+    {
+      "id": "python_forwarded_param_bound",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_forwarded_param_bound",
+      "vector": "a_dropped_forwarded_parameter_a_test_binds_stays_exposed",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "python:src/lib.py::load"
         }
       ]
     },
@@ -14573,6 +14628,32 @@
       ]
     },
     {
+      "id": "rust_repo_proximity_constant_token_other_type_trait_caller_withheld",
+      "language": "rust",
+      "tier": "pure",
+      "source_report": "fixtures/evidence-promotion-honesty-corpus/reports/rust-repo-proximity-constant-token-other-type-trait-caller.json",
+      "report_subject": "fixtures/evidence-promotion-honesty-corpus/repo-exposure-subjects/proximity-constant-token-other-type-trait-caller",
+      "vector": "repo_seam_inherent_owner_beside_a_trait_method_calling_only_a_primitive_types_same_named_function",
+      "assertions": [
+        {
+          "type": "expected_repo_seam_grip",
+          "owner": "src/lib.rs::impl Size::add",
+          "expression": "Size(self.0 + n * MIB)",
+          "grip_class": "reachable_unrevealed",
+          "reach": "yes"
+        },
+        {
+          "type": "expected_repo_seam_related_test",
+          "owner": "src/lib.rs::impl Size::add",
+          "expression": "Size(self.0 + n * MIB)",
+          "test": "mib_constant",
+          "file": "src/lib.rs",
+          "oracle_strength": "none",
+          "relation_reason": "assertion_target_affinity"
+        }
+      ]
+    },
+    {
       "id": "rust_repo_proximity_constant_token_own_trait_impl_conversion_grips",
       "language": "rust",
       "tier": "pure",
@@ -23539,6 +23620,54 @@
         {
           "type": "expected_class",
           "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_overflow_pin_unpinned_value_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_overflow_pin_unpinned",
+      "vector": "overflowing_call_pinned_to_a_value_neither_version_returns_stays_weak",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
+      "id": "rust_overflow_pin_wrapped_value_keeps_credit",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_overflow_pin_wrapped",
+      "vector": "overflowing_call_pinned_to_a_version_s_wrapped_value_keeps_the_exposed_control",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
         }
       ]
     },

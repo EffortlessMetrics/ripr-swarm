@@ -8247,6 +8247,11 @@ fn eager_path(
             if let Some(call) = closure_invocation(&closure, function, first_return) {
                 return eager_path(call.syntax().clone(), function, true, first_return);
             }
+            // `let check = |q, e| ..; check(10, true); check(9, false);` runs
+            // the closure once per literal call row (#14215).
+            if let Some(calls) = closure_call_rows(&closure, function, first_return) {
+                return eager_path(calls.call.syntax().clone(), function, true, first_return);
+            }
             let Some(spawn) = spawned_thread_reaching_test(&closure, function) else {
                 if model_check_closure(&closure) {
                     return Err(MODEL_CHECK_CLOSURE);
@@ -8513,18 +8518,11 @@ struct ForEachTable {
     rows: ast::ArrayExpr,
 }
 
-/// The table `closure` is the sole argument of, when `rows_hold` accepts
-/// its rows and the closure is a plain one-parameter, non-nested closure
-/// whose body cannot leave early: a `return`, `?`, `break`, `continue`,
-/// `yield` or inner closure in the body refuses.
-fn for_each_table(
-    closure: &ast::ClosureExpr,
-    rows_hold: fn(&ast::ArrayExpr) -> bool,
-) -> Option<ForEachTable> {
-    if closure_parameters(closure) != Some(1) || closure.ret_type().is_some() {
-        return None;
-    }
-    let body = closure.body()?;
+/// Whether a closure `body` runs to its end on every call: no `return`,
+/// `?`, `break`, `continue`, `yield`, inner closure or process exit that
+/// could end the test (or the closure) after the first call or row. Macro
+/// arguments are token trees, so the exits are also matched as tokens.
+fn body_runs_to_completion(body: &ast::Expr) -> bool {
     if body.syntax().descendants().any(|node| {
         matches!(
             node.kind(),
@@ -8536,7 +8534,7 @@ fn for_each_table(
                 | ra_ap_syntax::SyntaxKind::CLOSURE_EXPR
         )
     }) {
-        return None;
+        return false;
     }
     // Macro arguments are token trees, not parsed expressions, so an early
     // exit inside `assert_eq!(..)` is only visible as a token. A process
@@ -8557,6 +8555,23 @@ fn for_each_table(
                 && matches!(token.text(), "exit" | "abort" | "process")
         })
     }) {
+        return false;
+    }
+    true
+}
+
+/// The table `closure` is the sole argument of, when `rows_hold` accepts
+/// its rows and the closure is a plain one-parameter, non-nested closure
+/// whose body cannot leave early: a `return`, `?`, `break`, `continue`,
+/// `yield` or inner closure in the body refuses.
+fn for_each_table(
+    closure: &ast::ClosureExpr,
+    rows_hold: fn(&ast::ArrayExpr) -> bool,
+) -> Option<ForEachTable> {
+    if closure_parameters(closure) != Some(1) || closure.ret_type().is_some() {
+        return None;
+    }
+    if !body_runs_to_completion(&closure.body()?) {
         return None;
     }
     let arguments = ast::ArgList::cast(closure.syntax().parent()?)?;
@@ -8581,6 +8596,302 @@ fn for_each_table(
         return None;
     };
     rows_hold(&rows).then_some(ForEachTable { call, rows })
+}
+
+/// The literal call rows of a closure bound once with `let name = |a, b| ..;`
+/// and then called only as direct top-level statements, `name(10, true);`
+/// `name(9, false);`, each argument a scalar literal (#14215). The closure
+/// runs once per call, like a `for` table over the same rows or a helper `fn`
+/// called that way.
+struct ClosureCallRows {
+    /// The first call; every call is also required to run.
+    call: ast::CallExpr,
+    calls: Vec<ast::CallExpr>,
+}
+
+/// A scalar literal argument: a number or `bool` literal, or a negated
+/// number. A `char`, byte or string cell is not one: the value readers do
+/// not place those against a boundary, so a row of them could be credited
+/// without reaching it.
+fn scalar_literal(expression: &ast::Expr) -> bool {
+    let numeric_or_bool = |literal: &ast::Literal| {
+        matches!(
+            literal.token().kind(),
+            ra_ap_syntax::SyntaxKind::INT_NUMBER
+                | ra_ap_syntax::SyntaxKind::FLOAT_NUMBER
+                | ra_ap_syntax::SyntaxKind::TRUE_KW
+                | ra_ap_syntax::SyntaxKind::FALSE_KW
+        )
+    };
+    match expression {
+        ast::Expr::Literal(literal) => numeric_or_bool(literal),
+        ast::Expr::PrefixExpr(prefix) => {
+            prefix.op_kind() == Some(ast::UnaryOp::Neg)
+                && matches!(prefix.expr(), Some(ast::Expr::Literal(literal))
+                if matches!(
+                    literal.token().kind(),
+                    ra_ap_syntax::SyntaxKind::INT_NUMBER | ra_ap_syntax::SyntaxKind::FLOAT_NUMBER
+                ))
+        }
+        _ => false,
+    }
+}
+
+/// The rows `closure` is called with, when it is established that it is a
+/// non-capturing closure bound once, never passed away or rebound, whose
+/// body cannot leave early, and whose every use is a top-level call
+/// statement with one scalar literal per parameter. Anything else (no call,
+/// a conditional call, a non-literal argument, an arity mismatch, a `mut`
+/// binding, a capture, a nested closure) is not a table.
+fn closure_call_rows(
+    closure: &ast::ClosureExpr,
+    function: &ast::Fn,
+    first_return: Option<TextSize>,
+) -> Option<ClosureCallRows> {
+    let params = closure_parameters(closure)?;
+    if params == 0 || closure.ret_type().is_some() {
+        return None;
+    }
+    if !body_runs_to_completion(&closure.body()?) {
+        return None;
+    }
+    let binding = ast::LetStmt::cast(closure.syntax().parent()?)?;
+    if binding
+        .initializer()
+        .is_none_or(|expr| expr.syntax() != closure.syntax())
+        || binding.let_else().is_some()
+        || binding.ty().is_some()
+        || binding
+            .syntax()
+            .children()
+            .any(|node| ast::Attr::can_cast(node.kind()))
+    {
+        return None;
+    }
+    let scope = binding.syntax().parent()?;
+    if !ast::StmtList::can_cast(scope.kind())
+        || scope.parent().and_then(|block| block.parent()).as_ref() != Some(function.syntax())
+    {
+        return None;
+    }
+    let ast::Pat::IdentPat(pattern) = binding.pat()? else {
+        return None;
+    };
+    if pattern.mut_token().is_some()
+        || pattern.ref_token().is_some()
+        || pattern.at_token().is_some()
+    {
+        return None;
+    }
+    let name = pattern.name()?.text().to_string();
+    if name.starts_with("r#") {
+        return None;
+    }
+    // Plain, distinct, non-raw parameter identifiers: a pattern parameter
+    // could destructure a cell the column reader does not read.
+    let mut parameter_names: Vec<String> = Vec::new();
+    // `#[cfg]` on a parameter or an argument can drop one from each list and
+    // shift which cell reaches which parameter, so any attribute refuses.
+    if closure
+        .param_list()?
+        .syntax()
+        .descendants()
+        .any(|node| ast::Attr::can_cast(node.kind()))
+    {
+        return None;
+    }
+    for param in closure.param_list()?.params() {
+        let ast::Pat::IdentPat(ident) = param.pat()? else {
+            return None;
+        };
+        if ident.mut_token().is_some() || ident.ref_token().is_some() || ident.at_token().is_some()
+        {
+            return None;
+        }
+        let parameter = ident.name()?.text().to_string();
+        if parameter.starts_with("r#") || parameter_names.contains(&parameter) {
+            return None;
+        }
+        parameter_names.push(parameter);
+    }
+    // A local the body names that is not a parameter may be captured; any
+    // identifier token the test binds elsewhere refuses (macro arguments
+    // included), so the closure's meaning is its parameters alone.
+    let locals: Vec<String> = function
+        .syntax()
+        .descendants()
+        .filter(|node| node != function.syntax())
+        .filter_map(|node| ast::AnyHasName::cast(node).and_then(|named| named.name()))
+        .map(|bound| bound.text().trim_start_matches("r#").to_string())
+        .collect();
+    let body = closure.body()?;
+    // A binding inside the body may shadow a parameter, `{ let q = 3;
+    // assert_eq!(over(q), e) }`, so the cells passed for `q` would never
+    // reach the owner, or shadow the owner itself, `{ use other::over; .. }`.
+    // The parser does not see bindings inside macro arguments, so a binding
+    // keyword or pattern token there refuses too.
+    if body
+        .syntax()
+        .descendants()
+        .any(|node| ast::AnyHasName::can_cast(node.kind()))
+        || body
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .any(|token| {
+                matches!(
+                    token.text(),
+                    "let"
+                        | "for"
+                        | "fn"
+                        | "=>"
+                        | "|"
+                        | "match"
+                        | "static"
+                        | "const"
+                        | "use"
+                        | "extern"
+                        | "mod"
+                        | "impl"
+                        | "macro_rules"
+                        // A cast hides the value the owner receives:
+                        // `over(q as u32)` with `q = -1`.
+                        | "as"
+                        // With `break` refused, a `loop` never ends, and a
+                        // `while` may not either, so the later rows never run.
+                        | "loop"
+                        | "while"
+                )
+            })
+    {
+        return None;
+    }
+    if body
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::IDENT)
+        .any(|token| {
+            let text = token.text().trim_start_matches("r#");
+            text == name
+                || (locals.iter().any(|local| local == text)
+                    && !parameter_names.iter().any(|parameter| parameter == text))
+        })
+    {
+        return None;
+    }
+    // Each parameter is a whole argument, `over(q)` or `assert_eq!(.., e)`:
+    // an operator or wrapper around it, `over(-q)`, `over(!q)` or
+    // `over(*&q)`, hides the value the owner receives, so the cells would
+    // not be the owner's inputs.
+    let tokens: Vec<ra_ap_syntax::SyntaxToken> = body
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    for (index, token) in tokens.iter().enumerate() {
+        let text = token.text().trim_start_matches("r#");
+        if token.kind() != ra_ap_syntax::SyntaxKind::IDENT
+            || !parameter_names.iter().any(|parameter| parameter == text)
+        {
+            continue;
+        }
+        let before = index
+            .checked_sub(1)
+            .and_then(|at| tokens.get(at))
+            .map(|token| token.text());
+        let after = tokens.get(index + 1).map(|token| token.text());
+        if !matches!(before, Some("(" | ",")) || !matches!(after, Some(")" | ",")) {
+            return None;
+        }
+    }
+    // Any callee may end the process successfully (`finish(0)` with
+    // `use std::process::exit as finish;`, or a helper that exits), so the
+    // later rows would never run. The body holds one function call, the
+    // owner's, and macros only from the standard assertion family.
+    let mut function_calls = 0usize;
+    for (index, token) in tokens.iter().enumerate() {
+        let next = tokens.get(index + 1).map(|token| token.text());
+        if token.kind() == ra_ap_syntax::SyntaxKind::IDENT && next == Some("!") {
+            if !matches!(
+                token.text(),
+                "assert" | "assert_eq" | "assert_ne" | "matches"
+            ) {
+                return None;
+            }
+            continue;
+        }
+        if token.text() == "("
+            && index
+                .checked_sub(1)
+                .and_then(|at| tokens.get(at))
+                .is_some_and(|before| {
+                    // `f(..)`, `f::<T>(..)`, and a callee written as an
+                    // expression: `(finish)(0)`, `FNS[0](0)`, `{ f }(0)`.
+                    before.kind() == ra_ap_syntax::SyntaxKind::IDENT
+                        || matches!(before.text(), ">" | ")" | "]" | "}")
+                })
+        {
+            function_calls += 1;
+        }
+    }
+    if function_calls > 1 {
+        return None;
+    }
+    if eager_path(binding.syntax().clone(), function, true, first_return).is_err() {
+        return None;
+    }
+    // Every token naming the closure is its binding or a call statement
+    // below: aliases, shadowing, macro arguments, passing it away, mutation
+    // and capture are all unestablished.
+    // The test's own name is not a use of the closure.
+    let test_name = function.name().map(|own| own.syntax().text_range());
+    let mentions = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| test_name.is_none_or(|range| !range.contains_range(token.text_range())))
+        .filter(|token| token.text().trim_start_matches("r#") == name)
+        .count();
+    let calls: Vec<ast::CallExpr> = scope
+        .children()
+        .filter_map(ast::ExprStmt::cast)
+        .filter(|statement| {
+            statement.syntax().text_range().start() >= binding.syntax().text_range().end()
+        })
+        .filter_map(|statement| match statement.expr()? {
+            ast::Expr::CallExpr(call) => Some(call),
+            _ => None,
+        })
+        .filter(|call| {
+            matches!(call.expr(), Some(ast::Expr::PathExpr(path))
+                if path.syntax().text().to_string() == name)
+        })
+        .collect();
+    if calls.is_empty() || mentions != 1 + calls.len() {
+        return None;
+    }
+    for call in &calls {
+        let arguments: Vec<ast::Expr> = call.arg_list()?.args().collect();
+        if arguments.len() != params
+            || !arguments.iter().all(scalar_literal)
+            || call
+                .syntax()
+                .children()
+                .any(|node| ast::Attr::can_cast(node.kind()))
+            || call
+                .arg_list()?
+                .syntax()
+                .descendants()
+                .any(|node| ast::Attr::can_cast(node.kind()))
+            || eager_path(call.syntax().clone(), function, true, first_return).is_err()
+        {
+            return None;
+        }
+    }
+    let call = calls.first()?.clone();
+    Some(ClosureCallRows { call, calls })
 }
 
 /// The array `table` iterates when `rows_hold` accepts it: written inline
@@ -8710,7 +9021,8 @@ fn table_column(
     module_source: Option<&str>,
 ) -> Option<(Vec<String>, std::ops::Range<usize>, bool)> {
     // Most tests hold no `for` at all; skip the parse for them.
-    if !fn_text.contains("for") || !fn_text.contains(name) {
+    // A closure bound with `let` and called with literal rows holds a `|`.
+    if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(name) {
         return None;
     }
     let parse = parse_clean_source_file(fn_text)?;
@@ -8763,12 +9075,11 @@ fn table_column(
         let table = RowTable::of(&tuple.syntax().parent()?)?;
         (table, Some((position, fields.len())))
     };
-    if table.pat().is_none_or(|pat| {
-        !pat.syntax()
-            .text_range()
-            .contains_range(pattern.syntax().text_range())
-    }) || table.labeled()
-    {
+    if !table.binds(pattern.syntax()) || table.labeled() {
+        return None;
+    }
+    // A called closure's parameters are columns only as plain identifiers.
+    if matches!(table, RowTable::Called(_)) && position.is_some() {
         return None;
     }
     // Every row reaches the call only when nothing in the body leaves an
@@ -8834,9 +9145,13 @@ fn table_column(
     {
         return None;
     }
-    let rows = table.rows(&function, constant_rows)?;
     let range = body.syntax().text_range();
     let body_range = usize::from(range.start())..usize::from(range.end());
+    if let RowTable::Called(closure) = &table {
+        let column = column_of_call_rows(closure, &function, pattern.syntax())?;
+        return Some((column, body_range, false));
+    }
+    let rows = table.rows(&function, constant_rows)?;
     let arity = table.arity()?;
     let cell = |row: &ast::Expr, at: Option<usize>| -> Option<String> {
         match at {
@@ -8869,11 +9184,41 @@ fn table_column(
     Some((column, body_range, guard.is_some()))
 }
 
+/// The literal cells the call statements of a [`closure_call_rows`] closure
+/// pass for the parameter `pattern` binds.
+///
+/// Reads the column without the first-return check: crediting still goes
+/// through `eager_path`, which refuses a call after an early return, the same
+/// dependency the `for` table column has.
+fn column_of_call_rows(
+    closure: &ast::ClosureExpr,
+    function: &ast::Fn,
+    pattern: &SyntaxNode,
+) -> Option<Vec<String>> {
+    let index = closure
+        .param_list()?
+        .params()
+        .position(|param| param.pat().is_some_and(|pat| pat.syntax() == pattern))?;
+    let rows = closure_call_rows(closure, function, None)?;
+    rows.calls
+        .iter()
+        .map(|call| {
+            call.arg_list()?
+                .args()
+                .nth(index)
+                .map(|cell| cell.syntax().text().to_string())
+        })
+        .collect()
+}
+
 /// What runs a body once per row of a literal array: a `for` loop or the
 /// closure of a [`for_each_table`] (#14215).
 enum RowTable {
     For(ast::ForExpr),
     ForEach(ast::ClosureExpr),
+    /// A closure bound with `let` and called with literal rows
+    /// ([`closure_call_rows`]).
+    Called(ast::ClosureExpr),
 }
 
 impl RowTable {
@@ -8885,6 +9230,9 @@ impl RowTable {
         }
         let param = ast::Param::cast(node.clone())?;
         let closure = ast::ClosureExpr::cast(param.syntax().parent()?.parent()?)?;
+        if ast::LetStmt::can_cast(closure.syntax().parent()?.kind()) {
+            return Some(Self::Called(closure));
+        }
         Some(Self::ForEach(closure))
     }
 
@@ -8892,6 +9240,24 @@ impl RowTable {
         match self {
             Self::For(table) => table.pat(),
             Self::ForEach(closure) => closure.param_list()?.params().next()?.pat(),
+            // Each parameter is its own column; see `column_of_call_rows`.
+            Self::Called(_) => None,
+        }
+    }
+
+    /// Whether `pattern` is bound by this table's row pattern.
+    fn binds(&self, pattern: &SyntaxNode) -> bool {
+        match self {
+            Self::Called(closure) => closure.param_list().is_some_and(|list| {
+                list.syntax()
+                    .text_range()
+                    .contains_range(pattern.text_range())
+            }),
+            _ => self.pat().is_some_and(|pat| {
+                pat.syntax()
+                    .text_range()
+                    .contains_range(pattern.text_range())
+            }),
         }
     }
 
@@ -8903,7 +9269,7 @@ impl RowTable {
     fn body(&self) -> Option<ast::Expr> {
         match self {
             Self::For(table) => table.loop_body().map(ast::Expr::BlockExpr),
-            Self::ForEach(closure) => closure.body(),
+            Self::ForEach(closure) | Self::Called(closure) => closure.body(),
         }
     }
 
@@ -8915,6 +9281,7 @@ impl RowTable {
         match self {
             Self::For(table) => row_array(table, function, rows_hold),
             Self::ForEach(closure) => for_each_table(closure, rows_hold).map(|table| table.rows),
+            Self::Called(_) => None,
         }
     }
 
@@ -10015,6 +10382,9 @@ mod binding_free_index_tests;
 
 #[cfg(test)]
 mod closure_invocation_tests;
+
+#[cfg(test)]
+mod closure_call_rows_tests;
 
 #[cfg(test)]
 mod for_each_table_tests;

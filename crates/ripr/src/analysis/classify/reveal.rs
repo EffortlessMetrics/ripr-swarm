@@ -949,7 +949,154 @@ fn field_collection_compared_side_owner_dependent(
             return true;
         }
     }
-    owner_fed.len() > 1 && equivalent_owner_histories(test, &owner_fed, path, assertion.line)
+    owner_fed.len() > 1
+        && equivalent_owner_histories(
+            test,
+            &owner_fed,
+            path,
+            assertion.line,
+            ErasableSetup {
+                owner: owner.name(),
+                callee_bodies,
+            },
+        )
+}
+
+/// How the owner-fed reads of an assertion are taken: whether a count-only
+/// read (`.len()`) and an appending write's first-element read are kept, as
+/// the probe's family and write shape decide.
+#[derive(Clone, Copy)]
+struct FieldReadMode {
+    count_reads: bool,
+    append_write: bool,
+}
+
+/// #19582: the same refusal as `field_collection_compared_side_owner_dependent`
+/// for an equality whose two operands are both wrapped in the same
+/// value-preserving form (`format!("{:?}", c.items)` against
+/// `format!("{:?}", make_bag(20).items)`, or `c.items.as_slice()` against
+/// `make_bag(20).items.as_slice()`). The wrapper hides the field read from
+/// `assertion_field_collection_reads`, so the compared sides are judged as the
+/// unwrapped operands. Only a refusal is added here: an assertion that is not a
+/// two-sided equality wrapped identically on both sides is left to the plain
+/// check, and the plain verdict of the unwrapped operands decides the rest.
+fn field_collection_wrapped_side_owner_dependent(
+    path: &str,
+    mode: FieldReadMode,
+    owner: OwnerCall<'_>,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    getter_reads_field: &dyn Fn(&str, &str, &str) -> bool,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> bool {
+    let Some(text) = unwrap_identically_wrapped_equality(&assertion.text) else {
+        return false;
+    };
+    // The wrapped operands sit between the owner call and any later
+    // assertion, where `owner_call_reaches_read_unrewritten` reads them as a
+    // possible rewrite of the binding. A later pin that does tell the
+    // versions apart then earns nothing on its own, so withholding this
+    // assertion would lower a test that notices the change. Only the test's
+    // last assertion is withheld.
+    if test
+        .assertions
+        .iter()
+        .any(|other| other.line >= assertion.line && !std::ptr::eq(other, assertion))
+    {
+        return false;
+    }
+    // A module-qualified call (`other::make_bag(20)`) may name another
+    // function than the same-named helper that runs the owner; ripr cannot
+    // show which, so the plain verdict stands.
+    if has_module_qualified_call(&text) {
+        return false;
+    }
+    let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
+    let unwrapped = OracleFact {
+        text,
+        ..assertion.clone()
+    };
+    field_collection_compared_side_owner_dependent(
+        path,
+        &reads,
+        owner,
+        test,
+        &unwrapped,
+        getter_reads_field,
+        callee_bodies,
+    )
+}
+
+/// Whether `text` calls a function through a lowercase module path
+/// (`other::make_bag(..)`, `crate::util::build(..)`), outside strings.
+fn has_module_qualified_call(text: &str) -> bool {
+    let masked = mask_comments_and_strings(text);
+    masked.match_indices("::").any(|(at, _)| {
+        let before = &masked[..at];
+        let qualifier_start = before
+            .rfind(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .map_or(0, |index| index + 1);
+        let after = &masked[at + 2..];
+        let name_len = after
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(after.len());
+        before[qualifier_start..]
+            .chars()
+            .next()
+            .is_some_and(char::is_lowercase)
+            && name_len > 0
+            && after[name_len..].trim_start().starts_with('(')
+    })
+}
+
+/// The value-preserving forms `unwrap_identically_wrapped_equality` reads off
+/// a compared operand. The same pure function applied to two operands that are
+/// equal (or move together) leaves them equal (or moving together), so a
+/// comparison wrapped alike on both sides has the verdict of the unwrapped one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OperandWrapper<'a> {
+    /// `format!("{:?}", X)` or `format!("{}", X)`: the format string.
+    Format(&'a str),
+    /// `X.as_slice()`.
+    AsSlice,
+}
+
+fn unwrap_operand(operand: &str) -> Option<(OperandWrapper<'_>, &str)> {
+    let operand = operand.trim();
+    if let Some(inner) = operand.strip_suffix(".as_slice()")
+        && !inner.trim().is_empty()
+    {
+        return Some((OperandWrapper::AsSlice, inner.trim()));
+    }
+    let args = operand.strip_prefix("format!(")?.strip_suffix(')')?;
+    let [format, value] = split_top_level_arguments(args)?[..] else {
+        return None;
+    };
+    matches!(format, "\"{:?}\"" | "\"{:#?}\"" | "\"{}\"")
+        .then_some((OperandWrapper::Format(format), value))
+}
+
+/// `assert_eq!(left, right)` with the one wrapper both operands carry removed
+/// (repeatedly, to a small bound), or `None` when the assertion is not a plain
+/// `assert_eq!` whose operands carry the same wrapper.
+fn unwrap_identically_wrapped_equality(text: &str) -> Option<String> {
+    if !text.trim_start().starts_with("assert_eq!") {
+        return None;
+    }
+    let [mut left, mut right] = assertion_comparison_operands(text)?;
+    let mut unwrapped = false;
+    for _ in 0..2 {
+        let (Some((left_wrapper, left_inner)), Some((right_wrapper, right_inner))) =
+            (unwrap_operand(left), unwrap_operand(right))
+        else {
+            break;
+        };
+        if left_wrapper != right_wrapper {
+            break;
+        }
+        (left, right, unwrapped) = (left_inner, right_inner, true);
+    }
+    unwrapped.then(|| format!("assert_eq!({left}, {right})"))
 }
 
 /// A plain local name (`c`), the shape a whole-receiver comparison reads.
@@ -995,6 +1142,17 @@ fn field_collection_observer_confirms(
     if field_collection_compared_side_owner_dependent(
         path,
         &reads,
+        owner,
+        test,
+        assertion,
+        getter_reads_field,
+        callee_bodies,
+    ) || field_collection_wrapped_side_owner_dependent(
+        path,
+        FieldReadMode {
+            count_reads,
+            append_write,
+        },
         owner,
         test,
         assertion,
@@ -1125,6 +1283,7 @@ fn equivalent_owner_histories(
     bindings: &std::collections::BTreeMap<&str, Option<&str>>,
     path: &str,
     read_line: usize,
+    erasable: ErasableSetup<'_>,
 ) -> bool {
     let masked = mask_comments_and_strings(&test.body);
     let offset = read_window_end(&masked, test.start_line, read_line);
@@ -1134,13 +1293,23 @@ fn equivalent_owner_histories(
     };
     let mut statements = Vec::new();
     let mut start = 0;
+    // Brace depth where each statement begins, so a rewrite inside an `if`,
+    // loop or closure body is told apart from one in the declaring block.
+    let mut depth = 0usize;
+    let mut start_depth = 0usize;
     for (at, ch) in before_masked.char_indices() {
         if matches!(ch, ';' | '{' | '}') {
-            statements.push((start, at));
+            statements.push((start, at, start_depth));
             start = at + 1;
+            match ch {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            start_depth = depth;
         }
     }
-    statements.push((start, before_masked.len()));
+    statements.push((start, before_masked.len(), start_depth));
     let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
     let mentions = |text: &str, name: &str| {
         text.match_indices(name).any(|(at, found)| {
@@ -1166,15 +1335,32 @@ fn equivalent_owner_histories(
         out.push_str(&text[last..]);
         out.split_whitespace().collect::<Vec<_>>().join(" ")
     };
+    // #19220: each side's history both as written (every statement that
+    // drives it) and restarted at its last erasing rewrite of the compared
+    // field. The pair is refused when either reading matches, so a restart
+    // only ever withholds: a rewrite honoured on one side but not the other
+    // (one guarded by an `if`) cannot turn matching histories into
+    // differing ones.
+    let mut full_histories: Vec<Vec<String>> = Vec::new();
     let mut histories: Vec<Vec<String>> = Vec::new();
     for (binding, getter) in bindings {
+        let mut full_history = Vec::new();
         let mut history = Vec::new();
+        // #19220: per history entry, whether a later `clear()` or field
+        // assignment provably erases everything it did (it touched only the
+        // compared field). An entry that may have set other owner state keeps
+        // the history from restarting past it.
+        let mut erased_by_field_rewrite: Vec<bool> = Vec::new();
         let mut constructed = false;
+        // #19220: where the live declaration sits (history index, brace depth,
+        // whether it builds an empty collection), so an unconditional full
+        // rewrite of the compared field can drop the history it erases.
+        let mut declaration: Option<(usize, usize, bool)> = None;
         // Block conditions (`if f1 {`) are deliberately not part of the
         // history: two conditions cannot be shown to diverge from their text
         // (`if ready` against `if ready == true`), so a pair that matches
         // except for its guards stays refused.
-        for &(from, to) in &statements {
+        for &(from, to, stmt_depth) in &statements {
             let (Some(code), Some(text)) = (before_masked.get(from..to), before.get(from..to))
             else {
                 return true;
@@ -1191,7 +1377,15 @@ fn equivalent_owner_histories(
                     rest.strip_prefix(binding)
                         .is_some_and(|after| !after.starts_with(ident))
                 });
+            let driven = || {
+                (mentions(code, binding) && {
+                    let stripped = strip_sibling_field_reads(code, binding, path);
+                    !only_field_reads_between(&stripped, 0, stripped.len(), binding, *getter, path)
+                })
+                .then(|| abstracted(text, binding))
+            };
             let mut entry = None;
+            let full_entry;
             if declared {
                 let Some((_, rhs)) = text.split_once('=') else {
                     return true;
@@ -1203,23 +1397,332 @@ fn equivalent_owner_histories(
                     return true;
                 }
                 constructed = true;
+                declaration = Some((
+                    history.len(),
+                    stmt_depth,
+                    empty_constructor(rhs) && erasable.constructor_starts_empty(rhs, path),
+                ));
                 entry = Some(format!("let {}", abstracted(rhs, binding)));
-            } else if mentions(code, binding) && {
-                let stripped = strip_sibling_field_reads(code, binding, path);
-                !only_field_reads_between(&stripped, 0, stripped.len(), binding, *getter, path)
-            } {
-                entry = Some(abstracted(text, binding));
+                full_entry = entry.clone();
+            } else if let Some((index, decl_depth, empty)) = declaration
+                && stmt_depth == decl_depth
+                && let Some(rewrite) = full_rewrite(code, text, binding, path)
+                && !mentions(rewrite.rhs, binding)
+                && !bindings
+                    .keys()
+                    .any(|other| other != binding && mentions(rewrite.rhs, other))
+                && (rewrite.kind != RewriteKind::Clear || empty)
+                && (rewrite.kind == RewriteKind::Owner
+                    || erased_by_field_rewrite
+                        .get(index + 1..)
+                        .is_some_and(|erased| erased.iter().all(|&only_field| only_field)))
+            {
+                // Everything before an unconditional full rewrite of the
+                // compared field is erased, so the history restarts there.
+                full_entry = driven();
+                match rewrite.kind {
+                    RewriteKind::Clear => history.truncate(index + 1),
+                    RewriteKind::Field => {
+                        history.truncate(index + 1);
+                        entry = Some(abstracted(text, binding));
+                    }
+                    RewriteKind::Owner => {
+                        history.truncate(index);
+                        declaration = Some((
+                            index,
+                            decl_depth,
+                            empty_constructor(rewrite.rhs)
+                                && erasable.constructor_starts_empty(rewrite.rhs, path),
+                        ));
+                        entry = Some(format!("let {}", abstracted(rewrite.rhs, binding)));
+                    }
+                }
+            } else {
+                entry = driven();
+                full_entry = entry.clone();
             }
+            full_history.extend(full_entry);
+            erased_by_field_rewrite.truncate(history.len());
             if let Some(entry) = entry {
                 history.push(entry);
+                erased_by_field_rewrite.push(erasable.touches_only_field(code, binding, path));
             }
         }
         if !constructed {
             return true;
         }
+        full_histories.push(full_history);
         histories.push(history);
     }
-    histories.windows(2).all(|pair| pair[0] == pair[1])
+    full_histories.windows(2).all(|pair| pair[0] == pair[1])
+        || histories.windows(2).all(|pair| pair[0] == pair[1])
+}
+
+/// #19220: what the twin history needs to know before a `clear()` or field
+/// assignment may erase earlier statements: the owner's name and the bodies of
+/// workspace functions by name.
+#[derive(Clone, Copy)]
+struct ErasableSetup<'a> {
+    owner: &'a str,
+    callee_bodies: &'a dyn Fn(&str) -> Vec<String>,
+}
+
+impl ErasableSetup<'_> {
+    /// Whether `statement` changes nothing of `binding` but its `path` field,
+    /// so emptying or reassigning that field erases all it did: a statement
+    /// that names `binding` only as `binding.path…`, or a bare owner call
+    /// `binding.owner(..)` naming `binding` once whose every body reads and
+    /// writes no `self` state but `self.path`. Anything else (another method,
+    /// an owner that may set a counter or a scale, an unknown body) is not
+    /// provably erased.
+    fn touches_only_field(&self, statement: &str, binding: &str, path: &str) -> bool {
+        let uses = word_uses(statement, binding);
+        if uses.is_empty() {
+            return false;
+        }
+        let field = format!("{binding}.{path}");
+        let only_field = uses.iter().all(|&at| {
+            statement[at..]
+                .strip_prefix(&field)
+                .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+        });
+        if only_field {
+            return true;
+        }
+        let trimmed = statement.trim();
+        let call = format!("{binding}.{}(", self.owner);
+        if uses.len() != 1 || !trimmed.starts_with(&call) {
+            return false;
+        }
+        // The owner call must be the whole statement: a chained call after
+        // it (`d.add(20).set_scale(2)`) runs another method on the owner.
+        let mut depth = 0usize;
+        let mut close = None;
+        let open = call.len() - 1;
+        for (at, ch) in trimmed[open..]
+            .char_indices()
+            .map(|(at, ch)| (open + at, ch))
+        {
+            match ch {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        close = Some(at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if close.is_none_or(|close| !trimmed[close + 1..].trim().is_empty()) {
+            return false;
+        }
+        let bodies = (self.callee_bodies)(self.owner);
+        !bodies.is_empty() && bodies.iter().all(|body| self_touches_only(body, path))
+    }
+
+    /// Whether the constructor `rhs` (`Bag::new()`) provably leaves `path`
+    /// empty: every workspace body of that associated function is a single
+    /// struct literal of the type (`Self { items: Vec::new(), .. }`, no
+    /// statements before it) that sets the field to an empty std sequence
+    /// (`Vec::new()`, `Vec::default()`, `vec![]`, `VecDeque::new()`). A body
+    /// that cannot be found (a derived `Default`), delegates, seeds the field
+    /// or pushes after building it is not proof.
+    ///
+    /// `builder_override::constructor_starts_empty` is the AST owner of the
+    /// same question for map and set fields; its collection list feeds the
+    /// keyed-read credit, so it is not widened to sequences here.
+    fn constructor_starts_empty(&self, rhs: &str, path: &str) -> bool {
+        // `Bag::new` selects that type's associated function.
+        let Some(name) = rhs.trim().strip_suffix("()") else {
+            return false;
+        };
+        let Some((type_path, _)) = name.rsplit_once("::") else {
+            return false;
+        };
+        let type_name = type_path.rsplit("::").next().unwrap_or(type_path);
+        let bodies = (self.callee_bodies)(name);
+        !bodies.is_empty()
+            && bodies.iter().all(|body| {
+                let masked = mask_comments_and_strings(body);
+                // Drop a carried signature and the closing brace.
+                let inner = match masked.find('{') {
+                    Some(brace) if masked[..brace].contains("fn ") => masked
+                        .get(brace + 1..)
+                        .and_then(|rest| rest.trim_end().strip_suffix('}'))
+                        .unwrap_or_default(),
+                    _ => masked.as_str(),
+                };
+                let inner = inner.trim();
+                let literal = ["Self", type_name].iter().any(|head| {
+                    inner
+                        .strip_prefix(head)
+                        .is_some_and(|rest| rest.trim_start().starts_with('{'))
+                });
+                // Brace depth before each byte: the literal's own braces must
+                // close at the body's last byte (no `.seeded()` after it), and
+                // the field must be named at its top level (not in a nested
+                // literal).
+                let mut depth_at = Vec::with_capacity(inner.len());
+                let mut depth = 0usize;
+                let mut closed_at = None;
+                for (at, byte) in inner.bytes().enumerate() {
+                    depth_at.push(depth);
+                    match byte {
+                        b'{' | b'(' | b'[' => depth += 1,
+                        b'}' | b')' | b']' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 && closed_at.is_none() {
+                                closed_at = Some(at);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let whole_body = closed_at.is_some_and(|at| at + 1 == inner.len());
+                let uses = word_uses(inner, path);
+                literal
+                    && whole_body
+                    && !inner.contains(';')
+                    && uses.len() == 1
+                    && uses.iter().all(|&at| depth_at.get(at) == Some(&1))
+                    && uses.iter().all(|&at| {
+                        let rest = inner[at + path.len()..].trim_start();
+                        rest.strip_prefix(':').is_some_and(|value| {
+                            let value: String = value
+                                .split([',', '}'])
+                                .next()
+                                .unwrap_or_default()
+                                .chars()
+                                .filter(|ch| !ch.is_whitespace())
+                                .collect();
+                            matches!(
+                                value.as_str(),
+                                "vec![]"
+                                    | "Vec::new()"
+                                    | "Vec::default()"
+                                    | "VecDeque::new()"
+                                    | "VecDeque::default()"
+                            )
+                        })
+                    })
+            })
+    }
+}
+
+/// Byte offsets of `name` as a whole word, not after `.` (not a field or
+/// method of something else).
+fn word_uses(text: &str, name: &str) -> Vec<usize> {
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    text.match_indices(name)
+        .filter(|(at, found)| {
+            !text[..*at]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| ident(ch) || ch == '.')
+                && !text[at + found.len()..].starts_with(ident)
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// Whether every `self` in a method body is `self.path` (`self.items.push(x)`),
+/// so running it changes no owner state but that field.
+fn self_touches_only(body: &str, path: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    let field = format!("self.{path}");
+    // A body that carries its signature names `&mut self` before the first
+    // brace; only the statements after it run.
+    let start = masked
+        .find('{')
+        .filter(|&brace| masked[..brace].contains("fn "))
+        .map_or(0, |brace| brace + 1);
+    word_uses(&masked, "self")
+        .iter()
+        .filter(|&&at| at >= start)
+        .all(|&at| {
+            // A bare `self` returned for chaining (`self` as the tail, or
+            // `return self;`) hands the owner back without changing it.
+            let after = masked[at + "self".len()..].trim_start();
+            let before = masked[..at].trim_end();
+            let returned = (after.is_empty() || after.starts_with([';', '}']))
+                && (before.ends_with([';', '{', '}'])
+                    || before
+                        .strip_suffix("return")
+                        .is_some_and(|head| head.trim_end().ends_with([';', '{', '}'])));
+            let field_only = masked[at..].strip_prefix(&field).is_some_and(|rest| {
+                !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+            });
+            returned || field_only
+        })
+}
+
+/// How a statement rewrites the compared field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RewriteKind {
+    /// `b.items.clear()`: the field is emptied.
+    Clear,
+    /// `b.items = rhs`.
+    Field,
+    /// `b = rhs` / `*b = rhs`: the whole owner is replaced.
+    Owner,
+}
+
+struct FullRewrite<'a> {
+    kind: RewriteKind,
+    rhs: &'a str,
+}
+
+/// #19220: `rhs` builds an empty value without arguments (`Bag::new()`,
+/// `Vec::default()`), so a later `clear()` returns the field to that state.
+fn empty_constructor(rhs: &str) -> bool {
+    let rhs = rhs.trim();
+    ["::new()", "::default()"].iter().any(|tail| {
+        rhs.strip_suffix(tail).is_some_and(|head| {
+            !head.is_empty()
+                && head
+                    .chars()
+                    .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ':' | '<' | '>'))
+        })
+    })
+}
+
+/// #19220: whether the statement fully rewrites `binding`'s compared field
+/// (`path`): `b.path.clear()`, `b.path = rhs`, `b = rhs` or `*b = rhs`. A
+/// compound assignment, a comparison or anything else is not a full rewrite.
+fn full_rewrite<'a>(
+    code: &str,
+    text: &'a str,
+    binding: &str,
+    path: &str,
+) -> Option<FullRewrite<'a>> {
+    let trimmed = code.trim();
+    if trimmed == format!("{binding}.{path}.clear()") {
+        return Some(FullRewrite {
+            kind: RewriteKind::Clear,
+            rhs: "",
+        });
+    }
+    let (lhs, rhs) = text.split_once('=')?;
+    if rhs.starts_with(['=', '>'])
+        || lhs.ends_with(['=', '!', '<', '>', '+', '-', '*', '/', '%', '&', '|', '^'])
+    {
+        return None;
+    }
+    let lhs = lhs.trim();
+    let kind = if lhs == format!("{binding}.{path}") {
+        RewriteKind::Field
+    } else if lhs == binding
+        || lhs
+            .strip_prefix('*')
+            .is_some_and(|rest| rest.trim() == binding)
+    {
+        RewriteKind::Owner
+    } else {
+        return None;
+    };
+    Some(FullRewrite { kind, rhs })
 }
 
 /// #7135: whether `binding` is declared with a right-hand side that calls the
@@ -4835,15 +5338,27 @@ fn analyze_related_assertions(
                     field_write
                         .zip(override_owner)
                         .is_some_and(|(path, owner)| {
+                            let mode = FieldReadMode {
+                                count_reads: matches!(probe.family, ProbeFamily::CallDeletion),
+                                append_write: field_collection_write_appends(&probe.expression),
+                            };
                             let reads = assertion_field_collection_reads(
                                 &assertion.text,
                                 path,
-                                matches!(probe.family, ProbeFamily::CallDeletion),
-                                field_collection_write_appends(&probe.expression),
+                                mode.count_reads,
+                                mode.append_write,
                             );
                             field_collection_compared_side_owner_dependent(
                                 path,
                                 &reads,
+                                owner,
+                                test,
+                                assertion,
+                                return_admission.getter_reads_field,
+                                return_admission.callee_bodies,
+                            ) || field_collection_wrapped_side_owner_dependent(
+                                path,
+                                mode,
                                 owner,
                                 test,
                                 assertion,

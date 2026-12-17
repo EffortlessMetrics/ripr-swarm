@@ -643,7 +643,10 @@ the line instead opens `Check the existing tests first: ripr could not confirm
 that any test reaches this change, ... If none checks it, write this test by
 hand: ...`, so it agrees with the Next step above it; real mutation runs caught
 most changes read this way (#2379). A refusal that already names the existing test to
-strengthen (the weak-assertion pointer) gets no such line. When several seams
+strengthen (the weak-assertion pointer) gets no such line. When the proposed
+boundary input has the same known return value under both comparison operators,
+the guidance asks the reader to inspect the intended behavior and look for a
+distinguishing input or observable side effect before adding a test. When several seams
 share the line and exactly one is the finding's changed expression, the block
 prints the stub command for that seam (`--seam-id`) instead of listing the
 others, so every printed `ripr agent stub` command produces a stub. When the
@@ -1667,6 +1670,17 @@ first, so the cap drops the least actionable rows. The `next=ripr explain`
 drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.
+
+### Owner Lines On Every Agent Record
+
+Every `check --format agent` record (gap, `open=` limited, and `stop=` limited
+alike, with or without `missing=`) is followed after its `stages=` row by an
+`owner=NAME` line when its owner differs from the directly preceding record's,
+compared by the producer's full owner id so a same-named function in another
+file still gets its own line (#19717). A row whose `missing=` already names the check needs no `ripr
+explain`, so without this line an agent reading only the find output could not
+tell which function its test must call. The line names the producer's probe
+owner and nothing else; it adds no verdict.
 
 ## Test Mapping
 

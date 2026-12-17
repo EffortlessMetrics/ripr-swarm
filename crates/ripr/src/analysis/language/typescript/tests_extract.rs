@@ -7150,7 +7150,11 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
     let prototype = super::prototype_write_guard::prototype_writes(source);
     // A literal key names the one member replaced (#18840 review).
     names.extend(prototype.named);
-    if prototype.dynamic {
+    // `Object.assign(service, { m })` replaces `m` on an object the test
+    // holds; a source that names no member may replace any method (#19707).
+    let assigned = super::instance_assign_guard::instance_assign_writes(source);
+    names.extend(assigned.named);
+    if prototype.dynamic || assigned.dynamic {
         names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
     }
     names.sort();
@@ -7160,8 +7164,10 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
 
 /// Marker in [`member_replacement_names`] (#18227): the file writes members
 /// through a prototype-shaped target in a form that names no member (see
-/// `prototype_write_guard`), so any class method may be replaced. A write
-/// with a string-literal key records that member's name instead.
+/// `prototype_write_guard`), or `Object.assign`s a source that names no
+/// member onto an object it holds (`instance_assign_guard`, #19707), so any
+/// class method may be replaced. A write with a string-literal key records
+/// that member's name instead.
 /// Unlike [`MEMBER_REPLACEMENT_ANY`] it refuses a class-method relation.
 pub(crate) const MEMBER_REPLACEMENT_PROTOTYPE: &str = "*prototype";
 
