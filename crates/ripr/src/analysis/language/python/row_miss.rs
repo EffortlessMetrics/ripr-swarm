@@ -91,6 +91,9 @@ pub(super) struct RowMissChange<'a> {
     /// What the finding read about the changed line (#9833 guard entry,
     /// #17962 unread effect), so each row is read the same way.
     pub(super) line_facts: ChangedLineFacts,
+    /// The changed line can decide the owner's returned value
+    /// (`owner_method_result::changed_line_feeds_return`, #18849).
+    pub(super) feeds_return: bool,
     /// The joined enclosing literal (new, old) of a multi-line literal element
     /// change, so a row is rechecked against the same element gate as the finding.
     pub(super) literal_pair: Option<&'a (String, String)>,
@@ -287,6 +290,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
         },
     );
@@ -316,6 +320,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
         },
     );

@@ -861,17 +861,20 @@ and single-platform CI was the root cause enabling both.
   a complete workspace build. The census starts no command, reads no executable
   contents and adds no build or archive. Its helper remains a dependency-seed
   generation input, so changing the diagnostics invalidates the old seed key.
-  The hosted `rust-gates.yml` job adds the same 8 GiB swap file before its two
-  Clippy passes (#15935). The `ripr` lib-test lint unit alone reaches about
-  11 GiB resident and the workspace pass checks `xtask` beside it, which lost
+  The hosted `rust-gates.yml` job adds the same 8 GiB swap file before its
+  repository policy preflight, and so before its two Clippy passes (#15935,
+  #19714). The `ripr` lib-test unit alone reaches about 11 GiB resident. The
+  workspace lint pass checks `xtask` beside it, and the preflight's covered_by
+  combined build compiles it beside the `ripr` integration tests; each lost
   the 16 GiB runner mid-step (exit 143) at three build jobs with only the
-  image's 4 GB swap file. The swap step prints `lint_memory_before_pswpout`
+  image's 4 GB swap file. The `Record lint memory baseline` step prints
+  `lint_memory_before_pswpout`
   and `lint_memory_before_oom_kill` from `/proc/vmstat`, and the
   `Report lint memory pressure` step prints the matching `lint_memory_after_`
   lines, so the difference is what the lint passes cost on a run that
   finished. A lost runner reaches neither report. The scratch route is
   unchanged.
-- **`Focused Tests`** (`focused-tests.yml`, manual `workflow_dispatch` only) builds the workspace packages named in its `packages` input and runs `cargo nextest run --profile ci -E <filter>` on one hosted runner with the shards' swap headroom and a read-only shard cache. It is the pre-enqueue way to run `ripr` lib and integration tests that do not build in a 15 GB session container ([Focused tests before enqueue](MERGE_FLOW.md#focused-tests-before-enqueue), #17438). It is advisory development evidence, not wired to pull requests, never saves a cache, and does not replace `Ripr Rust Small Result`.
+- **`Focused Tests`** (`focused-tests.yml`, manual `workflow_dispatch` only) builds the workspace packages named in its `packages` input and runs `cargo nextest run --profile ci -E <filter>` on hosted runners with the shards' swap headroom and a read-only shard cache. It runs as two jobs, `lib` (library unit tests, built with `--lib`) and `other` (binary and integration tests), selectable with the `legs` input, and a `Focused tests result` job that fails when a leg failed or the filter selected no test (#19693). It is the pre-enqueue way to run `ripr` lib and integration tests that do not build in a 15 GB session container ([Focused tests before enqueue](MERGE_FLOW.md#focused-tests-before-enqueue), #17438). It is advisory development evidence, not wired to pull requests, never saves a cache, and does not replace `Ripr Rust Small Result`.
 - **`Linux Nextest Shards`** (`linux-nextest-shards.yml`, manual `workflow_dispatch` only) runs the required Rust test step as four `cargo nextest --partition count:N/4` jobs on hosted 4-core runners and reports each shard's build and run seconds and JUnit test count and checks the four partitions are a disjoint cover of the workspace test list, so the wall-clock of a sharded step can be measured (#10341; the hosted required route now shards, see `Rust Test Shards`). It is advisory, not wired to pull requests, and does not replace `Ripr Rust Small Result`.
 - **`Windows Advisory Shards`** (`windows-advisory-shards.yml`, manual `workflow_dispatch` only) runs the same workspace tests as four `cargo nextest --partition count:N/4` jobs plus a doctest job, each with its own log artifact and failure summary, so a Windows test failure is attributable to a shard without a 75-minute single step (#9272). The four tests that need a real directory deny ACL are excluded from those bash partitions and run in a `shell: pwsh` step of shard 1 (20-minute step timeout, own `acl.log` and `acl.status`), because Git for Windows bash enables backup and restore privileges that bypass the deny. Each shard records `JOB_START` at the first step and the nextest watchdog fires at `min(44 min, time left before the 80-minute job cap minus an 8-minute summarize/upload reserve)`, writing a SLOW/TIMEOUT/FAIL heartbeat so a hang that would otherwise be cancelled at the job cap still leaves a named in-flight test, a status, and an `always()` artifact; the shard-1 real-ACL step is skipped once the watchdog fired so it cannot spend that reserve (#12338). It is advisory and does not replace the nightly lane.
 - **`Windows Watchdog Qualification`** (`windows-watchdog-qualification.yml`, manual `workflow_dispatch` only) extracts the shard workflow's shipped test step, shortens only its timer to 12 seconds and runs it against a native fixture process tree in three cells: mapped, a primary-only-kill mutation that must fail the descendant check, and forced-missing mapping. It checks root identity, primary reaping, descendant termination, an unowned sentinel and uploaded receipts. It qualifies only the shortened bound (#9272).
@@ -2442,8 +2445,11 @@ not touched. An explicit branch `base` (`origin/main` or `main`) or full
 commit SHA is fetched and deepened the same way; a `base` starting with `-` is
 refused with exit 2 (#15399). On a `push` event to the default branch the base
 is the commit before the push, so the pushed commits are what ripr checks. A
+`merge_group` run compares with the commit the group was built on
+(`merge_group.base_sha`), so a queue that targets a release branch does not
+report commits that branch already had. A
 run on any other ref with no pull request base (a push to another branch, a
-manual `workflow_dispatch` or scheduled run there, a `merge_group` run)
+manual `workflow_dispatch` or scheduled run there)
 compares with the default branch, which the Action fetches and deepens the
 same way (#17884). A manual or scheduled run on the default branch itself has
 nothing to compare and reports an empty diff. With a base such as a tag or

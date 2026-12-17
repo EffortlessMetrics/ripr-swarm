@@ -106,7 +106,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `lambda`, a helper's text blanks its unconsumed generators and methods
 /// called on literals, and an `async def` test records its class's helpers
 /// (#19530); `37` entries differ on each.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "38";
+/// `39`: each assertion records whether a unittest truthiness call's class
+/// visibly keeps unittest's own asserts (#17344, #17880); `38` entries lack
+/// it.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "39";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

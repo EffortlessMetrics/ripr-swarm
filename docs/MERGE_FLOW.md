@@ -257,8 +257,14 @@ gh api -X POST repos/EffortlessMetrics/ripr-swarm/actions/workflows/focused-test
 ```
 
 `packages` is a space-separated list of workspace packages (default `ripr`), and
-`filter` is a nextest filterset (default `all()`). A filter that matches no test
-fails rather than passing. Read the run with
+`filter` is a nextest filterset (default `all()`). The run has two jobs: `lib`
+builds only the library unit tests and runs the filter's `kind(lib)` tests, and
+`other` builds every target and runs the rest. One job for both stopped fitting
+its time limit (#19693). When a filter can match on one side only, add
+`-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
+`lib` needs a named package with a library target. A filter that matches no test
+in any job fails the `Focused tests result` job rather than passing, and that
+job is the one verdict to cite. Read the run with
 `actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
 `head_sha` is the head you will enqueue. The branch must contain the workflow
 file, so a branch cut before it landed merges main first. This run is

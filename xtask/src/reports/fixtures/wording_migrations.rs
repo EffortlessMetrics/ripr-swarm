@@ -35,7 +35,20 @@ pub(super) struct WordingMigration {
 const MIN_OLD_LEN: usize = 24;
 
 /// Active migrations, oldest first.
-pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[];
+pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
+    // #17683: a removed-code-only run says what to check instead of
+    // "never an edit target".
+    WordingMigration {
+        issue: 17683,
+        old: "State: every finding left is on removed code, which is never an edit target",
+        new: "State: every finding left is on removed code, so ripr suggests no new test",
+    },
+    WordingMigration {
+        issue: 17683,
+        old: "the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the",
+        new: "the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the",
+    },
+];
 
 /// One approved wording change whose old line holds a path. The expected
 /// span is `old_prefix`, then one path token (no whitespace, no backtick),
