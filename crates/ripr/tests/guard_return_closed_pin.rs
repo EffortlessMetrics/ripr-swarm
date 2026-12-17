@@ -877,3 +877,104 @@ fn a_call_one_version_panics_on_credits_only_the_returned_value() -> Result<(), 
     }
     Ok(())
 }
+
+fn sum_owner(ty: &str, op: &str) -> String {
+    format!("pub fn sum(a: {ty}, b: {ty}) -> {ty} {{\n    a {op} b\n}}")
+}
+
+/// #19611: operands that overflow the owner's integer type panic on a version
+/// under the default test profile, so a pin that is neither version's in-range
+/// result nor either version's wrapped result fails on both versions and
+/// credits nothing, in every profile.
+#[test]
+fn an_overflowing_call_credits_no_pin_neither_version_computes() -> Result<(), String> {
+    for (ty, call, new_op, old_op, pins) in [
+        ("u8", "sum(250, 10)", "+", "*", ["77", "0", "255"]),
+        ("i8", "sum(100, 100)", "+", "*", ["0", "7", "-128"]),
+        (
+            "i32",
+            "sum(2000000000, 2000000000)",
+            "+",
+            "*",
+            ["77", "0", "2000000000"],
+        ),
+        // The old version returns in range and the new one overflows.
+        ("u8", "sum(250, 10)", "+", "-", ["77", "0", "255"]),
+    ] {
+        let after = sum_owner(ty, new_op);
+        let (new, old) = (format!("    a {new_op} b"), format!("    a {old_op} b"));
+        for pinned in pins {
+            let assertions = format!("assert_eq!({call}, {pinned});");
+            assert_ne!(
+                arithmetic_class(&after, &new, &old, &assertions)?,
+                ExposureClass::Exposed,
+                "{ty} {old_op} -> {new_op}: {assertions}"
+            );
+        }
+    }
+    // The guarded return spells the same overflow.
+    let guarded = "pub fn sum(a: u8, b: u8) -> u8 {
+    if a > 5 {
+        return a + b;
+    }
+    0
+}";
+    for pinned in ["77", "0"] {
+        let assertions = format!("assert_eq!(sum(250, 10), {pinned});");
+        assert_ne!(
+            arithmetic_class(guarded, "return a + b;", "return a * b;", &assertions)?,
+            ExposureClass::Exposed,
+            "{assertions}"
+        );
+    }
+    Ok(())
+}
+
+/// Controls for #19611: a pin of a value some version returns, in range or
+/// wrapped (it tells the versions apart under `--release`), keeps its credit,
+/// as does a call that does not overflow and a pointer-sized owner.
+#[test]
+fn an_overflowing_call_keeps_the_pin_of_a_value_a_version_returns() -> Result<(), String> {
+    for (ty, call, new_op, old_op, kept) in [
+        // `250 + 10` wraps to 4; `250 * 10` wraps to 196.
+        ("u8", "sum(250, 10)", "+", "*", vec!["4", "196"]),
+        // `250 - 10` is 240 in range.
+        ("u8", "sum(250, 10)", "+", "-", vec!["240", "4"]),
+        // `100 + 100` wraps to -56; `100 * 100` wraps to 16.
+        ("i8", "sum(100, 100)", "+", "*", vec!["-56", "16"]),
+        (
+            "i32",
+            "sum(2000000000, 2000000000)",
+            "+",
+            "*",
+            vec!["-294967296"],
+        ),
+        // No overflow: the pin of either version's value credits, another
+        // does not (checked below).
+        ("u8", "sum(20, 10)", "+", "-", vec!["30", "10"]),
+    ] {
+        let after = sum_owner(ty, new_op);
+        let (new, old) = (format!("    a {new_op} b"), format!("    a {old_op} b"));
+        for pinned in kept {
+            let assertions = format!("assert_eq!({call}, {pinned});");
+            assert_eq!(
+                arithmetic_class(&after, &new, &old, &assertions)?,
+                ExposureClass::Exposed,
+                "{ty} {old_op} -> {new_op}: {assertions}"
+            );
+        }
+    }
+    // A pointer-sized owner is not read: its range here is the 32-bit one, so
+    // the overflow is not known and its reading is the one it had.
+    let after = sum_owner("usize", "+");
+    assert_eq!(
+        arithmetic_class(
+            &after,
+            "    a + b",
+            "    a * b",
+            "assert_eq!(sum(4000000000, 4000000000), 77);"
+        )?,
+        ExposureClass::InfectionUnknown
+    );
+    Ok(())
+}
