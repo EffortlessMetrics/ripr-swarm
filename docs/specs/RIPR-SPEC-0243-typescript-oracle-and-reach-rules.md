@@ -2620,10 +2620,16 @@ needle holds whitespace; a replace whose pattern matches a needle may remove
 it and stops the widening; a case change keeps only needles already in its
 case and folds the comparison (none left means never activated); an earlier
 replace adds its pattern needles only when its replacement is a plain string
-without `$` that holds a current needle, compared case-sensitively unless the
+without `$`, or an arrow function whose body is a plain string (where a `$` is
+literal text, #19614), that holds a current needle, compared case-sensitively unless the
 folding comes from a case change or the appended pattern's `i` flag, and every
 needle is one character, because a removal can join neighbours into a longer
-needle (`axb` becomes `ab`). So `s.replace(/&/g, "&amp;")` gaining
+needle (`axb` becomes `ab`). A pattern that is one atom repeated with `+`
+(`/;+/`, `/[xy]+/`) reads as the atom, and `\d` as the ten ASCII digits
+(#19614). A parenthesized base `(s + "text")` or `("text" + s)` that joins a
+plain string to the name puts that text in every result, so when the text
+holds a needle every input activates the call; a text that holds none adds
+nothing, and with a longer needle the join keeps the plain reading. So `s.replace(/&/g, "&amp;")` gaining
 `.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
 witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
 `.replace(/A/g, "x")` is never activated. A base that is not a name or member
@@ -5077,14 +5083,17 @@ keys); do not take the next number.
   The #17589 unit rows pin the case-direction value search, the loose-equality
   refusal and the exact-only replace-chain activating set;
   `widened_activating_inputs_match_the_review_matrix` in
-  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 36
+  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 45
   review rows, each checked in node: inputs that change the result through a
   step the rule reads exactly stay `exposed`, inputs that leave it unchanged
   (function and `$` replacements, a joined needle, a case change in the wrong
   direction, an unreadable pattern or base, a later step that removes the
   written needle, a sticky pattern, a substring of a folded search value) stay
-  `weakly_exposed`, and seven rows whose input changes the result through a step the rule cannot read
-  exactly are pinned as known under-credit at `weakly_exposed`.
+  `weakly_exposed`, and five rows whose input changes the result through a step the rule cannot read
+  exactly are pinned as known under-credit at `weakly_exposed`. The #19614
+  rows credit a constant arrow replacement, a `(s + ";")` base and `\d+` and
+  one-atom `+` patterns, beside survivors whose input the earlier step does not
+  write the needle for.
   `widened_needles_bind_to_the_chain_base_parameter` pins the same widened
   texts in a second owner argument at `weakly_exposed` and in the chain's base
   argument at `exposed`. The `must_not_promote` cases

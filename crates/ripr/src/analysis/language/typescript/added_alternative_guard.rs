@@ -69,18 +69,19 @@ impl AddedAlternative {
             }
         };
         let activating = match &self.needles {
+            Some(needles) if needles.iter().any(String::is_empty) => "for every input".to_string(),
             Some(needles) => format!(
-                "an input holding {}",
+                "only for an input holding {}",
                 needles
                     .iter()
                     .map(|needle| format!("`{needle}`"))
                     .collect::<Vec<_>>()
                     .join(" or ")
             ),
-            None => "an input the added pattern matches".to_string(),
+            None => "only for an input the added pattern matches".to_string(),
         };
         format!(
-            "The change to `{owner}` {what}, which changes the result only for {activating}, and no related test is shown to call `{owner}` with such an input; an exact assertion on the tested inputs passes on both versions. Add a case whose input the added alternative matches."
+            "The change to `{owner}` {what}, which changes the result {activating}, and no related test is shown to call `{owner}` with such an input; an exact assertion on the tested inputs passes on both versions. Add a case whose input the added alternative matches."
         )
     }
 
@@ -458,6 +459,18 @@ fn pattern_needles(pattern: &str) -> (Option<Vec<String>>, bool) {
         return (None, false);
     }
     let case_insensitive = flags.contains('i');
+    // One atom repeated with `+` (`/\d+/`, `/;+/`) matches where the atom
+    // alone does, so an input activates it exactly when it holds the atom.
+    let body = match body.strip_suffix('+') {
+        Some(atom) if single_regex_atom(atom) => atom,
+        _ => body,
+    };
+    if body == "\\d" {
+        return (
+            Some(('0'..='9').map(String::from).collect()),
+            case_insensitive,
+        );
+    }
     if let Some(class) = body.strip_prefix('[').and_then(|b| b.strip_suffix(']')) {
         let Some(chars) = literal_regex_chars(class, true) else {
             return (None, false);
@@ -476,6 +489,18 @@ fn pattern_needles(pattern: &str) -> (Option<Vec<String>>, bool) {
         }
         _ => (None, false),
     }
+}
+
+/// Whether a regex fragment is one atom: `\d`, one literal or escaped
+/// character, or one character class of literal characters.
+fn single_regex_atom(atom: &str) -> bool {
+    if atom == "\\d" {
+        return true;
+    }
+    if let Some(class) = atom.strip_prefix('[').and_then(|b| b.strip_suffix(']')) {
+        return literal_regex_chars(class, true).is_some_and(|chars| !chars.is_empty());
+    }
+    literal_regex_chars(atom, false).is_some_and(|chars| chars.len() == 1)
 }
 
 /// The characters of a regex fragment made only of literal characters and
@@ -721,8 +746,9 @@ impl CaseMode {
 /// One step of a replace chain before the appended call.
 enum ChainStep {
     /// `.replace(pattern, "plain")`: the pattern's needles (`None` when
-    /// unreadable), its `i` flag, and a replacement that is a plain string
-    /// without `$` (`None` for a function, a name or a `$` substitution).
+    /// unreadable), its `i` flag, and the text the replacement writes: a
+    /// plain string without `$`, or the plain string an arrow function
+    /// returns (`None` for any other function, a name or a `$` substitution).
     Replace {
         needles: Option<Vec<String>>,
         case_insensitive: bool,
@@ -732,6 +758,9 @@ enum ChainStep {
     Trim,
     /// A case change.
     Case(CaseMode),
+    /// The chain's base joins the string `text` to the name
+    /// (`(s + ";")`), so the text is in every input's result.
+    Concat(String),
 }
 
 /// The activating needles of the appended replace at `at` and whether they
@@ -740,13 +769,15 @@ enum ChainStep {
 /// - a trim step keeps it unless a needle holds whitespace the trim may drop;
 /// - a case change keeps only needles already in its case and folds the
 ///   compare; a set it empties means no input activates the call;
+/// - a `(name + "text")` base whose text holds a needle puts it in every
+///   result, so every input activates the call (the empty needle);
 /// - a replace whose pattern matches a needle may remove it, so it stops
 ///   the widening; one whose plain replacement holds a one-character needle
 ///   adds its own pattern's needles, and one whose replacement holds none
 ///   adds nothing.
 ///
-/// Anything else (an unreadable base, call or pattern, a sticky pattern, a function or `$`
-/// replacement that may write a needle, a longer needle after a replace, or
+/// Anything else (an unreadable base, call or pattern, a sticky pattern, a
+/// non-constant function or a `$` string replacement that may write a needle, a longer needle after a replace, or
 /// pattern flags that disagree on a cased needle) returns the plain reading:
 /// the appended needles alone.
 ///
@@ -793,6 +824,24 @@ fn widen_through_steps(
                 folded = true;
                 if targets.is_empty() {
                     return (None, false);
+                }
+            }
+            ChainStep::Concat(text) => {
+                let fold = |text: &str| {
+                    if folded {
+                        text.to_lowercase()
+                    } else {
+                        text.to_string()
+                    }
+                };
+                let text = fold(&text);
+                if targets.iter().any(|target| text.contains(&fold(target))) {
+                    // Every input's result holds a needle: any input activates.
+                    return (Some(vec![String::new()]), false);
+                }
+                if targets.iter().any(|target| target.chars().count() > 1) {
+                    // The joined text can complete a longer needle.
+                    return plain;
                 }
             }
             ChainStep::Replace {
@@ -890,6 +939,18 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<(Vec<ChainSte
             .rposition(|ch| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
             .map_or(0, |position| position + 1);
         let name: String = masked[name_start..name_end].iter().collect();
+        if name.is_empty() || name == "return" {
+            // A parenthesized `name + "text"` or `"text" + name` base, not
+            // a call's argument list.
+            let preceding = trim_end_index(masked, name_start);
+            let whole = preceding == 0
+                || !matches!(masked[preceding - 1], ')' | ']' | '.' | '}' | '?' | '!');
+            let inner: String = new[open + 1..end - 1].iter().collect();
+            let inner_masked: String = masked[open + 1..end - 1].iter().collect();
+            let (base, literal) = whole.then(|| literal_concat(&inner, &inner_masked))??;
+            steps.push(ChainStep::Concat(literal));
+            return Some((steps, base));
+        }
         let dot = trim_end_index(masked, name_start);
         if dot == 0 || masked[dot - 1] != '.' {
             return None;
@@ -907,7 +968,8 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<(Vec<ChainSte
                 needles,
                 case_insensitive,
                 replacement: plain_string_literal(replacement.trim())
-                    .filter(|replacement| !replacement.contains('$')),
+                    .filter(|replacement| !replacement.contains('$'))
+                    .or_else(|| constant_arrow_replacement(replacement.trim())),
             });
         } else if let Some(mode) = CaseMode::of(&name).filter(|_| no_arguments) {
             steps.push(ChainStep::Case(mode));
@@ -918,6 +980,44 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<(Vec<ChainSte
         }
         index = dot - 1;
     }
+}
+
+/// The name or member path and the string a `name + "text"` or
+/// `"text" + name` concatenation joins, when the expression is exactly that
+/// (one `+` outside string literals, a plain string with no escape on one
+/// side and a whole name or member path on the other).
+fn literal_concat(inner: &str, inner_masked: &str) -> Option<(String, String)> {
+    let mut plus = inner_masked.match_indices('+');
+    let (at, _) = plus.next()?;
+    if plus.next().is_some() {
+        return None;
+    }
+    let (left, right) = (inner[..at].trim(), inner[at + 1..].trim());
+    let pair = |name: &str, literal: &str| {
+        let literal = plain_string_literal(literal)?;
+        identifier_path(name).then(|| (name.to_string(), literal))
+    };
+    pair(left, right).or_else(|| pair(right, left))
+}
+
+/// The string an arrow-function replacement always returns: `() => ";"` or
+/// `(m) => ";"` with a plain string body. A function's return value is used
+/// as written, so a `$` in it is literal text.
+fn constant_arrow_replacement(replacement: &str) -> Option<String> {
+    let (parameters, body) = replacement.split_once("=>")?;
+    let parameters = parameters.trim();
+    let list = parameters
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or(parameters);
+    let simple = list
+        .split(',')
+        .map(str::trim)
+        .all(|name| name.is_empty() || is_identifier(name));
+    if !simple {
+        return None;
+    }
+    plain_string_literal(body.trim())
 }
 
 /// Whether a replace pattern is a regex literal with the sticky `y` flag.
