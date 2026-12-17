@@ -818,6 +818,7 @@ fn classify_change_for_owner_inner<'a>(
         .map(|(candidate, resolved)| PythonRelatedCandidate {
             test: resolved.as_ref().unwrap_or(candidate.test),
             relation: candidate.relation,
+            forwarder: None,
         })
         .collect();
     if let Some(dropped) = set_aside_mock_siblings {
@@ -923,6 +924,7 @@ fn classify_change_for_owner_inner<'a>(
             None => related_candidates.push(PythonRelatedCandidate {
                 test: credit.test,
                 relation: PythonRelationKind::ProtocolEntryCall,
+                forwarder: None,
             }),
         }
     }
@@ -935,6 +937,7 @@ fn classify_change_for_owner_inner<'a>(
             None => related_candidates.push(PythonRelatedCandidate {
                 test: credit.test,
                 relation: PythonRelationKind::ModuleValueCall,
+                forwarder: None,
             }),
         }
     }
@@ -947,6 +950,7 @@ fn classify_change_for_owner_inner<'a>(
             None => related_candidates.push(PythonRelatedCandidate {
                 test: reading.test,
                 relation: PythonRelationKind::ModuleValueRead,
+                forwarder: None,
             }),
         }
     }
@@ -1074,8 +1078,19 @@ fn classify_change_for_owner_inner<'a>(
             &focus,
         )
     });
-    let literal_pair = owner_source
-        .and_then(|source| enclosing_literal_pair(source, line, line_text, old_line_text));
+    // #18851: an edit to a local that only feeds some keys of the returned
+    // dict display is judged as an edit to those keys of the display.
+    let literal_pair = owner_source.and_then(|source| {
+        enclosing_literal_pair(source, line, line_text, old_line_text).or_else(|| {
+            super::returned_dict_local::substituted_return_pair(
+                source,
+                owner,
+                line,
+                line_text,
+                old_line_text,
+            )
+        })
+    });
     // Only the owner-result branch reads this, for a method owner's changed
     // predicate; skip the parse for every other line.
     let feeds_return = matches!(
@@ -1768,20 +1783,21 @@ fn classify_change_for_owner_inner<'a>(
     // predicate boundary gate, read on the reachability side instead of the
     // equality side. Unreadable guards, unbound operands, and rows without
     // literal inputs fail open and keep the existing oracle verdict.
-    let guarded_arm_gap = (static_limit.is_none()
-        && matches!(
-            family,
-            ProbeFamily::ReturnValue
-                | ProbeFamily::FieldConstruction
-                | ProbeFamily::Predicate
-                | ProbeFamily::SideEffect
-                | ProbeFamily::ErrorPath
-        )
-        && boundary_gap.is_none()
-        && inactive_term.is_none()
-        && !no_behavior.multi_line_def_header_line)
-        .then(|| {
-            owner_source.and_then(|source| {
+    let read_guarded_arm = |related_candidates: &[PythonRelatedCandidate<'_>]| {
+        let guarded_arm_gap = (static_limit.is_none()
+            && matches!(
+                family,
+                ProbeFamily::ReturnValue
+                    | ProbeFamily::FieldConstruction
+                    | ProbeFamily::Predicate
+                    | ProbeFamily::SideEffect
+                    | ProbeFamily::ErrorPath
+            )
+            && boundary_gap.is_none()
+            && inactive_term.is_none()
+            && !no_behavior.multi_line_def_header_line)
+            .then(|| {
+                owner_source.and_then(|source| {
                 if matches!(family, ProbeFamily::Predicate)
                     && let Some(gap) = conditional_expression::python_conditional_expression_gap(
                         owner,
@@ -1789,7 +1805,7 @@ fn classify_change_for_owner_inner<'a>(
                         line,
                         line_text,
                         old_line_text,
-                        &related_candidates,
+                        related_candidates,
                         &focus,
                     )
                 {
@@ -1824,7 +1840,7 @@ fn classify_change_for_owner_inner<'a>(
                     owner,
                     source,
                     statement_line,
-                    &related_candidates,
+                    related_candidates,
                     &focus,
                 )
                 .or_else(|| {
@@ -1836,7 +1852,7 @@ fn classify_change_for_owner_inner<'a>(
                         line,
                         line_text,
                         old_line_text,
-                        &related_candidates,
+                        related_candidates,
                         &focus,
                     )
                 })
@@ -1849,7 +1865,7 @@ fn classify_change_for_owner_inner<'a>(
                         line,
                         line_text,
                         old_line_text,
-                        &related_candidates,
+                        related_candidates,
                         &focus,
                     )
                 })
@@ -1860,34 +1876,60 @@ fn classify_change_for_owner_inner<'a>(
                         owner,
                         source,
                         statement_line,
-                        &related_candidates,
+                        related_candidates,
                         &focus,
                     )
                 })
             })
-        })
-        .flatten();
-    // #11889: a deleted line is read on the old side. When every strong related
-    // call provably fails the guards that enclosed it there, the line never ran
-    // under an observed input, so no strong oracle could notice its removal.
-    let guarded_arm_gap = guarded_arm_gap.or_else(|| {
-        let view = old_guard.as_ref()?;
-        (static_limit.is_none()
-            && boundary_gap.is_none()
-            && inactive_term.is_none()
-            && !no_behavior.multi_line_def_header_line)
-            .then(|| {
-                guard_activation::python_old_side_guarded_arm_gap(
-                    &view.owner,
-                    view.source,
-                    view.line,
-                    &related_candidates,
-                    &focus,
-                    &view.parameters,
-                )
             })
-            .flatten()
-    });
+            .flatten();
+        // #11889: a deleted line is read on the old side. When every strong related
+        // call provably fails the guards that enclosed it there, the line never ran
+        // under an observed input, so no strong oracle could notice its removal.
+        guarded_arm_gap.or_else(|| {
+            let view = old_guard.as_ref()?;
+            (static_limit.is_none()
+                && boundary_gap.is_none()
+                && inactive_term.is_none()
+                && !no_behavior.multi_line_def_header_line)
+                .then(|| {
+                    guard_activation::python_old_side_guarded_arm_gap(
+                        &view.owner,
+                        view.source,
+                        view.line,
+                        related_candidates,
+                        &focus,
+                        &view.parameters,
+                    )
+                })
+                .flatten()
+        })
+    };
+    let guarded_arm_gap = read_guarded_arm(&related_candidates);
+    // #19203: the reading's rows come from owner calls in related tests only.
+    // A strong test that calls a pure forwarder of the owner (`parse(s)`
+    // returning `to_int(s)`) passes the owner an input no row holds, so the
+    // reading is read again with that test's forwarder calls as owner rows.
+    // Other callers are not read (`caller_rows.rs`). A gap about what the
+    // assertion reads (`chained_receiver`) is not about inputs.
+    let guarded_arm_gap = match (guarded_arm_gap, owner_source) {
+        (Some(gap), Some(source)) if !gap.chained_receiver => {
+            let forwarded = super::caller_rows::forwarded_caller_candidates(
+                owner, owners, all_tests, source, &focus,
+            );
+            if forwarded.is_empty() {
+                Some(gap)
+            } else {
+                let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
+                    .iter()
+                    .copied()
+                    .chain(forwarded)
+                    .collect();
+                read_guarded_arm(&with_forwarded)
+            }
+        }
+        (gap, _) => gap,
+    };
     // #19169: a test of an enclosing function can miss the nested call or
     // discard its result. Keep the ordinary guard and observation reporting.
     let nested_gap = (static_limit.is_none()

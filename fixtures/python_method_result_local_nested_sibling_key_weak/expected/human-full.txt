@@ -17,17 +17,17 @@ Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
 WARNING app/view.py:3
-  id: probe:app_view.py:python_preview:a65a0770
+  id: probe:app_view.py:python_preview:f22ef4d2
 
 Changed
-  after:          return {"outer": {"a": 2, "b": 5}, "s": [7]}
+  after:          return {"outer": {"stable": 20}, "stable": [7]}
 
 Change type
   a constructed field changed
   family: field_construction
   delta:  value (changes a computed value)
   owner:  python:app/view.py::View.payload_for
-  gap id (for scripts): gap:python:app/view.py:View.payload_for:field_value:field_construction:return_outer_a_2_b_5_s[7]
+  gap id (for scripts): gap:python:app/view.py:View.payload_for:field_value:field_construction:return_outer_stable_20_stable[7]
 
 Language
   language: python
@@ -40,12 +40,12 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `payload_for`
-  - infection yes: Changed Python field or attribute construction can alter object state: `return {"outer": {"a": 2, "b": 5}, "s": [7]}`
+  - infection yes: Changed Python field or attribute construction can alter object state: `return {"outer": {"stable": 20}, "stable": [7]}`
   - propagation weak: Changed Python field construction can propagate through returned or retained object state; exact runtime object flow is not resolved
   - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
-  - local flow reaches constructed field: return {"outer": {"a": 2, "b": 5}, "s": [7]} (line 3)
-  - related test tests/test_view.py:4 test_payload_for uses strong exact value oracle: assert response["outer"]["b"] == 5
+  - local flow reaches constructed field: return {"outer": {"stable": 20}, "stable": [7]} (line 3)
+  - related test tests/test_view.py:4 test_payload_for uses strong exact value oracle: assert response["stable"] == [7]
 
 Weakness
   - A strong Python oracle reaches `payload_for`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
@@ -56,12 +56,12 @@ Next step
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
-  canonical gap: gap:python:app/view.py:View.payload_for:field_value:field_construction:return_outer_a_2_b_5_s[7]
+  canonical gap: gap:python:app/view.py:View.payload_for:field_value:field_construction:return_outer_stable_20_stable[7]
   authority: preview_advisory_only (python/preview)
   repair action: strengthen_existing_test
   changed owner: View.payload_for
-  changed behavior: field_value changed at app/view.py:3: `return {"outer": {"a": 2, "b": 5}, "s": [7]}`
-  current test evidence: tests/test_view.py:4 test_payload_for currently has oracle_strength=strong, oracle_kind=exact_value: assert response["outer"]["b"] == 5
+  changed behavior: field_value changed at app/view.py:3: `return {"outer": {"stable": 20}, "stable": [7]}`
+  current test evidence: tests/test_view.py:4 test_payload_for currently has oracle_strength=strong, oracle_kind=exact_value: assert response["stable"] == [7]
   missing discriminator: outer == <expected value>
   recommended test shape: Strengthen the existing pytest returned mapping field assertion for `outer == <expected value>`.
   suggested assertion: Assert the returned mapping field directly, e.g. `assert result["outer"] == <expected value>`.
@@ -81,7 +81,7 @@ Python repair card (preview/advisory)
     - Verify success alone is not a gap-closure receipt.
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/input --diff <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/diff.patch --mode fast probe:app_view.py:python_preview:a65a0770
-  ripr context --root <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/input --diff <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/diff.patch --mode fast --at probe:app_view.py:python_preview:a65a0770
+  ripr explain --root <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/input --diff <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/diff.patch --mode fast probe:app_view.py:python_preview:f22ef4d2
+  ripr context --root <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/input --diff <cwd>/fixtures/python_method_result_local_nested_sibling_key_weak/diff.patch --mode fast --at probe:app_view.py:python_preview:f22ef4d2
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

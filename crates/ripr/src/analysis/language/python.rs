@@ -308,6 +308,7 @@ mod bool_oracle;
 mod boundary;
 mod call_chain;
 mod call_failure;
+mod caller_rows;
 mod caplog_text;
 mod class_attr_pin;
 mod class_attr_reader;
@@ -342,6 +343,7 @@ mod math_infinity;
 #[cfg(test)]
 mod may_reach;
 mod membership_activation;
+mod membership_constant;
 mod message_pin;
 mod module_value;
 mod range_activation;
@@ -399,6 +401,7 @@ mod property_read;
 mod reexports;
 mod related_tests;
 mod repo;
+mod returned_dict_local;
 mod route_apps;
 mod route_client;
 mod row_discriminator_coverage;
@@ -2919,9 +2922,14 @@ mod handler_entry_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;
+#[cfg(test)]
+mod membership_constant_tests;
 
 #[cfg(test)]
 mod nested_result_tests;
+
+#[cfg(test)]
+mod returned_dict_local_tests;
 
 #[cfg(test)]
 mod guard_atoms_tests;

@@ -1,3 +1,3 @@
 class View:
-    def payload_for(self, n):
-        return {"outer": {"a": 2, "b": 5}, "s": [7]}
+    def payload_for(self, status):
+        return {"outer": {"stable": 20}, "stable": [7]}

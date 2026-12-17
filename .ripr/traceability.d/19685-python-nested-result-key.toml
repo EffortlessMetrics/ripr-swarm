@@ -5,13 +5,13 @@ code = [
   "crates/ripr/src/analysis/language/python/method_result_local/nested.rs",
 ]
 fixtures = [
-  "fixtures/python_method_result_local_nested_sibling_key_weak",
-  "fixtures/python_method_result_local_nested_changed_key_exposed",
+  "fixtures/python_method_result_local_nested_member_sibling_weak",
+  "fixtures/python_method_result_local_nested_member_changed_exposed",
 ]
 
 [[extend]]
 id = "RIPR-SPEC-0108"
 fixtures = [
-  "fixtures/python_method_result_local_nested_sibling_key_weak",
-  "fixtures/python_method_result_local_nested_changed_key_exposed",
+  "fixtures/python_method_result_local_nested_member_sibling_weak",
+  "fixtures/python_method_result_local_nested_member_changed_exposed",
 ]

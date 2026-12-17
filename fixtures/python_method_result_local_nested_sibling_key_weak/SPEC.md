@@ -2,15 +2,11 @@
 
 Spec: RIPR-SPEC-0238
 
-Additional contract: #19685; RIPR-SPEC-0108 (honesty corpus).
+Additional contract: #18920 review; RIPR-SPEC-0108 (honesty corpus).
 
 ## Given
 
-`View.payload_for` returns `{"outer": {"a": 2, "b": 5}, "s": [7]}`. The
-edit changes the nested `"a"` from `1` to `2`. The test binds
-`response = View().payload_for(2)` and asserts
-`response["outer"]["b"] == 5`, a sibling member the edit does not
-change. pytest passes on both versions.
+`View.payload_for` returns `{"outer": {"stable": 10}, "stable": [7]}`. The edit changes the nested value `outer["stable"]` from `10` to `20`. The test binds `response = View().payload_for(500)` and asserts only `response["stable"] == [7]`, the top-level key of the same name, which the edit does not change. The real test passes before and after the edit.
 
 ## When
 
@@ -18,15 +14,12 @@ Analyze the committed change in `diff.patch`.
 
 ## Then
 
-The finding stays `weakly_exposed`: the assertion reads the changed
-`outer` value only through its unchanged member `b`.
+The finding stays `weakly_exposed`: the edit writes into the value of the top-level key `outer`, so a read of the top-level `stable` does not observe it.
 
 ```expected-classes
-probe:app_view.py:python_preview:a65a0770 -> weakly_exposed
+probe:app_view.py:python_preview:f22ef4d2 -> weakly_exposed
 ```
 
 ## Must Not
 
-- Credit a read below a changed key through a member the changed line does
-  not re-value.
-- Use mutation-runtime outcome vocabulary.
+- Credit a read of an unchanged top-level key for a change to a nested key of the same name.

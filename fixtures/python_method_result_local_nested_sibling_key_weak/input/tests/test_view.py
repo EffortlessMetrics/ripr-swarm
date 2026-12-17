@@ -2,5 +2,5 @@ from app.view import View
 
 
 def test_payload_for():
-    response = View().payload_for(2)
-    assert response["outer"]["b"] == 5
+    response = View().payload_for(500)
+    assert response["stable"] == [7]
