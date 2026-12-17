@@ -962,6 +962,41 @@ mod linked_output_trees {
         fixture.assert_untouched(&fixture.subdir, "zero status control")
     }
 
+    /// #19644: `rerun --out` joined a typed relative path onto the resolved
+    /// root with no containment check, so a committed `.ripr` link redirected
+    /// the report.
+    #[test]
+    fn rerun_refuses_a_linked_ripr_tree_under_the_root() -> Result<(), String> {
+        let fixture = Fixture::new("root-linked-rerun")?;
+        write(
+            &fixture.root.join("crates/core/tests/pick.rs"),
+            "#[test]\nfn picks_one() {\n    assert_eq!(core::pick(2), 1);\n}\n",
+        )?;
+        let outside = fixture.base.join("outside");
+        std::fs::create_dir_all(&outside).map_err(|error| format!("mkdir: {error}"))?;
+        link(&outside, &fixture.root.join(".ripr"))?;
+        let rerun = [
+            "rerun",
+            "--changed-test",
+            "crates/core/tests/pick.rs",
+            "--out",
+            ".ripr/rerun.txt",
+        ];
+        // Discovered root from a subdirectory, and a typed relative root.
+        refused(&fixture, &fixture.subdir, &rerun)?;
+        let mut typed_root = rerun.to_vec();
+        typed_root.extend(["--root", "../.."]);
+        refused(&fixture, &fixture.subdir, &typed_root)?;
+        outside_is_empty(&outside)?;
+
+        // Control: a normal directory is written under the root.
+        std::fs::remove_file(fixture.root.join(".ripr"))
+            .map_err(|error| format!("unlink: {error}"))?;
+        fixture.run_ok(&fixture.subdir, &rerun)?;
+        fixture.assert_file(".ripr/rerun.txt")?;
+        fixture.assert_untouched(&fixture.subdir, "rerun control")
+    }
+
     #[test]
     fn plus_refuses_a_linked_target_tree_under_the_root() -> Result<(), String> {
         let fixture = Fixture::new("root-linked-plus")?;
