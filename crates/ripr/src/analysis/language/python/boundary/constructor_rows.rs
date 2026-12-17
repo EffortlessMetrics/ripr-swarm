@@ -389,7 +389,8 @@ fn module_rebinds(module: &Mod, name: &str) -> bool {
             statement,
             Stmt::ImportFrom(import) if import.module.as_deref().is_some_and(|module| {
                 matches!(module, "typing" | "typing_extensions")
-            }) && import.names.iter().all(|alias| alias.asname.is_none())
+            }) && import.level.is_none_or(|level| level.to_u32() == 0)
+                && import.names.iter().all(|alias| alias.asname.is_none())
         )
     })
 }
@@ -435,7 +436,10 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
     let from_dataclasses = |statement: &Stmt| {
         matches!(
             statement,
+            // An absolute import only: `from .dataclasses import dataclass`
+            // can name a local wrapper (#18123 review).
             Stmt::ImportFrom(import) if import.module.as_deref() == Some("dataclasses")
+                && import.level.is_none_or(|level| level.to_u32() == 0)
                 && import.names.iter().any(|alias| {
                     alias.name.as_str() == "dataclass" && alias.asname.is_none()
                 })
