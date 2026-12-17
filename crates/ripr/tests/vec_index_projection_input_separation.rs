@@ -190,15 +190,25 @@ fn swapped_operands_at_separating_input_stay_exposed() -> Result<(), String> {
     )
 }
 
-// Parity only, not a correctness row: the fold cannot read a `let`-bound
-// argument, so today both forms keep their credit although `weight(0)` is
-// the same under both versions. That older reading is tracked in #17988;
-// when it is repaired both sides move together and this row still holds.
+// #17956: a `let`-bound integer literal is read as the literal, so both
+// forms fold `weight(0)` on both versions and neither reads `exposed`.
 #[test]
 fn let_bound_zero_input_matches_bare_call() -> Result<(), String> {
     assert_parity(
         "        let z = 0;\n        assert_eq!(vec![crate::weight(z)][0], 0);",
         "        let z = 0;\n        assert_eq!(crate::weight(z), 0);",
+    )?;
+    assert_class(
+        "        let z = 0;\n        assert_eq!(vec![crate::weight(z)][0], 0);",
+        ExposureClass::WeaklyExposed,
+    )
+}
+
+#[test]
+fn let_bound_separating_input_stays_exposed() -> Result<(), String> {
+    assert_class(
+        "        let z = 4;\n        assert_eq!(vec![crate::weight(z)][0], 12);",
+        ExposureClass::Exposed,
     )
 }
 

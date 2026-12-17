@@ -472,7 +472,11 @@ fn run_refusing(mut options: RerunOptions) -> Result<(), String> {
         render_human(&report)
     };
     if let Some(out) = options.out {
-        let out = resolve_output_path(&input.root, &out);
+        // #19644: a typed relative `--out` is judged against the resolved
+        // root before it is joined, so a committed `.ripr` or `target` link
+        // under a root found from a subdirectory cannot redirect the write.
+        let out = super::commands::anchor_contained_output(&input.root, &out)
+            .map_err(|err| refuse(CoreError::from(err)))?;
         write_text_file(&out, &rendered).map_err(|err| refuse(CoreError::from(err)))?;
         println!("Wrote {}", crate::output::path::human_path(&out));
     } else {
@@ -2048,19 +2052,14 @@ fn parse_changed_test_selector(selector: &str) -> Result<(PathBuf, Option<String
     Ok((PathBuf::from(file), node))
 }
 
-fn resolve_output_path(root: &Path, out: &Path) -> PathBuf {
-    if out.is_absolute() {
-        out.to_path_buf()
-    } else {
-        root.join(out)
-    }
-}
-
 fn display_path(path: &Path) -> String {
     crate::output::path::fold_verbatim_on_host(path.to_string_lossy().replace('\\', "/"))
 }
 
 fn write_text_file(path: &Path, rendered: &str) -> Result<(), String> {
+    // A root of `.` keeps the typed spelling, which is judged against the
+    // current directory here.
+    crate::atomic_file::ensure_relative_output_contained(path)?;
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

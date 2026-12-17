@@ -805,34 +805,53 @@ pub(super) fn calls_opaque_attribute(
         .collect();
     let mut bound = parameter_names.clone();
     statement_bound_names(body, &mut bound);
+    // A lambda parameter or comprehension target can shadow a builtin
+    // (`[max(x) for max in fs]`; review round 2 on #19501), but only for
+    // calls inside that expression (#19513). The whole expression counts,
+    // so a lambda default or a first iterable, which run outside its scope,
+    // stay withheld too.
+    let mut scoped: Vec<(TextRange, Vec<String>)> = Vec::new();
     let mut opaque = false;
     let mut visit = |expr: &Expr| match expr {
         Expr::NamedExpr(named) => binding_targets(&named.target, &mut bound),
-        // A lambda parameter or comprehension target can shadow a builtin
-        // (`[max(x) for max in fs]`; review round 2 on #19501).
         Expr::Lambda(lambda) => {
             let args = &lambda.args;
+            let mut names = Vec::new();
             for arg in args
                 .posonlyargs
                 .iter()
                 .chain(&args.args)
                 .chain(&args.kwonlyargs)
             {
-                bound.push(arg.def.arg.to_string());
+                names.push(arg.def.arg.to_string());
             }
             for arg in args.vararg.iter().chain(args.kwarg.iter()) {
-                bound.push(arg.arg.to_string());
+                names.push(arg.arg.to_string());
             }
+            scoped.push((lambda.range(), names));
         }
-        Expr::ListComp(node) => comprehension_targets(&node.generators, &mut bound),
-        Expr::SetComp(node) => comprehension_targets(&node.generators, &mut bound),
-        Expr::DictComp(node) => comprehension_targets(&node.generators, &mut bound),
-        Expr::GeneratorExp(node) => comprehension_targets(&node.generators, &mut bound),
+        Expr::ListComp(node) => scoped.push((node.range(), comprehension_names(&node.generators))),
+        Expr::SetComp(node) => scoped.push((node.range(), comprehension_names(&node.generators))),
+        Expr::DictComp(node) => scoped.push((node.range(), comprehension_names(&node.generators))),
+        Expr::GeneratorExp(node) => {
+            scoped.push((node.range(), comprehension_names(&node.generators)));
+        }
         Expr::Call(call) => {
             opaque |= match call.func.as_ref() {
-                Expr::Attribute(attribute) => {
-                    !matches!(attribute.value.as_ref(), Expr::Constant(_))
-                }
+                Expr::Attribute(attribute) => match attribute.value.as_ref() {
+                    Expr::Constant(_) => false,
+                    // A display of constants only (`{"on": False}.get("on")`,
+                    // `[1, 2].index(x)`) holds no project object either
+                    // (#19513), unless the method is handed a callable it
+                    // could run (`[3, 1].sort(key=score)`).
+                    receiver if is_constant_display(receiver) => {
+                        call.keywords.iter().any(|keyword| {
+                            matches!(keyword.arg.as_deref(), None | Some("key"))
+                                && !matches!(keyword.value, Expr::Lambda(_))
+                        })
+                    }
+                    _ => true,
+                },
                 Expr::Name(_) => false,
                 _ => true,
             };
@@ -860,8 +879,12 @@ pub(super) fn calls_opaque_attribute(
                 matches!(keyword.arg.as_deref(), None | Some("key"))
                     && !matches!(keyword.value, Expr::Lambda(_))
             });
+            let shadowed_here = scoped.iter().any(|(range, names)| {
+                range.contains_range(call.range()) && names.iter().any(|bound| bound == name)
+            });
             opaque_bare |= !super::row_reach::SAFE_BARE_CALLS.contains(&name)
                 || bound.iter().any(|bound| bound == name)
+                || shadowed_here
                 || hands_callable;
         }
     };
@@ -914,9 +937,31 @@ fn binding_targets(expr: &Expr, out: &mut Vec<String>) {
     }
 }
 
-fn comprehension_targets(generators: &[Comprehension], out: &mut Vec<String>) {
+/// The names a comprehension's targets bind in its own scope.
+fn comprehension_names(generators: &[Comprehension]) -> Vec<String> {
+    let mut names = Vec::new();
     for generator in generators {
-        binding_targets(&generator.target, out);
+        binding_targets(&generator.target, &mut names);
+    }
+    names
+}
+
+/// A list, tuple, set or dict display whose elements are all constants, at
+/// any depth, with no unpacking (`[1, (2, "a")]`, `{"on": False}`).
+fn is_constant_display(expr: &Expr) -> bool {
+    let constant_or_display =
+        |expr: &Expr| matches!(expr, Expr::Constant(_)) || is_constant_display(expr);
+    match expr {
+        Expr::List(node) => node.elts.iter().all(constant_or_display),
+        Expr::Tuple(node) => node.elts.iter().all(constant_or_display),
+        Expr::Set(node) => node.elts.iter().all(constant_or_display),
+        Expr::Dict(node) => {
+            node.keys
+                .iter()
+                .all(|key| key.as_ref().is_some_and(constant_or_display))
+                && node.values.iter().all(constant_or_display)
+        }
+        _ => false,
     }
 }
 
