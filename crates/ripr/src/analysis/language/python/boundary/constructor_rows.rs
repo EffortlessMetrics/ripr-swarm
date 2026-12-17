@@ -37,7 +37,9 @@ use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names, 
 use crate::analysis::language::python::module_constants::{
     visit_exprs_in_statements, visit_statements, walk_expr,
 };
-use crate::analysis::language::python::related_tests::python_text_hides_code;
+use crate::analysis::language::python::related_tests::{
+    import_source_module_matches_owner, python_text_hides_code,
+};
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::{OwnerKind, PythonParameter};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
@@ -85,7 +87,8 @@ pub(super) fn constructor_call_rows(
             || candidate_unread
             || may_build_otherwise(candidate.test, &names)
             || reads_value_built_elsewhere(candidate.test, &names)
-            || file_names_class_outside_tests(candidate.test, class)
+            || file_names_class_outside_tests(candidate.test, class, &names)
+            || imports_class_from_elsewhere(candidate.test, &stand_in, class)
         {
             return None;
         }
@@ -256,6 +259,12 @@ fn dataclass_inputs(
     // or inside a class-level `if`) changes the default the field reader
     // took (#18123 review): each field must be bound exactly once.
     let module = parse_module_result(&owner.file, owner_source).ok()?;
+    if !decorators
+        .first()
+        .is_some_and(|decorator| standard_dataclass_decorator(&module, decorator))
+    {
+        return None;
+    }
     if parameters
         .iter()
         .any(|parameter| class_scope_bindings(&module, class, &parameter.name) != 1)
@@ -353,15 +362,25 @@ fn plain_annotation(module: &Mod, annotation: &Expr) -> bool {
 /// Whether any module statement outside function and class bodies binds
 /// `name` other than by `from typing import <name>` (no `as`).
 fn module_rebinds(module: &Mod, name: &str) -> bool {
-    fn any(block: &[Stmt], name: &str) -> bool {
+    module_binds_other_than(module, name, &|statement| {
+        matches!(
+            statement,
+            Stmt::ImportFrom(import) if import.module.as_deref().is_some_and(|module| {
+                matches!(module, "typing" | "typing_extensions")
+            }) && import.names.iter().all(|alias| alias.asname.is_none())
+        )
+    })
+}
+
+/// Whether any module statement outside function and class bodies binds
+/// `name` other than by a statement `allowed` accepts. A `match` statement
+/// counts as binding every name: its capture patterns are not read
+/// (#18123 review).
+fn module_binds_other_than(module: &Mod, name: &str, allowed: &dyn Fn(&Stmt) -> bool) -> bool {
+    fn any(block: &[Stmt], name: &str, allowed: &dyn Fn(&Stmt) -> bool) -> bool {
         block.iter().any(|statement| {
-            let typing_import = matches!(
-                statement,
-                Stmt::ImportFrom(import) if import.module.as_deref().is_some_and(|module| {
-                    matches!(module, "typing" | "typing_extensions")
-                }) && import.names.iter().all(|alias| alias.asname.is_none())
-            );
-            (statement_assigns(statement, name) && !typing_import)
+            matches!(statement, Stmt::Match(_))
+                || (statement_assigns(statement, name) && !allowed(statement))
                 || matches!(
                     statement,
                     Stmt::FunctionDef(function) if function.name.as_str() == name
@@ -376,13 +395,43 @@ fn module_rebinds(module: &Mod, name: &str) -> bool {
                     Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
                 ) && nested_blocks(statement)
                     .into_iter()
-                    .any(|inner| any(inner, name)))
+                    .any(|inner| any(inner, name, allowed)))
         })
     }
     let Mod::Module(module) = module else {
         return true;
     };
-    any(&module.body, name)
+    any(&module.body, name, allowed)
+}
+
+/// Whether the `@dataclass` / `@dataclasses.dataclass` decorator names the
+/// standard-library decorator: `dataclass` bound only by `from dataclasses
+/// import dataclass`, or `dataclasses` only by `import dataclasses`. A
+/// module-level wrapper of the same name can rewrite defaults (#18123
+/// review).
+fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
+    let from_dataclasses = |statement: &Stmt| {
+        matches!(
+            statement,
+            Stmt::ImportFrom(import) if import.module.as_deref() == Some("dataclasses")
+                && import.names.iter().any(|alias| {
+                    alias.name.as_str() == "dataclass" && alias.asname.is_none()
+                })
+        )
+    };
+    let import_dataclasses = |statement: &Stmt| {
+        matches!(
+            statement,
+            Stmt::Import(import) if import.names.iter().any(|alias| {
+                alias.name.as_str() == "dataclasses" && alias.asname.is_none()
+            })
+        )
+    };
+    if decorator.starts_with("@dataclasses.") {
+        !module_binds_other_than(module, "dataclasses", &import_dataclasses)
+    } else {
+        !module_binds_other_than(module, "dataclass", &from_dataclasses)
+    }
 }
 
 /// Whether the module imports from `typing`, `typing_extensions` or
@@ -489,6 +538,9 @@ fn method_stores(
     if !definition.bases.is_empty()
         || !definition.keywords.is_empty()
         || (owner.name == "__init__" && !definition.decorator_list.is_empty())
+        // A class-level `match` can rebind a field through a capture
+        // pattern, which the binding counts do not read (#18123 review).
+        || class_body_binds(&module, class, |statement| matches!(statement, Stmt::Match(_)))
         || ATTRIBUTE_HOOKS
             .iter()
             .any(|hook| defines_method(&module, class, hook))
@@ -591,7 +643,11 @@ fn method_body<'m>(module: &'m Mod, class: &str, method: &str) -> Option<&'m [St
             || matches!(statement, Stmt::AsyncFunctionDef(function) if function.name.as_str() == method)
     });
     match (methods.next(), methods.next()) {
-        (Some(Stmt::FunctionDef(function)), None) => Some(function.body.as_slice()),
+        // A method decorator can rewrite the arguments before the body runs
+        // (#18123 review).
+        (Some(Stmt::FunctionDef(function)), None) if function.decorator_list.is_empty() => {
+            Some(function.body.as_slice())
+        }
         _ => None,
     }
 }
@@ -935,6 +991,16 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
     // a name is scanned whole (#18123 review).
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
     let shadowed = shadowed_names(test);
+    // A call whose callee is not a name (`builders[0](0)`, `get()(0)`) can
+    // run a factory the name scan never sees (#18123 review).
+    for (position, ch) in body.char_indices() {
+        if ch == '(' && !python_text_hides_code(body, position) {
+            let before = body[..position].trim_end_matches([' ', '\t']);
+            if before.ends_with([']', ')']) {
+                return true;
+            }
+        }
+    }
     let next_is_call = |end: usize| body[end..].trim_start().starts_with('(');
     // The class named without a call.
     for name in names {
@@ -1117,6 +1183,15 @@ fn shadowed_names(test: &PythonTest) -> Option<BTreeSet<String>> {
     {
         bound.insert(argument.def.arg.to_string());
     }
+    // A `match` capture pattern binds names the scans below do not read
+    // (#18123 review).
+    let mut has_match = false;
+    visit_statements(statements, &mut |statement| {
+        has_match |= matches!(statement, Stmt::Match(_));
+    });
+    if has_match {
+        return None;
+    }
     bound_names(statements, &mut bound);
     // Expression-level bindings: `(abs := build)`, a comprehension target
     // and a lambda parameter can each rebind a builtin's name (#18123
@@ -1166,11 +1241,30 @@ fn shadowed_names(test: &PythonTest) -> Option<BTreeSet<String>> {
 /// (#18123 review). An instance built there can sit on the boundary and be
 /// asserted by a test that never calls the class, so the rows from the tests
 /// that do call it are not the input set. Unknown (not read) counts as named.
-fn file_names_class_outside_tests(test: &PythonTest, class: &str) -> bool {
+fn file_names_class_outside_tests(test: &PythonTest, class: &str, names: &[String]) -> bool {
+    // Every spelling the call reader accepts counts, so a module-level
+    // `CACHED = C(0)` under `from src.shop import Config as C` does too
+    // (#18123 review).
     test.constant_rebinding
         .outside_test_names
         .as_deref()
-        .is_none_or(|outside| outside.iter().any(|name| name == class))
+        .is_none_or(|outside| {
+            outside
+                .iter()
+                .any(|name| name == class || names.contains(name))
+        })
+}
+
+/// Whether the test file imports a name `class` under another alias from a
+/// module that does not identify the owner (`from other import Config as
+/// OtherConfig`): the call reader would read that alias's calls as calls of
+/// the owner's class (#18123 review).
+fn imports_class_from_elsewhere(test: &PythonTest, stand_in: &PythonOwner, class: &str) -> bool {
+    test.imports.iter().any(|import| {
+        import.imported == class
+            && import.alias != class
+            && !import_source_module_matches_owner(import, stand_in, &test.file)
+    })
 }
 
 /// Whether the test reads a value it did not build in its own body (#18123

@@ -3286,6 +3286,21 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // An ordinary `object` base abstains too: a conservative trade-off.
     let plain_object = init.replace("class Config:", "class Config(object):");
     assert_ne!(plain_object, init);
+    // #18123 review (15e01ded): a module-level `dataclass` wrapper, a
+    // decorated constructor method and a class-level `match` capture can
+    // each change the value the guard reads.
+    let shadowed_dataclass = format!(
+        "import dataclasses\n\n\ndef dataclass(cls):\n    return dataclasses.dataclass(cls)\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let decorated_init = format!(
+        "def wrap(f):\n    return f\n\n\nclass Config:\n    @wrap\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
+    let decorated_post_init = format!(
+        "from dataclasses import dataclass\n\n\ndef wrap(f):\n    return f\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    @wrap\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let class_match = format!(
+        "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}\n    match 0:\n        case retries:\n            pass\n"
+    );
     let receiver_call = format!(
         "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        self.normalize()\n        if self.retries <= 0:\n{raise}\n    def normalize(self):\n        self.retries = max(self.retries, 0)\n"
     );
@@ -3314,6 +3329,8 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (based.as_str(), 8),
         (rebound_object.as_str(), 12),
         (plain_object.as_str(), 4),
+        (shadowed_dataclass.as_str(), 13),
+        (class_match.as_str(), 9),
         (receiver_call.as_str(), 5),
         (receiver_property.as_str(), 5),
     ] {
@@ -3355,6 +3372,24 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         ),
         "Optional[int] field"
     );
+    // A decorated constructor method may not read the call's arguments. The
+    // rows abstain; today the finding already reads `static_unknown`
+    // (no strong oracle) before the rows run, so this pins that no unmatched
+    // cap appears rather than discriminating the decorator check.
+    for (owner, line) in [
+        (decorated_init.as_str(), 9),
+        (decorated_post_init.as_str(), 14),
+    ] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, off_boundary),
+            false,
+            Some(owner),
+        )?;
+        assert!(!reading(finding).2, "{owner}");
+    }
     // #18123 review: `Config()` takes the default that the later
     // `retries, other = 0, 1` rebinds (0, on the boundary), not the 3 the
     // field reader saw, so the rows abstain rather than report the boundary
@@ -3396,6 +3431,15 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (factory_imports, "chosen = (abs := build)\n    cfg = abs(0)"),
         (factory_imports, "cfg = [abs(0) for abs in [build]][0]"),
         (factory_imports, "cfg = (lambda abs: abs(0))(build)"),
+        (
+            factory_imports,
+            "match build:\n        case abs:\n            cfg = abs(0)",
+        ),
+        (
+            factory_imports,
+            "builders = [build]\n    cfg = builders[0](0)",
+        ),
+        (factory_imports, "cfg = (build)(0)"),
     ] {
         let test = format!(
             "{off_boundary}\n\ndef test_built():\n    assert Config(retries=5).retries == 5\n    {built}\n    assert cfg.retries == 0\n"
@@ -3418,10 +3462,65 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             "{off_boundary}\n\ndef test_listed():\n    {receiver} = [Config(retries=2)]\n    {receiver}.append(Config(retries=5))\n    assert {receiver}[1].retries == 5\n"
         )
     };
-    assert_eq!(
-        classify_with_owner_source(init, 4, old, &test_module(imports, &listed("données")))?,
-        classify_with_owner_source(init, 4, old, &test_module(imports, &listed("items")))?,
-    );
+    for receiver in ["données", "items"] {
+        let finding = classify_finding_with_source(
+            init,
+            4,
+            old,
+            &test_module(imports, &listed(receiver)),
+            false,
+            Some(init),
+        )?;
+        assert_eq!(
+            reading(finding),
+            (
+                ExposureClass::WeaklyExposed,
+                Some("strong_oracle_observes_changed_sink_token".to_string()),
+                true,
+            ),
+            "{receiver}"
+        );
+    }
+    // #18123 review (15e01ded): an alias of the class from another module is
+    // not the owner's class, and a module-level construction under an alias
+    // of the owner's class is outside the test; both abstain. An alias from
+    // the owner's own module keeps the rows.
+    let foreign =
+        "import pytest\n\nfrom src.shop import Config\nfrom other import Config as OtherConfig";
+    let own_alias =
+        "import pytest\n\nfrom src.shop import Config\nfrom src.shop import Config as C";
+    for (imports, test, unmatched) in [
+        (
+            foreign,
+            format!(
+                "{off_boundary}\n\ndef test_other():\n    assert OtherConfig(retries=5).retries == 5\n"
+            ),
+            false,
+        ),
+        (
+            own_alias,
+            format!(
+                "CACHED = C(0)\n\n\n{off_boundary}\n\ndef test_cached():\n    assert Config(retries=5).retries == 5\n"
+            ),
+            false,
+        ),
+        (
+            own_alias,
+            format!("{off_boundary}\n\ndef test_alias():\n    assert C(retries=5).retries == 5\n"),
+            true,
+        ),
+    ] {
+        let finding = classify_finding_with_source(
+            init,
+            4,
+            old,
+            &test_module(imports, &test),
+            false,
+            Some(init),
+        )?;
+        assert_eq!(reading(finding).2, unmatched, "{imports}\n{test}");
+    }
+
     Ok(())
 }
 
