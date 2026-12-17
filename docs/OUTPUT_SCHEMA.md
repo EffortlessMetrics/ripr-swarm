@@ -22784,7 +22784,8 @@ omitted entirely; the Markdown panel distinguishes the two, rendering
 `- none` for the first and `- not_available` for the second. When delta
 fields are computed (baseline supplied and a readable current actionable
 count), `gap_delta_note` is absent. With a baseline but no readable current
-count, the delta fields are null and `gap_delta_note` names the missing input.
+count, or a baseline whose `gaps.total_actionable` is not a number, the delta
+fields are null and `gap_delta_note` names the missing input.
 
 Field sources:
 
@@ -22877,7 +22878,7 @@ targeted-rerun receipt shape:
     "direct_call_names": ["discounted_total"]
   },
   "cache": {
-    "schema_version": "1.72",
+    "schema_version": "1.73",
     "reuse_state": "reused_file_facts",
     "file_fact_status": "hits_2_misses_0_corrupt_0_store_errors_0",
     "hits": 2,

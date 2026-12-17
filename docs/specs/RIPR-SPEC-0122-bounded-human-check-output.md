@@ -333,10 +333,12 @@ decisive stages behind a remainder count (#4324):
 The digest keeps that one `Terms:` pointer beside the compact line on runs that
 print no legend block, so the finding, its missing evidence and its next step
 stay adjacent. On a first run (and on `--legend`) the full legend prints once,
-after the top finding and its routes (`Next:` drill-down and any repair or stub
-start), under an `Evidence terms:` heading (#10481), and the `Terms:` pointer is
-omitted: telling the reader to rerun with `--legend` above the legend the same
-output already shows is a doubled, circular line (#17342):
+under an `Evidence terms:` heading (#10481), and the `Terms:` pointer is
+omitted: telling the reader to rerun with `--legend` beside the legend the same
+output already shows is a doubled, circular line (#17342). The block closes the
+report header, above `Start here:`, so the last rows of the report are the
+finding's own routes (`Next:` drill-down and any repair or stub start) and an
+80x24 terminal ends on the next action, not on the glossary (#17835):
 
 ```text
   Evidence terms:
@@ -370,8 +372,8 @@ rendered; later runs omit the block and keep only the `Terms:` pointer to
 callers and an unwritable output tree always get the full legend (#10481).
 No legend block renders when there is no selected digest (empty, all-suppressed,
 base-side-only, or unresolved-currentness-only findings). The block adds a fixed
-twelve lines (the `Evidence terms:` heading and eleven legend lines) after the
-routes and replaces the one `Terms:` pointer line, so a first run is eleven lines
+twelve lines (the `Evidence terms:` heading and eleven legend lines) above
+`Start here:` and replaces the one `Terms:` pointer line, so a first run is eleven lines
 longer than a later run; it does not expand the per-stage detail window. Full human and
 machine formats retain their existing contracts. This addresses item 1 and #9244
 item 4 only; the shared class vocabulary and per-class discoverability in items 2
@@ -946,7 +948,7 @@ literal the owner does not return are refused by name.
 | State | Meaning |
 | --- | --- |
 | `top_gap` | A non-preview, non-exposed finding was selected as the first safe repair or inspection candidate. The human action line points at the instruction the digest prints (#14173): `Safe next action: follow the Next step below; this is static advisory evidence only` when the digest carries a `Next step` line, and `Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only` when it carries none. |
-| `no_actionable_gap` | Only `exposed` visible findings were selected; the output is not runtime proof or test adequacy. The human lines split this state in two (#14080). When the shared check verification verdict is complete (the decision behind the agent format's `verify=complete`), no finding is suppressed or withheld, and every finding is `exposed`, they read `State: no test gap found` and `Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run`. Otherwise the state reads `no gap selected for repair` (a run whose only findings are removed lines reads `every finding left is on removed code, which is never an edit target`; see Removed-code-only runs) and the action line says none is needed for this change, counts the other findings that did not read as noticed, and ends with the same static-reading sentence. |
+| `no_actionable_gap` | Only `exposed` visible findings were selected; the output is not runtime proof or test adequacy. The human lines split this state in two (#14080). When the shared check verification verdict is complete (the decision behind the agent format's `verify=complete`), no finding is suppressed or withheld, and every finding is `exposed`, they read `State: no test gap found` and `Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run`. Otherwise the state reads `no gap selected for repair` (a run whose only findings are removed lines reads `every finding left is on removed code, so ripr suggests no new test`; see Removed-code-only runs, whose action line asks the user to check the removal instead); when some finding left is not a removed line, the action line says none is needed for this change, counts the other findings that did not read as noticed, and ends with the same static-reading sentence. |
 | `preview_limited` | The selected finding is from a preview-language adapter; evidence is advisory until the preview contract explicitly promotes it. |
 | `static_limited` | The selected finding is no-path, unknown, or carries a producer-owned typed static limitation. A typed limitation remains authoritative even when the retained classification is `reachable_unrevealed` or `weakly_exposed`; inspect the named limitation before treating it as repair-ready. When a selected `no_static_path` finding has no typed limitation, review the unresolved static path and existing tests instead. The finding classification does not change. |
 | `missing_scope` | The run produced no findings because no analysis scope was provided. This empty output is not an all-clear. |
@@ -1329,13 +1331,16 @@ unchanged, and the lines claim no runtime outcome.
 
 When no finding is selected and every omitted finding is a removed line
 (`source_currentness: base_deleted`), the `State:` line reads `every finding
-left is on removed code, which is never an edit target` instead of `no gap
+left is on removed code, so ripr suggests no new test` instead of `no gap
 selected for repair`. It describes the findings left after suppression, not
 the whole diff: a policy-suppressed finding on added code is not counted, so
 the line does not claim the diff only removes code.
 
-The `Safe next action` line says that the diff removes code, that removed code is never an edit target, and so
-nothing is selected for repair. It then gives the static evidence on the
+The `Safe next action` line says that the diff removes code, so ripr
+suggests no new test, and what the user can still check: a test that appears
+to check removed behavior may need updating, and removed behavior no test
+checks deserves a manual look (#17401: the earlier wording read as "nothing to
+check" on a deletion-only diff). It then gives the static evidence on the
 removed code as class counts in the Summary line's plain words and order
 (`appear noticed by tests`, `partly noticed`, `reached but not noticed`,
 `no test path`, `unclear`), leaving out zero counts, and points to
