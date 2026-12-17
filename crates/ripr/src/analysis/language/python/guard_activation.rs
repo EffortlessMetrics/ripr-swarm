@@ -169,8 +169,25 @@ fn guarded_arm_gap(
             .cloned()
             .collect()
     };
-    let readable_exits = readable_whole(&early_exits);
-    let readable_chains = readable_whole(&else_chains);
+    // `p in COLORS` on a module tuple constant reads as the display it
+    // names (`membership_constant.rs`); any other condition is unchanged.
+    let spelled = |list: Vec<(usize, String)>| -> Vec<(usize, String)> {
+        list.into_iter()
+            .map(|(line, condition)| {
+                let condition = super::membership_constant::spell_module_tuples(
+                    &condition,
+                    line,
+                    owner,
+                    owner_source,
+                    related_candidates,
+                );
+                (line, condition)
+            })
+            .collect()
+    };
+    let readable_guards = spelled(readable_guards);
+    let readable_exits = spelled(readable_whole(&early_exits));
+    let readable_chains = spelled(readable_whole(&else_chains));
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
         strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
