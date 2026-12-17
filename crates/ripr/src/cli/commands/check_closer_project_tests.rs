@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::super::tests::unique_command_test_dir;
 use super::{SkippedProject, skipped_closer_project, skipped_closer_project_note};
 use crate::domain::LanguageId;

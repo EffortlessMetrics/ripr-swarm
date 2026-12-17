@@ -3466,6 +3466,15 @@ Controls that keep reading `exposed`: the pin alone, a pin plus a passing
 literal assertion (`assert_eq!(2, 2)`), a pin plus `if cond { panic!() }`, and
 a `Vec` the test mutates before indexing.
 
+The full-repo audit reads the same tests (#19208). Its seam grip drops every
+assertion of such a test that the shared gate refuses for the statement,
+keeping smoke oracles as `check` does, so the seam reads `reachable_unrevealed`
+(or `weakly_gripped` beside `None.unwrap()`) where it read `strongly_gripped`.
+The gate is the one `admits` reads, in the same feature and provenance
+context, and it reads every credited assertion, including one through a local
+bound from the owner. The rest are asked only when the cached gate already
+refuses the test's first credited assertion.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
@@ -4794,7 +4803,12 @@ unmet condition keeps today's reading:
    The owner's name inside a comment or a string of the test (an assertion
    message, a `println!` format string) is prose, not a call: mentions are
    counted with comment and string contents erased, so prose neither makes a
-   test name the owner nor counts as a call the fold did not see (#17956).
+   test name the owner nor counts as a call the fold did not see (#17956). An
+   argument that is a plain name resolves to an integer literal only when the
+   code of the test spells that name exactly twice: as the binder of one
+   immutable `let name = <integer literal>;` whose block is still open at
+   the call, and as the argument. Any other spelling leaves the fold unread
+   (#17956).
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
@@ -4828,6 +4842,44 @@ owner would already make condition 2 fail. The reading only downgrades; a
 fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
+
+#### A two-factor product pinned only at a zero factor (#19699)
+
+Condition 4 leaves an equivalent rewrite alone, so `unit * qty` rewritten as
+`qty * unit` kept its credit under `assert_eq!(order_cost(7, 0), 0)`. That
+test says only that zero times anything is zero: `cargo test` still passes
+with `qty / unit` in place of the product. The changed product therefore gets
+weak infection evidence when all of these hold:
+
+1. The probe is a `return_value` probe that carries its `before` text, and
+   the changed text occurs exactly once in the owner's body. The same guards
+   as the same-value reading apply: no other function calls the owner by
+   name, and the workspace rebinds no integer type name or assertion macro.
+2. The changed text and its `before` text are each `a * b`, where each side
+   is a bare name or an integer literal. Two factors only: a longer product
+   may overflow in an earlier step before the zero is read, and a call or a
+   field as a factor may do anything.
+3. One factor of both products is a parameter of the owner declared as a
+   plain immutable name of a primitive integer type. The owner is a free
+   function, no other pattern in it binds that name, and its body holds no
+   macro call.
+4. At least one related test names the owner, and every mention of the
+   owner in the code of every such test is a call, bare or behind a plain
+   module path, that passes a literal zero (`0`, `0u64`, `0x0`) for such a
+   parameter. A method call, a turbofish, the owner used as a value, a
+   wrong argument count, a zero behind a `let`, or a local `fn` or `let` with
+   the owner's name leaves the reading unchanged. The other arguments are not
+   read, so a loop variable or a helper call in their place does not matter.
+
+Both versions are then zero at every call whatever the other factor is. The
+summary says that every related test passes a literal zero for one factor of
+the changed product, so no test input shows how the factors combine. One call
+with both factors nonzero (`order_cost(7, 3)`) keeps the earlier reading. The
+reading only downgrades and is not a runtime claim. Float products, bit
+operators with an absorbing operand and `min`/`max` at a bound are not read.
+
+Proof: `crates/ripr/tests/zero_factor_product_19699.rs` and the unit rows in
+`value_contradiction/zero_factor/tests.rs`.
 
 #### Integer widths in range-shaped tails (#17067)
 

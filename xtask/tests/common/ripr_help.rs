@@ -89,9 +89,12 @@ pub(super) fn capture_with_cleanup(
                 let mut group_cleanup: Result<(), String> = Ok(());
                 let mut reap = child.terminate_tree();
                 cleanup_observer(&mut group_cleanup, &mut reap);
-                let mut error = format!(
-                    "help proof command exceeded {budget:?} or could not be observed: {observation:?}"
-                );
+                let mut error = match observation {
+                    Ok(None) => stall_error(budget),
+                    observation => format!(
+                        "help proof command exceeded {budget:?} or could not be observed: {observation:?}"
+                    ),
+                };
                 if let Err(cleanup) = group_cleanup {
                     error.push_str(&format!("; process-group cleanup failed: {cleanup}"));
                 }
@@ -107,6 +110,45 @@ pub(super) fn capture_with_cleanup(
         stdout: help_capture_io::read_capture(&stdout)?,
         stderr: help_capture_io::read_capture(&stderr)?,
     })
+}
+
+/// Budget for one help command or prepared-custody check on a quiet runner.
+const HELP_BUDGET: Duration = Duration::from_secs(30);
+/// Budget for the single retry after a first attempt that never exited.
+const HELP_RETRY_BUDGET: Duration = Duration::from_mins(2);
+
+/// Runs a help-proof command, retrying once with `retry_budget` only when the
+/// first attempt never exited within `budget` and was cleaned up (#19637).
+/// A 13 ms help call has stalled past 30 s on a merge-queue runner building
+/// ~15 groups, ejecting the entry and every group behind it. A real hang still
+/// fails after both budgets. Every other outcome, including a non-zero exit,
+/// an observation error or a cleanup failure, returns at once.
+pub(super) fn capture_retrying_a_stall(
+    mut make: impl FnMut() -> Result<Command, String>,
+    budget: Duration,
+    retry_budget: Duration,
+) -> Result<Output, String> {
+    let started = Instant::now();
+    let first = match capture(make()?, budget, true) {
+        Err(error) if error == stall_error(budget) => error,
+        other => return other,
+    };
+    let first_elapsed = started.elapsed();
+    let retried = Instant::now();
+    capture(make()?, retry_budget, true).map_err(|error| {
+        format!(
+            "{error}; this was the one retry, after a first attempt that \
+             stopped at {first_elapsed:.1?} ({first}); retry ran {:.1?}. \
+             Time the command on an idle machine: a repeat there is a real hang",
+            retried.elapsed()
+        )
+    })
+}
+
+/// The exact error `capture` returns for an attempt that never exited and
+/// whose cleanup succeeded; anything longer carries a cleanup failure.
+fn stall_error(budget: Duration) -> String {
+    format!("help proof command exceeded {budget:?} or could not be observed: Ok(None)")
 }
 
 pub fn run(command: Command) -> Result<Output, String> {
@@ -385,15 +427,18 @@ fn prepared_help_binary() -> Result<Option<PathBuf>, String> {
         .get_or_init(|| {
             let root = workspace();
             let started = Instant::now();
-            let mut command = Command::new("python3");
-            command
-                .args(["-I"])
-                .arg(root.join("tools/ci/guide-help.py"))
-                .args(["verify", "--root"])
-                .arg(&root)
-                .current_dir(&root);
+            let custody = || {
+                let mut command = Command::new("python3");
+                command
+                    .args(["-I"])
+                    .arg(root.join("tools/ci/guide-help.py"))
+                    .args(["verify", "--root"])
+                    .arg(&root)
+                    .current_dir(&root);
+                Ok(command)
+            };
             let output = require_success(
-                capture(command, Duration::from_secs(30), true)?,
+                capture_retrying_a_stall(custody, HELP_BUDGET, HELP_RETRY_BUDGET)?,
                 "prepared guide help custody",
             )?;
             let selected = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
@@ -424,9 +469,13 @@ fn help_binary(args: &[&str]) -> Result<PathBuf, String> {
 }
 
 pub fn run_ripr(args: &[&str]) -> Result<Output, String> {
-    let mut command = Command::new(help_binary(args)?);
-    command.args(args).current_dir(workspace());
-    capture(command, Duration::from_secs(30), true)
+    let binary = help_binary(args)?;
+    let help = || {
+        let mut command = Command::new(&binary);
+        command.args(args).current_dir(workspace());
+        Ok(command)
+    };
+    capture_retrying_a_stall(help, HELP_BUDGET, HELP_RETRY_BUDGET)
 }
 
 pub fn rendered_help(args: &[&str]) -> Result<String, String> {

@@ -9283,6 +9283,33 @@ fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
             r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", d.items));"#,
             true,
         ),
+        // #19658: deeper nesting and the lossy readers `.len()`, `[N]` and
+        // `.iter().collect::<Vec<_>>()`, carried alike by both sides.
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", format!("{:?}", format!("{:?}", c.items))), format!("{:?}", format!("{:?}", format!("{:?}", make_bag(20).items))));"#,
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.len(), make_bag(20).items.len());",
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items.len()), format!("{:?}", make_bag(20).items.len()));"#,
+            true,
+        ),
+        ("", "assert_eq!(c.items[0], make_bag(20).items[0]);", true),
+        (
+            "",
+            "assert_eq!(c.items.iter().collect::<Vec<_>>(), make_bag(20).items.iter().collect::<Vec<_>>());",
+            true,
+        ),
+        ("", "assert_eq!(c.items.len(), 1);", false),
+        ("", "assert_eq!(c.items.len(), vec![21].len());", false),
+        ("", "assert_eq!(c.items[0], 21);", false),
+        ("", "assert_eq!(c.items[0], make_bag(20).items[1]);", false),
         (
             "",
             r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", vec![21]));"#,
@@ -9408,6 +9435,24 @@ fn wrapped_equality_unwrapping_reads_only_matching_wrappers() {
             r#"assert_eq!(format!("{:?}", a.as_slice()), format!("{:?}", b.as_slice()));"#,
             Some("assert_eq!(a, b)"),
         ),
+        (
+            r#"assert_eq!(format!("{:?}", format!("{:?}", format!("{:?}", a))), format!("{:?}", format!("{:?}", format!("{:?}", b))));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        ("assert_eq!(a.len(), b.len());", Some("assert_eq!(a, b)")),
+        ("assert_eq!(a[0], b[0]);", Some("assert_eq!(a, b)")),
+        (
+            "assert_eq!(vec![1][0], b[0]);",
+            Some("assert_eq!(vec![1], b)"),
+        ),
+        (
+            "assert_eq!(a.iter().collect::<Vec<_>>(), b.iter().collect::<Vec<_>>());",
+            Some("assert_eq!(a, b)"),
+        ),
+        ("assert_eq!(a[0], b[1]);", None),
+        ("assert_eq!(a[i], b[i]);", None),
+        ("assert_eq!(vec![1], vec![2]);", None),
+        ("assert_eq!(a.len(), b);", None),
         (r#"assert_eq!(format!("{:?}", a), "[1]");"#, None),
         ("assert_eq!(a.as_slice(), b);", None),
         (r#"assert_eq!(format!("{:?}", a), format!("{}", b));"#, None),
