@@ -58,7 +58,7 @@ pub(super) enum ExactValueVerdict {
     /// to `evaluated` at the asserted literal arguments while the assertion
     /// pins `expected` (equality) or excludes `expected` (inequality). The
     /// test fails at baseline and is not evidence for the seam's behavior.
-    Contradicted { expected: String, evaluated: i128 },
+    Contradicted { expected: String, evaluated: String },
     /// The fold completed and agrees with the asserted relation.
     Consistent,
     /// Static evaluation is not possible for this pair. No claim either way;
@@ -103,6 +103,12 @@ pub(super) fn exact_value_assertion_verdict_for_test(
     }
     let shadowed =
         owner.is_some_and(|owner| bare_owner_call_is_shadowed(test, owner, oracle_text, index));
+    if !shadowed
+        && let Some(verdict) =
+            owner.and_then(|owner| unit_variant_verdict(owner, oracle_text, index))
+    {
+        return verdict;
+    }
     let Some(rows) = case_row_bindings(test) else {
         return exact_value_assertion_verdict(owner, oracle_text, shadowed);
     };
@@ -118,6 +124,45 @@ pub(super) fn exact_value_assertion_verdict_for_test(
         }
     }
     verdict
+}
+
+/// #15274: an `assert_eq!(owner(..), Enum::X)` against an owner whose whole
+/// body is `Enum::Y`, where `X` and `Y` are two different unit variants of
+/// the one enum the owner's file declares with derived equality
+/// ([`crate::analysis::classify::distinct_local_unit_variants`]): the
+/// assertion fails on the current owner, so it is contradicted, as an
+/// integer literal the owner does not fold to is. `None` (today's reading)
+/// for any other shape, a matching variant or an `assert_ne!`.
+fn unit_variant_verdict(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    index: &RustIndex,
+) -> Option<ExactValueVerdict> {
+    let (asserts_inequality, arguments) = equality_assertion_shape(oracle_text)?;
+    if asserts_inequality {
+        return None;
+    }
+    let [actual, expected, ..] = arguments.as_slice() else {
+        return None;
+    };
+    owner_call_arguments(actual, &owner.name)?;
+    let (tail_enum, tail_variant) =
+        crate::analysis::classify::whole_body_unit_variant_tail(&owner.body)?;
+    let (expected_enum, expected_variant) = expected.trim().split_once("::")?;
+    if expected_enum != tail_enum {
+        return None;
+    }
+    let source = &index.files().get(&owner.file)?.source;
+    crate::analysis::classify::distinct_local_unit_variants(
+        source,
+        &tail_enum,
+        &tail_variant,
+        expected_variant,
+    )
+    .then(|| ExactValueVerdict::Contradicted {
+        expected: expected.trim().to_string(),
+        evaluated: format!("{tail_enum}::{tail_variant}"),
+    })
 }
 
 /// Consistency for #8610's already owner-admitted `assert!(owner(literal))`
@@ -153,7 +198,7 @@ pub(super) fn boolean_assertion_verdict_for_test(
     } else {
         ExactValueVerdict::Contradicted {
             expected: expected.to_string(),
-            evaluated: i128::from(actual),
+            evaluated: i128::from(actual).to_string(),
         }
     }
 }
@@ -333,10 +378,15 @@ fn verdict_in(
     let Some((asserts_inequality, arguments)) = equality_assertion_shape(oracle_text) else {
         return ExactValueVerdict::NotEvaluable;
     };
-    let [actual, expected, ..] = arguments.as_slice() else {
+    let [left, right, ..] = arguments.as_slice() else {
         return ExactValueVerdict::NotEvaluable;
     };
-    let Some(call_arguments) = owner_call_arguments(actual, &owner.name) else {
+    // Both macros are symmetric, so the owner call may be either operand
+    // (`assert_eq!(7, f())`, #18248). The left operand keeps precedence.
+    let Some((call_arguments, expected)) = owner_call_arguments(left, &owner.name)
+        .map(|call| (call, right))
+        .or_else(|| owner_call_arguments(right, &owner.name).map(|call| (call, left)))
+    else {
         return ExactValueVerdict::NotEvaluable;
     };
     let mut values = Vec::with_capacity(call_arguments.len());
@@ -366,7 +416,7 @@ fn verdict_in(
             } else {
                 expected_value.to_string()
             },
-            evaluated: actual_value,
+            evaluated: actual_value.to_string(),
         }
     } else {
         ExactValueVerdict::Consistent
@@ -463,6 +513,29 @@ impl PointerReturnChange {
             _ => false,
         }
     }
+}
+
+/// #17347: [`change_is_invisible_to_every_assertion`] after the module
+/// integer consts the owner names are read as their literals; see
+/// [`module_const_inline`]. `changed_new_lines` are the new-side lines the
+/// diff adds or removes in the owner's file. `None` when the owner names none
+/// or any refusal there applies.
+pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&TestSummary],
+    file_source: impl FnOnce() -> Option<&'s str>,
+    changed_new_lines: &[usize],
+) -> Option<InvisibilityReason> {
+    let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
+        owner,
+        before,
+        after,
+        file_source,
+        changed_new_lines,
+    )?;
+    change_is_invisible_to_every_assertion(&inlined, &before, &after, tests)
 }
 
 /// Whether the changed expression is invisible to every call the related
@@ -578,9 +651,14 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     // the fold could miss (a helper that calls it makes the owner have other
     // callers, which the caller checks), so it neither blocks nor supports
     // the reading; at least one test must name the owner.
+    // #17956: the owner's name in a comment, an assertion message or a
+    // `println!` string is prose, not a call. Mentions are counted on the
+    // body with comment and string contents erased, so prose can neither
+    // make a test "name" the owner nor break the one-call-per-assertion
+    // count below.
     let naming_tests = tests
         .iter()
-        .filter(|test| count_name_tokens(test.body.as_str(), &owner.name) > 0);
+        .filter(|test| code_name_tokens(test.body.as_str(), &owner.name) > 0);
     naming_tests.clone().next()?;
     // A mixture of equality and relational assertions reads as relational:
     // "the same truth value on both versions" holds for every member, while
@@ -642,7 +720,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
             })
             .map(|operand| count_name_tokens(&operand.text, &owner.name))
             .sum();
-        if count_name_tokens(test.body.as_str(), &owner.name)
+        if code_name_tokens(test.body.as_str(), &owner.name)
             != resolved_mentions + relational_mentions
         {
             return None;
@@ -1649,6 +1727,15 @@ fn let_pattern_binds_name(rest: &str, name: &str) -> bool {
     count_name_tokens(&rest[..end], name) > 0
 }
 
+/// How many whole-identifier occurrences of `name` the code of `text` holds:
+/// comment and string contents are erased first (#17956).
+fn code_name_tokens(text: &str, name: &str) -> usize {
+    count_name_tokens(
+        &crate::analysis::extract::mask_comments_and_strings(text),
+        name,
+    )
+}
+
 /// How many whole-identifier occurrences of `name` the `text` holds.
 fn count_name_tokens(text: &str, name: &str) -> usize {
     text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
@@ -1732,7 +1819,7 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
 }
 
 /// The one-line disclosure a receipt carries when the oracle is downgraded.
-pub(super) fn contradiction_summary(expected: &str, evaluated: i128) -> String {
+pub(super) fn contradiction_summary(expected: &str, evaluated: &str) -> String {
     format!("{CONTRADICTION_DISCLOSURE} (asserts {expected}, owner folds to {evaluated})")
 }
 
@@ -2397,6 +2484,7 @@ mod branch_line;
 mod call_wrapper_peel;
 mod enum_cast_receiver;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
+mod module_const_inline;
 mod owner_fold;
 mod tuple_guard;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
@@ -2443,6 +2531,93 @@ struct TailRange {
     start: Option<String>,
     end: Option<String>,
     inclusive: bool,
+}
+
+/// One literal-only range count with both endpoints replaced by their primitive
+/// values. Preserve the rest of the function byte for byte: a changed cast,
+/// range operator, attribute or other expression can change the result.
+struct LiteralCount {
+    source: String,
+    width: (i128, i128),
+    wrapped: bool,
+}
+
+impl LiteralCount {
+    fn read(body: &str) -> Option<Self> {
+        let parse = parse_clean_source_file(body)?;
+        let function = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)?;
+        let block = function.body()?;
+        let RangeTail::Reduction {
+            range,
+            reduction: Reduction::Count,
+            ..
+        } = RangeTail::of_block(&block)?
+        else {
+            return None;
+        };
+        // An empty environment rejects named endpoints. A final cast constrains
+        // the count's return value, never the integers that form the range.
+        let width @ (low, high) = range.count_element_width(&BTreeMap::new())?;
+        let modulus = high - low + 1;
+        let expr = block.stmt_list()?.tail_expr()?;
+        let range = expr.syntax().descendants().find_map(ast::RangeExpr::cast)?;
+        let mut source = body.to_owned();
+        let mut wrapped = false;
+        // Replace from right to left so both source offsets remain valid.
+        for endpoint in [range.end()?, range.start()?] {
+            let ast::Expr::Literal(literal) = &endpoint else {
+                return None;
+            };
+            let ast::LiteralKind::IntNumber(number) = literal.kind() else {
+                return None;
+            };
+            if number
+                .suffix()
+                .is_some_and(|suffix| !INTEGER_SUFFIXES.contains(&suffix))
+            {
+                return None;
+            }
+            let written = number.value().ok()?;
+            let residue = i128::try_from(written % u128::try_from(modulus).ok()?).ok()?;
+            let converted = if residue > high {
+                residue - modulus
+            } else {
+                residue
+            };
+            wrapped |= u128::try_from(converted).ok() != Some(written);
+            source.replace_range(
+                std::ops::Range::<usize>::from(endpoint.syntax().text_range()),
+                &converted.to_string(),
+            );
+        }
+        Some(Self {
+            source,
+            width,
+            wrapped,
+        })
+    }
+}
+
+/// #18534: two spellings of the same literal count are equal for every call.
+/// Unlike the general assertion fold this proves no exact runtime return value
+/// and needs no hypothetical separating input. The caller establishes the
+/// base-side owner and the availability of the ordinary integer prelude.
+pub(in crate::analysis) fn same_wrapped_literal_count(current: &str, baseline: &str) -> bool {
+    if ![current, baseline]
+        .iter()
+        .all(|s| s.contains("..") && s.contains("count"))
+    {
+        return false;
+    }
+    LiteralCount::read(current)
+        .zip(LiteralCount::read(baseline))
+        .is_some_and(|(new, old)| {
+            (new.wrapped || old.wrapped) && new.width == old.width && new.source == old.source
+        })
 }
 
 enum ArmPattern {
@@ -3822,6 +3997,33 @@ fn bool_value(value: Value) -> Option<bool> {
 
 /// Fold a standalone expression (an assertion operand) with no bound names.
 fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i128> {
+    fold_expression_with_width(text, environment, None)
+}
+
+/// Fold an independently typed integer vector payload. All intermediate
+/// results and literals must fit the declared element width.
+pub(in crate::analysis) fn fold_integer_payload(
+    text: &str,
+    environment: &BTreeMap<String, i128>,
+    ty: &str,
+) -> Option<i128> {
+    let (low, high) = declared_integer_range(ty)?;
+    // Rust permits out-of-range input literals when their lint is allowed.
+    // Their source magnitude is then different from the actual typed input.
+    if environment
+        .values()
+        .any(|value| !(low..=high).contains(value))
+    {
+        return None;
+    }
+    fold_expression_with_width(text, environment, Some((low, high)))
+}
+
+fn fold_expression_with_width(
+    text: &str,
+    environment: &BTreeMap<String, i128>,
+    width: Option<(i128, i128)>,
+) -> Option<i128> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let tokens = tokenize(&masked)?;
     let mut parser = Parser {
@@ -3829,8 +4031,8 @@ fn fold_expression(text: &str, environment: &BTreeMap<String, i128>) -> Option<i
         position: 0,
         environment,
         bools: None,
-        range: None,
-        literal_range: None,
+        range: width,
+        literal_range: width,
         uniform: None,
         widths: None,
     };

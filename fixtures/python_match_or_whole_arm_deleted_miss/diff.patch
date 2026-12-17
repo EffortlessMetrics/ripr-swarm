@@ -1,0 +1,10 @@
+diff --git a/src/answer.py b/src/answer.py
+--- a/src/answer.py
++++ b/src/answer.py
+@@ -1,6 +1,4 @@
+ def kind(val):
+     match val:
+-        case 'yes' | 'y':
+-            return True
+         case 'no': return False
+         case _: return None

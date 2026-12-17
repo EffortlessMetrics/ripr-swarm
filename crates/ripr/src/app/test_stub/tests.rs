@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 fn narrowed_ambiguity(
     root: &Path,
     config: &RiprConfig,

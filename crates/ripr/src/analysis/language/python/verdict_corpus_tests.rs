@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Positive and negative pins for the Python verdict rules the verdict
 //! corpus found missing (#6599, #6600, #6601; RIPR-SPEC-0238).
 //!
@@ -74,6 +75,8 @@ fn classify_finding_with_source(
         &mut owners,
         |file| (file == Path::new(OWNER_FILE)).then_some(owner),
         &|_| None,
+        None,
+        &[],
     );
     let tests = extract_tests(Path::new(TEST_FILE), test_source);
     let new_line = owner

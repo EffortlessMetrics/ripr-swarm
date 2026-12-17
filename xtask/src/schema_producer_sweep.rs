@@ -211,6 +211,19 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         excluded: &[],
     },
     Binding {
+        schema_path: "schemas/ripr/repo-exposure-summary.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: repo_exposure_summary_json_conforms_to_the_published_schema in crates/ripr/tests/repo_exposure_summary_json_schema.rs validates the real CLI bytes of a summary with truncated top files and an owner opt-out, and of the refusal form, and published_repo_exposure_summary_schema_rejects_documents_it_forbids is the negative experiment; the committed report path target/ripr/reports/repo-exposure-summary.json is gitignored and its xtask wrapper can write a different warning shape, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/repo-exposure-summary-refusal.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure-summary-small.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure-summary.valid.json",
+        ],
+        excluded: &[],
+    },
+    Binding {
         schema_path: "schemas/ripr/badge.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
@@ -437,6 +450,25 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         ],
     },
     Binding {
+        schema_path: "schemas/ripr/pr-evidence-ledger.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: recorded_pr_evidence_ledgers_conform_to_the_published_schema in crates/ripr/tests/pr_evidence_ledger_json_schema.rs validates the --out and --out-jsonl records of seven real ripr pr-ledger record runs and checks they reach each status, count source, coverage state and route source, and published_ledger_schema_rejects_documents_it_forbids is the negative experiment; records depend on the supplied inputs, so the committed captures are edge fixtures beside the renderer golden",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/pr-evidence-ledger.valid.json",
+            "tests/fixtures/verification/ripr/pr-evidence-ledger-gap-ledger.valid.json",
+            "tests/fixtures/verification/ripr/pr-evidence-ledger-incomplete.valid.json",
+            // The renderer golden `pr_evidence_ledger_matches_fixture_contract`
+            // compares byte for byte.
+            "fixtures/boundary_gap/expected/pr-evidence-ledger/mixed/pr-evidence-ledger.json",
+        ],
+        excluded: &[(
+            "fixtures/boundary_gap/expected/test-oracle-assistant-loop/canonical/pr-evidence-ledger.json",
+            "hand-written test-oracle assistant-loop stimulus: `generated_at: fixture`, a null PR number, a gate pass/fail authority the producer never writes, a history row with null fields and repair receipts without `canonical_gap_id`; not ripr output",
+        )],
+    },
+    Binding {
         schema_path: "schemas/ripr/pr-evidence.schema.json",
         pointer: None,
         corpus: Corpus::RuntimeOnly(
@@ -578,6 +610,42 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         corpus: Corpus::Paths(&["fixtures/intervention-study/valid.json"]),
         edge_fixtures: &[],
         excluded: &[],
+    },
+    Binding {
+        schema_path: "schemas/ripr/repo-seams.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: repo_seams_json_conforms_to_the_published_schema in crates/ripr/tests/repo_seams_json_schema.rs validates the real CLI bytes of an inventory that reaches every seam kind, a span-less `match` keyword seam, an owner opt-out, a tree outside Git and the refusal forms, and published_repo_seams_schema_rejects_documents_it_forbids is the negative experiment; the report path target/ripr/reports/repo-seams.json is gitignored and names the host root, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/repo-seams-refusal.valid.json",
+            "tests/fixtures/verification/ripr/repo-seams-unavailable-git.valid.json",
+            "tests/fixtures/verification/ripr/repo-seams.valid.json",
+        ],
+        excluded: &[],
+    },
+    Binding {
+        schema_path: "schemas/ripr/repo-exposure.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: repo_exposure_json_conforms_to_the_published_schema in crates/ripr/tests/repo_exposure_json_schema.rs validates the real CLI bytes of an inventory with strongly gripped and ungripped seams and an owner opt-out, a seam limit, a declined non-UTF-8 file, a tree outside Git, the refusal and ripr pilot's complete, seam-budget and byte-bound documents, evidence_record_defs_match_the_agent_packet_schema holds the copied evidence record definitions equal to agent-packet.schema.json, and published_repo_exposure_schema_rejects_documents_it_forbids is the negative experiment; the report path target/ripr/reports/repo-exposure.json is gitignored and names the host root, so the committed captures are edge fixtures",
+        ),
+        edge_fixtures: &[
+            "tests/fixtures/verification/ripr/repo-exposure-pilot-byte-bound.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure-refusal.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure-seam-limit.valid.json",
+            "tests/fixtures/verification/ripr/repo-exposure.valid.json",
+        ],
+        excluded: &[
+            (
+                "fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt/",
+                "portable-normalized router stimulus captured before the artifact envelope gained `generated_at` (#14230), not current producer bytes",
+            ),
+            (
+                "fixtures/evidence-promotion-honesty-corpus/reports/",
+                "hand-written `source_report` stimulus read by check-evidence-promotion-honesty, not `ripr check` output",
+            ),
+        ],
     },
 ];
 

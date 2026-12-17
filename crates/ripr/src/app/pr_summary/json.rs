@@ -75,6 +75,11 @@ fn build_summary(
     baseline_value: Option<&Value>,
     attempt_ledger_value: Option<&Value>,
 ) -> PrEvidenceSummaryJson {
+    // #16512: every entry point, the public library builder included, projects
+    // nothing from a gap ledger stamped with an unsupported schema version.
+    let gap_ledger_value = gap_ledger_value.filter(|value| {
+        crate::output::gap_decision_ledger::validate_stamped_gap_ledger_schema(value).is_ok()
+    });
     let analysis_outcome = diff_report_value
         .and_then(|value| value.get("analysis_outcome"))
         .cloned();
@@ -191,9 +196,21 @@ fn derive_gaps(gap_ledger_value: Option<&Value>, baseline_value: Option<&Value>)
         let before_actionable = value_path(baseline_value, &["gaps", "total_actionable"])
             .and_then(Value::as_u64)
             .unwrap_or(0);
-        let after_actionable = match &total_actionable {
-            U64OrNotAvailable::Value(n) => *n,
-            U64OrNotAvailable::NotAvailable => 0,
+        // #16512: an unavailable current count (no ledger, or one refused for
+        // its schema version) is not zero; it would report every baseline gap
+        // as resolved.
+        let U64OrNotAvailable::Value(after_actionable) = total_actionable else {
+            return GapCounts {
+                total_actionable,
+                total_static_limitation,
+                new_actionable: NullableU64::Null,
+                resolved: NullableU64::Null,
+                regressed: NullableU64::Null,
+                gap_delta_note: Some(
+                    "no current actionable count; pass a gap ledger this ripr can read for delta counts"
+                        .to_string(),
+                ),
+            };
         };
         let new_a = after_actionable.saturating_sub(before_actionable);
         let resolved_a = before_actionable.saturating_sub(after_actionable);
@@ -366,21 +383,23 @@ fn derive_receipt_status(
     attempt_ledger_value: Option<&Value>,
 ) -> ReceiptStatusCounts {
     // receipts_present = receipt_improved_total + receipt_unchanged_after_attempt_total.
-    // Both are advisory counts; if the summary block is absent we emit NotAvailable.
+    // Both are advisory counts; absent, malformed or overflowing counter evidence
+    // is NotAvailable, not a fabricated zero or a saturated maximum.
     let receipts_present = if let Some(summary) = value_path(gap_ledger_value, &["summary"]) {
         let improved = summary
             .get("receipt_improved_total")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+            .and_then(Value::as_u64);
         let unchanged = summary
             .get("receipt_unchanged_after_attempt_total")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        // If neither field is present at all, we have no evidence — NotAvailable.
-        // Both default to 0 when the key is absent but the summary block exists,
-        // so we check whether the block itself was present (which it was if we
-        // reached this branch).
-        U64OrNotAvailable::Value(improved.saturating_add(unchanged))
+            .and_then(Value::as_u64);
+        // An unrepresentable sum is not an exact count either: overflow is
+        // NotAvailable, like a missing or malformed counter.
+        match (improved, unchanged) {
+            (Some(improved), Some(unchanged)) => improved
+                .checked_add(unchanged)
+                .map_or(U64OrNotAvailable::NotAvailable, U64OrNotAvailable::Value),
+            _ => U64OrNotAvailable::NotAvailable,
+        }
     } else {
         U64OrNotAvailable::NotAvailable
     };
