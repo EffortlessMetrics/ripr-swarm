@@ -11,7 +11,9 @@ Both the test and the helper use `Bag::add` to construct a vector.
 A test compares the changed field to a helper result that sits inside a
 struct-literal field initialiser (`Bag { items: make_bag(20).items }.items`,
 `Wrapper { v: .. }.v`) or a turbofish `Ok` wrapper
-(`Ok::<_, ()>(make_bag(20)).unwrap().items`).
+(`Ok::<_, ()>(make_bag(20)).unwrap().items`), or when both operands carry the
+same `format!("{:?}", ..)` or `.as_slice()` wrapper around such a helper
+read (#19582).
 
 ## Then
 
@@ -22,4 +24,6 @@ observer nor the field-collection read credits the wrapped helper.
 ## Must Not
 
 - Credit a wrapped helper result as an independent expected value.
+- Credit a `format!`/`.as_slice()` wrapped helper result that is wrapped alike
+  on both operands.
 - Split an assertion operand at a comma inside a turbofish generic list.

@@ -1638,6 +1638,17 @@ replacement in such a file is not seen. A receiver the body declares with
 `new Class(...)` and assigns again (`c = new Other()`, `c ??= x`) is not a
 receiver; a block-scoped redeclaration of the name is a shadow and leaves the
 first binding a receiver.
+An `Object.assign` onto an object the file already holds (#19707) is a
+replacement too: for each `Object.assign(target, ...)`, `_.assign` or bare
+`assign` call whose first argument is not an object or array literal, every
+identifier of a later object-literal argument joins the file-wide
+replacement names, and a later argument that is not an object literal (a
+variable, a spread, a call), a literal holding a spread or a computed key,
+a call whose text holds a comment marker, or `Object.assign` read without a
+call may
+replace any method, so no instance or static method of the file keeps its
+tier-1 relation. `Object.assign({}, ...)` builds a fresh object and replaces
+nothing.
 
 Replaced object-literal method (#17990): an owner whose initializer is an
 object literal (`export const api = { rate(region) { ... } }`) is related on
@@ -2281,7 +2292,12 @@ selected arm is evaluated), template literals with literal substitutions
 `String(x)` and `JSON.stringify(x)` of a literal-bound integer, boolean or
 string (#12296),
 `toLowerCase()` / `toUpperCase()` / `trim()` / `trimStart()` / `trimEnd()` on
-a literal-bound string of printable ASCII characters (#17985) and
+a literal-bound string of printable ASCII characters (#17985),
+`replace(a, b)` / `replaceAll(a, b)` with two printable-ASCII string
+arguments (a non-empty pattern, a replacement without `$`) and
+`slice(start)` / `slice(start, end)` with integer bounds of magnitude at
+most 1e9 on such a string
+(#19680) and
 `Math.min` / `max` / `abs` / `floor` / `ceil` / `trunc`. Anything else
 (a free identifier, another call, a non-literal argument, mixed-type
 coercion, a parameter reassigned in the owner, a class pin credit, a lookup
@@ -2337,9 +2353,12 @@ asserted input (`Math.min(100, ...)` to `Math.min(200, ...)`, asserted at 40)
 still reads unexercised (#9436). An operator edit changes no number, so it
 keeps the boundary-witness reading. A boolean argument is also probed at its
 negation, and a printable-ASCII string argument in upper case, in lower case,
-padded with a space on each side and empty (#17985), so `a && b` changed to
+padded with a space on each side, empty (#17985), doubled, and repeated past
+64 characters (#19680), so `a && b` changed to
 `a || b` with only the `(true, true)` and `(false, false)` rows, and
-`s.toLowerCase()` changed to `s` with only a lower-case input, read
+`s.toLowerCase()` changed to `s` with only a lower-case input,
+`replaceAll` changed to `replace` with only a one-match input, and a `slice`
+bound changed with only an input shorter than both bounds, read
 unexercised, while a row or input on which the versions differ keeps the
 verdict. `crates/ripr/tests/typescript_literal_inputs_agree.rs` holds the
 production-path positives and negatives; the honesty-corpus fixtures
@@ -3240,6 +3259,31 @@ comment sits in the statement, and for every member the one-line rule already
 leaves alone (shorthand, spread, computed or quoted keys, methods, accessors,
 two fields on the changed line).
 
+A read that gives one answer for the old and the new returned literal is
+not a witness either (#17980). When the changed line is `return <literal>;`
+before and after, closing `;` included so that no later line continues the
+expression (an ASCII quoted string without escapes, a finite decimal
+number, `true`, `false`, `null`, `undefined`, or a one-line array of those)
+and it is the only `return` of a function or arrow owner, written directly
+in the owner's body, and that line is the only line the diff changes in the
+file (a second changed line, such as an earlier `return` the same edit
+removes, can be what the test read), a strong assertion whose subject is exactly one owner
+call under `.length`, `[n]`, `.at(n)` or `.includes(<literal>)` is computed
+for both literals. A `<`, `<=`, `>`, `>=` comparison compared with `true` or
+`false` is not a strong assertion at all (rule 9b) and is not read here.
+Equal results (`role("bo").length` for `"user"` and `"mate"`,
+`tags("x")[0]` for `["a", "b"]` and `["a", "c"]`) mean the assertion reads a
+value the change does not move, so it does not confirm the observation and
+the finding does not read `exposed`. Different results (`.length` for
+`"user"` and `"member"`, `[1]` above) keep the existing credit, also where
+rule #18185 would lower the projection by its kind alone: the computed pair
+is the stronger reading. So does
+everything this rule does not compute: a returned expression that is not a
+plain literal, an owner with a second `return`, a `return` inside a block, a
+nested function or class, a method, `async` or generator owner, a `finally`,
+any other projection (`.toUpperCase()`, `String(...)`, `.slice`), a local
+bound to the owner call, and a subject that is not exactly one owner call.
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,
@@ -3627,8 +3671,14 @@ the masker.
     refuses the module, and a `{ provide: X, ... }` entry refuses `X`, because
     `useValue`, `useClass` and `useFactory` hand back another object. The
     receiver then passes the ordinary scope-receiver rebinding and replacement
-    checks. A module and receiver declared inside the test body are not read
-    yet and keep their current reading.
+    checks. Body form (2026-12-16): a test callback whose own top-level
+    statements declare the module the same way and then `const name =
+    <module>.get(X)` (or `await <module>.resolve(X)`) makes `name` a receiver
+    of `X` under the same rules, when the body writes `name` exactly once (its
+    declaration); a reassignment or a nested redeclaration of `name` refuses
+    it. Extraction records those names on the test (file-fact schema 21), so
+    the relation readers do not reparse the body. A callback passed by
+    reference is not read.
 
 ### Loop-count witness among module siblings (#18313)
 
@@ -3807,6 +3857,25 @@ keys); do not take the next number.
     probe and walker stop at the same point so a dead `if (flag)` after
     `return;` produces no limitation. An undecidable one-sided exit
     (`if (skip) { return; }`) keeps the later assertion credited (#9003).
+    Environment exception (#17987): a condition that reads the process
+    environment (`process.env.*`, `process.platform`, `process.version`,
+    `process.arch`, `os.platform()`, `os.arch()`, `os.type()`) selects
+    whether the assertion runs from outside the test, so
+    `if (process.env.RUN_SLOW) { expect(price(150)).toBe(130); }`,
+    `if (!process.env.API_KEY) return;` followed by the assertion, and a
+    `switch (process.platform)` arm are withheld at collection:
+    `weakly_exposed`, with the `typescript_conditional_assertion_withheld`
+    limitation naming the condition. The credit stays when both arms of
+    the environment `if` hold an assertion, when the `switch` has a
+    `default` and every non-empty arm holds one, when the guard throws
+    instead of returning, and for assertions before the guard. A loop over
+    an empty array literal (`for (const row of []) { ... }`) never runs
+    and is withheld and named the same way. A condition on the test's own
+    data (`if (result.ok) { ... }`) is unchanged: credited and disclosed.
+    The disclosure also covers a data-conditioned early `return` followed
+    by an assertion, and bodies asserting through `node:assert` or chai
+    bindings. An AVA receiver assertion (`t.is`) under an environment
+    condition is withheld without the named site.
     A `try` is an unconditional exit too (#9138) when its finalizer
     exits, or when its block exits and it has no `catch` or its `catch`
     exits as well (`try { return; } finally { cleanup(); }`,

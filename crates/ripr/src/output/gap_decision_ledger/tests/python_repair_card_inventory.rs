@@ -128,6 +128,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_cross_test_import_alias", Orthogonal, 1),
+    ("python_dead_branch_boundary_row", Direct, 1),
     ("python_dict_field_repair_gap", NoStrongOracle, 1),
     (
         "python_django_simple_test_case_agreeing_input_weak",
@@ -170,6 +171,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         FamilySelection,
         1,
     ),
+    ("python_forwarded_param_dropped", Direct, 1),
     (
         "python_functools_memoization_not_indirection",
         NoStrongOracle,
@@ -207,6 +209,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         Direct,
         1,
     ),
+    ("python_len_guard_unentered_weakly_exposed", Direct, 1),
     ("python_len_local_boundary_repair_gap", Direct, 1),
     (
         "python_literal_value_inside_longer_number",
@@ -244,6 +247,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_named_constant_boundary_repair_gap", Direct, 1),
     ("python_nested_result_discarded", Direct, 1),
     ("python_no_config_repair_gap", NoStrongOracle, 1),
+    ("python_or_guard_unentered_weakly_exposed", Direct, 1),
     ("python_parametrize_basic", NoStrongOracle, 1),
     ("python_parametrize_tuple_unpack", Direct, 1),
     ("python_parametrized_boundary_repair_gap", NoStrongOracle, 1),

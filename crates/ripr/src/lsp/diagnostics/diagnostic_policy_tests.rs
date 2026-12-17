@@ -1024,8 +1024,15 @@ fn withheld_preview_findings_publish_passive_rows_at_changed_lines() -> Result<(
             .into_iter()
             .find(|row| row.range.start.line == 39)
             .ok_or("late row")?;
-        if !late_row.message.contains("no_static_path") {
-            return Err(format!("{file}: class must be named: {late_row:?}"));
+        // #19689: the class is named in plain words; the token stays in data.
+        if !late_row.message.contains("no static test path found")
+            || late_row.message.contains("no_static_path")
+            || late_row.data.as_ref().and_then(|data| data.get("class"))
+                != Some(&serde_json::json!("no_static_path"))
+        {
+            return Err(format!(
+                "{file}: class must be named in plain words: {late_row:?}"
+            ));
         }
         let markers = grouped
             .values()
@@ -1045,7 +1052,10 @@ fn withheld_preview_findings_publish_passive_rows_at_changed_lines() -> Result<(
             .ok_or("the folded marker must carry the anchor line summary")?;
         if marker.range.start.line != 6
             || !marker.message.starts_with("preview: 3 preview ")
-            || !marker.message.contains("This line: weakly_exposed for ")
+            || !marker
+                .message
+                .contains("This line: weak static evidence for ")
+            || marker.message.contains("weakly_exposed")
             || !marker.message.contains("(2 changes on this line)")
             || !marker.message.ends_with("not an actionable gap")
             || line["count"] != 2
@@ -1056,6 +1066,45 @@ fn withheld_preview_findings_publish_passive_rows_at_changed_lines() -> Result<(
         }
     }
     Ok(())
+}
+
+/// #19689: a withheld preview row names the function, not the qualified
+/// `<language>:<path>::<name>` owner id, and the class in plain words.
+#[test]
+fn withheld_preview_row_names_the_function_in_plain_words() {
+    let mut finding = preview_policy_finding(
+        LanguageId::TypeScript,
+        "source/utils/normalize.ts",
+        7,
+        "probe:ts",
+    );
+    finding.class = ExposureClass::NoStaticPath;
+    finding.probe.owner = Some(crate::domain::SymbolId(
+        "typescript:source/utils/normalize.ts::normalizeRequestMethod".to_string(),
+    ));
+    let row =
+        withheld_preview_row_diagnostic(Range::default(), &[&finding], "source/utils/normalize.ts");
+    assert_eq!(
+        row.message,
+        "preview typescript: no static test path found for `normalizeRequestMethod`, \
+         not an actionable gap"
+    );
+    let mut weak = finding.clone();
+    weak.class = ExposureClass::WeaklyExposed;
+    let mixed = withheld_preview_row_diagnostic(
+        Range::default(),
+        &[&finding, &weak],
+        "source/utils/normalize.ts",
+    );
+    assert_eq!(
+        mixed.message,
+        "preview typescript: no static test path found or weak static evidence for \
+         `normalizeRequestMethod` (2 changes on this line), not an actionable gap"
+    );
+    assert_eq!(
+        mixed.data.as_ref().and_then(|data| data.get("classes")),
+        Some(&serde_json::json!(["no_static_path", "weakly_exposed"]))
+    );
 }
 
 /// #15315 negative: only the preview marker absorbs a line row; the
@@ -1325,8 +1374,11 @@ fn withheld_preview_same_line_findings_aggregate_into_one_row() -> Result<(), St
         return Err(format!("one aggregated row expected: {rows:?}"));
     };
     if !row.message.contains("2 changes on this line")
-        || !row.message.contains("no_static_path")
-        || !row.message.contains("weakly_exposed")
+        || !row
+            .message
+            .contains("no static test path found or weak static evidence")
+        || row.message.contains("no_static_path")
+        || row.message.contains("weakly_exposed")
         || !row.message.contains("`alpha_fn`")
         || !row.message.contains("`beta_fn`")
     {

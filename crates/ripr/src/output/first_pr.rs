@@ -760,7 +760,7 @@ pub(super) fn saved_python_repair_is_stale(
         let Some(check) = resolve_input(check) else {
             return true;
         };
-        let Ok(text) = crate::bounded_input::read_artifact_text(check) else {
+        let Ok(text) = crate::bounded_input::read_regular_artifact_text(check) else {
             return true;
         };
         // Direct materialization records the CLI root spelling (often ".").
@@ -3371,7 +3371,7 @@ enum ArtifactReadError {
 }
 
 fn read_json(path: &Path) -> Result<Value, ArtifactReadError> {
-    let text = crate::bounded_input::read_artifact_text(path).map_err(|error| {
+    let text = crate::bounded_input::read_regular_artifact_text(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ArtifactReadError::Missing
         } else {
@@ -3384,7 +3384,7 @@ fn read_json(path: &Path) -> Result<Value, ArtifactReadError> {
 /// Read and hash the same bytes that selection consumes. A later replacement
 /// at the same path cannot validate an older no-action packet as current.
 fn read_json_with_digest(path: &Path) -> Result<(Value, String), ArtifactReadError> {
-    let bytes = crate::bounded_input::read(path).map_err(|error| {
+    let bytes = crate::bounded_input::read_regular_bytes(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ArtifactReadError::Missing
         } else {
@@ -3522,9 +3522,10 @@ fn uses_check_output_gap_ledger(root: &Path) -> bool {
     preview_project(root).is_some()
 }
 
-/// `ripr reports gap-ledger` resolves `--repo-exposure`, `--out` and
-/// `--out-md` against its working directory, so each anchors at the bound
-/// root that `--root` names (#3948, #4287).
+/// `ripr reports gap-ledger` resolves `--repo-exposure` against its working
+/// directory and a relative `--out`/`--out-md` under `--root` (#18181), so
+/// each is printed absolute at the bound root that `--root` names (#3948,
+/// #4287) and means the same file under either rule.
 fn regenerate_repo_exposure_gap_ledger_command(
     options: &FirstPrOptions,
     repo_exposure: &str,

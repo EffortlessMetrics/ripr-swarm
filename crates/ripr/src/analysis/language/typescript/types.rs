@@ -309,6 +309,13 @@ pub(crate) struct TypeScriptTest {
     /// Populated once per file by `extract_tests`.
     #[serde(default)]
     pub(crate) require_rebound_in_file: bool,
+    /// Locals the test body declares as `const name = <module>.get(X)` (or
+    /// `await <module>.resolve(X)`) from a NestJS testing module the same
+    /// body compiles, each paired with `X` (#18085 body form; read by
+    /// `nest_testing_module::body_receivers`). Each name is bound once in
+    /// the callback and written only at its declaration.
+    #[serde(default)]
+    pub(crate) testing_module_receivers: Vec<(String, String)>,
     /// Literal specifiers of every `import("...")`, `require("...")`,
     /// `requireActual("...")` or `importActual("...")` anywhere in the
     /// containing test file (hooks, describe bodies, top level and sibling
@@ -855,6 +862,11 @@ pub(crate) struct TypeScriptCreditSite {
     /// Start lines of the calls enclosing the branch, outermost first. A
     /// registered test reports its call's start line as its own line.
     pub(crate) enclosing_call_lines: Vec<usize>,
+    /// #17987: the assertions under this site were withheld from credit (an
+    /// environment condition or a loop over an empty array literal,
+    /// `environment_gate`). `false` for a site that keeps its credit.
+    #[serde(default)]
+    pub(crate) withheld: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
