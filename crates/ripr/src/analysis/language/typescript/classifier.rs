@@ -6082,9 +6082,30 @@ pub(crate) fn test_file_names_owner_only_outside_inert_text(
     )
 }
 
+/// #17978: [`test_file_names_owner_only_beside_inert_constants`] for a file
+/// whose tests call same-file assertion helpers the extractor inlined
+/// (#9636). The file is read as the extractor read it: each helper call
+/// replaced by the helper's assertions, and the helper declarations dropped
+/// once no call of them remains.
+pub(crate) fn test_file_names_owner_only_beside_inlined_helpers(
+    test: &TypeScriptTest,
+    sibling_tests: &[TypeScriptTest],
+    names: &[&str],
+    root: &Path,
+) -> bool {
+    test_file_names_owner_only_outside(
+        test,
+        sibling_tests,
+        names,
+        root,
+        TestFileSetup::InlinedHelpers,
+    )
+}
+
 enum TestFileSetup<'a> {
     None,
     LiteralConstants,
+    InlinedHelpers,
     Rounding(&'a [String]),
 }
 
@@ -6120,6 +6141,21 @@ fn test_file_names_owner_only_outside(
     else {
         return false;
     };
+    if matches!(setup, TestFileSetup::InlinedHelpers) {
+        let inlined =
+            super::parse::parse_on_worker(&test.file, &source, |file, text, allocator| {
+                let parsed =
+                    oxc_parser::Parser::new(allocator, text, super::source_type_for(file)).parse();
+                if !parsed.errors.is_empty() {
+                    return None;
+                }
+                super::helper_inline::inlined_source_without_helpers(&parsed.program.body, text)
+            });
+        let Ok(Some(inlined)) = inlined else {
+            return false;
+        };
+        source = inlined;
+    }
     let file_text = source.clone();
     let bodies: Vec<&str> = sibling_tests
         .iter()
@@ -6130,7 +6166,7 @@ fn test_file_names_owner_only_outside(
     let mut bodies = bodies;
     let (inert_text, literal_constants) = match setup {
         TestFileSetup::None => (&[][..], false),
-        TestFileSetup::LiteralConstants => (&[][..], true),
+        TestFileSetup::LiteralConstants | TestFileSetup::InlinedHelpers => (&[][..], true),
         TestFileSetup::Rounding(rows) => {
             for index in 0..bodies.len() {
                 let body = bodies[index];
@@ -14295,6 +14331,11 @@ fn ts_excluded_guard_inputs(
             context.all_tests,
             &file_names,
             root,
+        ) && !test_file_names_owner_only_beside_inlined_helpers(
+            test,
+            context.all_tests,
+            &file_names,
+            root,
         ) {
             return None;
         }
@@ -14319,6 +14360,7 @@ fn ts_excluded_guard_inputs(
         {
             return None;
         }
+        let row_bodies = super::table_rows::each_row_bodies(callback.trim());
         let mut calls = 0usize;
         for name in names {
             // An object key spelled like the owner (`name({ name: "bo" })`)
@@ -14335,6 +14377,23 @@ fn ts_excluded_guard_inputs(
             {
                 return None;
             }
+            // #17978: an inline literal `test.each` table runs the callback
+            // once per row, so each row's literals are the call's inputs.
+            let owner_calls = match &row_bodies {
+                Some(rows) => {
+                    let per_row = owner_calls.len();
+                    let mut calls = Vec::new();
+                    for row in rows {
+                        let row_calls = owner_call_arguments(row, name, &receivers);
+                        if row_calls.len() != per_row {
+                            return None;
+                        }
+                        calls.extend(row_calls);
+                    }
+                    calls
+                }
+                None => owner_calls,
+            };
             for arguments in owner_calls {
                 // An actual argument named `undefined` may also bind a local value.
                 // Isolated throws require a numeric argument at every position.
