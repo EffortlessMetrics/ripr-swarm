@@ -2740,8 +2740,9 @@ fn bind_call_arguments(
         }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
-        } else if let Some(value) =
-            literal_value(value).or_else(|| imported_constant_value(owner, constants, test, value))
+        } else if let Some(value) = literal_value(value)
+            .or_else(|| super::integer_expression::folded_integer(value))
+            .or_else(|| imported_constant_value(owner, constants, test, value))
         {
             bindings.insert(
                 name,
@@ -2881,7 +2882,11 @@ fn parametrize_case_row(
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(parameter.clone(), keys);
         }
-        if let Some(value) = literal_value(value) {
+        // A row spelled `1024 * 1024` binds the value it computes
+        // (`integer_expression.rs`).
+        if let Some(value) =
+            literal_value(value).or_else(|| super::integer_expression::folded_integer(value))
+        {
             bindings.insert(
                 parameter.clone(),
                 Binding {

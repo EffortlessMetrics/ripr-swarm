@@ -331,6 +331,7 @@ mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
+mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
 mod line_index;
@@ -2919,6 +2920,8 @@ mod arm_activation_tests;
 mod enclosing_exit_tests;
 #[cfg(test)]
 mod handler_entry_tests;
+#[cfg(test)]
+mod integer_expression_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;

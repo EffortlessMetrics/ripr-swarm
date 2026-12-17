@@ -179,6 +179,15 @@ an `and` chain (split outside quotes and brackets) may be:
   `def`, `class` or `lambda`), and no related test or fixture it requests may
   name the constant or assign it as an attribute. A list, set or dict
   constant can be changed in place and is not read, so it keeps the credit;
+- a comparison whose operand is closed integer arithmetic
+  (`integer_expression.rs`, #17965): `size < 1024**3` reads as
+  `size < 1073741824`, and a call argument or parametrize row `1024 * 1024`
+  binds `1048576`. The expression holds only decimal integer literals, unary
+  `+`/`-`, binary `+`, `-`, `*`, `**` and parentheses, a `**` exponent is
+  non-negative, and every intermediate value fits the reader's integer range.
+  A name, call, float, division, floor division, modulo, shift or bit
+  operator is not modelled: the operand stays unread and the row keeps its
+  credit;
 - `isinstance(NAME, C)` where `C` is `int`, `float`, `str`, `bool` or a tuple
   of them and none of those builtins is rebound (`isinstance(True, int)`
   holds). A rebinding includes a module-level shadow and a patch through the
