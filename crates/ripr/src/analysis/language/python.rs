@@ -324,6 +324,7 @@ mod dunder_truthiness;
 mod guard_activation;
 mod guard_atoms;
 mod guard_credit;
+mod handler_entry;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
@@ -346,6 +347,7 @@ mod range_activation;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
+mod uncredited_bool_boundary;
 mod verify_interpreter;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
@@ -1068,6 +1070,12 @@ struct PythonAssertion {
     /// other owner; `owner_exact.rs` re-reads it as an exact pin per finding
     /// whose owner is `f` (#9814).
     owner_exact_callee: Option<String>,
+    /// Set for `self.assertTrue/assertFalse/assertIs(..)` whose class visibly
+    /// keeps unittest's own methods (`oracles/stock_receivers.rs`). A class
+    /// that may have its asserts replaced leaves it false, so the #17344
+    /// on-boundary read never trusts such a call (#17880).
+    #[serde(default)]
+    stock_unittest_receiver: bool,
 }
 
 /// The call under a candidate numpy.testing or assertpy equality helper
@@ -2887,6 +2895,10 @@ mod wildcard_expected_tests;
 
 #[cfg(test)]
 mod arm_activation_tests;
+#[cfg(test)]
+mod enclosing_exit_tests;
+#[cfg(test)]
+mod handler_entry_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;
@@ -2896,6 +2908,8 @@ mod nested_result_tests;
 
 #[cfg(test)]
 mod guard_atoms_tests;
+#[cfg(test)]
+mod guard_or_len_tests;
 
 #[cfg(test)]
 mod guarded_statement_tests;
@@ -2938,6 +2952,8 @@ mod deleted_lines_tests;
 mod owner_reentry_tests;
 #[cfg(test)]
 mod positional_only_marker_tests;
+#[cfg(test)]
+mod uncredited_bool_boundary_tests;
 
 #[cfg(test)]
 mod fixtures_tests;
