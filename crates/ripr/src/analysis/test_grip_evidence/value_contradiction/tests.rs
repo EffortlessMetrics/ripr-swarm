@@ -1493,10 +1493,19 @@ fn a_byte_literal_owner_folds_on_both_versions_for_the_owner_pin() -> Result<(),
     )
     .ok_or("the change is recorded")?;
     assert!(change.folds_both_versions());
-    assert_eq!(change.versions_agree_at_call("owner(b'3')"), Some(true));
-    assert_eq!(change.versions_agree_at_call("owner(51)"), Some(true));
-    assert_eq!(change.versions_agree_at_call("owner(b'9')"), Some(false));
-    assert_eq!(change.versions_agree_at_call("owner(57)"), Some(false));
+    assert_eq!(
+        change.versions_agree_at_call("owner(b'3')", None),
+        Some(true)
+    );
+    assert_eq!(change.versions_agree_at_call("owner(51)", None), Some(true));
+    assert_eq!(
+        change.versions_agree_at_call("owner(b'9')", None),
+        Some(false)
+    );
+    assert_eq!(
+        change.versions_agree_at_call("owner(57)", None),
+        Some(false)
+    );
     Ok(())
 }
 
