@@ -1405,6 +1405,10 @@ pub(super) fn collect_tests_from_statements(
                     file: file.to_path_buf(),
                     line: line_for_range_start(source, function.range),
                     body_text,
+                    dead_ranges: super::dead_code::dead_ranges(
+                        &function.body,
+                        function.range.start(),
+                    ),
                     imports,
                     decorators: decorator_names(&function.decorator_list),
                     simple_literal_parametrize: simple_literal_parametrize(
@@ -1578,6 +1582,10 @@ pub(super) fn collect_tests_from_statements(
                     file: file.to_path_buf(),
                     line: line_for_range_start(source, function.range),
                     body_text,
+                    dead_ranges: super::dead_code::dead_ranges(
+                        &function.body,
+                        function.range.start(),
+                    ),
                     imports,
                     decorators: decorator_names(&function.decorator_list),
                     simple_literal_parametrize: simple_literal_parametrize(
