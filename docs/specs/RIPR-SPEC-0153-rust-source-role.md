@@ -185,11 +185,7 @@ reads as any other non-root test file loaded that way does. A file below
 `tests/<name>/` whose `tests/<name>/main.rs` is shadowed is checked by the
 walk even when that unbuilt root names it, so it is dropped when the walk
 proves that no target reaches it (#19212); a file the shadowed root loads
-through `#[path]` stays, as the walk keeps every `#[path]` target. A `mod`
-mention spares a test file the walk only when the declaring file is itself a
-target root or is spared the same way, so a file declared only by an unbuilt
-`tests/common/mod.rs` or a stray file no target builds is checked by the walk
-and dropped (#19651). An incomplete walk
+through `#[path]` stays, as the walk keeps every `#[path]` target. An incomplete walk
 keeps the file, and so does the production-like opt-in for a changed
 file, since it still seeds probes. The production-like opt-in still wins. Evidence-role files remain fully indexed:
 functions stay available for owner relations, activation input,
@@ -198,7 +194,10 @@ sink/oracle evidence, and selectors. `TestFact` semantics are untouched
 
 The suspect prefilter ignores `mod` declarations inside comments and string
 literals (#6979); those mentions cannot spare an unchanged test file the
-authoritative module walk. Literal `#[path]` and `include!` hints still retain
+authoritative module walk. A real `mod` mention spares a test file the walk
+only when the declaring file is itself a target root or is spared the same
+way (#19651), so a file declared only by an unbuilt `tests/common/mod.rs` or
+by a stray file no target builds is checked by the walk and dropped. Literal `#[path]` and `include!` hints still retain
 their conservative over-approximation, and an incomplete walk still keeps
 the file. Ordinary `cfg(test)` declarations and renamed literal-path modules
 retain their eligible tests, including nested fixture directories.
