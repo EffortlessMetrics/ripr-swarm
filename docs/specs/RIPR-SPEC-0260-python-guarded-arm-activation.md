@@ -171,6 +171,14 @@ an `and` chain (split outside quotes and brackets) may be:
 - `not` over any one of the forms here (`not flag`, `not x is None`);
 - `NAME in <literal display>` / `NAME not in <literal display>`, where the
   display is a list, set or multi-element tuple of scalar literals;
+- `NAME in CONSTANT` / `NAME not in CONSTANT`, where `CONSTANT` is a
+  module-level tuple of scalar literals that the module binds once, at top
+  level, and never rebinds (`membership_constant.rs`, #17965). It is read as
+  the display it names. The owner must not shadow the name (a parameter, a
+  binding before the guard, a `global`/`nonlocal`/`del` of it, or any nested
+  `def`, `class` or `lambda`), and no related test or fixture it requests may
+  name the constant or assign it as an attribute. A list, set or dict
+  constant can be changed in place and is not read, so it keeps the credit;
 - `isinstance(NAME, C)` where `C` is `int`, `float`, `str`, `bool` or a tuple
   of them and none of those builtins is rebound (`isinstance(True, int)`
   holds). A rebinding includes a module-level shadow and a patch through the
@@ -307,6 +315,42 @@ the schema package all 123 `exposed` real mutants inside a handler or
 `try ... else` were caught by the suite, so only a proof that no observed
 input enters withholds credit. `for ... else`, a `return` after a loop and
 unreadable `if` guards are not covered and still read `exposed`.
+
+## Callers outside the row set (#19203)
+
+Every reading above draws its rows from owner calls in related tests. A test
+that reaches the owner only through a caller (the bounded `helper_owner_call`
+scan of #4568 and #12955) is not a related test, so its input is not a row and
+may be the very input the reading tells the user to add.
+
+When the caller is a pure forwarder, its calls are read as owner rows. A pure
+forwarder is an undecorated top-level function in the owner's module whose
+one-line header has no defaults, `*args`, `**kwargs` or `/` and `*` markers,
+whose body is the single statement `return owner(p1, .., pn)`, and whose
+parameters `p1 .. pn` are the owner's first parameters by name (any owner
+parameter after them has a default). Its result is the owner's result for the
+same arguments, so `assert parse("x") == -2` observes `to_int("x")` exactly.
+The reading is then evaluated over the owner rows and the forwarded rows
+together: a forwarded input that enters the changed arm refuses it, and one
+that misses the arm (`parse("4")`) leaves it in place. A forwarder imported
+under an alias is read through the alias.
+
+Any other caller is not read and leaves the reading in place, as before this
+rule: a caller that replaces or transforms its input (`return to_int("y")`,
+`to_int(s.lower())`), one with its own guard, one in another module (ungraded
+reach), or one reached through further hops. Its test's input says nothing
+certain about the owner's input, and refusing the reading for it credited
+changed arms no observed input enters (review of #19443). The cost is advice
+that can ask for an input such a caller test already supplies, a missed
+advisory rather than a wrong credit.
+
+Only a forwarder test that can run and whose strong assertion calls the
+forwarder itself counts. A test with a recognized execution control (a skip, a
+`skipif` or an empty table) may never run, so its input is not observed. An
+exact assertion about another function in the same test (`assert len("abc") ==
+3` beside `assert parse("x") is not None`) says nothing about the forwarder's
+inputs. A chained receiver reading is about what the assertion reads, not
+which inputs run, and is unaffected.
 
 ## Literal match alternative edits (#15691)
 

@@ -58,7 +58,7 @@ Evidence
   - related test test/calc.test.js:4 t uses weak relational check oracle: assert.equal(...); misses: assertion too weak to tell the old behavior from the new
 
 Weakness
-  - Related test reaches `port` but the strongest extracted oracle is `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference)
+  - Related test reaches `port` but the strongest extracted oracle is `relational_check`; upgrade by adding an exact-value equality assertion from the test's own assertion library, or an error assertion with an exact payload (string, object, or class reference)
   - `assert.equal(...)` compares with loose `==`, which a value of another type can also satisfy (`"8080" == 8080`, `["ann"] == "ann"`). Static evidence does not show that this change keeps the value's type, so the assertion reads `relational_check` for it. A strict comparison (`strictEqual` / `deepStrictEqual`) compares the type as well
   - missing discriminator return value == env.PORT: changed JavaScript returned-value at line 2 lacks a concrete preview discriminator
 
