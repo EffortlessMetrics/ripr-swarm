@@ -171,6 +171,14 @@ an `and` chain (split outside quotes and brackets) may be:
 - `not` over any one of the forms here (`not flag`, `not x is None`);
 - `NAME in <literal display>` / `NAME not in <literal display>`, where the
   display is a list, set or multi-element tuple of scalar literals;
+- `NAME in CONSTANT` / `NAME not in CONSTANT`, where `CONSTANT` is a
+  module-level tuple of scalar literals that the module binds once, at top
+  level, and never rebinds (`membership_constant.rs`, #17965). It is read as
+  the display it names. The owner must not shadow the name (a parameter, a
+  binding before the guard, a `global`/`nonlocal`/`del` of it, or any nested
+  `def`, `class` or `lambda`), and no related test or fixture it requests may
+  name the constant or assign it as an attribute. A list, set or dict
+  constant can be changed in place and is not read, so it keeps the credit;
 - `isinstance(NAME, C)` where `C` is `int`, `float`, `str`, `bool` or a tuple
   of them and none of those builtins is rebound (`isinstance(True, int)`
   holds). A rebinding includes a module-level shadow and a patch through the
