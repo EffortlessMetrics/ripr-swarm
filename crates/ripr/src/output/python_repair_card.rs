@@ -443,8 +443,10 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         current_test_evidence.push_str(&format!(
             "; it always leaves early at {exit}, so its assertions after that line never run"
         ));
+        // The test already holds its assertion; what it lacks is a path
+        // that runs it, so the generic strengthening shape is replaced.
         recommended_test_shape = format!(
-            "First let the test run past its early exit at {exit} (change the condition or remove the exit), or place the assertion before it. {recommended_test_shape}"
+            "Let the existing assertion run: change the condition of the early exit at {exit} or remove that exit, or move the assertion before it, so the test checks `{missing_discriminator}`."
         );
     }
 
