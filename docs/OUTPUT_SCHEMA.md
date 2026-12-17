@@ -15222,6 +15222,9 @@ Field contract:
   ledger must not infer receipt success from a missing artifact.
   `repair_receipts[].canonical_gap_id` is copied from receipts or
   recommendation provenance when supplied.
+  A receipt that names only its seam takes the canonical gap id the supplied
+  gap decision ledger maps that seam to, when exactly one id is mapped;
+  otherwise it stays null.
 - `coverage_grip_frontier.status` - `available`, `not_available`, or
   `unsupported`.
 - `coverage_grip_frontier.*` - keeps coverage movement separate from RIPR
