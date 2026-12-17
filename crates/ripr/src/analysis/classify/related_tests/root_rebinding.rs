@@ -22,7 +22,7 @@
 use crate::analysis::rust_index::RustIndex;
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
-    ast::{self, HasName},
+    ast::{self, HasAttrs, HasName},
 };
 use std::path::Path;
 
@@ -52,35 +52,67 @@ fn root_imports(index: &RustIndex, root: &SyntaxNode) -> Vec<RootImport> {
         .filter_map(|module| module.name())
         .map(|name| name.text().trim_start_matches("r#").to_string())
         .collect();
-    root.children()
+    // #19509: a root `use` a test build drops (`#[cfg(not(test))]`) binds
+    // nothing there. An attribute whose test-build availability is unknown
+    // (a feature or target atom) keeps the import, so it still refuses.
+    let imports: Vec<_> = root
+        .children()
         .filter_map(ast::Use::cast)
+        .filter(|item| {
+            !item.attrs().any(|attr| {
+                crate::analysis::facts::cfg_predicates::attribute_test_build_availability(
+                    &attr.syntax().text().to_string(),
+                ) == Some(false)
+            })
+        })
         .flat_map(|item| {
             crate::analysis::classify::reveal::flattened_use_paths(
                 &item.syntax().text().to_string(),
             )
         })
+        .collect();
+    let first_segment = |path: &str| {
+        unraw(
+            path.trim_start_matches("::")
+                .split("::")
+                .next()
+                .unwrap_or(""),
+        )
+        .to_string()
+    };
+    let workspace_root = |first: &str, aliases: &[String]| {
+        matches!(first, "crate" | "self" | "super" | "")
+            || local_modules.iter().any(|module| module == first)
+            || members
+                .iter()
+                .any(|member| member.replace('-', "_") == first)
+            || aliases.iter().any(|alias| alias == first)
+    };
+    // #19509: `use chan as sut;` (or `use chan::inner as sut;`) makes `sut`
+    // a path root inside the workspace, so `use sut::sender;` is not
+    // foreign. Only a rename of a non-glob path rooted in the workspace
+    // counts.
+    let aliases: Vec<String> = imports
+        .iter()
+        .filter(|import| !import.path.ends_with('*'))
+        .filter_map(|import| {
+            let alias = unraw(import.alias.as_deref()?);
+            (alias != "_" && workspace_root(&first_segment(&import.path), &[]))
+                .then(|| alias.to_string())
+        })
+        .collect();
+    imports
+        .into_iter()
         .map(|import| {
             let last = unraw(import.path.rsplit("::").next().unwrap_or("")).to_string();
             let bound = import
                 .alias
                 .as_deref()
                 .map_or_else(|| last.clone(), |alias| unraw(alias).to_string());
-            let first = unraw(
-                import
-                    .path
-                    .trim_start_matches("::")
-                    .split("::")
-                    .next()
-                    .unwrap_or(""),
-            );
             // With no manifest in the index the workspace's own crate names
             // are unknown, so no root can be called foreign.
-            let foreign = !members.is_empty()
-                && !matches!(first, "crate" | "self" | "super" | "")
-                && !local_modules.iter().any(|module| module == first)
-                && !members
-                    .iter()
-                    .any(|member| member.replace('-', "_") == first);
+            let foreign =
+                !members.is_empty() && !workspace_root(&first_segment(&import.path), &aliases);
             RootImport {
                 bound,
                 last,
