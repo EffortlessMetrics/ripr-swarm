@@ -5289,6 +5289,34 @@ keys); do not take the next number.
   production-path positive and negatives, with the fixture pair
   `typescript_property_named_owner_object_argument` /
   `typescript_property_named_owner_null_argument`.
+- #17978: the same rule reads the call inputs the extractor already
+  resolved. For an inline literal `it.each` / `test.each` table, written
+  `root.each(<array of literal arrays>)(<string title>, <callback>)`, the
+  callback body is read once per row with the row's literals in place of the
+  callback's parameters, under the table rule's own refusals (a table
+  variable, a non-literal cell, a row of another width, a destructured,
+  rewritten or shadowed parameter); a registration with a third argument, a
+  computed title or a nested receiver is not read. Every row must hold the
+  same number of owner calls as the callback, and every one of them must
+  leave the guard unmet. For a same-file assertion helper the extractor
+  inlined (#9636), the test file is read as the extractor read it: each
+  helper call replaced by the helper's assertions, and the helper
+  declarations dropped only when no call of any helper remains. A helper
+  call in a hook, under a condition or with a non-literal argument remains,
+  so the declaration still names the owner outside the tests and the verdict
+  is kept.
+  `each_row_bodies_substitute_an_inline_literal_table_only` and
+  `ts_helper_declarations_are_dropped_only_when_no_call_of_them_remains` pin
+  the readers. `table_rows_that_all_leave_the_guard_unmet_are_not_credited`,
+  `a_table_some_row_or_call_may_enter_keeps_credit`,
+  `an_inlined_helper_call_that_leaves_the_guard_unmet_is_not_credited` and
+  `a_helper_some_call_may_enter_through_keeps_credit` in
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` are the
+  production-path positives and negatives, with the fixture pairs
+  `typescript_each_rows_leave_guard_unmet` /
+  `typescript_each_row_enters_guard` and
+  `typescript_inlined_helper_leaves_guard_unmet` /
+  `typescript_inlined_helper_enters_guard`.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,
