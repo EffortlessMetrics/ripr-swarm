@@ -282,6 +282,18 @@ so one workspace's test never relates to the other's owner. Reading the
 nested workspace from the repository root gives the same relation as reading
 it with `--root w2`.
 
+An associated function or method shares its name and its type's name with
+another impl in another module (`a::C::check` and `b::C::check`, #19641).
+A test whose every call of the name is spelled `path::C::check(..)` is not
+related to the owner `a::C::check` through a direct call when each path
+resolves, through the anchors above, to the module of such a rival impl.
+Examples are `demo::b::C::check(..)` from an integration test and
+`crate::b::C::check(..)` from a unit test. The test keeps a name-only
+relation. A path that resolves to a module re-exporting the owner's type
+(`pub use super::a::C;` in `b`) is not a rival's module, so it keeps the
+direct relation, as do a bare `C::check` (even when a `use` binds `C`), a
+method call, and an unanchored or unreadable path.
+
 ## Non-Goals
 
 No transitive reach: a dependency-of-a-dependency never admits. No

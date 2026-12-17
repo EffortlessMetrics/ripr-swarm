@@ -4416,6 +4416,55 @@ pub(in crate::analysis) fn text_calls_owner(
         })
 }
 
+/// #19641: whether every call of the owner's name in `test` is spelled
+/// `path::Type::name(..)` with a module path that settles on another impl of
+/// the same type name and method (`demo::b::C::check` beside an owner
+/// `a::C::check`). Such a test never runs the owner. Only a path that
+/// resolves to a rival's module counts, so a re-export, an unreadable or
+/// unanchored path, a bare `C::check`, a method call or any other spelling
+/// keeps the relation.
+pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    let Some(owner_path) = module_path_of(owner, true) else {
+        return false;
+    };
+    let rival_paths: Vec<Vec<String>> = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.name == owner.name
+                && other.id != owner.id
+                && matches!(&other.impl_context,
+                    FunctionImplContext::Impl { self_type: own } if own == self_type)
+        })
+        .filter_map(|other| module_path_of(other, true))
+        .filter(|path| *path != owner_path)
+        .collect();
+    if rival_paths.is_empty() {
+        return false;
+    }
+    let sites = call_sites(&test.body, &owner.name, true);
+    !sites.is_empty()
+        && sites.iter().all(|(qualifier, is_method)| {
+            !is_method
+                && qualifier.as_ref().is_some_and(|segments| {
+                    let Some((last, module)) = segments.split_last() else {
+                        return false;
+                    };
+                    last == self_type
+                        && !module.is_empty()
+                        && anchored_rest(index, owner, test, module)
+                            .is_some_and(|rest| rival_paths.iter().any(|path| path[..] == *rest))
+                })
+        })
+}
+
 /// Like [`text_calls_owner`], but resolves bare production calls through
 /// [`OwnerCallIdentity`] instead of the test-specific rival heuristic (#6621).
 pub(in crate::analysis) fn production_text_calls_owner(
