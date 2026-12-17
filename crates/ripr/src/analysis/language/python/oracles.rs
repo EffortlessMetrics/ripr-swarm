@@ -910,6 +910,7 @@ fn assertion_from_assert(
         bare_bool_call: bare_bool_call(assert_stmt.test.as_ref(), source),
         known_equality_helper: None,
         owner_exact_callee,
+        stock_unittest_receiver: false,
     }
 }
 
@@ -1005,6 +1006,21 @@ fn unittest_bool_call(
         .standard_unittest_receivers(stock_receivers::stock_unittest_receivers)
         .at(usize::from(call.range.start()))
         .then_some(bool_call)
+}
+
+/// `self.assertTrue/assertFalse/assertIs(..)` whose own class visibly keeps
+/// unittest's methods. Asked only for those names: the first ask parses the
+/// file.
+fn stock_unittest_truthiness_receiver(call: &ast::ExprCall, source: &SourceText<'_>) -> bool {
+    let Some(name) = expr_full_name(call.func.as_ref()) else {
+        return false;
+    };
+    ["assertTrue", "assertFalse", "assertIs"]
+        .into_iter()
+        .any(|method| is_unittest_receiver(&name, method))
+        && source
+            .standard_unittest_receivers(stock_receivers::stock_unittest_receivers)
+            .at(usize::from(call.range.start()))
 }
 
 fn literal_bool_call(
@@ -1157,6 +1173,7 @@ fn assertion_from_expr(
             bare_bool_call: None,
             known_equality_helper: None,
             owner_exact_callee: None,
+            stock_unittest_receiver: false,
         });
     }
     let gate_text = compared_operands(call)
@@ -1198,6 +1215,7 @@ fn assertion_from_expr(
             .then(|| known_equality_candidate(call, source))
             .flatten(),
         owner_exact_callee: None,
+        stock_unittest_receiver: stock_unittest_truthiness_receiver(call, source),
     })
 }
 

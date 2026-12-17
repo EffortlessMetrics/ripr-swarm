@@ -3893,6 +3893,21 @@ fn repair_route_lookup(
         }
         return CheckRepairRoute::Refused(RepairRouteRefusal::NoCanonicalGap);
     };
+    // #17344: a Python finding whose card was withheld because an existing
+    // test already calls the owner on the changed boundary has no repair
+    // target or verify command to follow by hand; the manual-route wording of
+    // the seam-inventory refusal below would contradict its run-first Safe
+    // next action, so name the withheld card instead.
+    if finding.language == Some(crate::domain::LanguageId::Python)
+        && crate::output::human::uncredited_boundary_test(&finding.evidence).is_some()
+        && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
+    {
+        return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+            language: crate::domain::LanguageId::Python.display_name().to_string(),
+            reason: crate::output::human::plain_internal_wording(&reason),
+            production_side_limit: false,
+        });
+    }
     // #9102: the seam inventory `ripr repair` binds from is built from the
     // Rust index only. A finding in another routed language therefore has no
     // seam to bind, whatever its gap, test node and verify command say; name
