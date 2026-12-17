@@ -79,12 +79,11 @@ fn a_refusing_config_above_the_fixture_is_named() -> Result<(), String> {
     let baseline = refusing_config_above(&inner);
     fixture.write(".cargo/config.toml", "[build]\nrustc-wrapper = 'sccache'")?;
     let config = fixture.root.join(".cargo/config.toml");
-    if baseline.is_none() {
-        assert_eq!(refusing_config_above(&inner), Some(config.clone()));
-    }
-    // An allowed config is not named.
+    // The closest refusing config is named, whatever lies further up.
+    assert_eq!(refusing_config_above(&inner), Some(config));
+    // An allowed config is not named; the walk goes on past it.
     fixture.write(".cargo/config.toml", "[build]\njobs = 2")?;
-    assert_ne!(refusing_config_above(&inner), Some(config));
+    assert_eq!(refusing_config_above(&inner), baseline);
     Ok(())
 }
 
