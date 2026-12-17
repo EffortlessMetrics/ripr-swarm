@@ -1694,28 +1694,55 @@ fn given_a_test_of_a_caller_above_an_opaque_decorated_caller_then_the_limit_is_n
 }
 
 #[test]
-fn given_a_caller_above_a_followable_path_with_no_opaque_edge_then_no_limit_is_named()
--> Result<(), String> {
-    // The walk names the limit only on a path that crossed an opaque edge:
-    // `unrelated` is decorated but does not lie between the test and
-    // `helper`, and the followable `make` path is related as a helper call.
-    let source = "from vendor import validator\n\n\ndef helper(x):\n    return x > 0\n\n\ndef make(x):\n    return helper(x)\n\n\n@validator\ndef unrelated(x):\n    return x\n\n\ndef public_entry(x):\n    return unrelated(x)\n";
+fn given_a_test_of_a_decorated_function_off_the_path_then_no_limit_is_named() -> Result<(), String>
+{
+    // The limit needs a path that crosses an opaque edge to the helper
+    // (#19780 review): a test of a decorated function that does not reach
+    // `helper` names nothing, and the helper keeps its silent gap.
+    let source = "from vendor import validator\n\n\ndef helper(x):\n    return x > 0\n\n\n@validator\ndef unrelated(x):\n    return x\n\n\ndef public_entry(x):\n    return unrelated(x)\n";
     let owners = extract_owners(Path::new("src/version.py"), source);
-    let tests =
-        "from src.version import public_entry\n\n\ndef test_entry():\n    assert public_entry(1)\n";
+    for entry in ["unrelated", "public_entry"] {
+        let tests = format!(
+            "from src.version import {entry}\n\n\ndef test_entry():\n    assert {entry}(1)\n"
+        );
+        let all_tests = extract_tests(Path::new("tests/test_version.py"), &tests);
+        let finding = classify_change(
+            Path::new("src/version.py"),
+            5,
+            "    return x > 0",
+            &owners,
+            &all_tests,
+        )
+        .ok_or_else(|| "expected a finding".to_string())?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{entry}");
+        assert_eq!(finding.static_limit_kind, None, "{entry}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_caller_matching_a_clean_and_a_crossed_path_then_the_crossed_path_names_the_limit()
+-> Result<(), String> {
+    // `both` calls `plain` (a clean path to `helper`) and `make` (opaque).
+    // `plain` comes first in file order, so a walk that kept only the first
+    // matching frontier entry would drop the crossing (#19780 review). The
+    // limit is read directly with no related candidates, the state in which
+    // the classifier asks for it.
+    let source = "from vendor import validator\n\n\ndef helper(x):\n    return x > 0\n\n\ndef plain(x):\n    return helper(x)\n\n\n@validator\ndef make(x):\n    return helper(x)\n\n\ndef both(x):\n    return plain(x) + make(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let helper = owners
+        .iter()
+        .find(|owner| owner.name == "helper")
+        .ok_or("expected the helper owner")?;
+    let tests = "from src.version import both\n\n\ndef test_both():\n    assert both(1)\n";
     let all_tests = extract_tests(Path::new("tests/test_version.py"), tests);
-    let finding = classify_change(
-        Path::new("src/version.py"),
-        5,
-        "    return x > 0",
-        &owners,
-        &all_tests,
-    )
-    .ok_or_else(|| "expected a finding".to_string())?;
-    assert_ne!(
-        finding.static_limit_kind,
-        Some(StaticLimitKind::DecoratorIndirection),
-        "{finding:?}"
+    let limit =
+        super::static_limits::opaque_decorated_caller_limit(helper, &owners, &all_tests, &[])
+            .ok_or("expected the decorator_indirection limit")?;
+    assert_eq!(limit.kind, StaticLimitKind::DecoratorIndirection);
+    assert_eq!(
+        limit.evidence,
+        "static_limit decorator_indirection: `both` reaches `helper` through `make`, decorated with `validator`"
     );
     Ok(())
 }
