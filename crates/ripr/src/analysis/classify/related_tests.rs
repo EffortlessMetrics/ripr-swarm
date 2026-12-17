@@ -10063,6 +10063,14 @@ fn owner_call_relation_reason_gated(
     if impl_identity_is_shadowed(test, owner, &impl_type, test_source, index) {
         return RelationReason::WeakTokenSubstring;
     }
+    // #19641: `demo::b::C::check(..)` names another type `C`'s impl when a
+    // module other than the owner's defines it, so the test never runs the
+    // owner.
+    if indexed_same_name_count > 1
+        && super::call_identity::every_type_path_call_names_a_rival_impl(index, owner, test)
+    {
+        return RelationReason::WeakTokenSubstring;
+    }
     // #14074: one type implementing a generic trait twice (`From<u32>` and
     // `From<&str>`) shares a self type and a method name across both impls,
     // so nothing below tells them apart. A test whose every call passes a

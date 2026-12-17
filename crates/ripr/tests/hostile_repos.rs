@@ -2380,6 +2380,47 @@ fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String
     Ok(())
 }
 
+/// #19542 / #19239: more user-named reads moved to the refusing readers.
+/// `reports kani --input` reads a path the user names; a FIFO there blocked
+/// the read until a writer appeared. The run now ends with the refusal named.
+#[cfg(unix)]
+#[test]
+fn fifo_kani_input_is_refused() -> Result<(), String> {
+    let scratch = Scratch::new("fifokani")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let input = root.join("kani-native.json");
+    plant_fifo(&input)?;
+    let binding = root.join("kani-binding.json");
+    fs::write(&binding, "{}\n").map_err(|e| format!("write failed: {e}"))?;
+    let input_arg = input
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", input.display()))?;
+    let binding_arg = binding
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", binding.display()))?;
+    let ran = ripr(
+        &root,
+        &[
+            "reports",
+            "kani",
+            "--input",
+            input_arg,
+            "--binding",
+            binding_arg,
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo kani input")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO kani input\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
 /// The control for the case above: the same readers take a regular file, so
 /// the refusal above is about the file type and not about the path.
 #[test]

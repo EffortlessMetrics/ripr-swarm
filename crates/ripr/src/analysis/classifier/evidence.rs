@@ -574,7 +574,7 @@ impl ClassifiedProbeEvidence {
             .unwrap_or_else(|| test_summaries.to_vec());
         let withheld_activation_tests = test_summaries.len() - activation_credited.len();
         let mut gathered = activation_and_boundary_input(
-            context.probe,
+            context.boundary_probe(),
             context.owner_fn,
             &activation_credited,
             &flow_sinks,
@@ -813,6 +813,30 @@ impl ClassifiedProbeEvidence {
                 StageState::Weak,
                 Confidence::Medium,
                 "No related call establishes a difference between the pushed payload and its baseline",
+            )
+        } else {
+            infect
+        };
+        // #18863: wherever the test's vector lives (a same-named local, a
+        // field of a local), a paired push that gives one value at every
+        // related test's one direct call reaches no difference.
+        let infect = if infect.state == StageState::Yes
+            && paired_push
+            && context.workspace_complete
+            && !owner_has_other_callers
+            && let Some(owner) = context.owner_fn
+            && crate::analysis::classify::pushed_payload_agrees_at_every_call(
+                old_push,
+                &context.probe.expression,
+                owner,
+                context.index,
+                &test_summaries,
+                pin_syntax,
+            ) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                "Every related test calls the owner with literal inputs at which the pushed value and its baseline are the same, so no test input reaches a difference",
             )
         } else {
             infect
@@ -2374,7 +2398,7 @@ impl ClassifiedProbeEvidence {
         // asserting test (#6780 review): a run-wide row names no test.
         let one_test_activation = |test: &TestSummary| {
             activation_and_boundary_input(
-                context.probe,
+                context.boundary_probe(),
                 context.owner_fn,
                 &[test],
                 &flow_sinks,

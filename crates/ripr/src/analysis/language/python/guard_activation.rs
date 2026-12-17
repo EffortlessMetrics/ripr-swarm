@@ -46,6 +46,9 @@ pub(super) struct GuardedArmGap {
     /// The gap is not an untaken arm: every strong assertion reads the owner
     /// only through a further method call (`arm_activation.rs`, #9429).
     pub(super) chained_receiver: bool,
+    /// The changed line sits in a clause no input can run (an `else` behind
+    /// a `try` body that always returns), so no test input is missing.
+    pub(super) no_input_runs: bool,
 }
 
 /// Evidence that a changed line sits inside guarding arm(s) no strong
@@ -169,8 +172,25 @@ fn guarded_arm_gap(
             .cloned()
             .collect()
     };
-    let readable_exits = readable_whole(&early_exits);
-    let readable_chains = readable_whole(&else_chains);
+    // `p in COLORS` on a module tuple constant reads as the display it
+    // names (`membership_constant.rs`); any other condition is unchanged.
+    let spelled = |list: Vec<(usize, String)>| -> Vec<(usize, String)> {
+        list.into_iter()
+            .map(|(line, condition)| {
+                let condition = super::membership_constant::spell_module_tuples(
+                    &condition,
+                    line,
+                    owner,
+                    owner_source,
+                    related_candidates,
+                );
+                (line, condition)
+            })
+            .collect()
+    };
+    let readable_guards = spelled(readable_guards);
+    let readable_exits = spelled(readable_whole(&early_exits));
+    let readable_chains = spelled(readable_whole(&else_chains));
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
         strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
@@ -334,6 +354,7 @@ fn guarded_arm_gap(
         observed_values,
         reason,
         chained_receiver: false,
+        no_input_runs: false,
     })
 }
 
@@ -872,7 +893,9 @@ fn early_exit_conditions(
         if indent > block_indent {
             continue;
         }
-        let Some(condition) = trimmed
+        // A trailing comment on the header (`if n >= 90:  # top grade`) is
+        // not part of the condition.
+        let Some(condition) = super::arm_activation::strip_comment(trimmed)
             .strip_prefix("if ")
             .and_then(|rest| rest.trim_end().strip_suffix(':'))
         else {
