@@ -292,7 +292,10 @@ Examples are `demo::b::C::check(..)` from an integration test and
 relation. A path that resolves to a module re-exporting the owner's type
 (`pub use super::a::C;` in `b`) is not a rival's module, so it keeps the
 direct relation, as do a bare `C::check` (even when a `use` binds `C`), a
-method call, and an unanchored or unreadable path.
+method call, and an unanchored or unreadable path. Only an impl in the owner's
+own package and crate is a rival, so a same-named module in another workspace
+package does not count. A package with any `#[path]` remap keeps the relation,
+because a remapped file may not sit at the module path its layout spells.
 
 ## Non-Goals
 

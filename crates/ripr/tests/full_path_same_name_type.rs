@@ -65,6 +65,17 @@ fn predicate(
     unit: Option<&str>,
     integration: Option<&str>,
 ) -> Result<(ExposureClass, Vec<Option<RelationReason>>), String> {
+    predicate_with(line, unit, integration, &[])
+}
+
+/// [`predicate`] with `extra` files: a path ending in `+` appends to that
+/// file (`Cargo.toml+`, `src/lib.rs+`), any other path is written whole.
+fn predicate_with(
+    line: usize,
+    unit: Option<&str>,
+    integration: Option<&str>,
+    extra: &[(&str, &str)],
+) -> Result<(ExposureClass, Vec<Option<RelationReason>>), String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let root = Scratch(std::env::temp_dir().join(format!(
         "ripr-full-path-same-name-{}-{}",
@@ -74,15 +85,33 @@ fn predicate(
     let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| e.to_string());
     std::fs::create_dir_all(root.0.join("src")).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(root.0.join("tests")).map_err(|e| e.to_string())?;
+    let appended = |name: &str| {
+        extra
+            .iter()
+            .filter(|(path, _)| path.strip_suffix('+') == Some(name))
+            .map(|(_, text)| *text)
+            .collect::<String>()
+    };
     write(
         &root.0.join("Cargo.toml"),
-        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        &format!(
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n{}",
+            appended("Cargo.toml")
+        ),
     )?;
+    for (path, text) in extra.iter().filter(|(path, _)| !path.ends_with('+')) {
+        let path = root.0.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        write(&path, text)?;
+    }
     let mut lib = LIB.replacen("qty > 10", "qty >= 10", if line == 5 { 1 } else { 0 });
     if line == 15 {
         let at = lib.rfind("qty > 10").ok_or("premise: b's comparison")?;
         lib.replace_range(at..at + "qty > 10".len(), "qty >= 10");
     }
+    lib.push_str(&appended("src/lib.rs"));
     if let Some(body) = unit {
         lib.push_str(&format!(
             "\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn t() {{\n        {body}\n    }}\n}}\n"
@@ -157,6 +186,53 @@ fn calls_that_reach_the_owner_keep_the_direct_relation() -> Result<(), String> {
             "{unit:?} {integration:?}"
         );
         assert_eq!(class, ExposureClass::Exposed, "{unit:?} {integration:?}");
+    }
+    Ok(())
+}
+
+const OTHER_C: &str = "pub struct C;
+
+impl C {
+    pub fn check(qty: u32) -> bool {
+        qty > 10
+    }
+}
+";
+
+/// Review of #19760: a module of the same name in another workspace
+/// package, or a file a `#[path]` mounts under another name, is no rival of
+/// the owner's re-exporting module, so the call through it keeps the direct
+/// relation.
+#[test]
+fn a_rival_outside_the_owners_crate_or_behind_a_path_remap_does_not_count() -> Result<(), String> {
+    let other_package = [
+        ("Cargo.toml+", "members = [\"other\"]\n"),
+        (
+            "other/Cargo.toml",
+            "[package]\nname = \"other\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        ),
+        (
+            "other/src/lib.rs",
+            "pub mod r {\n    pub struct C;\n\n    impl C {\n        pub fn check(qty: u32) -> bool {\n            qty > 10\n        }\n    }\n}\n",
+        ),
+    ];
+    let remapped = [
+        ("src/lib.rs+", "\n#[path = \"r.rs\"]\npub mod c;\n"),
+        ("src/r.rs", OTHER_C),
+    ];
+    for extra in [&other_package[..], &remapped[..]] {
+        let (class, relations) = predicate_with(
+            5,
+            Some("assert_eq!(crate::r::C::check(10), false);"),
+            None,
+            extra,
+        )?;
+        assert_eq!(
+            relations,
+            vec![Some(RelationReason::DirectOwnerCall)],
+            "{extra:?}"
+        );
+        assert_eq!(class, ExposureClass::Exposed, "{extra:?}");
     }
     Ok(())
 }
