@@ -1817,9 +1817,9 @@ fn a_module_const_clamp_folds_on_both_versions_once_the_const_is_read() -> Resul
     let read = read.ok_or("the module const is read")?;
     assert!(read.folds_both_versions());
     // 100 on both versions at 0 and 400 at 2; 6400 against 5000 at 6.
-    assert_eq!(read.versions_agree_at_call("owner(0)"), Some(true));
-    assert_eq!(read.versions_agree_at_call("owner(2)"), Some(true));
-    assert_eq!(read.versions_agree_at_call("owner(6)"), Some(false));
+    assert_eq!(read.versions_agree_at_call("owner(0)", None), Some(true));
+    assert_eq!(read.versions_agree_at_call("owner(2)", None), Some(true));
+    assert_eq!(read.versions_agree_at_call("owner(6)", None), Some(false));
     Ok(())
 }
 
@@ -1839,7 +1839,7 @@ fn a_const_reading_comparison_credits_only_a_call_it_evaluates_as_separating() -
     // proof of agreement.
     for call in ["owner(n)", "owner(70)"] {
         assert!(read.refuses_call(call), "{call}");
-        assert_eq!(read.versions_agree_at_call(call), None, "{call}");
+        assert_eq!(read.versions_agree_at_call(call, None), None, "{call}");
     }
     Ok(())
 }

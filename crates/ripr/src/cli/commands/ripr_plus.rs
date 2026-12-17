@@ -20,6 +20,16 @@ pub(crate) fn ripr_plus(args: &[String]) -> Result<(), String> {
     let mut root = options.root.take().unwrap_or_else(|| PathBuf::from("."));
     super::check::resolve_implicit_command_root(&mut root, explicit)?;
     crate::cli::commands_context::ensure_command_root(&root, "plus")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &root,
+        &[
+            ("--gap-ledger", options.gap_ledger.as_deref()),
+            (
+                "--repo-exposure-summary",
+                options.repo_exposure_summary.as_deref(),
+            ),
+        ],
+    );
     options.root = Some(root);
     execute_ripr_plus(options)
 }

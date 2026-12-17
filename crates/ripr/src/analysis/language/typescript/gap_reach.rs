@@ -341,6 +341,13 @@ pub(super) fn import_may_be_remapped(
         })
 }
 
+/// A positive module-identity proof cannot rely on a spelling when a runner
+/// or package config can redirect that spelling.
+pub(super) fn has_hidden_resolution(root: &Path, alias_map: Option<&TsAliasMap>) -> bool {
+    let hiding = resolution_config_hides_imports(root, alias_map);
+    hiding.everywhere || !hiding.dirs.is_empty()
+}
+
 /// Config that lets a bare or relative specifier resolve somewhere the import
 /// scan cannot see. Checked over every `tsconfig*` / `jsconfig*` / `package.json`
 /// within a few levels of the root, since a package-level config is not loaded
