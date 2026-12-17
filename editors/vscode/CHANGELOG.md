@@ -77,6 +77,12 @@ shows through its diagnostics and commands, are in the
   changes, they ask for a save
   ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
 
+- After a save, the `ripr: spots deferred` tooltip and Show Status say how
+  many findings the actionable profile hides, and name the
+  `ripr.diagnosticProfile` setting. Before this, the count appeared only after
+  Refresh Full Analysis
+  ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
 - When a run completes but some findings name a static analysis limit, the
   status bar reads `ripr: static limit` in the default colour
   instead of a yellow `ripr: limited` warning, and Show Status no longer says

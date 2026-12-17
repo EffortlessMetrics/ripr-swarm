@@ -74,7 +74,8 @@ supply a previous `pr-evidence-summary.json` snapshot. When supplied,
 the delta fields (`new_actionable`, `resolved`, `regressed`) are
 computed as simple before/after counts. When omitted, or when the
 current gap ledger gives no readable actionable count (missing, or
-refused for its schema version), those fields are `null` with an
+refused for its schema version), or the baseline's
+`gaps.total_actionable` is not a number, those fields are `null` with an
 explanatory `gap_delta_note`. This is the
 **honest-baseline rule**: delta fields must never be faked as zeros
 when no baseline is available.
