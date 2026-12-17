@@ -2328,26 +2328,25 @@ pub(super) fn opaque_decorated_caller_limit(
             }
             // A followable edge keeps the path's crossing; an opaque edge
             // makes this caller the crossing unless the path already had one.
-            let followed = frontier.iter().find_map(|(name, crossed)| {
-                caller
-                    .module_callees
-                    .iter()
-                    .any(|callee| callee == name)
-                    .then_some(*crossed)
-            });
-            let opaque = frontier.iter().find_map(|(name, crossed)| {
-                caller
-                    .opaque_callees
-                    .iter()
-                    .any(|callee| callee == name)
-                    .then_some(crossed.unwrap_or(caller))
-            });
-            let crossed = match (followed, opaque) {
-                (None, None) => continue,
-                (Some(Some(earlier)), _) => Some(earlier),
-                (_, Some(decorated)) => Some(decorated),
-                (Some(None), None) => None,
-            };
+            // When several frontier entries match, any crossing wins over
+            // none (#19780 review): the limit only abstains, so a crossed
+            // path is never dropped for a clean one, and the first crossing
+            // in frontier (file) order is kept.
+            let mut matched = false;
+            let mut crossed: Option<&PythonOwner> = None;
+            for (name, earlier) in &frontier {
+                if caller.module_callees.iter().any(|callee| callee == name) {
+                    matched = true;
+                    crossed = crossed.or(*earlier);
+                }
+                if caller.opaque_callees.iter().any(|callee| callee == name) {
+                    matched = true;
+                    crossed = crossed.or(Some(earlier.unwrap_or(caller)));
+                }
+            }
+            if !matched {
+                continue;
+            }
             seen.push(caller);
             if let Some(decorated) = crossed
                 && all_tests.iter().any(|test| {
