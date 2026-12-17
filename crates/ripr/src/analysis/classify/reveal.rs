@@ -1049,14 +1049,42 @@ enum OperandWrapper<'a> {
     Format(&'a str),
     /// `X.as_slice()`.
     AsSlice,
+    /// `X.len()` (#19658). Lossy, but the same pure reader of two operands
+    /// that move together leaves them moving together, and only a refusal
+    /// reads this form.
+    Len,
+    /// `X.iter().collect::<Vec<_>>()` (#19658).
+    IterCollect,
+    /// `X[N]` with an integer literal `N`, the same on both sides (#19658).
+    Index(&'a str),
 }
+
+/// How many identical wrappers `unwrap_identically_wrapped_equality` removes
+/// (`format!("{:?}", format!("{:?}", format!("{:?}", c.items)))`, #19658).
+const MAX_WRAPPER_DEPTH: usize = 8;
 
 fn unwrap_operand(operand: &str) -> Option<(OperandWrapper<'_>, &str)> {
     let operand = operand.trim();
-    if let Some(inner) = operand.strip_suffix(".as_slice()")
-        && !inner.trim().is_empty()
+    for (suffix, wrapper) in [
+        (".as_slice()", OperandWrapper::AsSlice),
+        (".len()", OperandWrapper::Len),
+        (".iter().collect::<Vec<_>>()", OperandWrapper::IterCollect),
+    ] {
+        if let Some(inner) = operand.strip_suffix(suffix)
+            && !inner.trim().is_empty()
+        {
+            return Some((wrapper, inner.trim()));
+        }
+    }
+    if let Some(indexed) = operand.strip_suffix(']')
+        && let Some(open) = indexed.rfind('[')
+        && let (inner, index) = (indexed[..open].trim(), &indexed[open + 1..])
+        && !index.is_empty()
+        && index.bytes().all(|byte| byte.is_ascii_digit())
+        && !inner.is_empty()
+        && !inner.ends_with('!')
     {
-        return Some((OperandWrapper::AsSlice, inner.trim()));
+        return Some((OperandWrapper::Index(index), inner));
     }
     let args = operand.strip_prefix("format!(")?.strip_suffix(')')?;
     let [format, value] = split_top_level_arguments(args)?[..] else {
@@ -1067,7 +1095,7 @@ fn unwrap_operand(operand: &str) -> Option<(OperandWrapper<'_>, &str)> {
 }
 
 /// `assert_eq!(left, right)` with the one wrapper both operands carry removed
-/// (repeatedly, to a small bound), or `None` when the assertion is not a plain
+/// (repeatedly, up to [`MAX_WRAPPER_DEPTH`]), or `None` when the assertion is not a plain
 /// `assert_eq!` whose operands carry the same wrapper.
 fn unwrap_identically_wrapped_equality(text: &str) -> Option<String> {
     if !text.trim_start().starts_with("assert_eq!") {
@@ -1075,7 +1103,7 @@ fn unwrap_identically_wrapped_equality(text: &str) -> Option<String> {
     }
     let [mut left, mut right] = assertion_comparison_operands(text)?;
     let mut unwrapped = false;
-    for _ in 0..2 {
+    for _ in 0..MAX_WRAPPER_DEPTH {
         let (Some((left_wrapper, left_inner)), Some((right_wrapper, right_inner))) =
             (unwrap_operand(left), unwrap_operand(right))
         else {
