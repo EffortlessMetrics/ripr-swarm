@@ -11,6 +11,7 @@
 //! confidence, relation reason, oracle strength, activation overlap,
 //! then stable file/name/line tie-breakers.
 
+mod always_failing_pin;
 mod boolean_boundary_pin;
 mod both_diff_versions;
 mod call_budget;
@@ -1401,6 +1402,12 @@ fn credited_related_tests<'a>(
                 ) {
                     view.to_mut().assertions = assertions;
                 }
+            }
+            // #19208: a pin beside a statement that always fails.
+            if let Some(assertions) =
+                always_failing_pin::demoted_view(&view, context.index, context.pin_syntax())
+            {
+                view.to_mut().assertions = assertions;
             }
             view
         })
