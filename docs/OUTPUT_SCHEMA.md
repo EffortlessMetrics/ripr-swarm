@@ -6955,7 +6955,13 @@ Field contract:
   assessed from canonical evidence rather than raw findings. `repair_command`
   is `ripr agent repair --root . --seam-id <id> --phase before` only when the
   item is actionable and the seam passes the fail-closed repair-packet flip
-  (#3906); every other item carries `null`. Downstream
+  (#3906); every other item carries `null`. It is also `null` when the run's
+  `ripr.toml` keeps the gap out of agent results (its class set to `off` under
+  `[severity.seams]`, or for its file by an `[[overrides]]` row), because the
+  repair start refuses such a gap (#19062). The record's `gap_state` is
+  unchanged. Producers that hold the run's configuration apply this: `ripr
+  check --format repo-exposure-json` and `agent-seam-packets-json`, and pilot's
+  `repo-exposure.json` and `agent-seam-packets.json`. Downstream
   surfaces should render this canonical item before treating raw findings as
   separate work.
 - `seams[].evidence_record.canonical_item.command_specs` - additive typed
@@ -11931,8 +11937,10 @@ Field contract:
   route remain compatible; consumers must not invent a missing outcome step.
 - `comments[].llm_guidance.repair_command` - present only on an actionable
   working-set card whose seam passes the fail-closed repair-packet flip
-  (`repair_packet_eligibility`, #3906): `ripr agent repair --root . --seam-id
-  <id> --phase before`, the start of the repair transaction. Its before phase
+  (`repair_packet_eligibility`, #3906) and whose class and file the run's
+  configuration does not turn off for agent results (#19062): `ripr agent
+  repair --root . --seam-id <id> --phase before`, the start of the repair
+  transaction. Its before phase
   prints the `ripr continue ... --attempt` command that runs the after phase. Absent on limitation,
   ineligible, and gap-ledger cards; consumers must not derive it from
   `seam_id`. Inline publish planning closes the comment body with it in place
