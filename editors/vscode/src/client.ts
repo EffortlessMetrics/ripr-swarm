@@ -4604,14 +4604,23 @@ function presentRunStatus(
     };
   }
   if (runStatus === 'seams_deferred') {
+    // #19689 finding 4: a save defers spots on every run, so this is the
+    // status most users see. Findings the actionable profile hid are the same
+    // ones a full refresh reports as `analysisFiltered`; name their count here
+    // too, or it only appears after a full refresh.
+    const hidden = input.withheldCount ?? 0;
     return {
       kind: 'analysisDeferred',
-      summary: 'ripr analysis completed; spot and gap evidence is deferred.',
+      summary: hidden > 0
+        ? `ripr analysis completed; spot and gap evidence is deferred, and ${hidden} finding(s) are hidden by the actionable diagnostic profile.`
+        : 'ripr analysis completed; spot and gap evidence is deferred.',
       detail: [
         input.detail,
         'Interactive saves defer the spot inventory to keep saves fast, so spot and gap evidence is absent until a full refresh.'
       ].filter((line): line is string => Boolean(line)).join('\n'),
-      nextStep: `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory.`
+      nextStep: hidden > 0
+        ? `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory. To see the hidden findings, set ripr.diagnosticProfile to "full".`
+        : `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory.`
     };
   }
   // #8585: changed files of a language whose adapter is not enabled were not

@@ -31,6 +31,7 @@ mod assertion_helper_tests;
 mod assertion_selection;
 mod blueprint_prefix;
 mod bounded_read;
+mod dead_code;
 mod fact_serde;
 mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
@@ -886,6 +887,11 @@ struct PythonTest {
     file: PathBuf,
     line: usize,
     body_text: String,
+    /// Byte ranges of `body_text` that never run: a falsy literal `if`
+    /// body, the rest of a block after an unconditional `return` (#19737).
+    /// A call written only there supplies no call row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dead_ranges: Vec<(usize, usize)>,
     imports: Vec<PythonImport>,
     decorators: Vec<String>,
     /// Recognized test controls resolved before test-body imports can shadow aliases.

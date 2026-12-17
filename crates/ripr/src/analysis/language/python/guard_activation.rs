@@ -46,6 +46,9 @@ pub(super) struct GuardedArmGap {
     /// The gap is not an untaken arm: every strong assertion reads the owner
     /// only through a further method call (`arm_activation.rs`, #9429).
     pub(super) chained_receiver: bool,
+    /// The changed line sits in a clause no input can run (an `else` behind
+    /// a `try` body that always returns), so no test input is missing.
+    pub(super) no_input_runs: bool,
 }
 
 /// Evidence that a changed line sits inside guarding arm(s) no strong
@@ -334,6 +337,7 @@ fn guarded_arm_gap(
         observed_values,
         reason,
         chained_receiver: false,
+        no_input_runs: false,
     })
 }
 
@@ -872,7 +876,9 @@ fn early_exit_conditions(
         if indent > block_indent {
             continue;
         }
-        let Some(condition) = trimmed
+        // A trailing comment on the header (`if n >= 90:  # top grade`) is
+        // not part of the condition.
+        let Some(condition) = super::arm_activation::strip_comment(trimmed)
             .strip_prefix("if ")
             .and_then(|rest| rest.trim_end().strip_suffix(':'))
         else {
