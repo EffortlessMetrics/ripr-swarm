@@ -56,7 +56,8 @@ use super::no_behavior::{
 use super::related_tests::{
     PythonHiddenCode, PythonRelatedCandidate, import_module_may_be_owners,
     import_source_module_matches_owner, is_python_identifier_char, method_call_receiver_is_foreign,
-    owner_module_callees, owner_module_paths, python_text_hides_code, test_body_binds_local,
+    owner_defining_modules_for, owner_module_callees, python_text_hides_code,
+    test_body_binds_local,
 };
 use super::{PythonOwner, PythonTest};
 use crate::{
@@ -425,9 +426,23 @@ fn boundary_evidence_from_test_calls(
     let constants = unrebound_constants(owner, related_candidates);
     let StrongOwnerCallRows {
         mut rows,
-        gaps,
+        mut gaps,
         unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+    // A constructor dunder is reached by building its class (#17850).
+    if rows.is_empty()
+        && let Some(source) = owner_source
+        && let Some(built) = constructor_rows::constructor_call_rows(
+            owner,
+            source,
+            &constants,
+            &strong_candidates(related_candidates, focus),
+        )
+        && !built.is_empty()
+    {
+        rows = built;
+        gaps = false;
+    }
     // A call the runner makes outside the related test bodies (module scope,
     // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
     // rows alone cannot show that no call reaches the boundary.
@@ -770,6 +785,11 @@ fn boundary_evidence_from_test_calls(
     };
     let unplaced_call_input = gaps
         || rows.iter().any(|row| {
+            // A discarded call is not strong evidence, so its unresolved
+            // inputs do not choose the reason (#18243).
+            if discarded_call::result_is_discarded(row, related_candidates) {
+                return false;
+            }
             let mut operands: Vec<&str> = vec![&left, &right];
             if let Some((old_left, old_right)) = &old_equality_operands {
                 operands.push(old_left);
@@ -781,6 +801,11 @@ fn boundary_evidence_from_test_calls(
         });
     let mut same_result = false;
     for row in &rows {
+        // A call whose result no strong assertion reads places an input the
+        // test does not observe (#18243).
+        if discarded_call::result_is_discarded(row, related_candidates) {
+            continue;
+        }
         let left_candidates = candidates(&left, row);
         let right_candidates = candidates(&right, row);
         let placed_new = left_candidates.iter().find_map(|left_value| {
@@ -2272,6 +2297,24 @@ struct StrongOwnerCallRows {
     unread_inputs: bool,
 }
 
+/// The related tests whose family-selected assertion is strong.
+fn strong_candidates<'c, 'a>(
+    related_candidates: &'c [PythonRelatedCandidate<'a>],
+    focus: &PythonAssertionFocus,
+) -> Vec<&'c PythonRelatedCandidate<'a>> {
+    related_candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.relation.uses_oracle()
+                && select_relevant_assertion(&candidate.test.assertions, Some(focus))
+                    .assertion()
+                    .is_some_and(|assertion| {
+                        assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                    })
+        })
+        .collect()
+}
+
 fn strong_owner_call_rows_detail(
     owner: &PythonOwner,
     constants: &[PythonModuleConstant],
@@ -2302,20 +2345,10 @@ fn strong_owner_call_rows_detail(
     let mut rows = Vec::new();
     let mut gaps = false;
     let mut unread_inputs = false;
-    for candidate in related_candidates {
-        if !candidate.relation.uses_oracle() {
-            continue;
-        }
-        // A strong row is one whose family-selected assertion (#5572) is
-        // strong: the same assertion the finding's row displays.
-        let strong = select_relevant_assertion(&candidate.test.assertions, Some(focus))
-            .assertion()
-            .is_some_and(|assertion| {
-                assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-            });
-        if !strong {
-            continue;
-        }
+    // A strong row is one whose family-selected assertion (#5572) is strong:
+    // the same assertion the finding's row displays. Constructor rows read
+    // the same set (#18123 review).
+    for candidate in strong_candidates(related_candidates, focus) {
         let (candidate_rows, candidate_gaps, candidate_unread) =
             candidate_call_rows(owner, constants, candidate, method_call, skip, expand_loops);
         rows.extend(candidate_rows);
@@ -2363,12 +2396,27 @@ fn candidate_call_rows(
     // makes (RIPR-SPEC-0238 rule 13: `assertRaisesRegex(E, 'm', owner, 20)`
     // calls `owner(20)`).
     let mut sources = vec![(candidate.test.line, candidate.test.body_text.as_str())];
-    sources.extend(candidate.test.assertions.iter().filter_map(|assertion| {
-        assertion
-            .callable_call
-            .as_deref()
-            .map(|call| (assertion.line, call))
-    }));
+    // An assertion written only in dead code (#19737) makes no call.
+    sources.extend(
+        candidate
+            .test
+            .assertions
+            .iter()
+            .filter(|assertion| {
+                !assertion.source_range.is_some_and(|range| {
+                    super::dead_code::is_dead(
+                        &candidate.test.dead_ranges,
+                        usize::from(range.start()),
+                    )
+                })
+            })
+            .filter_map(|assertion| {
+                assertion
+                    .callable_call
+                    .as_deref()
+                    .map(|call| (assertion.line, call))
+            }),
+    );
     let mut candidate_rows = 0usize;
     // A method call on a receiver bound to another class does not run the
     // owner, so its arguments are no owner inputs (#11044).
@@ -2377,7 +2425,16 @@ fn candidate_call_rows(
         .rsplit_once('.')
         .map(|(class, _)| class)
         .filter(|class| !class.is_empty() && *class != "<module>");
-    for name in owner_call_names(owner, candidate.test, method_call) {
+    let names = match candidate.forwarder {
+        // A pure forwarder returns `owner(<its own parameters>)`, so its
+        // arguments bind the owner's parameters as they stand (#19203).
+        Some(forwarder) if !method_call => {
+            super::caller_rows::forwarder_call_names(forwarder, candidate.test)
+        }
+        Some(_) => Vec::new(),
+        None => owner_call_names(owner, candidate.test, method_call),
+    };
+    for name in names {
         for (first_line, text) in &sources {
             for (offset, arglist) in call_arglists_with_offsets(text, &name, method_call) {
                 if method_call
@@ -2391,6 +2448,13 @@ fn candidate_call_rows(
                 // the call's position in it (#10707).
                 let call_start = std::ptr::eq(*text, candidate.test.body_text.as_str())
                     .then(|| arglist.as_ptr().addr() - text.as_ptr().addr());
+                // A call only in code that never runs is no test input
+                // (#19737): no row, and no gap either.
+                if call_start.is_some_and(|start| {
+                    super::dead_code::is_dead(&candidate.test.dead_ranges, start)
+                }) {
+                    continue;
+                }
                 let Some((
                     bindings,
                     case_arguments,
@@ -2856,7 +2920,11 @@ fn imported_constant_value(
     test: &PythonTest,
     argument: &str,
 ) -> Option<String> {
-    let owner_modules = owner_module_paths(&owner.file);
+    // The project-relative names (#13675) a test inside the owner's nested
+    // project may import it under count too, but never a package that only
+    // re-exports the owner's class: its own namespace answers the attribute
+    // (#14035).
+    let owner_modules = owner_defining_modules_for(owner, &test.file);
     let constant = constants.iter().find(|constant| {
         test.imports.iter().any(|import| {
             if test.constant_rebinding.rebinds(&import.alias) {
@@ -2864,6 +2932,7 @@ fn imported_constant_value(
             }
             if import.alias == argument {
                 return import.imported == constant.name
+                    && owner_modules.contains(&import.source_module)
                     && import_source_module_matches_owner(import, owner, &test.file);
             }
             let module = if import.source_module.is_empty() {
@@ -3292,11 +3361,14 @@ fn test_body_after_header(text: &str) -> Option<&str> {
     text.get(colon + 1..)
 }
 
+mod constructor_rows;
 mod derived_numeric_local;
 mod setup_side;
 
 #[cfg(test)]
 mod numeric_coercion_tests;
+
+mod discarded_call;
 
 #[cfg(test)]
 mod literals_equal_tests;

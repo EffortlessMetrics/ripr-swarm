@@ -45,11 +45,11 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `ok`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return a || b; (line 2)", "related test test/m.test.ts:4 t uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator return value == a || b: changed TypeScript returned-value at line 2 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `ok`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return a || b; (line 2)", "related test test/m.test.ts:4 t uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator return value == (a || b): changed TypeScript returned-value at line 2 lacks a concrete preview discriminator"],
       "flow_sinks": [
         {"kind":"return_value","text":"return a || b;","line":2}
       ],
-      "evidence": ["owner: ok", "missing_discriminator: return value == a || b", "typescript_oracle_observed: ok(false, false)", "typescript_oracle_expected: false", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/m.test.ts:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == a || b` in the related test, shaped like `expect(ok(false, false)).toBe(expected)`", "raw_evidence_ref: file=src/m.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:4b954309;owner=ok", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/m.test.ts"],
+      "evidence": ["owner: ok", "missing_discriminator: return value == (a || b)", "typescript_oracle_observed: ok(false, false)", "typescript_oracle_expected: false", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/m.test.ts:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == (a || b)` in the related test, shaped like `expect(ok(false, false)).toBe(expected)`", "raw_evidence_ref: file=src/m.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:4b954309;owner=ok", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/m.test.ts"],
       "missing": ["Every related assertion calls `ok` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm."],
       "assertion_texts": {
       },
@@ -58,7 +58,7 @@
         ],
         "missing_discriminators": [
           {
-            "value": "return value == a || b",
+            "value": "return value == (a || b)",
             "reason": "changed TypeScript returned-value at line 2 lacks a concrete preview discriminator",
             "flow_sink": {"kind":"return_value","text":"return a || b;","line":2}
           }
@@ -68,7 +68,7 @@
       ],
       "missing_discriminators": [
         {
-          "value": "return value == a || b",
+          "value": "return value == (a || b)",
           "reason": "changed TypeScript returned-value at line 2 lacks a concrete preview discriminator",
           "flow_sink": {"kind":"return_value","text":"return a || b;","line":2}
         }
@@ -98,7 +98,7 @@
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
         ],
-        "missing_discriminator": "return value == a || b",
+        "missing_discriminator": "return value == (a || b)",
         "oracle_kind": "exact_value",
         "oracle_strength": "strong",
         "owner": "ok",
@@ -110,7 +110,7 @@
           "name": "t"
         },
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == a || b` in the related test, shaped like `expect(ok(false, false)).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == (a || b)` in the related test, shaped like `expect(ok(false, false)).toBe(expected)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
@@ -134,7 +134,7 @@
         "language": "typescript",
         "language_status": "preview",
         "line": 2,
-        "missing_discriminator": "return value == a || b",
+        "missing_discriminator": "return value == (a || b)",
         "must_not_change": [
           "Do not edit production code unless the focused proof exposes a real product defect.",
           "Do not broaden the change beyond this GapRecord and its repair route.",
@@ -170,15 +170,15 @@
           }
         ],
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == a || b` in the related test, shaped like `expect(ok(false, false)).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == (a || b)` in the related test, shaped like `expect(ok(false, false)).toBe(expected)`",
         "unlock_condition": null,
         "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == a || b`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
-      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == a || b`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (a || b)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (a || b)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",

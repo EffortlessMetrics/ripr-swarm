@@ -472,7 +472,11 @@ fn run_refusing(mut options: RerunOptions) -> Result<(), String> {
         render_human(&report)
     };
     if let Some(out) = options.out {
-        let out = resolve_output_path(&input.root, &out);
+        // #19644: a typed relative `--out` is judged against the resolved
+        // root before it is joined, so a committed `.ripr` or `target` link
+        // under a root found from a subdirectory cannot redirect the write.
+        let out = super::commands::anchor_contained_output(&input.root, &out)
+            .map_err(|err| refuse(CoreError::from(err)))?;
         write_text_file(&out, &rendered).map_err(|err| refuse(CoreError::from(err)))?;
         println!("Wrote {}", crate::output::path::human_path(&out));
     } else {
@@ -562,16 +566,20 @@ fn parse_options(args: &[String]) -> Result<RerunOptions, String> {
             gap_ledger,
         },
         (None, Some(_), None) => {
-            let root = crate::agent::loop_commands::shell_arg(
-                &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
-            );
+            let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
+            let root = crate::agent::loop_commands::shell_arg(&bound);
+            // #18181: the producer writes a relative `--out` under its `--root`,
+            // while `--gap-ledger` is read as typed from the current directory,
+            // so the retry names the ledger by its root-anchored path.
+            let ledger =
+                crate::agent::loop_commands::shell_arg(&format!("{bound}/gap-ledger.json"));
             return Err(crate::cli::usage_refusal::missing_required(
                 "--gap-ledger",
                 &format!(
                     "rerun --gap requires --gap-ledger <path>.\n\
                  Rust: run `ripr check --root {root} --format repo-exposure-json` and save stdout as repo-exposure.json, then run `ripr reports gap-ledger --root {root} --repo-exposure repo-exposure.json --out gap-ledger.json`.\n\
                  TypeScript: repeat the check that produced the gap with --json, save stdout as check.json, then run `ripr reports gap-ledger --root {root} --check-output check.json --out gap-ledger.json`.\n\
-                 Command forms: Bash. Keep the same root and source scope; the ledger must contain the selected canonical gap ID. Producing a ledger does not translate IDs absent from it; retry with `--gap-ledger gap-ledger.json`."
+                 Command forms: Bash. Keep the same root and source scope; the ledger must contain the selected canonical gap ID. A relative `--out` is written under `--root`. Producing a ledger does not translate IDs absent from it; retry with `--gap-ledger {ledger}`."
                 ),
             ));
         }
@@ -2044,19 +2052,14 @@ fn parse_changed_test_selector(selector: &str) -> Result<(PathBuf, Option<String
     Ok((PathBuf::from(file), node))
 }
 
-fn resolve_output_path(root: &Path, out: &Path) -> PathBuf {
-    if out.is_absolute() {
-        out.to_path_buf()
-    } else {
-        root.join(out)
-    }
-}
-
 fn display_path(path: &Path) -> String {
     crate::output::path::fold_verbatim_on_host(path.to_string_lossy().replace('\\', "/"))
 }
 
 fn write_text_file(path: &Path, rendered: &str) -> Result<(), String> {
+    // A root of `.` keeps the typed spelling, which is judged against the
+    // current directory here.
+    crate::atomic_file::ensure_relative_output_contained(path)?;
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())

@@ -124,7 +124,14 @@ const NON_EXITING_MACROS: &[&str] = &[
 /// another file is the shared binding authority's question at admission,
 /// which runs before this reading.
 fn file_may_rebind_read_macro(node: &ra_ap_syntax::SyntaxNode) -> bool {
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    with_file_facts(node, |facts, root| {
+        *facts
+            .may_rebind_read_macro
+            .get_or_insert_with(|| read_file_may_rebind_read_macro(root))
+    })
+}
+
+fn read_file_may_rebind_read_macro(root: &ra_ap_syntax::SyntaxNode) -> bool {
     root.descendants_with_tokens().any(|element| match element {
         ra_ap_syntax::NodeOrToken::Token(token) => {
             token.kind() == SyntaxKind::MACRO_KW
@@ -168,9 +175,71 @@ fn file_may_rebind_read_macro(node: &ra_ap_syntax::SyntaxNode) -> bool {
     })
 }
 
+/// Facts read from a whole file, kept for the last file this thread read
+/// (#19695). Every test body of a file asks the same questions of the same
+/// root, so a module of 2,000 tests otherwise walked the file 2,000 times.
+#[derive(Default)]
+struct FileFacts {
+    never_returning: Option<BTreeSet<String>>,
+    shadows_none: Option<bool>,
+    may_rebind_read_macro: Option<bool>,
+}
+
+std::thread_local! {
+    /// The root these facts were read from. Holding it keeps that one tree
+    /// alive until the thread reads another file; two equal roots share a
+    /// green node and so have the same text.
+    static FILE_FACTS: std::cell::RefCell<Option<(ra_ap_syntax::SyntaxNode, FileFacts)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static FILE_FACT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread started reading a new file's facts since the
+/// last call.
+#[cfg(test)]
+fn take_file_fact_reads() -> usize {
+    FILE_FACT_READS.with(|reads| reads.replace(0))
+}
+
+#[cfg(test)]
+mod file_facts_tests;
+
+/// Answers `read` from the facts of `node`'s file, reading them once per
+/// file.
+fn with_file_facts<T>(
+    node: &ra_ap_syntax::SyntaxNode,
+    read: impl FnOnce(&mut FileFacts, &ra_ap_syntax::SyntaxNode) -> T,
+) -> T {
+    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    FILE_FACTS.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_ref().is_none_or(|(cached, _)| *cached != root) {
+            #[cfg(test)]
+            FILE_FACT_READS.with(|reads| reads.set(reads.get() + 1));
+            *slot = Some((root.clone(), FileFacts::default()));
+        }
+        match slot.as_mut() {
+            Some((_, facts)) => read(facts, &root),
+            None => read(&mut FileFacts::default(), &root),
+        }
+    })
+}
+
 /// The same-file functions declared `-> !`.
 fn never_returning_functions(node: &ra_ap_syntax::SyntaxNode) -> BTreeSet<String> {
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    with_file_facts(node, |facts, root| {
+        facts
+            .never_returning
+            .get_or_insert_with(|| read_never_returning_functions(root))
+            .clone()
+    })
+}
+
+fn read_never_returning_functions(root: &ra_ap_syntax::SyntaxNode) -> BTreeSet<String> {
     root.descendants()
         .filter_map(ast::Fn::cast)
         .filter(|function| {
@@ -326,7 +395,14 @@ fn has_cfg_attribute(node: &ra_ap_syntax::SyntaxNode) -> bool {
 /// Whether the file declares or imports its own `None`, so an unqualified
 /// `None` may not be `Option::None`.
 fn file_shadows_none(node: &ra_ap_syntax::SyntaxNode) -> bool {
-    let root = node.ancestors().last().unwrap_or_else(|| node.clone());
+    with_file_facts(node, |facts, root| {
+        *facts
+            .shadows_none
+            .get_or_insert_with(|| read_file_shadows_none(root))
+    })
+}
+
+fn read_file_shadows_none(root: &ra_ap_syntax::SyntaxNode) -> bool {
     root.descendants().any(|node| {
         if let Some(variant) = ast::Variant::cast(node.clone()) {
             return variant.name().is_some_and(|name| name.text() == "None");

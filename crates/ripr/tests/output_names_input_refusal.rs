@@ -62,6 +62,8 @@ const CASES: &[Case] = &[
         args: &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "art/in.json",
             "--out",
@@ -76,6 +78,8 @@ const CASES: &[Case] = &[
         args: &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "art/in.json",
             "--out-md",
@@ -200,6 +204,8 @@ const CASES: &[Case] = &[
         args: &[
             "policy",
             "history",
+            "--root",
+            ".",
             "--current",
             "art/in.json",
             "--out",
@@ -334,7 +340,7 @@ const CASES: &[Case] = &[
             "--manifest",
             "in.json",
             "--out",
-            "art/in.json",
+            "in.json",
         ],
         command: "policy suppression-health",
         out_flag: "--out",
@@ -407,6 +413,8 @@ fn an_absolute_spelling_of_the_input_is_still_refused() -> Result<(), String> {
         &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "art/in.json",
             "--out",
@@ -431,6 +439,8 @@ fn a_symlink_to_the_input_is_still_refused() -> Result<(), String> {
         &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "art/in.json",
             "--out",
@@ -452,6 +462,8 @@ fn distinct_output_paths_still_write() -> Result<(), String> {
         &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "art/in.json",
             "--out",
@@ -615,6 +627,8 @@ fn a_symlinked_parent_followed_by_dotdot_is_not_a_false_match() -> Result<(), St
         &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "in.json",
             "--out",
@@ -634,6 +648,8 @@ fn a_symlinked_parent_followed_by_dotdot_is_not_a_false_match() -> Result<(), St
         &[
             "reports",
             "gap-ledger",
+            "--root",
+            ".",
             "--records",
             "in.json",
             "--out",
@@ -778,6 +794,8 @@ fn out_jsonl_naming_an_input_by_absolute_path_or_symlink_is_refused() -> Result<
             &[
                 "policy",
                 "history",
+                "--root",
+                ".",
                 "--current",
                 "art/in.json",
                 "--out-jsonl",
@@ -806,7 +824,14 @@ fn out_jsonl_naming_an_input_by_absolute_path_or_symlink_is_refused() -> Result<
         (
             "policy history",
             "h.jsonl",
-            &["policy", "history", "--current", "art/in.json"][..],
+            &[
+                "policy",
+                "history",
+                "--root",
+                ".",
+                "--current",
+                "art/in.json",
+            ][..],
         ),
         (
             "pr-ledger record",

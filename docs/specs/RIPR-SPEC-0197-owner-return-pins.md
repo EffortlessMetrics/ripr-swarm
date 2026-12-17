@@ -2138,9 +2138,22 @@ change.
    on one of those panics also counts as not returning the pin: a pin that
    neither version returns does not credit when one version panics, or both
    panic differently (#19591 review). The pin of the value the returning
-   version computes still credits. An overflow that panics only with
-   overflow checks on, and the 32-bit minimum of an `isize` owner (not that
-   type's minimum on a 64-bit target), keep their current result.
+   version computes still credits. The overflow rule below covers an overflow
+   that panics only with overflow checks on; the 32-bit minimum of an `isize` owner (not that
+   type's minimum on a 64-bit target), keeps its current result.
+   Overflowing arithmetic (#19611). An operation that leaves the declared
+   type's range panics under the default test profile and wraps in a release
+   build. When either version's arithmetic leaves the range for the call's
+   arguments, the pin does not credit unless it equals one version's
+   release-build (wrapped) result, an in-range result counting as its own: a
+   pin neither version returns fails on both in every profile. The wrapped
+   value stays credited, since it tells the versions apart under
+   `--release`. The wrap is read only at the parameters' type, so an owner
+   whose signature returns another type (`fn f(a: u8) -> u32`, or a
+   `Result` / `Option` payload), an operation with no parameter under it,
+   a `u128` or 128-bit owner, a pointer-sized owner (`isize` / `usize`, read
+   here with a 32-bit range) and a call either version cannot be read for
+   keep their current result. This only withholds credit.
 5. Fail open to today's reading. A call or owner outside the subset, an
    `Err(..)` payload, a wrapper mismatch the compiler would reject and every
    pin either version agrees with keep their current result.
@@ -2535,7 +2548,8 @@ and only per pinned call:
 2. The pinned call evaluates every operand on some run. ripr reads each
    argument on each run: a plain literal, a column of a constant-row `for`
    table in the test (RIPR-SPEC-0186) whose loop body holds the call (or of a
-   constant-row `[..].iter().for_each(|row| ..)` table, example 10), or, for an assertion borrowed from a
+   constant-row `[..].iter().for_each(|row| ..)` table, or of the literal
+   call rows of a bound closure, example 10), or, for an assertion borrowed from a
    check helper (rule 7), the helper's parameter at each of the test's
    eager calls. On at least one run every operand but the last must take
    the value that does not short-circuit (`true` for `&&`, `false` for
@@ -4127,8 +4141,35 @@ assertions. This repair shares the existing callback without that larger migrati
     non-empty literal array. The same closure after `filter`, `take` or
     `skip`, over an empty array, over a non-literal iterable or a row
     computed by a call, or holding a nested closure, `return`, `?`, `break`
-    or `continue` (also inside an assertion macro) stays below `exposed`. A closure bound with `let` and called with literal rows is not
-    read yet and stays below `exposed`.
+    or `continue` (also inside an assertion macro) stays below `exposed`.
+    A closure bound once with `let check = |q: u32, e: bool| assert_eq!(over(q), e);`
+    and called only as top-level statements with one scalar literal per
+    parameter (`check(10, true); check(9, false);`) reads the same, as each
+    call is a row of a table over the closure's parameters, like the helper
+    `fn` called that way. The closure stays below `exposed` when it is never
+    called; when a call sits in an `if`, `match` or loop, after an earlier
+    return, or has a non-literal argument or the wrong argument count; when
+    its name is used other than as a call (passed away, aliased, returned,
+    rebound or shadowed) or it is bound `mut`; when it captures a local
+    binding, takes a pattern parameter, declares a return type (`|q| -> bool {..}`),
+    is bound with a type annotation or attribute, is called as a tail
+    expression without `;`, is called with a `char`, byte or string cell
+    (only number and `bool` literals are rows), holds a `loop` or `while`
+    (which may never end once `break` is refused), holds any binding of its own (a `let`, `for`,
+    `match` arm, `use`, item or nested closure, which may shadow a parameter
+    or the owner, as in `{ let q = 3; assert_eq!(over(q), e) }` or
+    `{ use other::over; .. }`; also inside an assertion macro), holds an
+    `as` cast or uses a parameter other than as a whole call or macro
+    argument, which hides the value the owner receives (`over(q as u32)`,
+    `over(-q)`, `over(*&q)`, `assert!(over(q) == e)`), calls any function
+    besides the one owner call or any macro outside `assert!`,
+    `assert_eq!`, `assert_ne!` and `matches!` (a renamed
+    `std::process::exit` or a helper, also called through an expression
+    such as `(finish)(q)`, may end the test before the later rows), carries an attribute on a parameter or an argument (`#[cfg]` can
+    shift which cell reaches which parameter),
+    holds a nested closure, a `return`,
+    `?`, `break`, `continue` or a process exit (also inside an assertion
+    macro); and when the rows do not reach the changed boundary.
 
 ## Test Mapping
 
@@ -4753,7 +4794,12 @@ unmet condition keeps today's reading:
    The owner's name inside a comment or a string of the test (an assertion
    message, a `println!` format string) is prose, not a call: mentions are
    counted with comment and string contents erased, so prose neither makes a
-   test name the owner nor counts as a call the fold did not see (#17956).
+   test name the owner nor counts as a call the fold did not see (#17956). An
+   argument that is a plain name resolves to an integer literal only when the
+   code of the test spells that name exactly twice: as the binder of one
+   immutable `let name = <integer literal>;` whose block is still open at
+   the call, and as the argument. Any other spelling leaves the fold unread
+   (#17956).
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
@@ -4787,6 +4833,44 @@ owner would already make condition 2 fail. The reading only downgrades; a
 fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
+
+#### A two-factor product pinned only at a zero factor (#19699)
+
+Condition 4 leaves an equivalent rewrite alone, so `unit * qty` rewritten as
+`qty * unit` kept its credit under `assert_eq!(order_cost(7, 0), 0)`. That
+test says only that zero times anything is zero: `cargo test` still passes
+with `qty / unit` in place of the product. The changed product therefore gets
+weak infection evidence when all of these hold:
+
+1. The probe is a `return_value` probe that carries its `before` text, and
+   the changed text occurs exactly once in the owner's body. The same guards
+   as the same-value reading apply: no other function calls the owner by
+   name, and the workspace rebinds no integer type name or assertion macro.
+2. The changed text and its `before` text are each `a * b`, where each side
+   is a bare name or an integer literal. Two factors only: a longer product
+   may overflow in an earlier step before the zero is read, and a call or a
+   field as a factor may do anything.
+3. One factor of both products is a parameter of the owner declared as a
+   plain immutable name of a primitive integer type. The owner is a free
+   function, no other pattern in it binds that name, and its body holds no
+   macro call.
+4. At least one related test names the owner, and every mention of the
+   owner in the code of every such test is a call, bare or behind a plain
+   module path, that passes a literal zero (`0`, `0u64`, `0x0`) for such a
+   parameter. A method call, a turbofish, the owner used as a value, a
+   wrong argument count, a zero behind a `let`, or a local `fn` or `let` with
+   the owner's name leaves the reading unchanged. The other arguments are not
+   read, so a loop variable or a helper call in their place does not matter.
+
+Both versions are then zero at every call whatever the other factor is. The
+summary says that every related test passes a literal zero for one factor of
+the changed product, so no test input shows how the factors combine. One call
+with both factors nonzero (`order_cost(7, 3)`) keeps the earlier reading. The
+reading only downgrades and is not a runtime claim. Float products, bit
+operators with an absorbing operand and `min`/`max` at a bound are not read.
+
+Proof: `crates/ripr/tests/zero_factor_product_19699.rs` and the unit rows in
+`value_contradiction/zero_factor/tests.rs`.
 
 #### Integer widths in range-shaped tails (#17067)
 
