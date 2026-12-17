@@ -285,7 +285,10 @@ fn a_raw_named_rival_withholds_credit_like_a_plain_one_at_each_counting_site() -
             ),
             rival_test: None,
             changed: ("first_v2", "first_v1"),
-            control: &["Exposed", "WeaklyExposed"],
+            // RIPR-SPEC-0229 (#17419): `pick(true, false)` selects the changed
+            // `(true, false)` arm and pins its exact value, so the arm probe is
+            // exposed too; a rival withholds both.
+            control: &["Exposed", "Exposed"],
             withheld: &["WeaklyExposed", "WeaklyExposed"],
         },
         // `tuple_match_derived`: the same count for the derived-local shape.

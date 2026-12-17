@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! #18978 / RIPR-SPEC-0027: an edit that changes only a comparison's
 //! constant (`x > 5` to `x > 4`) is told apart only by inputs between the
 //! two constants. A test at the new constant alone, where the old and new
