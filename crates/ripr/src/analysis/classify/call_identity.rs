@@ -4220,6 +4220,38 @@ fn call_sites(body: &str, name: &str, with_methods: bool) -> Vec<(Option<Vec<Str
         .collect()
 }
 
+/// The type each call of `name` in `body` is path-qualified to (#19631):
+/// the last segment of `T::name(..)` / `a::T::name(..)`, one per call site.
+/// `None` when any site is a bare call, a method call (`x.name(..)`), or a
+/// qualifier this scan cannot read (`<T as Tr>::name`, a generic segment),
+/// since then the call may name any same-named function, and when the name
+/// is mentioned anywhere else (a path not called in place, a nested `fn
+/// name`). Comments and strings are masked.
+pub(super) fn path_qualified_call_types(body: &str, name: &str) -> Option<Vec<String>> {
+    let sites = call_sites(body, name, true);
+    // Every mention must be such a call: a path not called in place
+    // (`let f = Size::add;`, `.map(Size::add)`) or a nested `fn name` may
+    // still run a same-named function.
+    let masked = mask_comments_and_strings(body);
+    let bare = name.strip_prefix("r#").unwrap_or(name);
+    let mentions = masked
+        .match_indices(bare)
+        .filter(|(start, _)| {
+            !ident_char_before(&masked, *start) && !ident_char_at(&masked, start + bare.len())
+        })
+        .count();
+    if mentions != sites.len() {
+        return None;
+    }
+    sites
+        .into_iter()
+        .map(|(qualifier, is_method)| match qualifier {
+            Some(mut segments) if !is_method => segments.pop(),
+            _ => None,
+        })
+        .collect()
+}
+
 /// [`call_sites`] with each site's byte offset of the name in `body`.
 fn call_site_offsets(
     body: &str,
