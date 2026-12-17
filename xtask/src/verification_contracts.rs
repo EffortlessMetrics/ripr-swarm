@@ -1846,6 +1846,21 @@ fn supported_numeric_input(value: &ExactValue, remaining: &mut usize) -> bool {
 const MAX_SCHEMA_DEPTH: usize = 128;
 const MAX_SCHEMA_STEPS: usize = 50_000;
 const MAX_INPUT_NODES: usize = crate::exact_schema_json::MAX_JSON_NODES;
+/// Evaluation steps allowed per input node once a document outgrows
+/// [`MAX_SCHEMA_STEPS`] (#19520). The fixed budget stops a runaway schema; it
+/// should not refuse a large valid document. The committed producer corpora
+/// and a 2,000-seam `repo-seams` inventory use about 12 steps a node, so 32
+/// leaves headroom, and [`MAX_INPUT_NODES`] keeps the total bounded
+/// (3.2 million steps at most).
+const SCHEMA_STEPS_PER_INPUT_NODE: usize = 32;
+
+/// The evaluation budget for a document of `input_nodes` nodes: the fixed
+/// floor for ordinary documents, growing with size for large ones, so a schema
+/// that does more than [`SCHEMA_STEPS_PER_INPUT_NODE`] steps a node still runs
+/// out on any input.
+fn schema_steps_for_input(input_nodes: usize) -> usize {
+    MAX_SCHEMA_STEPS.max(input_nodes.saturating_mul(SCHEMA_STEPS_PER_INPUT_NODE))
+}
 
 /// Reference state for the numeric-bounds preflight. Recursion that descends
 /// into the instance (through `properties`, `items`, `additionalProperties` or
@@ -2127,7 +2142,7 @@ pub(crate) fn validate_exact_value_against_schema(
         return;
     }
     let mut budget = ValidationBudget {
-        remaining: MAX_SCHEMA_STEPS,
+        remaining: schema_steps_for_input(MAX_INPUT_NODES - input_remaining),
         depth: 0,
         exhausted: false,
     };
@@ -2937,6 +2952,9 @@ fn compact_json(value: &Value) -> String {
 }
 
 #[cfg(test)]
+mod large_document_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3584,7 +3602,12 @@ mod tests {
 
     #[test]
     fn evaluation_budget_exhaustion_cannot_be_inverted() -> Result<(), String> {
-        let schema = parse_exact_text(r#"{"not":{"items":{}}}"#)?;
+        // #19520: the budget grows with the input, so the schema does more
+        // than `SCHEMA_STEPS_PER_INPUT_NODE` steps for every item.
+        let schema = parse_exact_text(&format!(
+            r#"{{"not":{{"items":{{"allOf":[{}{{}}]}}}}}}"#,
+            "{},".repeat(2 * SCHEMA_STEPS_PER_INPUT_NODE)
+        ))?;
         let input = format!("[{}1]", "1,".repeat(MAX_SCHEMA_STEPS));
         let value = parse_exact_text(&input)?;
         let mut violations = Vec::new();
