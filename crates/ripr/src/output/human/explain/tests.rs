@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::domain::DiscriminatorShape;
 use crate::domain::{MissingDiscriminatorFact, OracleKind};
@@ -589,7 +590,10 @@ fn full_explain_render(finding: &Finding) -> String {
     crate::output::human::render_finding_with_context_command_and_files(
         finding,
         &crate::config::RiprConfig::default(),
-        "ripr context --at probe:test",
+        crate::output::human::ExplainCommands {
+            context: "ripr context --at probe:test",
+            full_record: "ripr check --format human-full",
+        },
         std::path::Path::new("."),
         None,
     )

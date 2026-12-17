@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the weak `helper_owner_call` relation (#4568): a test that calls
 //! a same-module caller of a changed top-level helper, when no test calls the
 //! helper itself, is related with reach-only evidence and never earns an
@@ -97,11 +98,258 @@ fn given_a_chain_of_top_level_callers_then_the_relation_follows_bounded_hops() -
         helper_relations(source, tests, "leaf")?,
         vec!["test_top via top as helper_owner_call".to_string()]
     );
+    Ok(())
+}
 
-    // Four hops exceed the bound of three.
-    let deep = "def leaf(x):\n    return x > 0\n\n\ndef a(x):\n    return leaf(x)\n\n\ndef b(x):\n    return a(x)\n\n\ndef c(x):\n    return b(x)\n\n\ndef d(x):\n    return c(x)\n";
-    let deep_tests = "from src.version import d\n\n\ndef test_d():\n    assert d(1)\n";
-    assert!(helper_relations(deep, deep_tests, "leaf")?.is_empty());
+/// `leaf`, then `depth` functions `f1..f<depth>` where `f1` calls `leaf` and
+/// each later one calls the one before it.
+fn caller_chain(depth: usize) -> String {
+    let mut source = String::from("def leaf(x):\n    return x > 0\n");
+    for hop in 1..=depth {
+        let callee = if hop == 1 {
+            "leaf".to_string()
+        } else {
+            format!("f{}", hop - 1)
+        };
+        source.push_str(&format!("\n\ndef f{hop}(x):\n    return {callee}(x)\n"));
+    }
+    source
+}
+
+fn chain_finding(source: &str, tests_source: &str) -> Result<Finding, String> {
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let tests = extract_tests(Path::new("tests/test_version.py"), tests_source);
+    classify_change(
+        Path::new("src/version.py"),
+        2,
+        "    return x > 0",
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "expected a finding for the changed leaf line".to_string())
+}
+
+#[test]
+fn given_a_test_six_calls_above_the_helper_then_it_is_reach_only_and_never_exposed()
+-> Result<(), String> {
+    // #18927: tomli's tests call `loads`, six bare-name calls above
+    // `parse_hex_char`.
+    let source = caller_chain(6);
+    let tests = "from src.version import f6\n\n\ndef test_top():\n    assert f6(1) == True\n";
+    assert_eq!(
+        helper_relations(&source, tests, "leaf")?,
+        vec!["test_top via f6 as helper_owner_call".to_string()]
+    );
+
+    let finding = chain_finding(&source, tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.static_limit_kind, None);
+    assert_eq!(finding.related_tests.len(), 1);
+    let row = &finding.related_tests[0];
+    assert_eq!(row.name, "test_top");
+    // #17855: the entry-point assertion is shown, never graded.
+    assert_eq!(row.oracle.as_deref(), Some("assert f6(1) == True"));
+    assert_eq!(
+        row.oracle_strength,
+        OracleStrength::Unknown,
+        "an exact assertion on the entry point is not an oracle for the leaf"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_the_deepest_followed_caller_then_the_relation_is_made_without_a_limit()
+-> Result<(), String> {
+    let depth = related_tests::MAX_HELPER_CALLER_DEPTH;
+    let source = caller_chain(depth);
+    let tests =
+        format!("from src.version import f{depth}\n\n\ndef test_top():\n    assert f{depth}(1)\n");
+    assert_eq!(
+        helper_relations(&source, &tests, "leaf")?,
+        vec![format!("test_top via f{depth} as helper_owner_call")]
+    );
+    let finding = chain_finding(&source, &tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+#[test]
+fn given_a_caller_past_the_depth_bound_then_the_edit_is_unresolved_not_a_gap() -> Result<(), String>
+{
+    let past = related_tests::MAX_HELPER_CALLER_DEPTH + 1;
+    let source = caller_chain(past);
+    let tests =
+        format!("from src.version import f{past}\n\n\ndef test_top():\n    assert f{past}(1)\n");
+    assert!(
+        helper_relations(&source, &tests, "leaf")?.is_empty(),
+        "a caller past the bound is not followed"
+    );
+
+    let finding = chain_finding(&source, &tests)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert!(finding.related_tests.is_empty(), "no reach is credited");
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.starts_with("Static limit `python_transitive_reach_unresolved`")),
+        "{:?}",
+        finding.missing
+    );
+    assert!(
+        !finding
+            .missing
+            .iter()
+            .any(|line| line.starts_with(classify::NO_PYTHON_TEST_REFERENCE_PREFIX)),
+        "the finding must not say no test references the helper: {:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_fully_followed_chain_no_test_calls_then_it_stays_a_silent_no_static_path()
+-> Result<(), String> {
+    // The limitation is for a walk a bound stopped; a chain followed to its
+    // end with no test on it is a gap.
+    let source = caller_chain(related_tests::MAX_HELPER_CALLER_DEPTH);
+    let tests = "def test_other():\n    assert 1 == 1\n";
+    let finding = chain_finding(&source, tests)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+#[test]
+fn given_mutually_recursive_callers_then_each_is_followed_once() -> Result<(), String> {
+    // tomli: `parse_value`, `parse_array` and `parse_inline_table` call one
+    // another.
+    let source = "def leaf(x):\n    return x > 0\n\n\ndef value(x):\n    return array(x) or leaf(x)\n\n\ndef array(x):\n    return table(x)\n\n\ndef table(x):\n    return value(x) or leaf(x)\n\n\ndef loads(x):\n    return value(x)\n";
+    let tests = "from src.version import loads\n\n\ndef test_loads():\n    assert loads(1)\n";
+    assert_eq!(
+        helper_relations(source, tests, "leaf")?,
+        vec!["test_loads via loads as helper_owner_call".to_string()]
+    );
+    // A cycle with no test on it ends, and is not read as a cut walk.
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let leaf = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "leaf")
+        .ok_or("fixture must parse owner `leaf`")?;
+    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners));
+    Ok(())
+}
+
+#[test]
+fn given_more_callers_than_the_walk_follows_then_the_nearest_are_kept_and_the_rest_unresolved()
+-> Result<(), String> {
+    let wide = related_tests::MAX_HELPER_CALLERS + 1;
+    let mut source = String::from("def leaf(x):\n    return x > 0\n");
+    for index in 0..wide {
+        source.push_str(&format!("\n\ndef c{index:03}(x):\n    return leaf(x)\n"));
+    }
+    let last = wide - 1;
+    // A followed caller keeps the weak relation.
+    let near = "from src.version import c000\n\n\ndef test_near():\n    assert c000(1)\n";
+    assert_eq!(
+        helper_relations(&source, near, "leaf")?,
+        vec!["test_near via c000 as helper_owner_call".to_string()]
+    );
+    assert_eq!(chain_finding(&source, near)?.static_limit_kind, None);
+
+    // The caller past the cap is not followed, and the edit is not a gap.
+    let far = format!(
+        "from src.version import c{last:03}\n\n\ndef test_far():\n    assert c{last:03}(1)\n"
+    );
+    assert!(helper_relations(&source, &far, "leaf")?.is_empty());
+    let finding = chain_finding(&source, &far)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    Ok(())
+}
+
+fn wide_callers(count: usize) -> String {
+    let mut source = String::from("def leaf(x):\n    return x > 0\n");
+    for index in 0..count {
+        source.push_str(&format!("\n\ndef c{index:03}(x):\n    return leaf(x)\n"));
+    }
+    source
+}
+
+#[test]
+fn given_exactly_as_many_callers_as_the_walk_follows_then_nothing_is_cut() -> Result<(), String> {
+    let count = related_tests::MAX_HELPER_CALLERS;
+    let source = wide_callers(count);
+    let last = count - 1;
+    let tests = format!(
+        "from src.version import c{last:03}\n\n\ndef test_last():\n    assert c{last:03}(1)\n"
+    );
+    assert_eq!(
+        helper_relations(&source, &tests, "leaf")?,
+        vec![format!("test_last via c{last:03} as helper_owner_call")]
+    );
+    // With every caller followed and no test on any, the edit is a gap.
+    let finding = chain_finding(&source, "def test_other():\n    assert 1 == 1\n")?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+#[test]
+fn given_the_cap_reached_at_the_end_of_a_hop_then_a_caller_on_the_next_hop_is_cut()
+-> Result<(), String> {
+    let mut source = wide_callers(related_tests::MAX_HELPER_CALLERS);
+    source.push_str("\n\ndef top(x):\n    return c000(x)\n");
+    let tests = "from src.version import top\n\n\ndef test_top():\n    assert top(1)\n";
+    assert!(helper_relations(&source, tests, "leaf")?.is_empty());
+    let finding = chain_finding(&source, tests)?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_duplicate_helper_name_past_the_bound_then_no_limit_is_named() -> Result<(), String> {
+    // The walk is not made for a name two definitions share, so no bound
+    // stopped it.
+    let mut source = caller_chain(related_tests::MAX_HELPER_CALLER_DEPTH + 1);
+    source.push_str("\n\ndef leaf(x):\n    return x > 1\n");
+    let owners = extract_owners(Path::new("src/version.py"), &source);
+    let leaf = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "leaf")
+        .ok_or("fixture must parse owner `leaf`")?;
+    assert!(!related_tests::helper_caller_chain_cut(leaf, &owners));
+    Ok(())
+}
+
+#[test]
+fn given_a_method_that_calls_a_deep_caller_then_a_test_of_the_method_is_reach_only()
+-> Result<(), String> {
+    let mut source = caller_chain(5);
+    source.push_str("\n\nclass Box:\n    def check(self, x):\n        return f5(x)\n");
+    let tests =
+        "from src.version import Box\n\n\ndef test_box():\n    assert Box().check(1) == True\n";
+    assert_eq!(
+        helper_relations(&source, tests, "leaf")?,
+        vec!["test_box via Box.check as helper_owner_call".to_string()]
+    );
+    let finding = chain_finding(&source, tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    let row = &finding.related_tests[0];
+    assert_eq!(row.oracle.as_deref(), Some("assert Box().check(1) == True"));
+    assert_eq!(row.oracle_strength, OracleStrength::Unknown);
     Ok(())
 }
 
@@ -172,8 +420,143 @@ fn given_a_decorated_caller_then_no_helper_relation_is_made() -> Result<(), Stri
         helper_relations(plain, tests, "helper")?,
         vec!["test_make via make as helper_owner_call".to_string()]
     );
-    let decorated = "import functools\n\n\ndef helper(x):\n    return x > 0\n\n\n@functools.lru_cache\ndef make(x):\n    return helper(x)\n";
-    assert!(helper_relations(decorated, tests, "helper")?.is_empty());
+    // An imported `functools` memoization decorator runs the function, so it
+    // is followed (#19076); a decorator the adapter cannot read is not.
+    let memoized = "import functools\n\n\ndef helper(x):\n    return x > 0\n\n\n@functools.lru_cache\ndef make(x):\n    return helper(x)\n";
+    assert_eq!(
+        helper_relations(memoized, tests, "helper")?,
+        vec!["test_make via make as helper_owner_call".to_string()]
+    );
+    let opaque = "from vendor import validator\n\n\ndef helper(x):\n    return x > 0\n\n\n@validator\ndef make(x):\n    return helper(x)\n";
+    assert!(helper_relations(opaque, tests, "helper")?.is_empty());
+    Ok(())
+}
+
+const LOGGED: &str = "import functools\n\n\ndef logged(fn):\n    @functools.wraps(fn)\n    def inner(*args, **kwargs):\n        return fn(*args, **kwargs)\n    return inner\n\n\ndef helper(x):\n    return x > 0\n\n\n";
+
+#[test]
+fn given_a_forwarding_decorator_on_the_caller_then_the_helper_is_followed() -> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let source = format!("{LOGGED}@logged\ndef make(x):\n    return helper(x)\n");
+    assert_eq!(
+        helper_relations(&source, tests, "helper")?,
+        vec!["test_make via make as helper_owner_call".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_decorator_that_replaces_or_rewrites_the_call_then_the_helper_is_not_followed()
+-> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    for wrapper in [
+        // Returns something other than the wrapped function's result.
+        "def logged(fn):\n    def inner(*args, **kwargs):\n        return True\n    return inner\n",
+        // Changes the arguments.
+        "def logged(fn):\n    def inner(*args, **kwargs):\n        return fn(0)\n    return inner\n",
+        // Returns something other than the wrapper.
+        "def logged(fn):\n    return 3\n",
+        // Comes from another module.
+        "from vendor import logged\n",
+    ] {
+        let source = format!(
+            "{wrapper}\n\ndef helper(x):\n    return x > 0\n\n\n@logged\ndef make(x):\n    return helper(x)\n"
+        );
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{wrapper}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_helper_reached_only_through_an_opaque_decorated_caller_then_the_limit_is_named()
+-> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let source = "from vendor import validator\n\n\ndef helper(x):\n    return x > 0\n\n\n@validator\ndef make(x):\n    return helper(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let all_tests = extract_tests(Path::new("tests/test_version.py"), tests);
+    let finding = classify_change(
+        Path::new("src/version.py"),
+        5,
+        "    return x > 0",
+        &owners,
+        &all_tests,
+    )
+    .ok_or_else(|| "expected a finding".to_string())?;
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DecoratorIndirection)
+    );
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    assert!(
+        finding.related_tests.is_empty(),
+        "an opaque decorator grants no reach"
+    );
+    // No test of the decorated caller: the silent gap stays honest.
+    let no_caller_test = extract_tests(
+        Path::new("tests/test_version.py"),
+        "def test_other():\n    assert 1 == 1\n",
+    );
+    let finding = classify_change(
+        Path::new("src/version.py"),
+        5,
+        "    return x > 0",
+        &owners,
+        &no_caller_test,
+    )
+    .ok_or_else(|| "expected a finding".to_string())?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
+fn given_a_rebound_memoization_decorator_name_then_the_helper_is_not_followed() -> Result<(), String>
+{
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let body = "def helper(x):\n    return x > 0\n\n\n";
+    let tail = "\ndef make(x):\n    return helper(x)\n";
+    // Genuine spellings are still followed.
+    for (head, decorator) in [
+        ("from functools import cache\n\n\n", "@cache"),
+        (
+            "import functools\n\n\n",
+            "@functools.lru_cache(maxsize=None)",
+        ),
+    ] {
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert_eq!(
+            helper_relations(&source, tests, "helper")?.len(),
+            1,
+            "{decorator}"
+        );
+    }
+    // A later rebinding of the decorator's name replaces the stdlib one.
+    for (head, decorator) in [
+        (
+            "from functools import cache\n\n\ndef cache(fn):\n    return lambda *a, **k: True\n\n\n",
+            "@cache",
+        ),
+        (
+            "import functools\n\nfunctools = FakeFt()\n\n\n",
+            "@functools.cache",
+        ),
+        (
+            "from functools import cache\n\ncache = make_fake()\n\n\n",
+            "@cache",
+        ),
+        (
+            "import functools\n\nfunctools.cache = make_fake()\n\n\n",
+            "@functools.cache",
+        ),
+    ] {
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{head}{decorator}"
+        );
+    }
     Ok(())
 }
 
@@ -1054,6 +1437,203 @@ fn given_a_two_hop_caller_test_without_an_assertion_then_the_row_shows_none() ->
             && row.oracle_kind == OracleKind::Unknown
             && row.miss != Some(RelatedTestMiss::ObservationUnconfirmed)),
         "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_rebound_function_mid_chain_then_the_walk_stops_at_it() -> Result<(), String> {
+    // Devin review of #19080: `f4(1)` runs the second `def f1`, which never
+    // calls `leaf`, so a test of `f4` does not reach the changed line.
+    let tests = "from src.version import f4\n\n\ndef test_top():\n    assert f4(1) == True\n";
+    let chain = caller_chain(4);
+    assert_eq!(
+        helper_relations(&chain, tests, "leaf")?,
+        vec!["test_top via f4 as helper_owner_call".to_string()]
+    );
+
+    let redefined = format!("{chain}\n\ndef f1(x):\n    return True\n");
+    assert_eq!(
+        helper_relations(&redefined, tests, "leaf")?,
+        Vec::<String>::new()
+    );
+    let finding = chain_finding(&redefined, tests)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert_eq!(finding.static_limit_kind, None);
+
+    // A later module-level binding replaces the function the same way.
+    let rebound = format!("{chain}\n\nf2 = lambda x: True\n");
+    assert_eq!(
+        helper_relations(&rebound, tests, "leaf")?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn given_functools_without_import_provenance_then_the_helper_is_not_followed() -> Result<(), String>
+{
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let body = "def helper(x):\n    return x > 0\n\n\n";
+    let tail = "\ndef make(x):\n    return helper(x)\n";
+    // No `import functools`: the receiver is an unbound or local name.
+    for head in [
+        "",
+        "class LocalDecorators:\n    def cache(self, fn):\n        return lambda *a, **k: True\n\n\nfunctools = LocalDecorators()\n\n\n",
+    ] {
+        let source = format!("{head}{body}@functools.cache{tail}");
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{source}"
+        );
+    }
+    // A bare name never imported from functools is not the stdlib decorator.
+    let bare = format!("{body}@cache{tail}");
+    assert!(helper_relations(&bare, tests, "helper")?.is_empty());
+    // `cached_property` turns the function into a descriptor, and an alias
+    // does not change the member it imports.
+    for head in [
+        "from functools import cached_property\n\n\n",
+        "from functools import cached_property as lru_cache\n\n\n",
+        "import functools\n\n\n",
+    ] {
+        let decorator = if head.contains("as lru_cache") {
+            "@lru_cache"
+        } else if head.contains("import functools") {
+            "@functools.cached_property"
+        } else {
+            "@cached_property"
+        };
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{source}"
+        );
+    }
+    // Control: the same spelling with `import functools` is followed.
+    let control = format!("import functools\n\n\n{body}@functools.cache{tail}");
+    assert_eq!(helper_relations(&control, tests, "helper")?.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn given_a_memoization_call_form_that_passes_a_callable_then_the_helper_is_not_followed()
+-> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let body = "def helper(x):\n    return x > 0\n\n\n";
+    let tail = "\ndef make(x):\n    return helper(x)\n";
+    let head = "from functools import cache, lru_cache\n\n\n";
+    for decorator in [
+        "@cache(replace)",
+        "@cache()",
+        "@lru_cache(replace)",
+        "@lru_cache(maxsize=replace)",
+        "@lru_cache(maxsize=replace, typed=True)",
+        "@lru_cache(128, True, 1)",
+        "@lru_cache(unknown=1)",
+    ] {
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{decorator}"
+        );
+    }
+    for decorator in [
+        "@cache",
+        "@lru_cache",
+        "@lru_cache(maxsize=128)",
+        "@lru_cache(128)",
+        "@lru_cache(None)",
+    ] {
+        let source = format!("{head}{body}{decorator}{tail}");
+        assert_eq!(
+            helper_relations(&source, tests, "helper")?.len(),
+            1,
+            "{decorator}"
+        );
+    }
+    Ok(())
+}
+
+/// The `make` owner's decorator opacity as the extractor reads it.
+fn make_owner_opacity(source: &str) -> Result<(Option<String>, bool), String> {
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "make")
+        .ok_or_else(|| format!("fixture must parse the `make` owner: {source}"))?;
+    Ok((
+        owner.opaque_decorator.clone(),
+        !owner.opaque_callees.is_empty(),
+    ))
+}
+
+#[test]
+fn given_an_aliased_or_scope_shadowed_memoization_decorator_then_the_helper_is_not_followed()
+-> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let helper = "def helper(x):\n    return x > 0\n\n\n";
+    // `cache` imported under the spelling `lru_cache` still takes no call.
+    let aliased = format!(
+        "from functools import cache as lru_cache\n\n\n{helper}@lru_cache(128)\ndef make(x):\n    return helper(x)\n"
+    );
+    // A class-scope `def cache` shadows the module import for the method.
+    let class_shadow = format!(
+        "from functools import cache\n\n\n{helper}class Box:\n    def cache(fn):\n        return fn\n\n    @cache\n    def make(self, x):\n        return helper(x)\n"
+    );
+    // A parameter named `cache` shadows it for a nested def.
+    let param_shadow = format!(
+        "from functools import cache\n\n\n{helper}def build(cache):\n    @cache\n    def make(x):\n        return helper(x)\n    return make\n"
+    );
+    // The module-level control: the same decorator is transparent.
+    let control = format!(
+        "from functools import cache\n\n\n{helper}@cache\ndef make(x):\n    return helper(x)\n"
+    );
+    assert_eq!(
+        make_owner_opacity(&control)?.0,
+        None,
+        "a module-level `@cache` is transparent"
+    );
+    assert_eq!(helper_relations(&control, tests, "helper")?.len(), 1);
+    for source in [aliased, class_shadow, param_shadow] {
+        let (opaque_decorator, _) = make_owner_opacity(&source)?;
+        assert!(
+            opaque_decorator.is_some(),
+            "the decorator must be opaque: {source}"
+        );
+        assert!(
+            helper_relations(&source, tests, "helper")?.is_empty(),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_nested_helper_behind_an_opaque_decorated_caller_then_no_limit_is_attributed()
+-> Result<(), String> {
+    let tests = "from src.version import make\n\n\ndef test_make():\n    assert make(1)\n";
+    let source = "from vendor import validator\n\n\ndef container():\n    def leaf(x):\n        return x > 0\n    return leaf\n\n\n@validator\ndef make(x):\n    return leaf(x)\n";
+    let owners = extract_owners(Path::new("src/version.py"), source);
+    assert!(
+        owners
+            .iter()
+            .any(|owner| owner.name == "leaf" && owner.qualified_name == "container.leaf"),
+        "fixture must parse the nested owner"
+    );
+    let all_tests = extract_tests(Path::new("tests/test_version.py"), tests);
+    let finding = classify_change(
+        Path::new("src/version.py"),
+        6,
+        "        return x > 0",
+        &owners,
+        &all_tests,
+    );
+    assert!(
+        finding.is_none_or(
+            |finding| finding.static_limit_kind != Some(StaticLimitKind::DecoratorIndirection)
+        ),
+        "a nested owner matches callers only by bare name"
     );
     Ok(())
 }

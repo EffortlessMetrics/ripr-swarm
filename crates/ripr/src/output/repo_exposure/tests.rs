@@ -293,6 +293,7 @@ fn prerendered_seam_json_matches_streamed_document_and_respects_budget() {
         python_guidance: None,
         generated_skip: None,
         analysis_inputs: None,
+        portable_workspace_identity: None,
         byte_bound: None,
         evidence_limitations: &[],
         owner_opt_outs: &RepoOwnerOptOuts::default(),
@@ -304,13 +305,13 @@ fn prerendered_seam_json_matches_streamed_document_and_respects_budget() {
             disclosures,
             None,
             None,
-            &SeamJsons::new(&classified, budget),
+            &SeamJsons::new(&classified, budget, None),
             &mut out,
         )
         .map_err(|err| err.to_string())?;
         Ok(out)
     };
-    let all = SeamJsons::new(&classified, usize::MAX).prefix;
+    let all = SeamJsons::new(&classified, usize::MAX, None).prefix;
     assert_eq!(all.len(), classified.len());
     assert!(
         all.windows(2).all(|pair| pair[0] != pair[1]),
@@ -320,16 +321,16 @@ fn prerendered_seam_json_matches_streamed_document_and_respects_budget() {
     let last = all.last().map_or(0, String::len);
 
     // The kept prefix is the longest run of entries within the budget.
-    assert_eq!(SeamJsons::new(&classified, total).prefix, all);
+    assert_eq!(SeamJsons::new(&classified, total, None).prefix, all);
     assert_eq!(
-        SeamJsons::new(&classified, total - 1).prefix,
+        SeamJsons::new(&classified, total - 1, None).prefix,
         all[..all.len() - 1].to_vec()
     );
     assert_eq!(
-        SeamJsons::new(&classified, total - last).prefix.len(),
+        SeamJsons::new(&classified, total - last, None).prefix.len(),
         all.len() - 1
     );
-    assert!(SeamJsons::new(&classified, 0).prefix.is_empty());
+    assert!(SeamJsons::new(&classified, 0, None).prefix.is_empty());
 
     // Full, partial and empty prefixes all write the same document.
     let streamed = document(0);
@@ -353,7 +354,7 @@ fn source_subject_named_files_match_rendered_json_across_budgets() -> Result<(),
         classified_at("src/b.rs", "b::gate", 7, SeamGripClass::Ungripped),
     ];
     // Oracle: the pre-change parse-back over the rendered strings.
-    let oracle_seams = SeamJsons::new(&classified, usize::MAX);
+    let oracle_seams = SeamJsons::new(&classified, usize::MAX, None);
     let mut expected_files = BTreeSet::new();
     for pos in 0..oracle_seams.order.len() {
         let parsed: Result<serde_json::Value, String> = oracle_seams.with_entry(pos, |text| {
@@ -377,7 +378,7 @@ fn source_subject_named_files_match_rendered_json_across_budgets() -> Result<(),
         .and_then(|stamp| serde_json::to_value(stamp).map_err(|err| err.to_string()))?;
     // 0 = no prefix (tail path), 1 = partial prefix, MAX = full prefix.
     for budget in [0usize, 1, usize::MAX] {
-        let seams = SeamJsons::new(&classified, budget);
+        let seams = SeamJsons::new(&classified, budget, None);
         let subject = repo_exposure_source_subject(&seams, &root)
             .ok_or_else(|| format!("source subject missing at budget {budget}"))?;
         assert_eq!(subject, expected, "budget {budget}");
@@ -1448,7 +1449,8 @@ fn render_bounded(
     limit: Option<RepoExposureLimit<'_>>,
     bound: Option<&RepoExposureByteBound>,
 ) -> Result<serde_json::Value, String> {
-    let json = render_repo_exposure_json_bounded(classified, limit, None, None, None, bound, &[]);
+    let json =
+        render_repo_exposure_json_bounded(classified, limit, None, None, None, bound, &[], None);
     serde_json::from_str(&json).map_err(|err| format!("bounded JSON did not parse: {err}"))
 }
 
@@ -1468,7 +1470,9 @@ fn seam_files(document: &serde_json::Value) -> Vec<String> {
 fn byte_bound_cuts_seams_and_discloses_the_cut_in_the_document() -> Result<(), String> {
     let classified = byte_bound_corpus();
     let canonical_gaps = canonical_gap_identities(&classified);
-    let one = render_seam_json(&classified[0], &canonical_gaps).0.len();
+    let one = render_seam_json(&classified[0], &canonical_gaps, None)
+        .0
+        .len();
     // Room for exactly three entries.
     let budget = one * 3 + one / 2;
     let bound = bound_repo_exposure_seams(
@@ -1476,6 +1480,7 @@ fn byte_bound_cuts_seams_and_discloses_the_cut_in_the_document() -> Result<(), S
         Some((budget, SeamLimitSource::Configured)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("six entries over a three-entry budget must be cut")?;
     assert_eq!(bound.rendered(), 3);
@@ -1522,11 +1527,11 @@ fn byte_bound_that_fits_changes_nothing() -> Result<(), String> {
     let canonical_gaps = canonical_gap_identities(&classified);
     let total: usize = classified
         .iter()
-        .map(|entry| render_seam_json(entry, &canonical_gaps).0.len())
+        .map(|entry| render_seam_json(entry, &canonical_gaps, None).0.len())
         .sum::<usize>()
         + (classified.len() - 1) * SEAM_SEPARATOR_BYTES;
     for budget in [Some((total, SeamLimitSource::Default)), None] {
-        let bound = bound_repo_exposure_seams(&classified, budget, |_| false, &[]);
+        let bound = bound_repo_exposure_seams(&classified, budget, |_| false, &[], None);
         assert_eq!(bound, None);
         assert_eq!(
             render_repo_exposure_json_bounded(
@@ -1536,7 +1541,8 @@ fn byte_bound_that_fits_changes_nothing() -> Result<(), String> {
                 None,
                 None,
                 bound.as_ref(),
-                &[]
+                &[],
+                None
             ),
             unbounded
         );
@@ -1552,12 +1558,15 @@ fn byte_bound_that_fits_changes_nothing() -> Result<(), String> {
 fn byte_bound_keeps_the_current_change_seams_first() -> Result<(), String> {
     let classified = byte_bound_corpus();
     let canonical_gaps = canonical_gap_identities(&classified);
-    let one = render_seam_json(&classified[0], &canonical_gaps).0.len();
+    let one = render_seam_json(&classified[0], &canonical_gaps, None)
+        .0
+        .len();
     let bound = bound_repo_exposure_seams(
         &classified,
         Some((one * 2 + one / 2, SeamLimitSource::Default)),
         |entry| entry.seam.file().ends_with("f5.rs"),
         &[],
+        None,
     )
     .ok_or("must be cut")?;
     let document = render_bounded(&classified, None, Some(&bound))?;
@@ -1573,7 +1582,9 @@ fn byte_bound_overflow_in_the_keep_group_ends_selection_for_both_groups() -> Res
     // smaller-or-equal rest seams must not fill leftover budget.
     let classified = byte_bound_corpus();
     let canonical_gaps = canonical_gap_identities(&classified);
-    let one = render_seam_json(&classified[0], &canonical_gaps).0.len();
+    let one = render_seam_json(&classified[0], &canonical_gaps, None)
+        .0
+        .len();
     let bound = bound_repo_exposure_seams(
         &classified,
         Some((one * 3 / 2, SeamLimitSource::Configured)),
@@ -1582,6 +1593,7 @@ fn byte_bound_overflow_in_the_keep_group_ends_selection_for_both_groups() -> Res
             file.ends_with("f0.rs") || file.ends_with("f1.rs")
         },
         &[],
+        None,
     )
     .ok_or("must be cut")?;
     let document = render_bounded(&classified, None, Some(&bound))?;
@@ -1603,7 +1615,7 @@ fn corpus_with_oversized(big: usize) -> Vec<ClassifiedSeam> {
 }
 
 fn one_entry_bytes(classified: &[ClassifiedSeam]) -> usize {
-    render_seam_json(&classified[0], &canonical_gap_identities(classified))
+    render_seam_json(&classified[0], &canonical_gap_identities(classified), None)
         .0
         .len()
 }
@@ -1619,7 +1631,9 @@ fn byte_bound_skips_an_oversized_seam_without_starving_later_ones_or_crossing_gr
     let one = one_entry_bytes(&classified);
     let budget = one * 7 / 2;
     let canonical_gaps = canonical_gap_identities(&classified);
-    let big = render_seam_json(&classified[1], &canonical_gaps).0.len();
+    let big = render_seam_json(&classified[1], &canonical_gaps, None)
+        .0
+        .len();
     assert!(big > budget, "fixture: seam 1 must exceed the budget");
     let bound = bound_repo_exposure_seams(
         &classified,
@@ -1629,6 +1643,7 @@ fn byte_bound_skips_an_oversized_seam_without_starving_later_ones_or_crossing_gr
             file.ends_with("f0.rs") || file.ends_with("f1.rs") || file.ends_with("f2.rs")
         },
         &[],
+        None,
     )
     .ok_or("must be cut")?;
     let document = render_bounded(&classified, None, Some(&bound))?;
@@ -1648,6 +1663,7 @@ fn byte_bound_skips_an_oversized_seam_without_starving_later_ones_or_crossing_gr
         Some((one * 7 / 2, SeamLimitSource::Configured)),
         |entry| entry.seam.file().ends_with("f0.rs"),
         &[],
+        None,
     )
     .ok_or("must be cut")?;
     assert_eq!(bound.skipped_over_budget, 0);
@@ -1669,6 +1685,7 @@ fn byte_bound_keeps_the_top_ranked_seam_even_when_it_is_last_in_inventory() -> R
         Some((one * 3 / 2, SeamLimitSource::Default)),
         |_| false,
         &ranked,
+        None,
     )
     .ok_or("must be cut")?;
     let document = render_bounded(&classified, None, Some(&bound))?;
@@ -1683,6 +1700,7 @@ fn byte_bound_keeps_the_top_ranked_seam_even_when_it_is_last_in_inventory() -> R
         Some((one * 5 / 2, SeamLimitSource::Default)),
         |_| false,
         &ranked,
+        None,
     )
     .ok_or("must be cut")?;
     let document = render_bounded(&classified, None, Some(&bound))?;
@@ -1694,6 +1712,7 @@ fn byte_bound_keeps_the_top_ranked_seam_even_when_it_is_last_in_inventory() -> R
         Some((one * 3 / 2, SeamLimitSource::Default)),
         |entry| entry.seam.file().ends_with("f2.rs"),
         &ranked,
+        None,
     )
     .ok_or("must be cut")?;
     let document = render_bounded(&classified, None, Some(&bound))?;
@@ -1709,6 +1728,7 @@ fn byte_bound_keeps_the_top_ranked_seam_even_when_it_is_last_in_inventory() -> R
         Some((one * 5 / 2, SeamLimitSource::Default)),
         |_| false,
         &ranked,
+        None,
     )
     .ok_or("must be cut")?;
     let document = render_bounded(&classified, None, Some(&bound))?;
@@ -1729,6 +1749,7 @@ fn byte_bounded_metrics_name_their_population_and_the_true_total() -> Result<(),
         Some((one * 5 / 2, SeamLimitSource::Default)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("must be cut")?;
     let document = render_bounded(&classified, None, Some(&bound))?;
@@ -1749,7 +1770,7 @@ fn byte_bounded_metrics_name_their_population_and_the_true_total() -> Result<(),
 #[test]
 fn seam_jsons_subset_never_serves_a_stale_prefix_entry() {
     let classified = byte_bound_corpus();
-    let mut seams = SeamJsons::new(&classified, usize::MAX);
+    let mut seams = SeamJsons::new(&classified, usize::MAX, None);
     assert_eq!(seams.prefix.len(), classified.len(), "fixture: prerendered");
     seams.restrict_to(&[3]);
     assert!(seams.prefix.is_empty());
@@ -1764,7 +1785,7 @@ fn byte_bound_counts_the_separators_the_writer_adds_at_the_exact_threshold() -> 
     let canonical_gaps = canonical_gap_identities(&classified);
     let sizes: Vec<usize> = classified
         .iter()
-        .map(|entry| render_seam_json(entry, &canonical_gaps).0.len())
+        .map(|entry| render_seam_json(entry, &canonical_gaps, None).0.len())
         .collect();
     let three = sizes[..3].iter().sum::<usize>() + 2 * SEAM_SEPARATOR_BYTES;
     for (budget, expect) in [(three, 3usize), (three - 1, 2)] {
@@ -1773,6 +1794,7 @@ fn byte_bound_counts_the_separators_the_writer_adds_at_the_exact_threshold() -> 
             Some((budget, SeamLimitSource::Configured)),
             |_| false,
             &[],
+            None,
         )
         .ok_or("must be cut")?;
         assert_eq!(bound.rendered(), expect, "budget {budget}");
@@ -1859,6 +1881,7 @@ pub(crate) fn three_cuts_document_from_writer() -> Result<String, String> {
         Some((one * 5 / 2, SeamLimitSource::Default)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("fixture: byte bound must cut")?;
     let info = SeamLimitInfo {
@@ -1874,6 +1897,7 @@ pub(crate) fn three_cuts_document_from_writer() -> Result<String, String> {
         None,
         Some(&bound),
         &[],
+        None,
     ))
 }
 
@@ -1887,6 +1911,7 @@ pub(crate) fn both_cuts_document_from_writer() -> Result<String, String> {
         Some((one * 5 / 2, SeamLimitSource::Default)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("fixture: byte bound must cut")?;
     let info = SeamLimitInfo {
@@ -1902,6 +1927,7 @@ pub(crate) fn both_cuts_document_from_writer() -> Result<String, String> {
         None,
         Some(&bound),
         &[],
+        None,
     ))
 }
 
@@ -1934,6 +1960,7 @@ fn both_cuts_document_lists_the_byte_and_seam_controls() -> Result<(), String> {
         Some((one * 5 / 2, SeamLimitSource::Default)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("must be cut")?;
     let byte_only = render_bounded(&classified, None, Some(&bound))?;
@@ -1985,6 +2012,7 @@ fn three_cuts_document_lists_every_control() -> Result<(), String> {
         Some((one * 5 / 2, SeamLimitSource::Default)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("must be cut")?;
     let byte_only = render_bounded(&classified, None, Some(&bound))?;
@@ -2030,6 +2058,7 @@ fn byte_bound_zero_budget_keeps_no_seam_and_still_discloses() -> Result<(), Stri
         Some((1, SeamLimitSource::Configured)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("must be cut")?;
     let document = render_bounded(&classified, None, Some(&bound))?;
@@ -2053,6 +2082,7 @@ fn byte_bound_keeps_the_seam_limit_status_and_adds_its_own_entry() -> Result<(),
         Some((1, SeamLimitSource::Default)),
         |_| false,
         &[],
+        None,
     )
     .ok_or("must be cut")?;
     let document = render_bounded(

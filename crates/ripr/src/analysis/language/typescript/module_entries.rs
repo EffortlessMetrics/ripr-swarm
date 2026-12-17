@@ -115,6 +115,16 @@ pub(crate) struct TypeScriptModuleEntry {
     pub(crate) commonjs_whole: bool,
 }
 
+impl TypeScriptModuleEntry {
+    /// `true` for a same-module call entry whose chain to the owner is longer
+    /// than [`MODULE_ENTRY_MAX_HOPS`] (#17562). Such reach reads unknown.
+    pub(crate) fn beyond_call_bound(&self) -> bool {
+        !self.closure
+            && self.cross_module.is_none()
+            && usize::from(self.hops) > MODULE_ENTRY_MAX_HOPS
+    }
+}
+
 /// What an `instance_factory` entry names (#15924).
 #[derive(
     Clone,
@@ -314,6 +324,26 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .filter(|token| !token.is_empty())
         })
         .collect();
+    // An exported `const` value another module may import and mutate is no
+    // followable node, but a function that references it (in its body or a
+    // default parameter) may observe it: such a value is a closure target
+    // only, so its readers' entries read unknown and never more. A mutation
+    // through the value or an alias leaves that reading unknown too, so no
+    // mutation scan is needed: `extract_owners` (owners.rs) reads every entry
+    // of an owner outside `value_names` as a closure entry. A bare rebinding
+    // of the name anywhere in the module (`reassigned`) removes the edge, so
+    // the reading falls back to `no_static_path`. A call-built value is a
+    // node of its own (#18431).
+    let exported_read_values: BTreeSet<&str> = values
+        .iter()
+        .copied()
+        .filter(|name| {
+            exported_values.contains(name)
+                && !nodes.contains_key(name)
+                && !built.contains_key(name)
+                && mentioned.contains(name)
+        })
+        .collect();
     values.retain(|name| {
         !nodes.contains_key(name) && !exported_values.contains(name) && mentioned.contains(name)
     });
@@ -488,7 +518,9 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .copied()
                 .filter(|target| {
                     target != name
-                        && (nodes.contains_key(target) || arithmetic.contains(target))
+                        && (nodes.contains_key(target)
+                            || arithmetic.contains(target)
+                            || exported_read_values.contains(target))
                         && !reassigned.contains(target)
                         && !calls.is_some_and(|calls| calls.contains(target))
                 })
@@ -555,15 +587,47 @@ pub(crate) fn module_entries_and_outbound<'a>(
             }));
         }
     }
+    // Owners a plain call chain reaches only past `MODULE_ENTRY_MAX_HOPS`
+    // (#17562): an entry whose `hops` exceeds that bound, so the reach reads
+    // unknown with the depth disclosed instead of "no related test". Like a
+    // closure entry it never chains across modules (only the call loop above
+    // feeds `outbound`).
+    for (local, exported) in &exports {
+        for (reached, hops) in reachable_beyond_call_bound(local, &callees) {
+            let owner_entries = entries.entry(reached.to_string()).or_default();
+            for entry in exported {
+                // A closure entry of the same export already makes the owner
+                // reachable-unknown; keep one entry per export.
+                if owner_entries
+                    .iter()
+                    .any(|seen| seen.name == entry.name && seen.class_member == entry.class_member)
+                {
+                    continue;
+                }
+                owner_entries.push(TypeScriptModuleEntry {
+                    hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                    ..entry.clone()
+                });
+            }
+        }
+    }
     for owner_entries in entries.values_mut() {
         // A densely connected module (a combinator grammar with many
         // exports) could give an owner a closure entry per export, and every
         // related test rechecks them all. Past the cap the owner keeps only
         // its call entries: the reading before closure reach, which may be
-        // `no_static_path` though the analysis saw the reach.
-        if owner_entries.iter().filter(|entry| entry.closure).count()
-            > MAX_CLOSURE_ENTRIES_PER_OWNER
-        {
+        // `no_static_path` though the analysis saw the reach. Entries past
+        // the call bound (#17562) share the budget but go first, so they
+        // never cost an owner the closure entries it kept before them.
+        let closures = owner_entries.iter().filter(|entry| entry.closure).count();
+        let beyond = owner_entries
+            .iter()
+            .filter(|entry| entry.beyond_call_bound())
+            .count();
+        if closures + beyond > MAX_CLOSURE_ENTRIES_PER_OWNER {
+            owner_entries.retain(|entry| !entry.beyond_call_bound());
+        }
+        if closures > MAX_CLOSURE_ENTRIES_PER_OWNER {
             owner_entries.retain(|entry| !entry.closure);
         }
         owner_entries.sort();
@@ -1566,6 +1630,8 @@ fn node_callees<'n, 'a>(
         let mut masked: Option<String> = None;
         // The code that runs when the function runs, for built values.
         let mut executed: Option<Option<String>> = None;
+        // The enclosing scope masked both ways, at most once per text.
+        let mut scope_masks: Option<ScopeMasks> = None;
         let mut checked: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for token in text
             .calls
@@ -1615,7 +1681,7 @@ fn node_callees<'n, 'a>(
             // Only a declaration of this module the module never reassigns
             // is run by a reference passed to a synchronous array method.
             let stable_here = nodes.contains_key(name) && !reassigned.contains(name);
-            if text_calls_top_level(text, name, stable_here) {
+            if text_calls_top_level(text, name, stable_here, &mut scope_masks) {
                 callees.insert(name);
             }
         }
@@ -1633,10 +1699,41 @@ fn node_callees<'n, 'a>(
 /// nested-callback parameters, an assignment, a `function name` declaration, a
 /// value stored or passed to anything else, such as `setTimeout(name)` or
 /// `promise.then(name)`) may bind, alias or defer it, so no edge is recorded.
-fn text_calls_top_level(text: &CallText<'_>, name: &str, declared_here: bool) -> bool {
-    (contains_call_name(&text.calls, name)
+/// A word inside a comment or a string/template literal body is no mention
+/// (`// see \`name\``, #18983); `${...}` interpolations stay code. The scope
+/// is scanned under both literal masks and each must agree, so a
+/// regex-versus-division misjudgement in one mask cannot hide a real
+/// non-call mention and add an edge.
+fn text_calls_top_level(
+    text: &CallText<'_>,
+    name: &str,
+    declared_here: bool,
+    scope_masks: &mut Option<ScopeMasks>,
+) -> bool {
+    if !(contains_call_name(&text.calls, name)
         || (declared_here && runs_function_reference(&text.calls, name)))
-        && every_mention_is_a_bare_call(text.scope, name)
+    {
+        return false;
+    }
+    let masks = scope_masks.get_or_insert_with(|| ScopeMasks::of(text.scope));
+    every_mention_is_a_bare_call(&masks.regex_aware, name)
+        && every_mention_is_a_bare_call(&masks.division_only, name)
+}
+
+/// A function scope with comments and literal bodies blanked, once with
+/// regex literals recognized and once with every `/` read as division.
+struct ScopeMasks {
+    regex_aware: String,
+    division_only: String,
+}
+
+impl ScopeMasks {
+    fn of(scope: &str) -> Self {
+        Self {
+            regex_aware: ts_mask_literals_and_comments(scope),
+            division_only: super::classifier::ts_mask_literals_and_comments_division_only(scope),
+        }
+    }
 }
 
 /// The raw scan is the cheap filter; the reference counts only when it is
@@ -1735,6 +1832,30 @@ fn reachable_through_closures<'n>(
         }
     }
     reached
+}
+
+/// Names a plain call chain from `start` reaches only past
+/// [`MODULE_ENTRY_MAX_HOPS`] and within [`MODULE_CLOSURE_MAX_HOPS`] edges,
+/// each with its shortest distance (#17562).
+fn reachable_beyond_call_bound<'n>(
+    start: &'n str,
+    callees: &BTreeMap<&'n str, BTreeSet<&'n str>>,
+) -> BTreeMap<&'n str, usize> {
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::from([(start, 0)]);
+    let mut queue: VecDeque<(&str, usize)> = VecDeque::from([(start, 0)]);
+    while let Some((name, hops)) = queue.pop_front() {
+        if hops == MODULE_CLOSURE_MAX_HOPS {
+            continue;
+        }
+        for &callee in callees.get(name).into_iter().flatten() {
+            if !seen.contains_key(callee) {
+                seen.insert(callee, hops + 1);
+                queue.push_back((callee, hops + 1));
+            }
+        }
+    }
+    seen.retain(|_, hops| *hops > MODULE_ENTRY_MAX_HOPS);
+    seen
 }
 
 /// Names reachable from `start` within the hop bound, each with its shortest

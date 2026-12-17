@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::literal_condition"))]
 use super::*;
 
 fn read(text: &str, offset: usize) -> Option<(String, usize)> {

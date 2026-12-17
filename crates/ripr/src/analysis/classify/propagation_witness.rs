@@ -16,8 +16,10 @@ pub(in crate::analysis) use collection_argument::{
 };
 mod collection_out_parameter;
 pub(in crate::analysis) use collection_out_parameter::{
-    assertion_pins_pushed_collection_count, sole_pushed_buffer_at,
-    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+    VectorPushComparison, assertion_pins_pushed_collection_count,
+    pushed_payload_agrees_at_every_call, pushed_payload_lacks_separating_input,
+    sole_pushed_buffer_at, test_count_pins_pushed_collection,
+    test_counts_pushed_collection_argument,
 };
 
 const SCHEMA_VERSION: u16 = 1;
@@ -3016,7 +3018,7 @@ fn binding_is_hand_built(masked_body: &str, binding: &str) -> bool {
     declared
 }
 
-fn whole_collection_read(side: &str, path: &str) -> Option<FieldCollectionRead> {
+pub(super) fn whole_collection_read(side: &str, path: &str) -> Option<FieldCollectionRead> {
     let mut bare = side.trim();
     bare = bare.strip_prefix('&').map_or(bare, str::trim);
     bare = bare.strip_prefix("mut ").map_or(bare, str::trim);
@@ -3063,6 +3065,9 @@ fn balanced_inner(after_open: &str) -> Option<&str> {
 
 fn first_call_argument(payload: &str) -> Option<String> {
     let mut depth = 0usize;
+    // #19097: open turbofish generic lists (`Ok::<_, ()>(..)`); their commas
+    // do not end the argument.
+    let mut angle = 0usize;
     let mut quote = None;
     let mut escaped = false;
     for (index, character) in payload.char_indices() {
@@ -3075,7 +3080,11 @@ fn first_call_argument(payload: &str) -> Option<String> {
         match character {
             '(' | '[' | '{' => depth = depth.saturating_add(1),
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return payload.get(..index).map(|text| text.trim().to_string()),
+            '<' if angle > 0 || payload[..index].trim_end().ends_with("::") => angle += 1,
+            '>' if angle > 0 && !payload[..index].ends_with('-') => angle -= 1,
+            ',' if depth == 0 && angle == 0 => {
+                return payload.get(..index).map(|text| text.trim().to_string());
+            }
             _ => {}
         }
     }

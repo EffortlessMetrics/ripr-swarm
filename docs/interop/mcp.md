@@ -58,7 +58,8 @@ ripr init --agents codex --mcp
 # or add it to your user config for every project
 codex mcp add ripr -- ripr mcp --stdio
 
-# Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers
+# Cursor: writes .cursor/mcp.json (same mcpServers shape), keeping your other servers;
+# it also writes ripr.toml, .mcp.json and the .cursor/rules/ripr.mdc rule file
 ripr init --agents cursor --mcp
 ```
 
@@ -96,7 +97,31 @@ except a failed refresh with no snapshot, which analyzed nothing and so
 omits `verify`; its failure `recovery` is the next step (#17486). ripr
 runs no tests; run them yourself. A refresh whose attempt failed returns
 `isError: true`; the document keeps the typed `attempt.failure` and the
-`last_known_good` snapshot. `ripr_get_gap` bounds
+`last_known_good` snapshot. After a failed attempt the retained `snapshot`
+and `scope` (and the status session's `last_completed_snapshot` and `scope`)
+additionally carry `stale: true`, `freshness_state:
+"stale_after_failed_attempt"`, `retained_from: "last_good"` and
+`failed_request_base` (the base the failed request named, or `"default"`), so
+they are not read as the answer to the failed request (#17007). The gap
+list, gap, top limitation, snapshot resource, repair card and prepare repair
+documents served from that retained snapshot carry the same four fields at
+their document root (#18296). A successful refresh clears the marker.
+A successful refresh that replaces an earlier
+snapshot in the same session also carries `since_previous` (#18063): the
+previous snapshot id, base and source, whether the two analyzed the same base
+(`comparable`; a committed refresh followed by a worktree one over the same
+base is the ordinary re-check), whether the new snapshot is `identical`, the canonical
+ids `added` and `removed`, each `class_changed` (`before`/`after`), each
+`related_tests_changed` count, how many items kept their class (`unchanged`,
+which still counts an item whose related-test count changed), those
+unchanged-class items that still carry a `static_limitation`, and a `note`.
+`comparable` compares the requested base as spelled, so a default base and
+the same branch named explicitly read as not comparable. Each list holds at
+most 20 entries beside its exact `*_total`. It is the re-check signal after a
+test edit: an unchanged class with a static limitation is expected while that
+limitation holds, and an identical snapshot means no evidence changed. It
+compares static readings only and says nothing about whether a test fails.
+The first refresh of a session and a failed refresh omit it. `ripr_get_gap` bounds
 `discriminator_availability.observed_values` to 12 entries (those at or just
 after a related test's line first) and reports `observed_values_total` and
 `observed_values_omitted`.

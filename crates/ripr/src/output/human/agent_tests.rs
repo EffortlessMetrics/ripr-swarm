@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 //! Contract tests for `ripr check --format agent` (#11580).
 
 use super::agent::{
@@ -719,9 +720,14 @@ fn static_limited_run_stops_and_names_the_limit_instead_of_a_gap() {
     assert!(text.contains(" gaps=0 "), "{text}");
     // The all-limited run still carries a bounded route to the evidence: the
     // ripr explain drill-in.
-    // #13594: a `missing=-` record names nothing to fix, so it is omitted.
-    assert!(!text.contains("no_static_path|src/lib.rs:7"), "{text}");
-    assert!(!text.contains("missing=-"), "{text}");
+    // The finding is named on a row so an agent learns it exists, but the
+    // row carries neither `missing=` (nothing concrete to assert) nor
+    // `limit=` (the producer named no limit kind).
+    assert!(
+        text.contains("no_static_path|src/lib.rs:7|") && text.contains("|test=-|id=probe:np"),
+        "{text}"
+    );
+    assert!(!text.contains("missing="), "{text}");
     assert!(
         text.lines()
             .any(|line| line == "next=ripr explain --format agent probe:np"),
@@ -766,7 +772,13 @@ fn static_limited_weakly_exposed_alone_keeps_stop() {
     let text = rendered(&output(vec![limited_weak]));
     assert!(text.contains("\nstop="), "{text}");
     assert!(text.contains(" gaps=0 "), "{text}");
-    assert!(!text.contains("|id=probe:limited-weak"), "{text}");
+    // The row names the producer's limit kind instead of `missing=`.
+    assert!(
+        text.contains("|limit=rust_transitive_reach_unresolved|")
+            && text.contains("|id=probe:limited-weak"),
+        "{text}"
+    );
+    assert!(!text.contains("missing="), "{text}");
     assert!(
         text.lines()
             .any(|line| line == "next=ripr explain --format agent probe:limited-weak"),
@@ -882,7 +894,11 @@ fn reach_limit_without_weak_assertion_row_keeps_stop() {
     assert!(text.contains("\nstop="), "{text}");
     assert!(!text.contains("open="), "{text}");
     assert!(!text.contains("unconfirmed_gaps="), "{text}");
-    assert!(!text.contains("|id=probe:fixed"), "{text}");
+    assert!(
+        text.contains("|limit=rust_transitive_reach_unresolved|"),
+        "{text}"
+    );
+    assert!(text.contains("|id=probe:fixed"), "{text}");
     assert!(
         text.lines()
             .any(|line| line == "next=ripr explain --format agent probe:fixed"),
@@ -894,7 +910,11 @@ fn reach_limit_without_weak_assertion_row_keeps_stop() {
     let text = rendered(&output(vec![other_kind]));
     assert!(text.contains("\nstop="), "{text}");
     assert!(!text.contains("open="), "{text}");
-    assert!(!text.contains("|id=probe:macro"), "{text}");
+    assert!(
+        text.contains("|limit=rust_macro_wrapped_assertion_unresolved|"),
+        "{text}"
+    );
+    assert!(text.contains("|id=probe:macro"), "{text}");
     assert!(
         text.lines()
             .any(|line| line == "next=ripr explain --format agent probe:macro"),
@@ -920,16 +940,108 @@ fn all_limited_records_cap_over_the_floor_and_count_the_rest() {
     let text = rendered(&output(findings));
     assert!(text.contains("\nstop="), "{text}");
     assert!(text.contains(" gaps=0 "), "{text}");
-    // #13594: none of these carries a concrete next step, so no records and
-    // no "not shown" count; `limits=` and the drill-in carry the route.
-    assert!(!text.contains("no_static_path|src/lib.rs:"), "{text}");
-    assert!(!text.contains("more limited findings not shown"), "{text}");
+    // None carries a concrete discriminator; each still gets a `limit=` row,
+    // capped at the floor with the rest counted.
+    assert_eq!(
+        text.matches("no_static_path|src/lib.rs:").count(),
+        MIN_GAP_LINES,
+        "{text}"
+    );
+    assert!(
+        text.contains("\n+2 more limited findings not shown; `--format json` lists all\n"),
+        "{text}"
+    );
     assert!(text.contains("\nlimits=no_static_path:7\n"), "{text}");
     assert!(
         text.lines()
             .any(|line| line == "next=ripr explain --format agent probe:lim0"),
         "{text}"
     );
+}
+
+/// Findings on one owner print one `owner=` line; a new owner prints its own.
+#[test]
+fn limited_rows_print_owner_only_when_it_changes() {
+    let mut findings = Vec::new();
+    for (id, line, owner) in [
+        ("probe:o1", 1, "src/lib.rs::levy"),
+        ("probe:o2", 2, "src/lib.rs::levy"),
+        ("probe:o3", 3, "src/lib.rs::fee"),
+    ] {
+        let mut f = finding(id, ExposureClass::NoStaticPath, line);
+        f.probe.owner = Some(crate::domain::SymbolId(owner.to_string()));
+        findings.push(f);
+    }
+    let text = rendered(&output(findings));
+    assert_eq!(text.matches("\nowner=levy\n").count(), 1, "{text}");
+    assert_eq!(text.matches("\nowner=fee\n").count(), 1, "{text}");
+    assert_eq!(text.matches("|limit=").count(), 0, "{text}");
+}
+
+/// #19717: a gap row whose `missing=` names the check still names its owner,
+/// once per run of rows on one owner, so an agent reading only the find
+/// output knows which function to test without a `ripr explain` call.
+#[test]
+fn gap_rows_name_their_owner_once_per_owner() {
+    let mut findings = Vec::new();
+    for (id, line, owner) in [
+        ("probe:g1", 1, "src/lib.rs::levy"),
+        ("probe:g2", 2, "src/lib.rs::levy"),
+        ("probe:g3", 3, "src/lib.rs::fee"),
+    ] {
+        let mut gap = weak_gap(id, line);
+        gap.probe.owner = Some(crate::domain::SymbolId(owner.to_string()));
+        findings.push(gap);
+    }
+    let text = rendered(&output(findings));
+    assert!(text.contains("|missing=pct == 50|"), "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let owners: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("owner="))
+        .collect();
+    assert_eq!(owners, ["owner=levy", "owner=fee"], "{text}");
+    // Each owner line follows the `stages=` row of its first record.
+    let levy = lines.iter().position(|line| *line == "owner=levy");
+    let first_row = lines
+        .iter()
+        .position(|line| line.contains("|src/lib.rs:1|"));
+    assert_eq!(levy, first_row.map(|row| row + 2), "{text}");
+    assert!(
+        lines
+            .get(levy.map_or(0, |at| at - 1))
+            .is_some_and(|line| line.starts_with("stages=")),
+        "{text}"
+    );
+}
+
+/// The dedupe compares the full owner id and only the directly preceding row:
+/// a same-named function in another file, or the same owner after a row
+/// with no owner, prints its own line.
+#[test]
+fn owner_dedupe_keys_on_the_full_owner_and_the_preceding_row() {
+    let mut findings = Vec::new();
+    for (id, line, owner) in [
+        ("probe:g1", 1, Some("src/lib.rs::run")),
+        ("probe:g2", 2, Some("src/other.rs::run")),
+        ("probe:g3", 3, None),
+        ("probe:g4", 4, Some("src/other.rs::run")),
+    ] {
+        let mut gap = weak_gap(id, line);
+        gap.probe.owner = owner.map(|owner| crate::domain::SymbolId(owner.to_string()));
+        findings.push(gap);
+    }
+    let text = rendered(&output(findings));
+    assert_eq!(text.matches("\nowner=run\n").count(), 3, "{text}");
+}
+
+/// A gap without a recorded owner prints no `owner=` line.
+#[test]
+fn a_gap_row_without_an_owner_prints_no_owner_line() {
+    let text = rendered(&output(vec![weak_gap("probe:g1", 1)]));
+    assert!(text.contains("|missing=pct == 50|"), "{text}");
+    assert!(!text.contains("owner="), "{text}");
 }
 
 /// #13238 measured repro: two no_static_path findings and no gaps. The agent
@@ -981,7 +1093,7 @@ fn reach_limit_with_an_unbound_weak_row_keeps_stop() {
         let text = rendered(&output(vec![limited]));
         assert!(text.contains("\nstop="), "{reason:?}: {text}");
         assert!(!text.contains("open="), "{reason:?}: {text}");
-        assert!(!text.contains("|id=probe:unrelated"), "{reason:?}: {text}");
+        assert!(text.contains("|id=probe:unrelated"), "{reason:?}: {text}");
         assert!(
             text.lines()
                 .any(|line| line == "next=ripr explain --format agent probe:unrelated"),
@@ -1988,16 +2100,18 @@ fn check_agent_exposed_preview_finding_reads_done_not_stop() {
 }
 
 /// A preview finding without a producer-established discriminator has nothing
-/// to project: no record is printed (#13594) and the terminal stays the honest
-/// advisory stop.
+/// to project in `missing=` (#13594): it still prints a row, with `limit=`
+/// in place of `missing=`, and the terminal stays the honest advisory stop.
 #[test]
-fn check_agent_preview_finding_without_a_discriminator_prints_no_record() {
+fn check_agent_preview_finding_without_a_discriminator_prints_a_limit_row() {
     let mut bare = preview_weak_gap("probe:a", 2);
     bare.activation.missing_discriminators.clear();
     let text = rendered(&output(vec![bare]));
-    // #13594: no discriminator means no record at all, not a `missing=-` one.
-    assert!(!text.contains("weakly_exposed|src/lib.rs:2"), "{text}");
-    assert!(!text.contains("missing=-"), "{text}");
+    assert!(
+        text.contains("weakly_exposed|src/lib.rs:2|") && !text.contains("limit="),
+        "{text}"
+    );
+    assert!(!text.contains("missing="), "{text}");
     assert!(
         text.contains("stop=preview-language evidence is advisory only"),
         "{text}"
@@ -2029,7 +2143,7 @@ fn preview_limited_records_with_discriminators_cap_and_count_the_rest() {
 /// carries a discriminator, `next=` drills into the printed record, not the
 /// unprinted static-limited one.
 #[test]
-fn mixed_limited_run_drills_into_the_printed_record() {
+fn mixed_limited_run_orders_discriminator_rows_first() {
     for order in [false, true] {
         let mut findings = vec![
             finding("probe:np", ExposureClass::NoStaticPath, 1),
@@ -2042,7 +2156,12 @@ fn mixed_limited_run_drills_into_the_printed_record() {
         assert!(text.contains(" gaps=0 "), "{text}");
         assert!(text.contains("|missing=pct == 50|"), "{text}");
         assert!(text.contains("|id=probe:pv"), "{text}");
-        assert!(!text.contains("|id=probe:np"), "{text}");
+        // The limited finding without a discriminator is named too, after
+        // the one that carries a discriminator, whatever the input order.
+        let pv = text.find("|id=probe:pv").unwrap_or(usize::MAX);
+        let np = text.find("|id=probe:np").unwrap_or(0);
+        assert!(pv < np, "{text}");
+        assert!(text.contains("|test=-|id=probe:np"), "{text}");
         assert!(
             text.lines()
                 .any(|line| line == "next=ripr explain --format agent probe:pv"),
@@ -2069,11 +2188,11 @@ fn check_agent_static_limited_preview_finding_prints_no_record() {
         // the producer discriminator.
         assert!(!variant.activation.missing_discriminators.is_empty());
         let text = rendered(&output(vec![variant.clone()]));
-        // #13594: the static limit withholds the discriminator, and a record
-        // that would read `missing=-` is omitted rather than printed.
+        // The static limit withholds the discriminator: the row names the
+        // limit instead of `missing=`.
         assert!(
-            !text.contains("|missing="),
-            "a static-limited preview finding must not print a record:\n{text}"
+            !text.contains("|missing=") && text.contains("|id=probe:a"),
+            "a static-limited preview finding prints a limit row, not missing=:\n{text}"
         );
         assert!(!text.contains("missing=pct == 50"), "{text}");
         // The explain drill-in for the same finding agrees: missing stays
@@ -2462,7 +2581,14 @@ fn the_maximum_report_with_long_ids_fits_the_pr_comment_ceiling() {
     let findings: Vec<Finding> = (0..200)
         .map(|index| {
             // Long ids stand in for real `probe:<path>:<line>:<kind>` ids.
-            weak_gap(&format!("probe:{}:g{index}", "p".repeat(110)), index + 1)
+            let mut gap = weak_gap(&format!("probe:{}:g{index}", "p".repeat(110)), index + 1);
+            // Every row on its own long-named owner: the worst case for the
+            // per-record `owner=` line (#19717).
+            gap.probe.owner = Some(crate::domain::SymbolId(format!(
+                "src/lib.rs::{}_{index}",
+                "owner".repeat(8)
+            )));
+            gap
         })
         .collect();
     let text = rendered(&output(findings));
@@ -2471,6 +2597,7 @@ fn the_maximum_report_with_long_ids_fits_the_pr_comment_ceiling() {
         MAX_GAP_LINES,
         "{text}"
     );
+    assert_eq!(text.matches("\nowner=").count(), MAX_GAP_LINES, "{text}");
     assert!(text.len() < 6000, "{} bytes", text.len());
 }
 
@@ -3278,3 +3405,6 @@ fn agent_incomplete_run_names_the_triage_selected_explain_route() -> Result<(), 
     }
     Ok(())
 }
+
+/// #19556: changed files outside a nested `--root` on agent stdout.
+mod outside_root_tests;

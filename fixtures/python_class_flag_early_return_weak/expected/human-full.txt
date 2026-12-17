@@ -1,0 +1,86 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_class_flag_early_return_weak/input
+config: <cwd>/fixtures/python_class_flag_early_return_weak/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING pkg/sizes.py:3
+  id: probe:pkg_sizes.py:python_preview:v1-f48f2b04
+
+Changed
+  after:          return "one Byte"
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:pkg/sizes.py::size
+  gap id (for scripts): gap:python:pkg/sizes.py:size:return_value:return_value:one_byte
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related Python test(s) found for owner `size`
+  - infection yes: Changed Python return expression can alter the owner return value: `return "one Byte"`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
+  - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == "one Byte"`
+  - local flow reaches returned value: return "one Byte" (line 3)
+  - related test tests/test_sizes.py:9 test_one uses no oracle
+
+Weakness
+  - Related Python test reaches `size` but the strongest extracted oracle is `unknown`; add or strengthen a focused assertion for the returned value
+  - missing discriminator return value == "one Byte": changed Python returned-value at line 3 lacks a concrete repair discriminator
+
+Next step
+  Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == "one Byte"`
+
+Python repair card (preview/advisory)
+  card version: python_repair_card.v1
+  canonical gap: gap:python:pkg/sizes.py:size:return_value:return_value:one_byte
+  authority: preview_advisory_only (python/preview)
+  repair action: strengthen_existing_test
+  changed owner: size
+  changed behavior: return_value changed at pkg/sizes.py:3: `return "one Byte"`
+  current test evidence: tests/test_sizes.py:9 test_one currently has oracle_strength=unknown, oracle_kind=unknown
+  missing discriminator: return value == "one Byte"
+  recommended test shape: Strengthen the existing unittest exact return-value assertion for `return value == "one Byte"`.
+  suggested assertion: Assert the returned value equals the expected value for the changed inputs.
+  suggested file: tests/test_sizes.py
+  suggested test: test_one
+  suggested command (unverified; inspect and run from the selected root): python -m unittest tests.test_sizes.SizeTest.test_one
+  receipt: unavailable_until_python_gap_ledger
+  receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
+  stop conditions:
+    - Stop if imports, fixtures, or test setup cannot call the changed owner.
+    - Stop if the expected value for the missing discriminator is ambiguous.
+    - Stop if adding the test appears to require a production-code edit.
+  limits:
+    - Syntax-first Python preview evidence only.
+    - No source edits, generated tests, mutation execution, provider calls, or gate authority.
+    - Verify success alone is not a gap-closure receipt.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_class_flag_early_return_weak/input --diff <cwd>/fixtures/python_class_flag_early_return_weak/diff.patch --mode fast probe:pkg_sizes.py:python_preview:v1-f48f2b04
+  ripr context --root <cwd>/fixtures/python_class_flag_early_return_weak/input --diff <cwd>/fixtures/python_class_flag_early_return_weak/diff.patch --mode fast --at probe:pkg_sizes.py:python_preview:v1-f48f2b04
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

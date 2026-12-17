@@ -70,11 +70,31 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- After a save, the `ripr: spots deferred` tooltip and Show Status say how
+  many findings the actionable profile hides, and name the
+  `ripr.diagnosticProfile` setting. Before this, the count appeared only after
+  Refresh Full Analysis
+  ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
+- When a run completes but some findings name a static analysis limit, the
+  status bar reads `ripr: static limit` in the default colour
+  instead of a yellow `ripr: limited` warning, and Show Status no longer says
+  to refresh for full evidence. A refresh re-derives the same limit
+  ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
+- After a save, the status bar no longer turns yellow `ripr: limited`. Saves
+  always defer the spot inventory to stay fast, so that warning was the normal
+  state. The status now reads `ripr: spots deferred` in the default colour,
+  and its tooltip still says spot and gap evidence waits for
+  `ripr: Refresh Full Analysis`
+  ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+
 - When the matching ripr release has no server download published yet (its
   server manifest returns 404), the missing-server message now offers Copy
   Install Command and the `cargo install ripr` route. Installing ripr on PATH
   is what fixes it, and the message offered only settings, diagnostics and
   retry ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+
 - Status bar: every state now has its own words. Three first-action states
   all read `ripr: first action` and differed only by icon and background;
   they now read `ripr: first action ready`, `ripr: first action needs
@@ -89,6 +109,13 @@ shows through its diagnostics and commands, are in the
   and Copy Current Repair Packet commands. A manifest test fails if status
   text names a palette-hidden command
   ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+
+- The copied repo gap map tells you to use `ripr: Start or Continue Repair`
+  instead of the palette-hidden Copy Current Repair Packet. The "open a
+  workspace" message for the report and the queue's next-step line no longer
+  name hidden commands either. The manifest test now checks every
+  `ripr: <title>` mention in the extension source, whatever word comes before
+  it ([#18812](https://github.com/EffortlessMetrics/ripr-swarm/issues/18812)).
 
 - On Windows, the copy actions for agent loop commands accept the server's
   Windows console quoting (`--base "HEAD~1"`, a root path with spaces). They
