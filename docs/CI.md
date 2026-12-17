@@ -38,8 +38,8 @@ Opted-in `run-context.txt` declares
 `native_list_supervision=native-list-v1`. Its `command` is the selected test
 set, not the full argv. The verifier requires the exact scoped configuration
 and a NUL-delimited argv receipt for the partition list, full list on shard 1,
-and run. Each receipt is the step's declaration, written with `printf` on the
-line before the native call. It is not an observation of the process that ran
+and run. Each receipt is the step's declaration, written with `printf` just
+before the native call. It is not an observation of the process that ran
 (#17205). The verifier requires each declaration to equal the canonical argv,
 and `xtask/tests/rust_gate_workflow_contract.rs` requires the three native call
 lines in the committed step to be the canonical commands, so the declared and
