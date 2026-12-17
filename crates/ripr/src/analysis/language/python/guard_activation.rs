@@ -1305,14 +1305,6 @@ pub(super) fn parameter_rebound_before(
         {
             return true;
         }
-        // A `match` pattern that names the parameter may capture into it
-        // (`case (True, total):`). Which names a pattern binds is not read
-        // here, so any mention refuses.
-        if trimmed.starts_with("case ")
-            && super::module_constants::mentions_identifier(trimmed, name)
-        {
-            return true;
-        }
     }
     false
 }
