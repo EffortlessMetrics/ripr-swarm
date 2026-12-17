@@ -1,0 +1,45 @@
+{
+  "case_id": "py-live-branch-call-row",
+  "subject_id": "authored-py-pytest-dead-rows",
+  "diff": "cases/py-live-branch-call-row.diff",
+  "anchor": {
+    "file": "deadrows/checks.py",
+    "line": 10
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "pytest_exact_pin_assert",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "    return n > 0",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "test_nonnegative_live_branch",
+        "equivalence_review": "not equivalent: nonnegative(0) returns False instead of True"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "#19737 control: the boundary call sits under `if len(\"x\") == 1:`, a condition ripr does not evaluate, so the branch may run and its call stays a boundary witness; the mutant fails it.",
+  "labeling_observation": {
+    "ripr_commit": "bc703b4e",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

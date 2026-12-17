@@ -1,0 +1,44 @@
+{
+  "case_id": "py-dead-branch-call-row",
+  "subject_id": "authored-py-pytest-dead-rows",
+  "diff": "cases/py-dead-branch-call-row.diff",
+  "anchor": {
+    "file": "deadrows/checks.py",
+    "line": 2
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "pytest_exact_pin_assert",
+  "hard_case": "False-credit trap: a boundary call written in a branch that never runs.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "    return n >= 0",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: positive(0) returns True instead of False; the only call that passes 0 sits under `if False:` and never runs"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "#19737: the only call that places the boundary input 0 sits under `if False:`, so it never runs and is no boundary witness; positive(5) is unchanged by the edit.",
+  "labeling_observation": {
+    "ripr_commit": "bc703b4e",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

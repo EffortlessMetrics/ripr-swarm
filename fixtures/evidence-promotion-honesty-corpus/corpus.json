@@ -1177,6 +1177,20 @@
       ]
     },
     {
+      "id": "python_dead_branch_boundary_row",
+      "language": "python",
+      "tier": "pure",
+      "source_fixture": "fixtures/python_dead_branch_boundary_row",
+      "vector": "boundary_call_written_only_in_a_branch_that_never_runs_does_not_promote",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "weakly_exposed"},
+        {"type": "expected_finding_owner", "owner": "python:pkg/checks.py::positive"}
+      ]
+    },
+    {
       "id": "python_membership_computed_operand",
       "language": "python",
       "tier": "pure",

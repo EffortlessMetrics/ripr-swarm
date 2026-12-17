@@ -81,6 +81,7 @@ fn row_importing_test(name: &str, imported: &str) -> PythonTest {
         file: PathBuf::from("tests/test_fees.py"),
         line: 1,
         body_text: String::new(),
+        dead_ranges: Vec::new(),
         imports: vec![super::super::PythonImport {
             imported: imported.to_string(),
             alias: imported.to_string(),
