@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — rust_moved_threshold_returned_comparison_pin_at_new_bound (2)
+
+Reason:
+RIPR-SPEC-0197: add the full human output the honesty corpus reads for #19799
+
+Command:
+`cargo xtask goldens bless rust_moved_threshold_returned_comparison_pin_at_new_bound --reason "..."`
+
+Updated:
+- `expected/human-full.txt`
