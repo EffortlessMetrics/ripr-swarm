@@ -27,6 +27,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -191,16 +192,67 @@ pub(crate) struct DurableRecommendationJournalFileV1 {
     pub records: Vec<DurableRecommendationRecordV1>,
 }
 
+#[derive(Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecommendationCommitmentMaterialV1<'a> {
+    schema_version: &'static str,
+    decision_digest: &'a str,
+    subject_id: &'a str,
+    command_line: &'a str,
+    recommended_action: VerificationAllocationActionV1,
+}
+
 pub(crate) fn recommendation_commitment_digest(
     decision_digest: &str,
     decision: &VerificationAllocationDecisionV1,
     command_line: &str,
 ) -> String {
-    let material = format!(
-        "{decision_digest}|{}|{command_line}|{:?}",
-        decision.subject_id, decision.recommended_action
-    );
-    crate::verification_allocation_policy::sha256_hex(material.as_bytes())
+    let material = RecommendationCommitmentMaterialV1 {
+        schema_version: "recommendation_commitment_material.v1",
+        decision_digest,
+        subject_id: &decision.subject_id,
+        command_line,
+        recommended_action: decision.recommended_action,
+    };
+    let bytes = serde_json::to_vec(&material).unwrap_or_default();
+    crate::verification_allocation_policy::sha256_hex(&bytes)
+}
+
+fn validate_durable_records(records: &[DurableRecommendationRecordV1]) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for record in records {
+        if record.subject_id != record.decision.subject_id {
+            return Err(format!(
+                "journal record sequence {} subject_id does not match embedded decision",
+                record.sequence
+            ));
+        }
+        let expected_decision_digest = decision_digest(&record.decision);
+        if record.decision_digest != expected_decision_digest {
+            return Err(format!(
+                "journal record sequence {} decision_digest does not match decision payload",
+                record.sequence
+            ));
+        }
+        let expected_commitment = recommendation_commitment_digest(
+            &record.decision_digest,
+            &record.decision,
+            &record.command_line,
+        );
+        if record.commitment_digest != expected_commitment {
+            return Err(format!(
+                "journal record sequence {} commitment_digest does not match bound identity",
+                record.sequence
+            ));
+        }
+        if !seen.insert(record.sequence) {
+            return Err(format!(
+                "journal record sequence {} is duplicated",
+                record.sequence
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) trait RecommendationCommitSink {
@@ -264,6 +316,7 @@ impl DurableRecommendationJournal {
                     "recommendation journal schema_version must be {DURABLE_RECOMMENDATION_JOURNAL_SCHEMA_VERSION}"
                 ));
             }
+            validate_durable_records(&file.records)?;
             file.records
         } else {
             Vec::new()
@@ -336,8 +389,13 @@ impl RecommendationCommitSink for DurableRecommendationJournal {
             decision_digest: decision_digest.to_string(),
             commitment_digest: commitment_digest.clone(),
         });
-        self.persist()?;
-        Ok(commitment_digest)
+        match self.persist() {
+            Ok(()) => Ok(commitment_digest),
+            Err(error) => {
+                self.records.pop();
+                Err(error)
+            }
+        }
     }
 
     fn committed_count(&self) -> usize {
@@ -345,31 +403,46 @@ impl RecommendationCommitSink for DurableRecommendationJournal {
     }
 }
 
+static DURABLE_ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
 fn durable_atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let Some(parent) = path.parent() else {
-        return Err(format!(
-            "recommendation journal path has no parent: {}",
-            path.display()
-        ));
-    };
-    fs::create_dir_all(parent).map_err(|error| {
-        format!(
-            "create recommendation journal directory `{}`: {error}",
-            parent.display()
-        )
-    })?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "create recommendation journal directory `{}`: {error}",
+                parent.display()
+            )
+        })?;
+    }
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_nanos())
         .unwrap_or(0);
-    let temp = path.with_file_name(format!(
-        ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("journal"),
-        nonce
-    ));
-    {
+    let counter = DURABLE_ATOMIC_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = if let Some(parent) = path.parent() {
+        parent.join(format!(
+            ".{}.{}.{}.{}.tmp",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("journal"),
+            std::process::id(),
+            counter,
+            nonce
+        ))
+    } else {
+        PathBuf::from(format!(
+            ".{}.{}.{}.{}.tmp",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("journal"),
+            std::process::id(),
+            counter,
+            nonce
+        ))
+    };
+    let write_result = (|| {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -379,13 +452,17 @@ fn durable_atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
             .map_err(|error| format!("write temp journal `{}`: {error}", temp.display()))?;
         file.sync_all()
             .map_err(|error| format!("sync temp journal `{}`: {error}", temp.display()))?;
+        fs::rename(&temp, path).map_err(|error| {
+            format!(
+                "publish recommendation journal `{}`: {error}",
+                path.display()
+            )
+        })
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temp);
     }
-    fs::rename(&temp, path).map_err(|error| {
-        format!(
-            "publish recommendation journal `{}`: {error}",
-            path.display()
-        )
-    })
+    write_result
 }
 
 struct OptionsCleanupObserver<'a> {
@@ -1561,6 +1638,21 @@ mod shadow_semantics {
     }
 
     #[test]
+    fn commitment_digest_avoids_pipe_delimiter_ambiguity() -> Result<(), String> {
+        let manifest = single_subject_manifest("cmd-a");
+        let decision = recommend_action(&manifest.policy, &manifest.subjects[0].evidence);
+        let digest = decision_digest(&decision);
+        let piped = recommendation_commitment_digest(&digest, &decision, "cargo test -p a|b");
+        let distinct = recommendation_commitment_digest(&digest, &decision, "cargo test -p a");
+        if piped == distinct {
+            return Err(
+                "pipe-containing command must not collapse commitment identity".to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn durable_journal_rejects_conflicting_identity_at_same_sequence() -> Result<(), String> {
         let journal_path = temp_journal_path("conflict");
         let _ = fs::remove_file(&journal_path);
@@ -1578,8 +1670,93 @@ mod shadow_semantics {
         Ok(())
     }
 
+    struct PanicOnCommandAdapter {
+        panic_command: String,
+    }
+
+    impl ShadowCommandAdapter for PanicOnCommandAdapter {
+        fn run(
+            &self,
+            command: &str,
+            _cwd: &str,
+            _tool_identity: &str,
+        ) -> ShadowCommandObservationV1 {
+            if command == self.panic_command {
+                panic!("simulated shadow interruption during execution");
+            }
+            observation(0, "clean")
+        }
+    }
+
+    fn journal_path_with_unwritable_parent(name: &str) -> PathBuf {
+        let parent = std::env::temp_dir().join(format!(
+            "ripr-shadow-journal-parent-{name}-{}.file",
+            std::process::id()
+        ));
+        let _ = fs::write(&parent, b"blocks-create-dir");
+        parent.join("journal.json")
+    }
+
+    #[test]
+    fn durable_commit_persist_failure_leaves_count_unchanged_and_retry_fails() -> Result<(), String>
+    {
+        let journal_path = journal_path_with_unwritable_parent("persist-fail");
+        let _ = fs::remove_file(&journal_path);
+        let manifest = single_subject_manifest("cmd-a");
+        let decision = recommend_action(&manifest.policy, &manifest.subjects[0].evidence);
+        let digest = decision_digest(&decision);
+        let mut sink = DurableRecommendationJournal::open(&journal_path)?;
+        if sink
+            .commit_recommendation(1, &decision, &digest, "cmd-a")
+            .is_ok()
+        {
+            return Err("expected persist failure for journal with unwritable parent".to_string());
+        }
+        assert_eq!(sink.committed_count(), 0);
+        if sink
+            .commit_recommendation(1, &decision, &digest, "cmd-a")
+            .is_ok()
+        {
+            return Err("retry after failed persist must not falsely succeed".to_string());
+        }
+        assert!(!journal_path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn durable_journal_rejects_tampered_record_on_reopen() -> Result<(), String> {
+        let journal_path = temp_journal_path("tampered");
+        let _ = fs::remove_file(&journal_path);
+        let manifest = single_subject_manifest("cmd-a");
+        let decision = recommend_action(&manifest.policy, &manifest.subjects[0].evidence);
+        let digest = decision_digest(&decision);
+        let mut sink = DurableRecommendationJournal::open(&journal_path)?;
+        let _ = sink.commit_recommendation(1, &decision, &digest, "cmd-a")?;
+        let mut bytes =
+            fs::read(&journal_path).map_err(|error| format!("read committed journal: {error}"))?;
+        let payload = String::from_utf8_lossy(&bytes);
+        let tampered = payload.replace(
+            &sink
+                .recover_record(1)
+                .ok_or_else(|| "missing committed record".to_string())?
+                .commitment_digest,
+            "sha256:tamperedcommitmentdigestdeadbeef00000000000000000000",
+        );
+        if tampered == payload {
+            return Err("expected tamper to rewrite commitment_digest".to_string());
+        }
+        bytes = tampered.into_bytes();
+        durable_atomic_write(&journal_path, &bytes)?;
+        if DurableRecommendationJournal::open(&journal_path).is_ok() {
+            return Err("expected tampered journal rejection on reopen".to_string());
+        }
+        Ok(())
+    }
+
     #[test]
     fn durable_commit_survives_interruption_between_subjects() -> Result<(), String> {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+
         let journal_path = temp_journal_path("two-subject");
         let _ = fs::remove_file(&journal_path);
         let manifest = sample_manifest(vec![
@@ -1587,16 +1764,24 @@ mod shadow_semantics {
             entry_with_command("subject-b", "cmd-b"),
         ]);
         let options = durable_options(&manifest, journal_path.clone());
-        execute_verification_allocation_shadow(
-            &manifest,
-            &ScriptShadowAdapter::new(&[("cmd-a", 0, "clean"), ("cmd-b", 0, "clean")]),
-            &options,
-        )?;
+        let adapter = PanicOnCommandAdapter {
+            panic_command: "cmd-b".to_string(),
+        };
+        let interrupted = catch_unwind(AssertUnwindSafe(|| {
+            execute_verification_allocation_shadow(&manifest, &adapter, &options)
+        }));
+        if interrupted.is_ok() {
+            return Err("expected interruption during second subject execution".to_string());
+        }
         let journal = DurableRecommendationJournal::open(&journal_path)?;
         assert_eq!(journal.committed_count(), 2);
+        let first = journal
+            .recover_record(1)
+            .ok_or_else(|| "expected first subject commitment after interruption".to_string())?;
+        assert_eq!(first.command_line, "cmd-a");
         let second = journal
             .recover_record(2)
-            .ok_or_else(|| "expected second subject commitment".to_string())?;
+            .ok_or_else(|| "expected second subject commitment after interruption".to_string())?;
         assert_eq!(second.command_line, "cmd-b");
         Ok(())
     }
