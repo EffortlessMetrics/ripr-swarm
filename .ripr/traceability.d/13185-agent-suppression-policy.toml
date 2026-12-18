@@ -1,0 +1,25 @@
+# Explicit `--suppression-policy` on `check --format agent` (#13185).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/agent_suppression_policy_tests.rs::no_explicit_policy_leaves_bytes_unchanged",
+  "crates/ripr/src/output/human/agent_suppression_policy_tests.rs::empty_policy_match_still_discloses_policy_presence",
+  "crates/ripr/src/output/human/agent_suppression_policy_tests.rs::mixed_suppression_keeps_unsuppressed_gap_and_discloses_policy",
+  "crates/ripr/src/output/human/agent_suppression_policy_tests.rs::all_suppressed_is_a_policy_stop_not_done_or_clean",
+  "crates/ripr/src/output/human/agent_suppression_policy_tests.rs::policy_warnings_are_bounded_with_exact_omitted_count",
+  "crates/ripr/src/output/human/agent_suppression_policy_tests.rs::suppressed_preview_lines_are_bounded_with_exact_omitted_count",
+  "crates/ripr/src/output/human/agent_suppression_policy_tests.rs::incomplete_analysis_survives_explicit_policy",
+  "crates/ripr/src/output/human/agent_suppression_policy_tests.rs::exposed_only_run_without_policy_stays_done",
+  "crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::suppression_policy_is_not_refused_on_agent",
+  "crates/ripr/tests/agent_suppression_policy_cli.rs::agent_cli_without_policy_omits_policy_lines",
+  "crates/ripr/tests/agent_suppression_policy_cli.rs::agent_cli_applies_explicit_empty_policy_from_foreign_cwd",
+  "crates/ripr/tests/agent_suppression_policy_cli.rs::agent_cli_refuses_missing_policy_without_success_output",
+]
+code = [
+  "crates/ripr/src/cli/commands/check.rs",
+  "crates/ripr/src/output/human/agent.rs::push_suppression_policy_disclosure",
+]
+outputs = [
+  "docs/OUTPUT_SCHEMA.md",
+  "docs/specs/RIPR-SPEC-0122-bounded-human-check-output.md",
+]

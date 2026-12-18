@@ -1238,11 +1238,19 @@ text report for coding agents. It is not JSON and carries no `schema_version`;
 its stability contract is the line grammar below. It is a pure projection of
 the same triage selector, candidate-actionable filter and scope-bound drill-in
 commands `--format human` uses, so it adds no verdict, class or ranking. It is
-diff-scoped, refuses `--suppression-policy` like the badge formats,
-and has no legend or repeated disclaimers.
+diff-scoped, and accepts an explicit `--suppression-policy` like the other
+findings-based formats. It has no legend or repeated disclaimers. A no-policy
+run is byte-for-byte unchanged; when a policy is supplied the additive lines
+below follow the header and reconcile original, considered and suppressed
+counts before the body.
 
 ```text
 #ripr agent static-advisory base=BASE findings=N gaps=G [folded_gaps=F] [unconfirmed_gaps=U] [repairable=1] CLASS=COUNT ...
+policy=PATH|original=O|considered=C|suppressed=S [|opt_out=W]
+suppressed=FINDING_ID|selector=SELECTOR
+policy_warning=TEXT
++K more suppressed findings; `--format json` lists all
++K more policy warnings; `--format json` lists all
 CLASS|FILE:LINE|CHANGED EXPRESSION|missing=VALUE|test=tK|id=FINDING_ID
 stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 owner=OWNER_NAME
@@ -1254,6 +1262,15 @@ next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
 ```
 
+- `policy=` appears only when the caller passed `--suppression-policy`.
+  `original` is the full `findings[]` count; `considered` is how many
+  findings remain visible to triage after policy suppression and owner
+  opt-out withholding; `suppressed` is how many findings the explicit
+  policy matched. `opt_out=W` names owner opt-out withholding that is not
+  also a policy suppression. Up to five `suppressed=` preview lines and
+  three `policy_warning=` lines print; further entries keep exact
+  `+K more …` counts. When every finding is suppressed, the terminal is
+  `stop=all findings are suppressed by policy`, never `done=`.
 - `place=` follows a record's `stages=` row (and its `owner=` line,
   when printed) when the finding has a Python repair route (#17795). A
   card-less routed finding prints a record without `missing=` (#18397), so its
