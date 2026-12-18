@@ -3712,11 +3712,17 @@ fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -
         "        config = Config(retries=-1); config.check()\n",
         "        Config(retries=-1)()\n",
         "        config = Config(retries=-1)()\n",
+        "        Config(retries=[0][::0])\n",
+        "        Config(retries=limits.retries)\n",
+        "        Config(*values)\n",
+        "        Config(**values)\n",
     ];
     let credited = [
         "        Config(retries=-1)\n",
         "        config = Config(retries=-1)\n",
         "        config: Config = Config(retries=-1)\n",
+        "        Config(retries=retries)\n",
+        "        Config(-1, [1, 2], {\"k\": (1.5, None)})\n",
         "        Config(\n            retries=-1,\n        )\n",
     ];
     for (owner, line) in [(dataclass, 10), (init, 5)] {
