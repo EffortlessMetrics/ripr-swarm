@@ -1,6 +1,6 @@
 #[test]
 fn both_sides_multiply() {
-    let a = (3, None);
+    let a: (usize, Option<usize>) = (3, None);
     let b = (0, Some(0));
     let a = (3, Some(2));
     let b = (0, Some(4));
