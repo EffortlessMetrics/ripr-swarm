@@ -434,11 +434,92 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             "'a'",
             "weakly_exposed",
         ),
-        // Known under-credit (the test notices the mutant, but the reading stays withheld as on main).
+        // Repaired under-credit (#19614): a constant arrow replacement, a
+        // `name + "text"` base and a `\d+` pattern are read exactly.
         (
             "under-fn-a",
             r#"s.replace(/a/g, () => ";")"#,
             r#"s.replace(/a/g, () => ";").replace(/;/g, "")"#,
+            "'a'",
+            "exposed",
+        ),
+        (
+            "under-concat-a",
+            r#"(s + ";")"#,
+            r#"(s + ";").replace(/;/g, "")"#,
+            "'a'",
+            "exposed",
+        ),
+        (
+            "under-digits-a1",
+            r#"s.replace(/\d+/g, ";")"#,
+            r#"s.replace(/\d+/g, ";").replace(/;/g, "")"#,
+            "'a1'",
+            "exposed",
+        ),
+        (
+            "fn-dollar-a",
+            r#"s.replace(/a/g, () => "$&")"#,
+            r#"s.replace(/a/g, () => "$&").replace(/\$/g, "")"#,
+            "'a'",
+            "exposed",
+        ),
+        (
+            "concat-prefix-a",
+            r#"(";" + s)"#,
+            r#"(";" + s).replace(/;/g, "")"#,
+            "'a'",
+            "exposed",
+        ),
+        (
+            "digits-appended-a1",
+            r#"s.trim()"#,
+            r#"s.trim().replace(/\d+/g, "")"#,
+            "'a1'",
+            "exposed",
+        ),
+        (
+            "plus-class-ax",
+            r#"s.replace(/[xy]+/g, ";")"#,
+            r#"s.replace(/[xy]+/g, ";").replace(/;/g, "")"#,
+            "'ax'",
+            "exposed",
+        ),
+        // Their survivors: an input the earlier step does not write the
+        // needle for, and a pattern the input does not hold.
+        (
+            "fn-const-b",
+            r#"s.replace(/a/g, () => ";")"#,
+            r#"s.replace(/a/g, () => ";").replace(/;/g, "")"#,
+            "'b'",
+            "weakly_exposed",
+        ),
+        (
+            "concat-join-zzz",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
+            "'zzz'",
+            "weakly_exposed",
+        ),
+        (
+            "digits-appended-abc",
+            r#"s.trim()"#,
+            r#"s.trim().replace(/\d+/g, "")"#,
+            "'abc'",
+            "weakly_exposed",
+        ),
+        (
+            "plus-class-ab",
+            r#"s.replace(/[xy]+/g, ";")"#,
+            r#"s.replace(/[xy]+/g, ";").replace(/;/g, "")"#,
+            "'ab'",
+            "weakly_exposed",
+        ),
+        // Known under-credit (the test notices the mutant, but the reading stays withheld as on main).
+        (
+            "concat-join-a",
+            r#"(s + "b")"#,
+            r#"(s + "b").replace(/ab/g, "X")"#,
             "'a'",
             "weakly_exposed",
         ),
@@ -447,20 +528,6 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replace(/(a)/g, "$1;")"#,
             r#"s.replace(/(a)/g, "$1;").replace(/;/g, "")"#,
             "'a'",
-            "weakly_exposed",
-        ),
-        (
-            "under-concat-a",
-            r#"(s + ";")"#,
-            r#"(s + ";").replace(/;/g, "")"#,
-            "'a'",
-            "weakly_exposed",
-        ),
-        (
-            "under-digits-a1",
-            r#"s.replace(/\d+/g, ";")"#,
-            r#"s.replace(/\d+/g, ";").replace(/;/g, "")"#,
-            "'a1'",
             "weakly_exposed",
         ),
         // Devin review survivors: a later step removes the written needle, a sticky
