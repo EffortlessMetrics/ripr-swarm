@@ -455,37 +455,69 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
 /// Whether the module imports from `typing`, `typing_extensions` or
 /// `dataclasses` under another name, at any statement depth and over any
 /// number of lines (`from typing import (\n    ClassVar as CV,\n)`, #18123
-/// review).
-fn imports_marker_module_as(module: &Mod) -> bool {
+/// review), and spells that name again somewhere in the file (#19745).
+fn imports_marker_module_as(module: &Mod, lines: &[&str]) -> bool {
     let marker_module = |module: &str| {
         ["typing", "typing_extensions", "dataclasses"]
             .iter()
             .any(|root| module == *root || module.starts_with(&format!("{root}.")))
     };
-    let mut renamed = false;
+    let mut aliases: Vec<String> = Vec::new();
     if let Mod::Module(module) = module {
         visit_statements(&module.body, &mut |statement| match statement {
             Stmt::Import(import) => {
-                renamed |= import
-                    .names
-                    .iter()
-                    .any(|alias| alias.asname.is_some() && marker_module(&alias.name));
+                aliases.extend(
+                    import
+                        .names
+                        .iter()
+                        .filter(|alias| marker_module(&alias.name))
+                        .filter_map(|alias| alias.asname.as_ref().map(|name| name.to_string())),
+                );
             }
-            Stmt::ImportFrom(import) => {
-                renamed |= import.module.as_deref().is_some_and(&marker_module)
-                    && import.names.iter().any(|alias| alias.asname.is_some());
+            Stmt::ImportFrom(import) if import.module.as_deref().is_some_and(&marker_module) => {
+                aliases.extend(
+                    import
+                        .names
+                        .iter()
+                        .filter_map(|alias| alias.asname.as_ref().map(|name| name.to_string())),
+                );
             }
             _ => {}
         });
     }
-    renamed
+    // An alias spelled nowhere but its own import binds nothing the class
+    // reads (#19745: `from dataclasses import dataclass, field as f` with no
+    // `f(...)`), so only an alias spelled again, anywhere in the file,
+    // strings and comments included, makes the rows unsure.
+    aliases.iter().any(|alias| {
+        lines
+            .iter()
+            .map(|line| identifier_spellings(line, alias))
+            .sum::<usize>()
+            > 1
+    })
+}
+
+/// How many times `line` spells `word` as a whole identifier, inside
+/// strings and comments too.
+fn identifier_spellings(line: &str, word: &str) -> usize {
+    let is_identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    line.match_indices(word)
+        .filter(|(at, _)| {
+            !line[..*at].chars().next_back().is_some_and(is_identifier)
+                && !line[at + word.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_identifier)
+        })
+        .count()
 }
 
 /// Whether the module imports a dataclass pseudo-field marker module under
 /// another name, or a top-level line binds a module-level name to an
 /// expression that mentions a dataclass pseudo-field marker.
 fn renames_field_marker(module: &Mod, lines: &[&str]) -> bool {
-    if imports_marker_module_as(module) {
+    if imports_marker_module_as(module, lines) {
         return true;
     }
     lines.iter().any(|line| {
