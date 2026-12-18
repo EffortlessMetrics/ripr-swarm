@@ -70,7 +70,9 @@
         "54": "c.add(20);",
         "55": "assert_eq!(c.items, Ok::<_, ()>(make_bag(20)).unwrap().items);",
         "61": "c.add(20);",
-        "62": "assert_eq!(c.items, Result::<_, ()>::Ok(make_bag(20)).unwrap().items);"
+        "62": "assert_eq!(c.items, Result::<_, ()>::Ok(make_bag(20)).unwrap().items);",
+        "68": "c.add(20);",
+        "70": "assert_eq!(format!(\"{:?}\", c.items), exp);"
       },
       "activation": {
         "observed_values": [
@@ -173,6 +175,16 @@
             "line": 62,
             "value": "::Ok",
             "context": "enum_variant"
+          },
+          {
+            "line": 68,
+            "value": "x = 20",
+            "context": "function_argument"
+          },
+          {
+            "line": 70,
+            "value": "\"{:?}\"",
+            "context": "assertion_argument"
           }
         ],
         "missing_discriminators": [
@@ -278,11 +290,21 @@
           "line": 62,
           "value": "::Ok",
           "context": "enum_variant"
+        },
+        {
+          "line": 68,
+          "value": "x = 20",
+          "context": "function_argument"
+        },
+        {
+          "line": 70,
+          "value": "\"{:?}\"",
+          "context": "assertion_argument"
         }
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 8,
+      "related_tests_total": 9,
       "related_tests": [
         {
           "name": "compares_a_formatted_struct_literal_around_a_helper_field",
@@ -345,6 +367,18 @@
           "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
+          "name": "compares_formatted_fields_with_a_bound_formatted_helper_field",
+          "file": "tests/api.rs",
+          "line": 66,
+          "oracle_strength": "strong",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(format!(\"{:?}\", c.items), exp);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
+        {
           "name": "compares_formatted_fields_with_a_helper_field",
           "file": "tests/api.rs",
           "line": 18,
@@ -367,25 +401,13 @@
           "relation_confidence": "high",
           "miss": "observation_unconfirmed",
           "why": "ripr could not confirm that this assertion observes the changed behavior"
-        },
-        {
-          "name": "compares_slices_with_a_helper_slice",
-          "file": "tests/api.rs",
-          "line": 38,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(c.items.as_slice(), make_bag(20).items.as_slice());",
-          "relation_reason": "direct_owner_call",
-          "relation_confidence": "high",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "The related test `compares_slices_with_a_helper_slice` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts depends on the changed call. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert the effect the call produces.",
-      "suggested_next_action": "The related test `compares_slices_with_a_helper_slice` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts depends on the changed call. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert the effect the call produces.",
+      "recommended_next_step": "The related test `compares_formatted_whole_bags` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts depends on the changed call. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert the effect the call produces.",
+      "suggested_next_action": "The related test `compares_formatted_whole_bags` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts depends on the changed call. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert the effect the call produces.",
       "language": "rust",
       "source_currentness": "candidate_current"
     },
@@ -450,7 +472,9 @@
         "54": "c.add(20);",
         "55": "assert_eq!(c.items, Ok::<_, ()>(make_bag(20)).unwrap().items);",
         "61": "c.add(20);",
-        "62": "assert_eq!(c.items, Result::<_, ()>::Ok(make_bag(20)).unwrap().items);"
+        "62": "assert_eq!(c.items, Result::<_, ()>::Ok(make_bag(20)).unwrap().items);",
+        "68": "c.add(20);",
+        "70": "assert_eq!(format!(\"{:?}\", c.items), exp);"
       },
       "activation": {
         "observed_values": [
@@ -553,6 +577,16 @@
             "line": 62,
             "value": "::Ok",
             "context": "enum_variant"
+          },
+          {
+            "line": 68,
+            "value": "x = 20",
+            "context": "function_argument"
+          },
+          {
+            "line": 70,
+            "value": "\"{:?}\"",
+            "context": "assertion_argument"
           }
         ],
         "missing_discriminators": [
@@ -658,11 +692,21 @@
           "line": 62,
           "value": "::Ok",
           "context": "enum_variant"
+        },
+        {
+          "line": 68,
+          "value": "x = 20",
+          "context": "function_argument"
+        },
+        {
+          "line": 70,
+          "value": "\"{:?}\"",
+          "context": "assertion_argument"
         }
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 8,
+      "related_tests_total": 9,
       "related_tests": [
         {
           "name": "compares_a_formatted_struct_literal_around_a_helper_field",
@@ -725,6 +769,18 @@
           "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
+          "name": "compares_formatted_fields_with_a_bound_formatted_helper_field",
+          "file": "tests/api.rs",
+          "line": 66,
+          "oracle_strength": "strong",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(format!(\"{:?}\", c.items), exp);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
+        {
           "name": "compares_formatted_fields_with_a_helper_field",
           "file": "tests/api.rs",
           "line": 18,
@@ -743,18 +799,6 @@
           "oracle_strength": "strong",
           "oracle_kind": "whole_object_equality",
           "oracle": "assert_eq!(format!(\"{:?}\", c), format!(\"{:?}\", make_bag(20)));",
-          "relation_reason": "direct_owner_call",
-          "relation_confidence": "high",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
-        },
-        {
-          "name": "compares_slices_with_a_helper_slice",
-          "file": "tests/api.rs",
-          "line": 38,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(c.items.as_slice(), make_bag(20).items.as_slice());",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "observation_unconfirmed",
