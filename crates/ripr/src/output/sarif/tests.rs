@@ -1694,6 +1694,46 @@ fn sarif_repo_seams_discloses_seam_limit_in_run_properties() -> Result<(), Strin
     assert_eq!(limitations[0]["seams_analyzed"], 7);
     assert_eq!(limitations[0]["seams_total"], 2000);
     assert_eq!(limitations[0]["control"], "RIPR_REPO_EXPOSURE_SEAM_LIMIT");
+    // #17411: standard SARIF fields carry the cut too, as a warning on a
+    // successful execution with no added result or rule.
+    let run = &sarif["runs"][0];
+    assert_eq!(run["results"].as_array().map(Vec::len), Some(1), "{sarif}");
+    assert_eq!(
+        run["tool"]["driver"]["notifications"][0]["id"],
+        "repo_seam_limit_applied"
+    );
+    let invocation = &run["invocations"][0];
+    assert_eq!(invocation["executionSuccessful"], true, "{sarif}");
+    let notifications = invocation["toolExecutionNotifications"]
+        .as_array()
+        .ok_or("toolExecutionNotifications missing")?;
+    assert_eq!(notifications.len(), 1, "{sarif}");
+    assert_eq!(notifications[0]["level"], "warning");
+    assert_eq!(
+        notifications[0]["descriptor"]["id"],
+        "repo_seam_limit_applied"
+    );
+    assert_eq!(notifications[0]["properties"]["seams_analyzed"], 7);
+    assert_eq!(notifications[0]["properties"]["seams_total"], 2000);
+    let text = notifications[0]["message"]["text"]
+        .as_str()
+        .ok_or("notification text missing")?;
+    assert!(
+        text.starts_with("ripr analyzed 7 of 2000 seams")
+            && text.contains("RIPR_REPO_EXPOSURE_SEAM_LIMIT=0"),
+        "{text}"
+    );
+    // A run under the limit emits no invocations and declares nothing.
+    let unlimited = parse_json(&render_repo_seams_sarif(
+        &[weakly_gripped_classified()],
+        None,
+        &RiprConfig::default(),
+    ))?;
+    assert!(unlimited["runs"][0]["invocations"].is_null(), "{unlimited}");
+    assert!(
+        unlimited["runs"][0]["tool"]["driver"]["notifications"].is_null(),
+        "{unlimited}"
+    );
     Ok(())
 }
 
@@ -1752,6 +1792,31 @@ fn sarif_repo_seams_keeps_the_seam_cut_beside_a_failed_evidence_warm() -> Result
             .find(|entry| entry["category"] == "producer_failure")
             .ok_or_else(|| format!("{name}: producer failure dropped: {sarif}"))?;
         assert_eq!(failed["scope"], "pass_wide", "{name}");
+        // #17411: both are declared and both reach the invocation.
+        let run = &sarif["runs"][0];
+        let declared: Vec<&str> = run["tool"]["driver"]["notifications"]
+            .as_array()
+            .ok_or_else(|| format!("{name}: notifications missing"))?
+            .iter()
+            .filter_map(|descriptor| descriptor["id"].as_str())
+            .collect();
+        assert_eq!(
+            declared,
+            ["repo_seam_limit_applied", "seam_evidence_limited"],
+            "{name}"
+        );
+        let ids: Vec<&str> = run["invocations"][0]["toolExecutionNotifications"]
+            .as_array()
+            .ok_or_else(|| format!("{name}: toolExecutionNotifications missing"))?
+            .iter()
+            .filter_map(|entry| entry["descriptor"]["id"].as_str())
+            .collect();
+        assert_eq!(
+            ids,
+            ["repo_seam_limit_applied", "seam_evidence_limited"],
+            "{name}"
+        );
+        assert_eq!(run["invocations"][0]["executionSuccessful"], true, "{name}");
     }
     Ok(())
 }
