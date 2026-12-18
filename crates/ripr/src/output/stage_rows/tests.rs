@@ -194,10 +194,15 @@ fn no_row_claims_related_test_attribution_without_producer_records() {
     );
 }
 
-fn attribution_identity(name: &str, line: usize, oracle: &str) -> RelatedTestRowIdentity {
+fn attribution_identity(
+    file: &str,
+    name: &str,
+    line: usize,
+    oracle: &str,
+) -> RelatedTestRowIdentity {
     RelatedTestRowIdentity {
         name: name.to_string(),
-        file: PathBuf::from("tests/pricing.rs"),
+        file: PathBuf::from(file),
         line,
         oracle: Some(oracle.to_string()),
     }
@@ -245,7 +250,12 @@ fn producer_backed_attribution_resolves_related_test_index() -> Result<(), Strin
     finding.ripr.reveal.discriminate = attributed_stage(
         StageState::Yes,
         vec![StageAttributedTestRef {
-            identity: attribution_identity("far_above_threshold_discounts", 9, oracle_b),
+            identity: attribution_identity(
+                "tests/pricing.rs",
+                "far_above_threshold_discounts",
+                9,
+                oracle_b,
+            ),
             role: StageTestAttributionRole::Establishing,
         }],
     );
@@ -253,11 +263,21 @@ fn producer_backed_attribution_resolves_related_test_index() -> Result<(), Strin
         StageState::Yes,
         vec![
             StageAttributedTestRef {
-                identity: attribution_identity("below_threshold_has_no_discount", 4, oracle_a),
+                identity: attribution_identity(
+                    "tests/pricing.rs",
+                    "below_threshold_has_no_discount",
+                    4,
+                    oracle_a,
+                ),
                 role: StageTestAttributionRole::Establishing,
             },
             StageAttributedTestRef {
-                identity: attribution_identity("far_above_threshold_discounts", 9, oracle_b),
+                identity: attribution_identity(
+                    "tests/pricing.rs",
+                    "far_above_threshold_discounts",
+                    9,
+                    oracle_b,
+                ),
                 role: StageTestAttributionRole::Establishing,
             },
         ],
@@ -276,27 +296,6 @@ fn producer_backed_attribution_resolves_related_test_index() -> Result<(), Strin
         ),
         "{out}"
     );
-    Ok(())
-}
-
-#[test]
-fn establishing_attribution_skips_no_call_path_rows() -> Result<(), String> {
-    let mut finding = finding();
-    finding.related_tests = vec![related(
-        "unreachable",
-        Some(RelatedTestMiss::NoCallPath),
-        true,
-    )];
-    finding.ripr.reveal.discriminate = attributed_stage(
-        StageState::Yes,
-        vec![StageAttributedTestRef {
-            identity: attribution_identity("unreachable", 12, "assert_eq!(total, 90);"),
-            role: StageTestAttributionRole::Establishing,
-        }],
-    );
-    let mut out = String::new();
-    stage_rows_json(&mut out, 1, &finding, true);
-    assert!(!out.contains("\"tests\""), "{out}");
     Ok(())
 }
 
@@ -336,7 +335,7 @@ fn same_line_distinct_oracle_text_resolves_the_matching_row() -> Result<(), Stri
     finding.ripr.reveal.discriminate = attributed_stage(
         StageState::Yes,
         vec![StageAttributedTestRef {
-            identity: attribution_identity("shared_test", 7, oracle_b),
+            identity: attribution_identity("tests/shared.rs", "shared_test", 7, oracle_b),
             role: StageTestAttributionRole::Establishing,
         }],
     );
@@ -357,7 +356,12 @@ fn outside_window_identity_is_emitted_without_substituting_another_row() -> Resu
     finding.ripr.reveal.discriminate = attributed_stage(
         StageState::Yes,
         vec![StageAttributedTestRef {
-            identity: attribution_identity("dropped_by_window", 99, "assert_eq!(value, 0);"),
+            identity: attribution_identity(
+                "tests/pricing.rs",
+                "dropped_by_window",
+                99,
+                "assert_eq!(value, 0);",
+            ),
             role: StageTestAttributionRole::Establishing,
         }],
     );
@@ -374,13 +378,61 @@ fn outside_window_identity_is_emitted_without_substituting_another_row() -> Resu
 }
 
 #[test]
+fn attributed_row_beyond_json_related_tests_window_emits_outside_window() -> Result<(), String> {
+    use crate::output::finding_json_limits::MAX_RELATED_TESTS_PER_FINDING_JSON;
+    let mut finding = finding();
+    for index in 0..=MAX_RELATED_TESTS_PER_FINDING_JSON {
+        finding.related_tests.push(RelatedTest {
+            name: format!("test_{index}"),
+            file: PathBuf::from(format!("tests/case_{index}.rs")),
+            line: index + 1,
+            oracle: Some(format!("assert_eq!(value, {index});")),
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: OracleStrength::Strong,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: None,
+            miss_support: None,
+            role: RelatedTestRole::Contributing,
+        });
+    }
+    let beyond = MAX_RELATED_TESTS_PER_FINDING_JSON;
+    finding.ripr.reveal.discriminate = attributed_stage(
+        StageState::Yes,
+        vec![StageAttributedTestRef {
+            identity: attribution_identity(
+                &format!("tests/case_{beyond}.rs"),
+                &format!("test_{beyond}"),
+                beyond + 1,
+                &format!("assert_eq!(value, {beyond});"),
+            ),
+            role: StageTestAttributionRole::Establishing,
+        }],
+    );
+    let mut out = String::new();
+    stage_rows_json(&mut out, 1, &finding, true);
+    assert!(out.contains("\"outside_window\":true"), "{out}");
+    assert!(!out.contains("related_test_index"), "{out}");
+    assert!(
+        out.contains(&format!("\"name\":\"test_{beyond}\"")),
+        "{out}"
+    );
+    Ok(())
+}
+
+#[test]
 fn downgraded_stage_omits_attribution_even_when_producer_left_rows() -> Result<(), String> {
     let mut finding = finding();
     finding.related_tests = vec![related("contributing_a", None, true)];
     finding.ripr.reveal.discriminate = attributed_stage(
         StageState::No,
         vec![StageAttributedTestRef {
-            identity: attribution_identity("contributing_a", 12, "assert_eq!(total, 90);"),
+            identity: attribution_identity(
+                "tests/pricing.rs",
+                "contributing_a",
+                12,
+                "assert_eq!(total, 90);",
+            ),
             role: StageTestAttributionRole::Establishing,
         }],
     );

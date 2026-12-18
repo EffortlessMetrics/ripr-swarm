@@ -684,7 +684,7 @@
         },
         "confidence_why_capped": { "type": "string", "minLength": 1 },
         "evidence_stages": {
-          "description": "Additive (RIPR-SPEC-0423, schema 0.2): the staged-evidence row form — one row per ripr stage in Evidence-block order. `basis` is present only when the finding's confidence_basis names that stage. Optional `tests` entries appear only when the classifier recorded producer-backed attribution for that stage (#13453); absence is not a proven empty set.",
+          "description": "Additive (RIPR-SPEC-0423, schema 0.2): the staged-evidence row form — one row per ripr stage in Evidence-block order. `basis` is present only when the finding's confidence_basis names that stage. Optional `tests` entries appear only when the classifier recorded producer-backed attribution for that stage (#13453); absence is not a demonstrated empty set.",
           "type": "array",
           "minItems": 5,
           "maxItems": 5,

@@ -22,11 +22,12 @@
 //! here. Absence is honest — rows the finding's basis does not name carry no
 //! `basis` field. Optional `tests` entries appear only when the classifier
 //! recorded producer-backed, row-distinct attribution for that stage (#13453);
-//! absence means unavailable, not a proven empty set.
+//! absence means unavailable, not a demonstrated empty set.
 
 mod attribution;
 
 use crate::domain::{Finding, StageEvidence, StageState};
+use crate::output::finding_json_limits::MAX_RELATED_TESTS_PER_FINDING_JSON;
 use attribution::stage_row_tests;
 
 /// One machine-readable staged-evidence row (RIPR-SPEC-0429). `stage` uses
@@ -55,6 +56,13 @@ pub struct StageBasisEntry {
 /// The five staged-evidence rows for a finding, in the fixed Evidence-block
 /// order. A pure projection of the finding's own evidence.
 pub fn evidence_stage_rows(finding: &Finding) -> Vec<StageRow> {
+    evidence_stage_rows_with_related_tests_window(finding, finding.related_tests.len())
+}
+
+fn evidence_stage_rows_with_related_tests_window(
+    finding: &Finding,
+    related_tests_json_window: usize,
+) -> Vec<StageRow> {
     let basis_for = |stage: &str| {
         finding
             .confidence_basis
@@ -72,7 +80,7 @@ pub fn evidence_stage_rows(finding: &Finding) -> Vec<StageRow> {
         confidence: evidence.confidence.as_str(),
         basis: basis_for(name),
         tests: if stage_credits_test_attribution(name, evidence) {
-            stage_row_tests(evidence, &finding.related_tests)
+            stage_row_tests(evidence, &finding.related_tests, related_tests_json_window)
         } else {
             Vec::new()
         },
@@ -105,7 +113,11 @@ pub fn stage_rows_agent_line(rows: &[StageRow]) -> String {
 pub(crate) fn stage_rows_json(out: &mut String, indent: usize, finding: &Finding, trailing: bool) {
     let sp = "  ".repeat(indent);
     let inner = "  ".repeat(indent + 1);
-    let rows = evidence_stage_rows(finding);
+    let window = finding
+        .related_tests
+        .len()
+        .min(MAX_RELATED_TESTS_PER_FINDING_JSON);
+    let rows = evidence_stage_rows_with_related_tests_window(finding, window);
     out.push_str(&format!("{sp}\"evidence_stages\": [\n"));
     for (index, row) in rows.iter().enumerate() {
         let row_trailing = if index + 1 != rows.len() { "," } else { "" };
