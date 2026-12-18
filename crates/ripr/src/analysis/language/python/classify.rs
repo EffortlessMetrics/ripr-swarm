@@ -1355,6 +1355,18 @@ fn classify_change_for_owner_inner<'a>(
                 alignment.credited.as_ref().filter(|_| alignment.observes()),
             )
         })
+        .or_else(|| {
+            if alignment.observes() {
+                None
+            } else {
+                super::static_limits::route_body_limit(
+                    owner,
+                    owner_source,
+                    line_text,
+                    &related_candidates,
+                )
+            }
+        })
         .or_else(|| implicit_dunder_dispatch_limit(owner, all_tests, &related_candidates))
         .or_else(|| super::static_limits::generated_state_machine_limit(owner, &related_candidates))
         .or_else(|| heuristic_only_relation_limit(owner, &related_candidates))
