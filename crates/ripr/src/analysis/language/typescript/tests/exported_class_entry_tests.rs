@@ -391,6 +391,16 @@ fn a_nested_same_named_function_in_the_body_blocks_the_edge() {
         class_entries(shadowed_param, "parse").is_empty(),
         "a shadowing parameter must not relate the helper through the method"
     );
+    let second_param = "function parse(s: string) {\n  return s.trim();\n}\nexport class Shadowed {\n  wrap(a: number, parse: string) {\n    return parse(a);\n  }\n}\n";
+    assert!(
+        class_entries(second_param, "parse").is_empty(),
+        "a second formal parameter named parse must not relate the helper"
+    );
+    let rest_param = "function parse(s: string) {\n  return s.trim();\n}\nexport class Shadowed {\n  wrap(...parse: string[]) {\n    return parse[0];\n  }\n}\n";
+    assert!(
+        class_entries(rest_param, "parse").is_empty(),
+        "a rest parameter named parse must not relate the helper"
+    );
 }
 
 #[test]

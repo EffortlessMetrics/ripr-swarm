@@ -233,22 +233,22 @@ fn span_text(source: &str, span: oxc_span::Span) -> &str {
 /// Source slices for formal parameters and the body, excluding the member key
 /// and header, for shadowing-declaration checks (#19507).
 fn member_shadow_scope<'s>(source: &'s str, function: &Function<'s>) -> std::borrow::Cow<'s, str> {
-    let mut parts: Vec<&str> = function
-        .params
-        .items
-        .iter()
-        .map(|param| span_text(source, param.span))
-        .filter(|slice| !slice.is_empty())
-        .collect();
-    if let Some(body) = &function.body {
-        let slice = span_text(source, body.span);
-        if !slice.is_empty() {
-            parts.push(slice);
+    let params = span_text(source, function.params.span);
+    let body = function
+        .body
+        .as_ref()
+        .map(|block| span_text(source, block.span))
+        .filter(|slice| !slice.is_empty());
+    match (params.is_empty(), body) {
+        (true, None) => std::borrow::Cow::Borrowed(""),
+        (false, None) => std::borrow::Cow::Borrowed(params),
+        (true, Some(body)) => std::borrow::Cow::Borrowed(body),
+        (false, Some(body)) => {
+            let mut joined = String::with_capacity(params.len() + 1 + body.len());
+            joined.push_str(params);
+            joined.push('\n');
+            joined.push_str(body);
+            std::borrow::Cow::Owned(joined)
         }
-    }
-    match parts.as_slice() {
-        [] => std::borrow::Cow::Borrowed(""),
-        [only] => std::borrow::Cow::Borrowed(only),
-        _ => std::borrow::Cow::Owned(parts.concat()),
     }
 }
