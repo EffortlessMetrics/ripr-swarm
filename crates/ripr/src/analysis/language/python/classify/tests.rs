@@ -4925,6 +4925,15 @@ fn test_side_translation_keeps_exposed_credit() -> Result<(), String> {
     let combined = "\n@contextmanager\ndef as_index():\n    try:\n        yield\n    except ValueError as err:\n        raise IndexError(str(err))\n\ndef test_wrapped():\n    with pytest.raises(IndexError, match=\"must be at most zero\"), as_index():\n        check(int(\"-1\"))\n";
     let helper = "\ndef run(x):\n    try:\n        return check(x)\n    except ValueError as err:\n        raise IndexError(str(err))\n\ndef test_helper():\n    with pytest.raises(IndexError, match=\"must be at most zero\"):\n        run(int(\"-1\"))\n        check(int(\"-1\"))\n";
     let method = "\nclass T(unittest.TestCase):\n    def run_check(self, x):\n        try:\n            return check(x)\n        except ValueError as err:\n            raise IndexError(str(err))\n\n    def test_index(self):\n        with self.assertRaisesRegex(IndexError, \"must be at most zero\"):\n            self.run_check(int(\"-1\"))\n            check(int(\"-1\"))\n";
+    let parenthesized = combined.replace(
+        "with pytest.raises(IndexError, match=\"must be at most zero\"), as_index():",
+        "with (pytest.raises(IndexError, match=\"must be at most zero\"), as_index()):",
+    );
+    let spaced_helper = helper.replace("        run(int", "        run (int");
+    let spaced_method = method.replace("self.run_check(int", "self . run_check (int");
+    assert_ne!(parenthesized, combined, "parenthesized variant must differ");
+    assert_ne!(spaced_helper, helper, "spaced helper variant must differ");
+    assert_ne!(spaced_method, method, "spaced method variant must differ");
     for (shape, body) in [
         ("pytest other class", index),
         ("unittest other class", unittest_index),
@@ -4933,6 +4942,9 @@ fn test_side_translation_keeps_exposed_credit() -> Result<(), String> {
         ("multi-item with", combined),
         ("same-file helper", helper),
         ("self method", method),
+        ("parenthesized with", parenthesized.as_str()),
+        ("spaced helper call", spaced_helper.as_str()),
+        ("spaced self method", spaced_method.as_str()),
     ] {
         let tests = format!("{head}{body}");
         let finding = classify_message_change(SIBLING_SOURCE, &tests)?;

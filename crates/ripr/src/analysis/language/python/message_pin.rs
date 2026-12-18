@@ -65,8 +65,8 @@ use super::exception_variant::{
 };
 use super::module_constants::{ModuleBindingFacts, assigned_attributes};
 use super::related_tests::{
-    PythonRelatedCandidate, contains_call_name, exception_body_observes_token,
-    import_source_module_matches_owner, module_name_identifies_owner_for,
+    PythonRelatedCandidate, exception_body_observes_token, import_source_module_matches_owner,
+    module_name_identifies_owner_for,
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
@@ -604,21 +604,53 @@ fn test_side_may_translate(
         test.constant_rebinding
             .helper_names
             .iter()
-            .any(|helper| contains_call_name(text, helper))
+            .any(|helper| calls_bare_name(text, helper))
             || self_method_call(text)
     })
 }
 
-/// Whether `text` calls a `self.` method that is not one of unittest's own
-/// `assert*` methods.
-fn self_method_call(text: &str) -> bool {
-    text.match_indices("self.").any(|(index, _)| {
-        let rest = text.get(index + "self.".len()..).unwrap_or("");
-        let name: String = rest
+/// Whether `text` calls `name` as a bare name: an identifier boundary
+/// before it (no attribute receiver), then optional whitespace and `(`
+/// (`run(x)`, `run (x)`). Strings and comments are not skipped, so a stray
+/// match only fails open.
+fn calls_bare_name(text: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(index, _)| {
+        let before = text.get(..index).unwrap_or("");
+        let boundary = before
+            .trim_end()
             .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
-            .collect();
-        !name.is_empty()
+            .next_back()
+            .is_none_or(|c| c != '.')
+            && before.chars().next_back().is_none_or(|c| !ident(c));
+        let after = text.get(index + name.len()..).unwrap_or("");
+        boundary && !after.starts_with(ident) && after.trim_start().starts_with('(')
+    })
+}
+
+/// Whether `text` calls a `self.` method that is not one of unittest's own
+/// `assert*` / `fail*` methods, whitespace allowed around the dot and before
+/// the parenthesis (`self . run (x)`).
+fn self_method_call(text: &str) -> bool {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices("self").any(|(index, _)| {
+        let before_ok = text
+            .get(..index)
+            .unwrap_or("")
+            .chars()
+            .next_back()
+            .is_none_or(|c| !ident(c) && c != '.');
+        let Some(rest) = text
+            .get(index + "self".len()..)
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix('.'))
+            .map(str::trim_start)
+        else {
+            return false;
+        };
+        let name: String = rest.chars().take_while(|c| ident(*c)).collect();
+        before_ok
+            && !name.is_empty()
             && !name.starts_with("assert")
             && !name.starts_with("fail")
             && rest
@@ -628,10 +660,15 @@ fn self_method_call(text: &str) -> bool {
 }
 
 /// Whether the `with` header on `line` lists more than one item: a comma at
-/// bracket depth zero before the header's colon. Quotes are skipped roughly;
-/// a header that does not end on this line counts as several items.
+/// bracket depth zero before the header's colon. A parenthesized header
+/// (`with (pytest.raises(E), tr()):`, Python 3.10) counts as several items,
+/// as does a header that does not end on this line. Quotes are skipped
+/// roughly.
 fn with_has_items(line: &str) -> bool {
     let header = line.trim_start_matches("with").trim_start();
+    if header.starts_with('(') {
+        return true;
+    }
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     for c in header.chars() {
