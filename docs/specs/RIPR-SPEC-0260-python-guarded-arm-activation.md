@@ -352,6 +352,13 @@ exact assertion about another function in the same test (`assert len("abc") ==
 inputs. A chained receiver reading is about what the assertion reads, not
 which inputs run, and is unaffected.
 
+The predicate boundary reading (`boundary.rs`, "no strong related call places
+`x` equal to N") reads forwarded rows the same way (#19441). When the owner
+rows alone place no input on the boundary, it is read again with the pure
+forwarder tests added: a forwarded call on the boundary (`check(10)` for a
+changed `x > 10` in `big`, where `check(x)` returns `big(x)`) withdraws the
+reading, and a forwarded call off the boundary leaves it in place.
+
 ## Literal match alternative edits (#15691)
 
 For an edit to the alternatives of a literal or-pattern on a bare parameter,
