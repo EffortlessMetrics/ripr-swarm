@@ -2903,7 +2903,10 @@ that same identifier. Any write of another value rebinds the slot: an object
 whole-export entry (`module.exports = { price: flat }`, an inline function or
 arrow, a method or getter, a conditional), `exports.N = ...`,
 `module.exports.N = ...`, a literal `exports['N'] = ...` or a chained
-`exports.a = exports.b = ...`, whatever the order of the writes. In an ES
+`exports.a = exports.b = ...`, whatever the order of the writes. A chain
+stops at a compound inner assignment (`exports.price = (exports.cost ||=
+price)`): its value is the slot's combined value, not its right side, so the
+outer slot is rebound (#19408). In an ES
 module, `export { local as N }` with another local, and `export { x as N }
 from '...'`, rebind `N`. The declaration then reads `no_static_path` from such
 a test, as a whole-export sibling does. Before, the relation matched the
