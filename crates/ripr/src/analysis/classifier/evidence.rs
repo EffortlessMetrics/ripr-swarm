@@ -719,6 +719,23 @@ impl ClassifiedProbeEvidence {
                     owner,
                 )
             });
+        // #18865: an owner that reads a tuple-struct receiver's field is
+        // folded at a receiver one of the type's own constructors builds.
+        let receiver_constructors = context
+            .owner_fn
+            .filter(|owner| {
+                // The index read is left alone unless the owner reads a
+                // receiver field at all.
+                context.probe.family == ProbeFamily::ReturnValue
+                    && owner.body.as_str().contains("self.")
+            })
+            .and_then(|owner| {
+                let file = context.index.files().get(&owner.file)?;
+                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
+                    &file.source,
+                    owner,
+                )
+            });
         let infect = infection_evidence_for_owner(
             context.probe,
             &test_summaries,
@@ -748,6 +765,7 @@ impl ClassifiedProbeEvidence {
                         },
                     ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
+                receiver_constructors: receiver_constructors.as_ref(),
             },
             owner_has_other_callers,
             assertion_rebinding,
