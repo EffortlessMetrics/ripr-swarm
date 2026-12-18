@@ -1141,8 +1141,8 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
 
 /// Whether building the owner's class runs the owner (#17856): `__init__` of
 /// a plain top-level class with no bases and no `__new__`, or a `self`-only
-/// `__post_init__` of a plain `@dataclass` that defines neither `__init__` nor
-/// `__new__`. A base, decorator or metaclass could replace construction, so
+/// plain synchronous, non-generator `__post_init__` of a plain standard-library
+/// `@dataclass` that defines neither `__init__` nor `__new__` (#19746). A base, decorator or metaclass could replace construction, so
 /// anything else is read as not run.
 pub(in crate::analysis::language::python) fn construction_runs_owner(
     owner: &PythonOwner,
@@ -1164,26 +1164,61 @@ pub(in crate::analysis::language::python) fn construction_runs_owner(
         "__init__" => owner.class_facts.plain && owner.class_facts.no_bases,
         "__post_init__" => {
             let lines: Vec<&str> = owner_source.lines().collect();
-            owner.parameters.len() == 1
-                && !owner
+            if owner.parameters.len() != 1
+                || owner
                     .class_facts
                     .methods
                     .iter()
                     .any(|name| name == "__init__")
-                && plain_dataclass_header(&lines, class).is_some()
-                // The header scan stops at a blank or comment line; the
-                // parsed class must carry that single decorator (#18123
-                // review).
-                && parse_module_result(&owner.file, owner_source)
-                    .ok()
-                    .and_then(|module| {
-                        class_definition(&module, class)
-                            .map(|definition| definition.decorator_list.len() == 1)
+            {
+                return false;
+            }
+            let Some(header) = plain_dataclass_header(&lines, class) else {
+                return false;
+            };
+            let Ok(module) = parse_module_result(&owner.file, owner_source) else {
+                return false;
+            };
+            let Some(definition) = class_definition(&module, class) else {
+                return false;
+            };
+            // The header scan stops at a blank or comment line; the parsed
+            // class must carry that single decorator (#18123 review), and
+            // the decorator must be the standard library's: a module-level
+            // `def dataclass(cls)` may pass `init=False`, and then nothing
+            // calls `__post_init__` (#19746).
+            definition.decorator_list.len() == 1
+                && header
+                    .checked_sub(1)
+                    .and_then(|above| lines.get(above))
+                    .is_some_and(|decorator| {
+                        standard_dataclass_decorator(&module, decorator.trim())
                     })
-                    .unwrap_or(false)
+                && post_init_body_runs(definition)
         }
         _ => false,
     }
+}
+
+/// Whether the generated `__init__`'s call of `__post_init__` runs its
+/// body (#19746): the class defines it once, as a plain `def` with no
+/// `yield` or `yield from` anywhere in it. An `async def` or a generator
+/// returns a coroutine or generator unrun, so its raise never happens on
+/// construction. A `yield` in a nested scope withholds too (fail-closed).
+fn post_init_body_runs(definition: &ast::StmtClassDef) -> bool {
+    let mut definitions = definition.body.iter().filter(|statement| match statement {
+        Stmt::FunctionDef(function) => function.name.as_str() == "__post_init__",
+        Stmt::AsyncFunctionDef(function) => function.name.as_str() == "__post_init__",
+        _ => false,
+    });
+    let (Some(Stmt::FunctionDef(function)), None) = (definitions.next(), definitions.next()) else {
+        return false;
+    };
+    let mut yields = false;
+    visit_exprs_in_statements(&function.body, &mut |expression| {
+        yields |= matches!(expression, Expr::Yield(_) | Expr::YieldFrom(_));
+    });
+    !yields
 }
 
 /// The line of the sole top-level `class <class>` header with no bases,
