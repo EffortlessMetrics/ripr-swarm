@@ -282,6 +282,7 @@ pub(super) fn table_reader_candidates<'a>(
             found.push(PythonRelatedCandidate {
                 test,
                 relation: PythonRelationKind::HelperOwnerCall,
+                forwarder: None,
             });
         }
     };

@@ -2546,7 +2546,7 @@ fn hidden_block_all_base_side_run_names_base_side_evidence() {
     // #15335: a removal-only run names why nothing is selected.
     assert!(
         rendered.contains(
-            "  State: every finding left is on removed code, which is never an edit target\n"
+            "  State: every finding left is on removed code, so ripr suggests no new test\n"
         ),
         "{rendered}"
     );
@@ -2556,7 +2556,7 @@ fn hidden_block_all_base_side_run_names_base_side_evidence() {
     );
     assert!(
         rendered.contains(
-            "  Safe next action: the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the removed code: 2 partly noticed. Rerun with --format human-full for the evidence on each removed line\n"
+            "  Safe next action: the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the removed code: 2 partly noticed. Rerun with --format human-full for the evidence on each removed line\n"
         ),
         "{rendered}"
     );
@@ -6938,8 +6938,7 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
         "{explained}"
     );
     assert!(
-        explained
-            .contains("related tests (showing 5 of 9; more via ripr check, using its JSON format)"),
+        explained.contains("related tests (showing 5 of 9; the rest are under Why this verdict)"),
         "{explained}"
     );
     assert!(
@@ -6957,6 +6956,23 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
     assert!(
         checked.contains("related tests (showing 5 of 9; more in --format json)"),
         "{checked}"
+    );
+
+    // #18348: when ripr kept fewer rows than it matched, Why this verdict
+    // lists only the kept ones, so the pointer says so without a row count.
+    let mut capped = finding.clone();
+    capped.related_tests_matched_total = Some(14);
+    let capped_explained = super::render_finding_with_context_command(
+        &capped,
+        &crate::config::RiprConfig::default(),
+        "ripr context --at probe:x",
+        Path::new("."),
+    );
+    assert!(
+        capped_explained.contains(
+            "related tests (showing 5 of 14; the rest ripr kept are under Why this verdict)"
+        ),
+        "{capped_explained}"
     );
 
     for index in 0..28 {
@@ -7969,7 +7985,7 @@ fn bounded_evidence_legend_collapses_to_one_pointer_line() {
         "{pointer}"
     );
     // Full prints the `Evidence terms:` header and the eleven legend lines
-    // after the finding (12 lines) and drops the pointer line, which would
+    // above `Start here:` (12 lines) and drops the pointer line, which would
     // tell the reader to rerun for the legend it already shows; pointer
     // keeps only the pointer line. Net: 12 - 1 = 11.
     assert_eq!(full.lines().count() - 11, pointer.lines().count());
@@ -8009,11 +8025,18 @@ fn bounded_evidence_legend_explains_stages_and_states_once() {
     assert_eq!(rendered.matches("  Evidence: reach ").count(), 1);
     assert_eq!(rendered.matches("    Stages (static evidence):").count(), 1);
     // The glossary no longer sits between the evidence line and the finding's
-    // next step: the full legend prints once after the finding under its own
-    // header, and this run prints no `--legend` pointer above the legend it
-    // already shows.
+    // next step: the full legend prints once under its own header above
+    // `Start here:`, so the report ends on the finding's routes (#17835), and
+    // this run prints no `--legend` pointer beside the legend it already
+    // shows.
     assert!(!rendered.contains("rerun with `--legend`"), "{rendered}");
     assert!(rendered.contains("  Evidence terms:\n    Stages (static evidence):"));
+    let legend_at = rendered.find("  Evidence terms:\n");
+    let start_at = rendered.find("Start here:\n");
+    assert!(
+        legend_at.is_some() && legend_at < start_at,
+        "the legend closes the header, above `Start here:`\n{rendered}"
+    );
     for meaning in [
         "reach = test path to changed owner",
         "infection = inputs can activate change",

@@ -332,6 +332,12 @@ must not use runtime mutation vocabulary.
 
 ## Test Mapping
 
+`ripr assistant-loop proof` resolves the workspace root the way `ripr check` does when `--root` is
+omitted, and writes the default and relative `--out` / `--out-md` paths under
+that root, never the invocation directory (#18181). Supplied input paths are
+read as typed.
+
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::pr_comments_plan_and_assistant_loop_proof_anchor_outputs_to_the_resolved_root` (#18181)
 - `crates/ripr/src/output/test_oracle_assistant_proof/tests.rs::test_oracle_assistant_proof_matches_canonical_fixture`
 - `crates/ripr/src/output/test_oracle_assistant_proof/tests.rs::test_oracle_assistant_proof_reports_incomplete_without_selected_seam`
 - `crates/ripr/src/output/test_oracle_assistant_proof/tests.rs::test_oracle_assistant_proof_warns_for_invalid_supplied_inputs`

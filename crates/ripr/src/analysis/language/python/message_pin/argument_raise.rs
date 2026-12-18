@@ -228,7 +228,9 @@ fn literal_raise(raise: &ast::StmtRaise) -> Option<(String, String)> {
 /// Whether the exception body of `assertion` holds a call one of whose
 /// arguments is, or contains, another call. `None` when the body cannot be
 /// read: no body, a comparison joined after it, or text that does not parse.
-fn body_passes_a_call_result(assertion: &PythonAssertion) -> Option<bool> {
+pub(in crate::analysis::language::python) fn body_passes_a_call_result(
+    assertion: &PythonAssertion,
+) -> Option<bool> {
     let rest = assertion
         .gate_text
         .strip_prefix(assertion.text.as_str())?

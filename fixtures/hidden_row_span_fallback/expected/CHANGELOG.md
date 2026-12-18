@@ -113,3 +113,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — hidden_row_span_fallback (10)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+
+Command:
+`cargo xtask goldens bless hidden_row_span_fallback --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
