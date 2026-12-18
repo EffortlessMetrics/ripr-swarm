@@ -36,6 +36,8 @@ lang-rust = []
 lang-typescript = []
 lang-python = []
 lang-perl = []
+# Opt-in wire vocabulary only. No adapter or routing.
+go-identity-preview = []
 
 [lib]
 name = "ripr_contract"

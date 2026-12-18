@@ -498,6 +498,7 @@ pub use ripr::domain::ORACLE_ALIGNMENT_VALUES # unstable
 pub use ripr::domain::OracleKind # unstable
 pub use ripr::domain::OracleStrength # unstable
 pub use ripr::domain::OwnerKind # unstable
+pub use ripr::domain::PreviewLanguageId # unstable
 pub use ripr::domain::Probe # unstable
 pub use ripr::domain::ProbeFamily # unstable
 pub use ripr::domain::ProbeId # unstable
