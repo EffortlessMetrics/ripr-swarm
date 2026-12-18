@@ -2,6 +2,11 @@
 //! start refuses because `ripr.toml` turns the gap's class off for agent
 //! results. Real-binary test, so it also proves the command hands the loaded
 //! configuration to every pilot surface; the unit tests set it by hand.
+//!
+//! #19062: the evidence record carries the same answer. Its
+//! `canonical_item.repair_command` is null for such a gap in pilot's
+//! `repo-exposure.json` and `agent-seam-packets.json` and in
+//! `ripr check --format repo-exposure-json`, and present without the setting.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -86,6 +91,39 @@ struct PilotRun {
     stdout: String,
     md: String,
     summary: Value,
+    repo_exposure: Value,
+    packets: Value,
+}
+
+fn read_json(path: &Path) -> Result<Value, String> {
+    let body = std::fs::read_to_string(path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    serde_json::from_str(&body).map_err(|error| format!("parse {}: {error}", path.display()))
+}
+
+/// The `canonical_item.repair_command` of the record for `seam_id` in a
+/// document whose `list` entries carry `seam_id` and `evidence_record`, or
+/// `None` when no entry names the seam.
+fn record_repair_command(document: &Value, list: &str, seam_id: &str) -> Option<Value> {
+    document[list]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["seam_id"] == seam_id)
+        .map(|entry| entry["evidence_record"]["canonical_item"]["repair_command"].clone())
+}
+
+/// `ripr check --format repo-exposure-json` for the committed change.
+fn check_repo_exposure(root: &Path) -> Result<Value, String> {
+    let output = ripr(
+        root,
+        &["check", "--base", "main", "--format", "repo-exposure-json"],
+    )?;
+    serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "check repo-exposure-json: {error}\n{}",
+            text(&output.stderr)
+        )
+    })
 }
 
 fn pilot(root: &Path) -> Result<PilotRun, String> {
@@ -103,6 +141,8 @@ fn pilot(root: &Path) -> Result<PilotRun, String> {
         stdout,
         md,
         summary: serde_json::from_str(&summary).map_err(|error| error.to_string())?,
+        repo_exposure: read_json(&out.join("repo-exposure.json"))?,
+        packets: read_json(&out.join("agent-seam-packets.json"))?,
     })
 }
 
@@ -145,6 +185,22 @@ fn offers_no_start_under(label: &str, config: &str) -> Result<(), String> {
         control.stdout,
         control.md
     );
+    // #19062: every evidence record for the gap carries the start too.
+    let control_check = check_repo_exposure(root)?;
+    for (surface, document, list) in [
+        ("pilot repo-exposure.json", &control.repo_exposure, "seams"),
+        ("pilot agent-seam-packets.json", &control.packets, "packets"),
+        ("check repo-exposure-json", &control_check, "seams"),
+    ] {
+        let command = record_repair_command(document, list, &seam_id)
+            .ok_or_else(|| format!("{surface} must list the gap {seam_id}"))?;
+        assert!(
+            command
+                .as_str()
+                .is_some_and(|command| command.contains(&seam_id)),
+            "control {surface} record must carry the start: {command}"
+        );
+    }
 
     write(root, "ripr.toml", config)?;
     git(root, &["add", "."])?;
@@ -194,6 +250,20 @@ fn offers_no_start_under(label: &str, config: &str) -> Result<(), String> {
         assert!(
             body.contains("[severity.seams]"),
             "{surface} must name the setting: {body}"
+        );
+    }
+    // #19062: nor does any evidence record for the gap.
+    let off_check = check_repo_exposure(root)?;
+    for (surface, document, list) in [
+        ("pilot repo-exposure.json", &off.repo_exposure, "seams"),
+        ("pilot agent-seam-packets.json", &off.packets, "packets"),
+        ("check repo-exposure-json", &off_check, "seams"),
+    ] {
+        let command = record_repair_command(document, list, &seam_id)
+            .ok_or_else(|| format!("{surface} must still list the gap {seam_id}"))?;
+        assert!(
+            command.is_null(),
+            "{surface} record must carry no start the start refuses: {command}"
         );
     }
     Ok(())

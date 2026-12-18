@@ -30,7 +30,6 @@ Start here:
   Test node: tests/test_err.py::test_fields
   Verify command (Bash): (cd -P -- <cwd>/fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/input && python -m pytest tests/test_err.py::test_fields) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `__init__`
     - infection yes: Changed Python predicate can alter branch selection: `if pos >= len(doc) and doc:`
     - 5 more detail line(s) in --format human-full

@@ -35,3 +35,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — owner_return_pin_always_failing_statement (4)
+
+Reason:
+RIPR-SPEC-0197: the repo seam grip reads the always-failing pin as check does (#19208), so repair sees the same gap and no longer reports a check/repair evidence conflict
+
+Command:
+`cargo xtask goldens bless owner_return_pin_always_failing_statement --reason "..."`
+
+Updated:
+- `expected/human.txt`

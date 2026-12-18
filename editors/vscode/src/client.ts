@@ -31,6 +31,7 @@ import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, tr
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
 import { statusText, statusSummary, statusBarColors, canProjectFirstUsefulAction, shouldShowMainStatusBar, workspaceStatusDeliveryBudgetLines } from './statusRender';
 import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus, StatusBarColors } from './statusRender';
+import { repairUnavailableMessage } from './repairUnavailableMessage';
 import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
@@ -2058,7 +2059,13 @@ export class RiprClientController {
     }
     const diagnostic = containingGapDiagnostic(editor);
     if (!diagnostic) {
-      this.runtime.showInformationMessage('No ripr repair gap diagnostic contains the active selection.');
+      this.runtime.showInformationMessage(repairUnavailableMessage(
+        vscode.languages.getDiagnostics(editor.document.uri),
+        editor.selection.active.line,
+        'copy',
+        'No ripr repair gap diagnostic contains the active selection.',
+        editor.document.isDirty
+      ));
       return;
     }
 
@@ -3662,6 +3669,7 @@ function serverStartedSummary(kind: RiprStatusKind): string {
     case 'analysisFiltered':
     case 'analysisLimited':
     case 'analysisDeferred':
+    case 'analysisStaticLimit':
     case 'languageNotEnabled':
     case 'gapActionable':
     case 'gapNoAction':
@@ -3700,6 +3708,8 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
       return 'limited; run ripr: Refresh Full Analysis for full evidence';
     case 'analysisDeferred':
       return 'diagnostics current for the saved workspace; spot and gap evidence deferred until ripr: Refresh Full Analysis';
+    case 'analysisStaticLimit':
+      return 'current saved-workspace status reported by server refresh; some findings name a static analysis limit, which a refresh does not change';
     case 'analysisQueued':
     case 'analysisRunning':
     case 'starting':
@@ -4532,6 +4542,11 @@ function capitalizeFirst(value: string): string {
  *   after-save state and renders in the default colour with its own
  *   `$(history)` icon (#17414 finding 7). The summary still says seam/gap
  *   evidence is deferred and the recovery is the full refresh;
+ * - a `limited` run whose typed components are present and none degraded gets
+ *   its own `analysisStaticLimit` kind: the limit comes from findings that name
+ *   a static analysis limit, a refresh re-derives it, and it renders in the
+ *   default colour so the warning is not this workspace's steady state
+ *   (#19689 finding 1);
  * - `'full'`, a missing run_status, and any unknown value keep today's healthy
  *   `analysisReady` presentation.
  */
@@ -4596,14 +4611,23 @@ function presentRunStatus(
     };
   }
   if (runStatus === 'seams_deferred') {
+    // #19689 finding 4: a save defers spots on every run, so this is the
+    // status most users see. Findings the actionable profile hid are the same
+    // ones a full refresh reports as `analysisFiltered`; name their count here
+    // too, or it only appears after a full refresh.
+    const hidden = input.withheldCount ?? 0;
     return {
       kind: 'analysisDeferred',
-      summary: 'ripr analysis completed; spot and gap evidence is deferred.',
+      summary: hidden > 0
+        ? `ripr analysis completed; spot and gap evidence is deferred, and ${hidden} finding(s) are hidden by the actionable diagnostic profile.`
+        : 'ripr analysis completed; spot and gap evidence is deferred.',
       detail: [
         input.detail,
         'Interactive saves defer the spot inventory to keep saves fast, so spot and gap evidence is absent until a full refresh.'
       ].filter((line): line is string => Boolean(line)).join('\n'),
-      nextStep: `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory.`
+      nextStep: hidden > 0
+        ? `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory. To see the hidden findings, set ripr.diagnosticProfile to "full".`
+        : `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory.`
     };
   }
   // #8585: changed files of a language whose adapter is not enabled were not
@@ -4624,7 +4648,7 @@ function presentRunStatus(
   }
   if (limitedByFindingStaticLimitOnly(runStatus, input.components)) {
     return {
-      kind: 'analysisLimited',
+      kind: 'analysisStaticLimit',
       summary: STATIC_LIMIT_RUN_STATUS_PRESENTATION.summary,
       detail: [input.detail, STATIC_LIMIT_RUN_STATUS_PRESENTATION.detail]
         .filter((line): line is string => Boolean(line))
@@ -4737,7 +4761,9 @@ function statusForUnavailableLanguages(
     : 'Add the language to ripr.toml [languages] enabled, then run ripr: Restart Server.';
   // A degraded base (incomplete input with component recoveries) keeps its
   // own detail and next step after the language disclosure.
-  const degradedBase = base.kind === 'analysisLimited' || base.kind === 'analysisDeferred';
+  const degradedBase = base.kind === 'analysisLimited'
+    || base.kind === 'analysisDeferred'
+    || base.kind === 'analysisStaticLimit';
   return {
     kind: 'languageNotEnabled',
     summary: `ripr did not analyze changed ${described.join(', ')}: the language adapter is not enabled.`,

@@ -1,3 +1,4 @@
+#[derive(Debug, PartialEq)]
 pub struct Bag {
     pub items: Vec<u32>,
 }

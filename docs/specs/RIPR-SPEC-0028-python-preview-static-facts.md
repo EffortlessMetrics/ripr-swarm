@@ -716,7 +716,10 @@ When either bound stops the walk with a
 caller left unfollowed and no test relates to the helper or to a followed
 caller, the finding is `static_unknown` with the limit
 `python_transitive_reach_unresolved` rather than `no_static_path`: a test may
-call the unfollowed caller. A chain followed to its end with no test on it
+call the unfollowed caller. Its reach stage reads `unknown`, with a summary
+that says test reach is not established, rather than `no` with "0 related
+Python test(s)"; the same holds when the unfollowed caller is a method
+(#19639). A chain followed to its end with no test on it
 stays `no_static_path`. A test the deeper walk relates also counts as a
 path to the owner for the call-variant and constant-arithmetic rules, which
 then leave an `exposed` reading earned by a direct test's oracle in place
@@ -736,7 +739,24 @@ string text make no edge, nor does a caller wrapped by any decorator
 `click.group` function (decorated only by those and `click.option` /
 `click.argument`, with `import click` in its module) is a caller as well, since
 its decorators build a command that runs the body; an `async def` caller is
-allowed (#4568, #9226).
+allowed (#4568, #9226). An imported `functools` memoization decorator
+(bare `cache` / `lru_cache`, or `functools.`-qualified with an explicit
+`import functools` that is not rebound, on a module-level non-nested
+function only; `@lru_cache(maxsize=<int|None>, typed=<bool>)` and the
+positional `@lru_cache(<int|None>[, <bool>])` keep it, keyed on the imported
+`functools` member rather than the alias spelling) and a bare module-level
+wrapper defined once in the same file that forwards the call unchanged (the `forwarding_decorator` reading:
+`def logged(fn)` returning an `inner(*args, **kwargs)` that does
+`return fn(*args, **kwargs)`) run the decorated function, so such a caller is
+followed too. A decorator that replaces the function, rewrites its arguments,
+comes from another module or is unreadable is not followed and grants no reach,
+and so are any `@cache(...)` call, an unknown `lru_cache` keyword, a
+non-literal `maxsize`, extra positionals, and a memoized method or nested def
+(these may pass a callable or be shadowed by a class-scope or parameter
+binding);
+when no test relates to the helper and a test calls such a decorated same-file
+caller of it (through followable callers, within the helper-caller depth), the finding names
+a `decorator_indirection` limit instead of `no_static_path` (#19076).
 A method of the helper's file that calls it is also reached through the
 protocol dunders of its own class that call the method through `self.`
 (`Version(1) < Version(2)` runs `__lt__`, which calls `self.compare`, which
@@ -2070,6 +2090,12 @@ read-out: the boolean the classifier uses is derived from the surfaced
   `assert <binding>.<field> == <literal>` (either side, no message), so a
   repair the fact starts can close. A relational or computed comparison, or an
   owner that returns another object, takes no such credit.
+  `strong_oracle_observes_constructor_call` (`direct`) credits a changed raise
+  or guard in `__init__` of a plain top-level class with no bases, or in the
+  `self`-only `__post_init__` of a plain `@dataclass` (neither class defines
+  `__new__`; the dataclass defines no `__init__`), when the related row's own
+  strong exception assertion builds that class inside its body through a name
+  bound to the owner's module (#17856).
   `strong_oracle_observes_removed_type_guard` (`direct`) credits an `__eq__`
   edit that deletes the leading `isinstance(other, <own class>) and` from the
   method's only `return`, when the remaining expression is exactly
@@ -2754,6 +2780,40 @@ Tests: `positional_only_marker_tests.rs::positional_calls_do_not_expose_a_marker
 `positional_only_marker_tests.rs::a_keyword_call_on_a_moved_parameter_keeps_exposed`,
 `positional_only_marker_tests.rs::an_aliased_keyword_call_keeps_exposed`,
 `positional_only_marker_tests.rs::marker_only_edits_name_the_moved_parameters`.
+
+A one-line call edit that only drops a forwarded argument (`name=p` or the
+last positional `p`) or replaces it with `None`, where `p` is a defaulted
+parameter of a free-function owner (#17976), changes behavior only for a call
+that passes `p` to the owner. When no test passes `p`, the old line forwards the
+owner's default and the new line uses the callee's (or `None`); the tests cannot
+tell them apart unless those defaults differ, which the reader cannot know for a
+drop. When the owner has related tests and none with a strong oracle binds `p`
+(by keyword or position, under the owner's name, an import alias or a module
+receiver), the edit reads `weakly_exposed` and the missing discriminator names
+the call to add. An owner with no related test keeps `no_static_path`.
+A `None` replacement is withheld only when the owner's default for `p` is
+literally `None`; with any other default a test that omits `p` already sees the
+change and the ordinary reading stands. A call the reader cannot account for
+(`**options`) does not count as binding; a keyword-only parameter passed
+positionally does not bind. A mock assertion that pins every argument of the
+changed call (`notifier.send.assert_called_once_with("bob", urgent=False)`)
+sees a dropped argument, so a drop keeps its ordinary reading then; it does not
+see a `None` replacement, which keeps the gap. Known residue: a bind in a call
+the test does not assert on still counts when the test has a strong oracle elsewhere. Stated
+limit: only one-line call edits are read, so a multi-line call edit keeps its
+ordinary reading. Methods and every other call edit keep their ordinary
+reading.
+
+Tests: `forwarded_param_tests.rs::a_dropped_forward_no_test_binds_reads_weakly_exposed`,
+`forwarded_param_tests.rs::a_test_passing_the_parameter_keeps_exposed`,
+`forwarded_param_tests.rs::a_forward_replaced_by_none_reads_weakly_exposed_when_the_owner_default_is_none`,
+`forwarded_param_tests.rs::a_forward_replaced_by_none_is_not_withheld_when_the_owner_default_is_not_none`,
+`forwarded_param_tests.rs::a_positional_bind_keeps_exposed_and_an_omitting_call_does_not`,
+`forwarded_param_tests.rs::a_keyword_only_parameter_passed_positionally_is_not_a_bind`,
+`forwarded_param_tests.rs::a_kwargs_splat_call_does_not_count_as_a_bind`,
+`forwarded_param_tests.rs::a_mock_pinning_the_changed_call_sees_a_dropped_argument`,
+`forwarded_param_tests.rs::a_mock_pinning_the_changed_call_does_not_see_a_none_replacement`,
+`forwarded_param_tests.rs::only_the_forwarding_shape_matches`.
 
 A one-line `return`, `if` or `elif` condition whose only edit swaps its one
 top-level `and` for `or`, or back (#16203), changes the result only for inputs
