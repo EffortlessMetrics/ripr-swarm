@@ -428,6 +428,12 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
                 && import.names.iter().any(|alias| {
                     alias.name.as_str() == "dataclass" && alias.asname.is_none()
                 })
+                // #19745: every alias that binds `dataclass` must be that
+                // plain import; `field as dataclass` later in the same
+                // statement rebinds it.
+                && import.names.iter().all(|alias| {
+                    alias.asname.as_ref().is_none_or(|name| name.as_str() != "dataclass")
+                })
         )
     };
     let import_dataclasses = |statement: &Stmt| {
@@ -436,6 +442,11 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
             Stmt::Import(import) if import.names.iter().any(|alias| {
                 alias.name.as_str() == "dataclasses" && alias.asname.is_none()
             })
+                // #19745: `import dataclasses, local_wrappers as dataclasses`
+                // binds the name last to the local module.
+                && import.names.iter().all(|alias| {
+                    alias.asname.as_ref().is_none_or(|name| name.as_str() != "dataclasses")
+                })
         )
     };
     // The decorator's name must come from that import at module level, not
