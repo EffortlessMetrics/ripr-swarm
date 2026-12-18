@@ -1,0 +1,100 @@
+//! Exception assertions that build the owner's class (#17856).
+//!
+//! A test reaches `__init__` or a dataclass `__post_init__` by building the
+//! class (`Config(retries=-1)`), never by naming the dunder. A free function's
+//! `pytest.raises` body that calls the function credits through the owner
+//! name; the same body that builds the owner class did not, so a changed raise
+//! in a constructor read orthogonal and the repair asked for the very
+//! exception assertion the test already makes. Only the assertion the row
+//! shows can credit, its body must build the class through a name bound to
+//! the owner's own class, and the class must run the owner on construction
+//! (see [`construction_runs_owner`]).
+
+use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
+use super::boundary::construction_runs_owner;
+use super::related_tests::{PythonRelatedCandidate, exception_body_calls, owner_class_locals};
+use super::{PythonAssertion, PythonOwner, PythonTest};
+use crate::domain::{OracleKind, OracleStrength, ProbeFamily};
+
+pub(super) struct ConstructorRaiseCredit<'a> {
+    pub(super) test: &'a PythonTest,
+    pub(super) assertion: &'a PythonAssertion,
+}
+
+/// The first related test whose selected exception assertion builds the
+/// owner's class inside its body, for a changed raise or guard in a
+/// constructor the class runs.
+pub(super) fn constructor_raise_credit<'a>(
+    owner: &PythonOwner,
+    owner_source: &str,
+    line: usize,
+    focus: &PythonAssertionFocus,
+    candidates: &[PythonRelatedCandidate<'a>],
+) -> Option<ConstructorRaiseCredit<'a>> {
+    if !matches!(
+        focus.family(),
+        ProbeFamily::ErrorPath | ProbeFamily::Predicate
+    ) || !construction_runs_owner(owner, owner_source)
+    {
+        return None;
+    }
+    // `Config(int("x"))` under `raises(ValueError, match="invalid literal")`
+    // passes before the constructor runs: when every strong error assertion
+    // expects a message the owner never raises and passes a call result as
+    // an argument, building the class is not shown to reach the changed
+    // raise (#18850's gate; the classifier applies it to a changed guard,
+    // this applies it to a changed raise too). A pattern that matches only
+    // the old message of a changed raise also withholds here: missed credit,
+    // never over-credit (#18220 review).
+    if matches!(focus.family(), ProbeFamily::ErrorPath)
+        && super::message_pin::argument_raise::python_argument_raise_gap(
+            owner,
+            Some(owner_source),
+            line,
+            candidates,
+            focus,
+        )
+        .is_some()
+    {
+        return None;
+    }
+    let class = owner.class_path.as_str();
+    candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .find_map(|candidate| {
+            let test = candidate.test;
+            if super::test_activation::activation_control(test).is_some() {
+                return None;
+            }
+            let selected = select_relevant_assertion(&test.assertions, Some(focus)).assertion()?;
+            // The gate above reads every related assertion together, so one
+            // sibling assertion without an argument call turns it off. The
+            // credited assertion itself must pass no call result as an
+            // argument: `Config(retries=int("x"))` can raise the expected
+            // error before the constructor runs. Literal arguments stay
+            // eligible; an unreadable body withholds (#18220 review).
+            if selected.oracle_kind != OracleKind::ExactErrorVariant
+                || selected.oracle_strength != OracleStrength::Strong
+                || selected.helper_origin.is_helper()
+                || super::message_pin::argument_raise::body_passes_a_call_result(selected)
+                    != Some(false)
+            {
+                return None;
+            }
+            owner_class_locals(test, owner, class)
+                .iter()
+                .any(|local| {
+                    exception_body_calls(
+                        &selected.gate_text,
+                        &selected.text,
+                        selected.exception_body_end,
+                        local,
+                    )
+                })
+                .then_some(ConstructorRaiseCredit {
+                    test,
+                    assertion: selected,
+                })
+        })
+}
