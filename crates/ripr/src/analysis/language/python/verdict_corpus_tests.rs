@@ -3715,3 +3715,59 @@ fn a_placed_boundary_is_not_prescribed_again() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// #19745 (final review of #19807, reading 1): a marker-module alias the
+/// file never spells again binds nothing the class reads, so the constructor
+/// rows stay and report the missing boundary input. An alias the class
+/// does use still abstains.
+#[test]
+fn an_unused_marker_alias_keeps_the_constructor_rows() -> Result<(), String> {
+    let raise = "            raise ValueError(\"retries must be non-negative\")\n";
+    let owner = |imports: &str| {
+        format!(
+            "{imports}\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+        )
+    };
+    let old = "        if self.retries < 0:";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let off_boundary = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n\n\ndef test_kept():\n    assert Config(retries=2).retries == 2\n";
+    let on_boundary =
+        format!("{off_boundary}\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n");
+    for unused in [
+        "from dataclasses import dataclass, field as f",
+        "from dataclasses import dataclass\nfrom typing import ClassVar as CV",
+        "from dataclasses import dataclass\nimport typing as t",
+    ] {
+        let source = owner(unused);
+        let line = 8 + unused.lines().count();
+        assert_eq!(
+            classify_with_owner_source(&source, line, old, &test_module(imports, off_boundary))?,
+            ExposureClass::WeaklyExposed,
+            "{source}"
+        );
+        assert_eq!(
+            classify_with_owner_source(&source, line, old, &test_module(imports, &on_boundary))?,
+            ExposureClass::Exposed,
+            "{source}"
+        );
+    }
+    // Controls: the alias is spelled again, so the rows abstain and the
+    // reading falls back to the abstaining one.
+    for used in [
+        "from dataclasses import dataclass, field as f\n\nDEFAULT = f(default=3)",
+        "from dataclasses import dataclass\nfrom typing import ClassVar as CV\n\nLIMIT: \"CV[int]\" = 1",
+    ] {
+        let source = owner(used);
+        assert_eq!(
+            classify_with_owner_source(
+                &source,
+                8 + used.lines().count(),
+                old,
+                &test_module(imports, off_boundary)
+            )?,
+            ExposureClass::Exposed,
+            "{source}"
+        );
+    }
+    Ok(())
+}
