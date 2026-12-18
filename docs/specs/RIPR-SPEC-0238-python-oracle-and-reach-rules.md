@@ -1329,7 +1329,14 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    condition's depth overwrites, or, for a changed `name = ...`, one whose
    stored value reads `name` before a later rebinding of `name` that does
    not read `name` itself, or that the branches of a later condition naming
-   `name` store, #18730, #18742; a key
+   `name` store, #18730, #18742; a key the changed line writes does not
+   count when a later write replaces it before the owner can return: a
+   later duplicate key in the same display, or a later plain
+   `name[KEY] = ...` or `name.attr = ...` store into the name the changed
+   statement builds or stores into, at a depth that runs on every path
+   after it, whose value does not read that name, with no `return`,
+   `raise`, `yield`, `break`, `continue` or other use of the name between
+   them; when every key is replaced, no read of `r` counts, #19801; a key
    or keyword counts only at the top level of the result, so a change
    inside a nested display or a nested call's arguments selects the key
    that holds it, never a same-named key of the result, #18920;

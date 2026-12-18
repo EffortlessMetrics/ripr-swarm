@@ -72,6 +72,27 @@ pub(super) fn changed_result_selectors(
         Some(old) => changed_line_selectors(line_text, old, &start_nesting),
         None => line_selectors_in(line_text, &start_nesting),
     };
+    // #19801: a key the changed line writes and a later write replaces (a
+    // duplicate key later in the same display, or a later plain store into
+    // the same name before any exit) never reaches the result. When every
+    // key is replaced, the empty list says the change writes nothing an
+    // assertion can read.
+    if !selectors.is_empty()
+        && let Some(source) = owner_source
+    {
+        let replaced = replaced_later(
+            source,
+            owner,
+            line,
+            line_text,
+            old_line_text,
+            &start_nesting,
+        );
+        if !replaced.is_empty() {
+            selectors.retain(|selector| !replaced.contains(selector));
+            return Some(selectors);
+        }
+    }
     // A changed line that stores nothing writes through later stores only
     // when they depend on it (#18730 review): a changed condition through the
     // stores its own branches hold, and a changed `name = ...` through a later
@@ -126,6 +147,154 @@ pub(super) fn changed_result_selectors(
         }
     }
     (!selectors.is_empty()).then_some(selectors)
+}
+
+/// The keys the changed line writes that a later write replaces before the
+/// owner can return them (#19801):
+///
+/// - a key the changed line writes more than once, when its last value is
+///   the same in the old and new line (`{'k': [7, 8], 'k': [1]}`);
+/// - a later key of the same display, when the changed line starts inside a
+///   display that stays open;
+/// - a later plain `name[KEY] = value` or `name.attr = value` store into the
+///   name the changed statement builds or stores into, at a depth that runs
+///   on every path after it, whose value does not read that name.
+///
+/// The scan stops at the first `return`, `raise`, `yield`, `break` or
+/// `continue`, and at any other use of the name (an alias or a call could
+/// keep the earlier value), so a store that some path skips never replaces.
+fn replaced_later(
+    source: &str,
+    owner: &PythonOwner,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    start_nesting: &Nesting,
+) -> Vec<String> {
+    let mut replaced = Vec::new();
+    if let Some(old) = old_line_text {
+        let new = scan_line(line_text, start_nesting).0;
+        let old = scan_line(old, start_nesting).0;
+        let last = |writes: &[(String, String)], key: &str| {
+            writes
+                .iter()
+                .rev()
+                .find(|(selector, _)| selector == key)
+                .map(|(_, value)| value.clone())
+        };
+        for (selector, _) in &new {
+            if new.iter().filter(|(key, _)| key == selector).count() > 1
+                && last(&new, selector).is_some()
+                && last(&new, selector) == last(&old, selector)
+            {
+                push_unique(&mut replaced, vec![selector.clone()]);
+            }
+        }
+    }
+    // The statement the changed line belongs to: the last line at or before
+    // it that starts outside every bracket.
+    let mut nesting = Nesting::new();
+    let mut statement = line_text;
+    for text in source
+        .lines()
+        .take(line.saturating_sub(1))
+        .skip(owner.start_line.saturating_sub(1))
+    {
+        if nesting.is_empty() {
+            statement = text;
+        }
+        nesting = scan_line(text, &nesting).1;
+    }
+    if start_nesting.is_empty() {
+        statement = line_text;
+    }
+    let base = statement_base(statement);
+    let mut min_depth = indentation(statement);
+    let mut in_display = !start_nesting.is_empty();
+    let mut at_start = scan_line(line_text, start_nesting).1;
+    for text in source.lines().take(owner.end_line).skip(line) {
+        let starts = at_start.clone();
+        at_start = scan_line(text, &starts).1;
+        if starts.len() < start_nesting.len() {
+            in_display = false;
+        }
+        if in_display && starts == *start_nesting {
+            push_unique(&mut replaced, line_selectors_in(text, &starts));
+            continue;
+        }
+        let code = text.trim_start();
+        if !starts.is_empty() || code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        in_display = false;
+        if ["return", "raise", "yield", "break", "continue"]
+            .iter()
+            .any(|word| {
+                code.strip_prefix(word)
+                    .is_some_and(|rest| !rest.starts_with(is_python_identifier_char))
+            })
+        {
+            break;
+        }
+        min_depth = min_depth.min(indentation(text));
+        let Some(base) = base else {
+            continue;
+        };
+        match plain_store(text, base) {
+            Some(selector) if indentation(text) <= min_depth => {
+                push_unique(&mut replaced, vec![selector]);
+            }
+            Some(_) => {}
+            None if super::module_constants::mentions_identifier(text, base) => break,
+            None => {}
+        }
+    }
+    replaced
+}
+
+/// The name a statement builds (`name = ...`) or stores into (`name[K] =
+/// ...`, `name.attr = ...`).
+fn statement_base(statement: &str) -> Option<&str> {
+    if let Some(name) = assigned_name(statement) {
+        return Some(name);
+    }
+    let code = statement.trim_start();
+    let len = code
+        .chars()
+        .take_while(|ch| is_python_identifier_char(*ch))
+        .map(char::len_utf8)
+        .sum::<usize>();
+    let name = &code[..len];
+    (is_plain_name(name) && code[len..].starts_with(['[', '.'])).then_some(name)
+}
+
+/// The key of a whole-line `base[KEY] = value` or `base.attr = value` store
+/// whose value does not read `base`. Augmented stores read the old value.
+fn plain_store(line: &str, base: &str) -> Option<String> {
+    let (code, blank) = code_and_blank(line);
+    let start = blank.len() - blank.trim_start().len();
+    let rest = blank[start..].strip_prefix(base)?;
+    let after = start + base.len();
+    let (selector, value_at) = if rest.starts_with('[') {
+        let close = closing_bracket(&blank, after)?;
+        (literal_key(&code[after + 1..close])?, close + 1)
+    } else {
+        let name = rest.strip_prefix('.')?;
+        let len = name
+            .chars()
+            .take_while(|ch| is_python_identifier_char(*ch))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        (name[..len].to_string(), after + 1 + len)
+    };
+    let value = blank[value_at..].trim_start().strip_prefix('=')?;
+    if selector.is_empty()
+        || value.starts_with('=')
+        || super::module_constants::mentions_identifier(value, base)
+    {
+        return None;
+    }
+    Some(selector)
 }
 
 /// The selectors stored inside the branches of the condition `header`
@@ -529,6 +698,11 @@ pub(super) fn oracle_reads_result_local(
     selectors: Option<&[String]>,
 ) -> bool {
     if local.is_empty() {
+        return false;
+    }
+    // #19801: every key the changed line writes is replaced before the
+    // owner returns, so no read of the result observes the change.
+    if selectors.is_some_and(<[String]>::is_empty) {
         return false;
     }
     let blank = blank_quoted_strings(text);
