@@ -2460,9 +2460,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     A value-collapsing wrapper is coarse only for the edit it provably hides
     (#17968): `sorted(f(x))` (no `key=` or `reverse=`) when the edit permutes
     the top-level elements of one list, tuple or set display and changes
-    nothing else on the line, and no element holds a set or dict display in
-    its code (sets order by subset, so `sorted([{2}, {1}])` keeps the input
-    order, #19496), `set(f(x))`/`frozenset(f(x))` when it also
+    nothing else on the line, and no element's value is a set or dict
+    display, alone or inside a tuple or list display (sets order by subset,
+    so `sorted([{2}, {1}])` keeps the input order, #19496; a display that
+    is an operand, as in `1 in {1}`, yields a bool and still sorts),
+    `set(f(x))`/`frozenset(f(x))` when it also
     repeats or drops elements of that display, a case folder (`.lower()`,
     `.upper()`, `.title()`) when the edit changes only the ASCII case of
     string-literal text (swapping one case method for another, such as

@@ -80,7 +80,7 @@ pub(super) struct EditShape {
     /// the distinct elements stay, so `set(..)` / `frozenset(..)` read both
     /// alike.
     pub(super) multiplicity_only: bool,
-    /// As `reorder_only`, and no element holds a set or dict display, so
+    /// As `reorder_only`, and no element's value is a set or dict display, so
     /// `sorted(..)` puts both versions' elements in one order. Sets order by
     /// subset, so `sorted([{2}, {1}])` keeps the input order (#19496).
     pub(super) sort_hides_reorder: bool,
@@ -531,7 +531,8 @@ fn parenthesize_return(line: &str) -> Option<String> {
 /// `(reorder_only, multiplicity_only, no_brace_element)`: whether the edit
 /// only rearranges (or, for the second, also repeats or drops) top-level
 /// elements of one list/tuple/set display, leaving everything else on the
-/// line as it was, and whether no element holds a `{` display in its code.
+/// line as it was, and whether no element's value is a set or dict display
+/// ([`holds_set_value`]).
 fn display_edit_once(old: &str, new: &str) -> (bool, bool, bool) {
     let prefix: usize = old
         .chars()
@@ -581,17 +582,94 @@ fn display_edit_once(old: &str, new: &str) -> (bool, bool, bool) {
         elements.dedup();
         elements
     };
-    let no_brace = |element: &String| {
-        segments(element).into_iter().all(|segment| match segment {
-            Segment::Code(code) => !code.contains('{'),
-            Segment::Literal(_) => true,
-        })
-    };
     (
         sorted(&old_display.elements) == sorted(&new_display.elements),
         distinct(&old_display.elements) == distinct(&new_display.elements),
-        old_display.elements.iter().all(no_brace),
+        !old_display
+            .elements
+            .iter()
+            .any(|element| holds_set_value(element)),
     )
+}
+
+/// Whether the value of the display element `element` is a set or dict
+/// display, or a tuple/list display with such a value among its elements
+/// (`({1}, 2)`). Those order by subset, not totally, so `sorted(..)` keeps
+/// their order. A `{` that is an operand (`1 in {1}`, `{1} == s`, `not {}`)
+/// yields a bool, which sorts totally, so it does not count (#19496). Any
+/// other shape reads as totally ordered, which keeps the weaker verdict.
+fn holds_set_value(element: &str) -> bool {
+    let element = element.trim();
+    let Some(open) = element.chars().next() else {
+        return false;
+    };
+    if !matches!(open, '(' | '[' | '{') || matching_close(element) != Some(element.len() - 1) {
+        return false;
+    }
+    open == '{' || top_level_parts(&element[1..element.len() - 1]).any(holds_set_value)
+}
+
+/// The byte offset of the bracket that closes the one opening `text`,
+/// skipping string literals.
+fn matching_close(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// `text` split at the commas outside any bracket or string literal.
+fn top_level_parts(text: &str) -> impl Iterator<Item = &str> {
+    let mut cuts = Vec::new();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        if let Some(q) = quote {
+            if c == '\\' {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '"' | '\'' => quote = Some(c),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => cuts.push(at),
+            _ => {}
+        }
+    }
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(cuts.iter().map(|at| at + 1))
+        .collect();
+    cuts.push(text.len());
+    starts
+        .into_iter()
+        .zip(cuts)
+        .map(move |(start, end)| &text[start..end])
 }
 
 /// Whether evaluating the display element `element` cannot run code of its

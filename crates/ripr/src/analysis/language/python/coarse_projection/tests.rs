@@ -604,6 +604,28 @@ fn sorted_does_not_hide_a_reorder_of_set_displays() {
     // A brace inside a string element is text, not a display.
     let text = super::EditShape::of(Some("return ['{a}', 'b']"), "return ['b', '{a}']");
     assert_eq!(text.sort_hides_reorder, text.reorder_only);
+    // A set nested in a tuple element still orders by subset.
+    let nested = super::EditShape::of(Some("return [({1}, 2), n]"), "return [n, ({1}, 2)]");
+    assert!(nested.reorder_only && !nested.sort_hides_reorder);
+    // Should stay weak: a set display that is an operand yields a bool,
+    // which sorts totally, so `sorted(..)` still hides the reorder.
+    for (old, new) in [
+        ("return [1 in {1}, 0]", "return [0, 1 in {1}]"),
+        (
+            "return [flag, name in {'a', 'b'}]",
+            "return [name in {'a', 'b'}, flag]",
+        ),
+        ("return [{1} == s, 0]", "return [0, {1} == s]"),
+        ("return [not {}, 0]", "return [0, not {}]"),
+        ("return [{1} < s, 0]", "return [0, {1} < s]"),
+    ] {
+        let shape = super::EditShape::of(Some(old), new);
+        assert!(shape.reorder_only && shape.sort_hides_reorder, "{old}");
+        assert!(
+            coarse_with("assert sorted(f(0)) == [0, True]", shape),
+            "{old}"
+        );
+    }
     // Control: plain elements still sort alike.
     let plain = super::EditShape::of(Some("return [n, 1]"), "return [1, n]");
     assert!(plain.sort_hides_reorder);
