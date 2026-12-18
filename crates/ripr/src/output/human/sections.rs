@@ -312,7 +312,7 @@ fn restates_digest_fact(left: &str, right: &str) -> bool {
     normalize(left) == normalize(right)
 }
 
-/// The full Evidence legend to print once after the top finding, or `None`
+/// The full Evidence legend to print once above `Start here:`, or `None`
 /// when the run keeps only the pointer line (later runs, #10481). `check`
 /// records its first-run marker only when this block rendered, so a hidden
 /// legend is never recorded as displayed.

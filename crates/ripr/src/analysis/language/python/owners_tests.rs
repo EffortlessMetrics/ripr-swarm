@@ -761,6 +761,7 @@ fn owner_from_function(
     } else {
         (Vec::new(), Vec::new())
     };
+    let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
     let constructs_own_class = context.class_context.is_some()
         && classmethod_only
         && super::owner_method_result::constructs_own_class(
@@ -804,6 +805,7 @@ fn owner_from_function(
         opaque_decorator,
         route_scope_callees,
         route_scope_awaited_callees,
+        value_refs,
         module_attribute_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
@@ -957,6 +959,7 @@ fn owner_from_class(
         opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -1011,6 +1014,7 @@ pub(super) fn module_owner(
         opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -1401,6 +1405,10 @@ pub(super) fn collect_tests_from_statements(
                     file: file.to_path_buf(),
                     line: line_for_range_start(source, function.range),
                     body_text,
+                    dead_ranges: super::dead_code::dead_ranges(
+                        &function.body,
+                        function.range.start(),
+                    ),
                     imports,
                     decorators: decorator_names(&function.decorator_list),
                     simple_literal_parametrize: simple_literal_parametrize(
@@ -1574,6 +1582,10 @@ pub(super) fn collect_tests_from_statements(
                     file: file.to_path_buf(),
                     line: line_for_range_start(source, function.range),
                     body_text,
+                    dead_ranges: super::dead_code::dead_ranges(
+                        &function.body,
+                        function.range.start(),
+                    ),
                     imports,
                     decorators: decorator_names(&function.decorator_list),
                     simple_literal_parametrize: simple_literal_parametrize(

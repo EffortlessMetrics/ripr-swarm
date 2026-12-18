@@ -166,6 +166,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         require_rebound_in_file: false,
+        testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
@@ -22308,6 +22309,7 @@ mod enum_member_tests;
 mod error_payload_tests;
 mod export_equals_tests;
 mod export_value_alias_tests;
+mod exported_class_entry_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;

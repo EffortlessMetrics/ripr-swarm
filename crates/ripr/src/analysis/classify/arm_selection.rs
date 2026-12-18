@@ -148,6 +148,8 @@ pub(in crate::analysis) use witness::{
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
 };
 
+mod tuple_scrutinee;
+
 mod conditional_body;
 use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
@@ -184,6 +186,10 @@ enum ScrutineeBinding {
     /// `match <param> { .. }`: the call's argument at this index (the
     /// `self` receiver, if any, is not counted).
     Parameter(usize),
+    /// `match (a, b) { .. }` on plain parameters: the call's arguments at
+    /// these indexes, in the scrutinee's order (#17419).
+    /// A projected component reads entry `N` of a tuple-literal argument.
+    Tuple(Vec<(usize, Option<usize>)>),
 }
 
 /// The changed arm, the scrutinee binding, and the owner call shape that
@@ -282,6 +288,13 @@ pub(in crate::analysis) struct ArmSelector {
     /// The source of each test file, for the skip list a table loop opens
     /// with (`syntax::skipping_table_column`).
     test_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
+    /// #17419: for a tuple scrutinee, the related test files whose bare
+    /// assertion macros `in_workspace` found in a namespace their own parse
+    /// can see (`classifier::assertion_namespace_verified`, the rule the
+    /// tuple witness already applies). A call in any other file selects
+    /// nothing: its `assert_eq!` may be a parent module's macro. Empty until
+    /// `in_workspace` runs, so an unread workspace credits no tuple call.
+    tuple_namespace_verified: std::collections::BTreeSet<std::path::PathBuf>,
     /// The variants of the scrutinee's enum, once `in_workspace` finds its
     /// declaration in the owner's file (`declared_enum_variants`) or in the
     /// one workspace file the owner's import of it names
@@ -368,6 +381,8 @@ enum PatternHead {
         bare: bool,
         literals: Option<literal_payload::LiteralPayload>,
     },
+    /// A tuple pattern or input of two or more components (#17419).
+    Tuple(Vec<PatternHead>),
     /// `_`: matches every input.
     CatchAll,
     /// A bare lowercase name (`other`, `ref v`): a binding that matches
@@ -570,8 +585,10 @@ impl ArmSelector {
             .iter()
             .map(|pattern| earlier_arm(pattern))
             .collect::<Vec<_>>();
-        let field = scrutinee
-            .split_once('.')
+        let field = tuple_scrutinee::scrutinee_parameters(&scrutinee)
+            .is_none()
+            .then(|| scrutinee.split_once('.'))
+            .flatten()
             .map(|(parameter, field)| (parameter.to_string(), field.to_string()));
         if field.is_some()
             && unresolved_parameter_field_selector(probe, owner).as_deref() != Some(&scrutinee)
@@ -596,6 +613,37 @@ impl ArmSelector {
                     .filter(|name| is_identifier(name))
                     .map(str::to_string);
                 (ScrutineeBinding::Receiver, self_type, bare)
+            } else if let Some(components) = tuple_scrutinee::scrutinee_parameters(&scrutinee) {
+                let parameters = function_parameters(owner);
+                let signature = owner.body.lines().next().unwrap_or_default();
+                let mut positions = Vec::with_capacity(components.len());
+                let mut declared = Vec::with_capacity(components.len());
+                for component in &components {
+                    let name = component.name;
+                    positions.push((
+                        parameters
+                            .iter()
+                            .position(|candidate| parameter_name(candidate) == name)?,
+                        component.projection,
+                    ));
+                    if component.projection.is_some()
+                        && !tuple_scrutinee::parameter_is_tuple(signature, name)
+                    {
+                        return None;
+                    }
+                    let mutable = parameter_declaration(owner, name)?.mutable;
+                    if !declared.contains(&(name, mutable)) {
+                        declared.push((name, mutable));
+                    }
+                }
+                if tuple_scrutinee::parameters_may_change(
+                    &owner_body_after_signature(owner),
+                    &scrutinee,
+                    &declared,
+                ) {
+                    return None;
+                }
+                (ScrutineeBinding::Tuple(positions), None, None)
             } else {
                 let parameter = field
                     .as_ref()
@@ -684,6 +732,7 @@ impl ArmSelector {
             owner_file: owner.file.clone(),
             test_imports: None,
             test_sources: std::collections::BTreeMap::new(),
+            tuple_namespace_verified: std::collections::BTreeSet::new(),
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
         })
@@ -761,6 +810,15 @@ impl ArmSelector {
                         .or_insert_with(|| std::sync::Arc::clone(&facts.source));
                 }
             }
+            if matches!(self.binding, ScrutineeBinding::Tuple(_))
+                && crate::analysis::classifier::assertion_namespace_verified(
+                    index,
+                    &self.owner_file,
+                    file,
+                )
+            {
+                self.tuple_namespace_verified.insert(file.to_path_buf());
+            }
         }
         self.test_imports = Some(imports);
         self
@@ -793,16 +851,18 @@ impl ArmSelector {
         };
         let demote = |heads: &mut Vec<PatternHead>| {
             for head in heads.iter_mut() {
-                let constant = match head {
-                    PatternHead::Binding(name) => resolves(name),
-                    PatternHead::Variant {
-                        name, bare: true, ..
-                    } => bare_resolves(name),
-                    _ => false,
-                };
-                if constant {
-                    *head = PatternHead::Opaque;
-                }
+                tuple_scrutinee::for_each_head(head, &mut |head| {
+                    let constant = match head {
+                        PatternHead::Binding(name) => resolves(name),
+                        PatternHead::Variant {
+                            name, bare: true, ..
+                        } => bare_resolves(name),
+                        _ => false,
+                    };
+                    if constant {
+                        *head = PatternHead::Opaque;
+                    }
+                });
             }
         };
         demote(&mut self.alternatives);
@@ -823,7 +883,9 @@ impl ArmSelector {
         self.declared_variants = declared;
         let resolve = |heads: &mut Vec<PatternHead>, selector: &Self| {
             for head in heads.iter_mut() {
-                *head = selector.resolve_head(std::mem::replace(head, PatternHead::Opaque));
+                tuple_scrutinee::for_each_head(head, &mut |head| {
+                    *head = selector.resolve_head(std::mem::replace(head, PatternHead::Opaque));
+                });
             }
         };
         let mut alternatives = std::mem::take(&mut self.alternatives);
@@ -894,6 +956,20 @@ impl ArmSelector {
     /// variants, or of the scrutinee type's name from outside the
     /// workspace. A file whose imports were not read is ambiguous.
     fn input_import_ambiguous(&self, test: &TestSummary, input: &str) -> bool {
+        if self.test_imports.is_none() {
+            return false;
+        }
+        if matches!(self.binding, ScrutineeBinding::Tuple(_)) {
+            return tuple_scrutinee::components_of(input).is_none_or(|components| {
+                components
+                    .iter()
+                    .any(|component| self.input_import_ambiguous_one(test, component))
+            });
+        }
+        self.input_import_ambiguous_one(test, input)
+    }
+
+    fn input_import_ambiguous_one(&self, test: &TestSummary, input: &str) -> bool {
         let Some(test_imports) = &self.test_imports else {
             return false;
         };
@@ -1016,8 +1092,8 @@ impl ArmSelector {
             .any(|call| {
                 call.span == (0, operand.len())
                     && self
-                        .call_input(&call)
-                        .is_some_and(|input| self.judge(input) == ArmSelection::Selects)
+                        .call_input_text(&call)
+                        .is_some_and(|input| self.judge(&input) == ArmSelection::Selects)
             })
     }
 
@@ -1264,6 +1340,15 @@ impl ArmSelector {
         })
     }
 
+    /// #17419: whether `test` sits in a file whose bare assertion macros
+    /// were not verified for a tuple scrutinee (`tuple_namespace_verified`).
+    /// Its calls are then unreadable: an inherited `assert_eq!` may observe
+    /// nothing, so selection must not certify the arm through it.
+    fn tuple_namespace_unverified(&self, test: &TestSummary) -> bool {
+        matches!(self.binding, ScrutineeBinding::Tuple(_))
+            && !self.tuple_namespace_verified.contains(&test.file)
+    }
+
     /// Every direct owner call in a test body, judged against this arm.
     /// `None` when the body names the owner anywhere other than a call
     /// this module can read (a function pointer, a multi-line call, a
@@ -1272,6 +1357,9 @@ impl ArmSelector {
         &self,
         test: &TestSummary,
     ) -> Option<ObservedArmInputs> {
+        if self.tuple_namespace_unverified(test) {
+            return None;
+        }
         let masked = mask_comments_and_strings(&test.body);
         let mentions = whole_word_offsets(&masked, &self.owner);
         if mentions.is_empty() {
@@ -1299,12 +1387,12 @@ impl ArmSelector {
                 return None;
             }
             for call in calls {
-                let input = self.call_input(&call)?;
-                if self.input_import_ambiguous(test, input) {
+                let input = self.call_input_text(&call)?;
+                if self.input_import_ambiguous(test, &input) {
                     return None;
                 }
                 inputs.push(input.to_string());
-                selection = combine(selection, self.judge(input));
+                selection = combine(selection, self.judge(&input));
             }
         }
         Some(ObservedArmInputs { inputs, selection })
@@ -1318,6 +1406,9 @@ impl ArmSelector {
     /// a call nor a plain value use may rebind the name
     /// (`let price_cents = |s| 450;`), so then no call is credited.
     pub(in crate::analysis) fn some_call_selects(&self, test: &TestSummary) -> bool {
+        if self.tuple_namespace_unverified(test) {
+            return false;
+        }
         let masked = mask_comments_and_strings(&test.body);
         let mentions = whole_word_offsets(&masked, &self.owner);
         if !mentions
@@ -1346,18 +1437,32 @@ impl ArmSelector {
                     .count();
                 calls.len() == line_mentions
                     && calls.iter().any(|call| {
-                        self.call_input(call).is_some_and(|input| {
-                            !self.input_import_ambiguous(test, input)
-                                && self.judge(input) == ArmSelection::Selects
+                        self.call_input_text(call).is_some_and(|input| {
+                            !self.input_import_ambiguous(test, &input)
+                                && self.judge(&input) == ArmSelection::Selects
                         })
                     })
             })
     }
 
+    /// The scrutinee input a call passes, as one text: the argument (or
+    /// receiver, or projected field) itself, or for a tuple scrutinee the
+    /// arguments at its positions written as one tuple.
+    fn call_input_text<'a>(&self, call: &OwnerCall<'a>) -> Option<std::borrow::Cow<'a, str>> {
+        if let ScrutineeBinding::Tuple(positions) = &self.binding {
+            return tuple_scrutinee::call_tuple_input(&call.arguments, positions)
+                .map(std::borrow::Cow::Owned);
+        }
+        self.call_input(call).map(std::borrow::Cow::Borrowed)
+    }
+
+    /// The one argument text a single scrutinee reads; `None` for a tuple
+    /// scrutinee, whose input spans several arguments.
     fn call_input<'a>(&self, call: &OwnerCall<'a>) -> Option<&'a str> {
-        let input = match self.binding {
+        let input = match &self.binding {
             ScrutineeBinding::Receiver => call.receiver,
-            ScrutineeBinding::Parameter(index) => call.arguments.get(index).copied(),
+            ScrutineeBinding::Parameter(index) => call.arguments.get(*index).copied(),
+            ScrutineeBinding::Tuple(_) => None,
         }?;
         match &self.field_selector {
             Some(field) => field.project(input),
@@ -1371,6 +1476,9 @@ impl ArmSelector {
     /// with a provably unequal result is `Selects` (it discriminates the
     /// change), and everything else is `Unknown`.
     fn judge(&self, input: &str) -> ArmSelection {
+        if matches!(self.binding, ScrutineeBinding::Tuple(_)) {
+            return self.judge_head(tuple_scrutinee::tuple_input(input));
+        }
         // `Priority::Low` is not `Level::Low`: a qualifier other than the
         // scrutinee's type (or `Self`) names another enum's variant.
         if let Some(qualifier) = input_qualifier(input)
@@ -1407,6 +1515,10 @@ impl ArmSelector {
                 }),
             (Some(_), _) => PatternHead::Opaque,
         };
+        self.judge_head(input)
+    }
+
+    fn judge_head(&self, input: PatternHead) -> ArmSelection {
         if input == PatternHead::Opaque {
             return ArmSelection::Unknown;
         }
@@ -1577,9 +1689,12 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
                 ArmSelection::SelectsOther
             }
         }
+        (PatternHead::Tuple(patterns), PatternHead::Tuple(inputs)) => {
+            tuple_scrutinee::judge_tuple(patterns, inputs)
+        }
         (
             PatternHead::CatchAll | PatternHead::Binding(_),
-            PatternHead::Literal(_) | PatternHead::Variant { .. },
+            PatternHead::Literal(_) | PatternHead::Variant { .. } | PatternHead::Tuple(_),
         ) => ArmSelection::Selects,
         _ => ArmSelection::Unknown,
     }
@@ -1714,6 +1829,9 @@ fn top_level_alternatives(pattern: &str) -> Option<Vec<&str>> {
 }
 
 fn pattern_head(alternative: &str) -> PatternHead {
+    if let Some(tuple) = tuple_scrutinee::tuple_pattern(alternative, pattern_head) {
+        return tuple;
+    }
     if let Some(literal) = literal_value(alternative) {
         return PatternHead::Literal(literal);
     }
@@ -2947,6 +3065,7 @@ fn enclosing_match(
     if !(scrutinee == "*self"
         || is_identifier(scrutinee) && !is_variant_name(scrutinee)
         || integer_scrutinee(scrutinee).is_some()
+        || tuple_scrutinee::scrutinee_parameters(scrutinee).is_some()
         || scrutinee.split_once('.').is_some_and(|(base, field)| {
             is_identifier(base) && !is_variant_name(base) && is_identifier(field)
         }))
@@ -3399,8 +3518,12 @@ fn owner_body_after_signature(owner: &FunctionSummary) -> String {
 /// inside call arguments (`f(x)`) also refuses: telling it from a pattern
 /// position needs a parser.
 fn parameter_may_change(owner: &FunctionSummary, name: &str, mutable: bool) -> bool {
-    let body = owner_body_after_signature(owner);
-    whole_word_offsets(&body, name).into_iter().any(|offset| {
+    parameter_may_change_in(&owner_body_after_signature(owner), name, mutable)
+}
+
+/// `parameter_may_change` over an owner body after its signature, masked.
+fn parameter_may_change_in(body: &str, name: &str, mutable: bool) -> bool {
+    whole_word_offsets(body, name).into_iter().any(|offset| {
         let prefix = body[..offset].trim_end();
         let suffix = body[offset + name.len()..].trim_start();
         if prefix.ends_with("match") && suffix.starts_with('{') {

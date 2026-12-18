@@ -716,7 +716,10 @@ When either bound stops the walk with a
 caller left unfollowed and no test relates to the helper or to a followed
 caller, the finding is `static_unknown` with the limit
 `python_transitive_reach_unresolved` rather than `no_static_path`: a test may
-call the unfollowed caller. A chain followed to its end with no test on it
+call the unfollowed caller. Its reach stage reads `unknown`, with a summary
+that says test reach is not established, rather than `no` with "0 related
+Python test(s)"; the same holds when the unfollowed caller is a method
+(#19639). A chain followed to its end with no test on it
 stays `no_static_path`. A test the deeper walk relates also counts as a
 path to the owner for the call-variant and constant-arithmetic rules, which
 then leave an `exposed` reading earned by a direct test's oracle in place
@@ -2087,6 +2090,12 @@ read-out: the boolean the classifier uses is derived from the surfaced
   `assert <binding>.<field> == <literal>` (either side, no message), so a
   repair the fact starts can close. A relational or computed comparison, or an
   owner that returns another object, takes no such credit.
+  `strong_oracle_observes_constructor_call` (`direct`) credits a changed raise
+  or guard in `__init__` of a plain top-level class with no bases, or in the
+  `self`-only `__post_init__` of a plain `@dataclass` (neither class defines
+  `__new__`; the dataclass defines no `__init__`), when the related row's own
+  strong exception assertion builds that class inside its body through a name
+  bound to the owner's module (#17856).
   `strong_oracle_observes_removed_type_guard` (`direct`) credits an `__eq__`
   edit that deletes the leading `isinstance(other, <own class>) and` from the
   method's only `return`, when the remaining expression is exactly

@@ -2528,6 +2528,9 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
         // Prove the sweep's own fixture writes the layers before killing it.
         fixture.seam_result(mode, SEAM_FORMAT)?;
         fixture.assert_seam_layers_written(mode);
+        if mode == SeamMode::Sharded {
+            orphan_sharded_generation_is_an_unpublished_layer(&fixture, &cold, &cold_summary)?;
+        }
 
         let mut interrupted = 0usize;
         for delay_micros in [0u64, 1_000, 10_000, 30_000, 60_000, 100_000, 160_000] {
@@ -2562,6 +2565,48 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
             "{mode:?}: no run was interrupted before it exited; the sweep proved nothing"
         );
     }
+    Ok(())
+}
+
+/// #19650: the deterministic form of a kill between a sharded generation's
+/// shards and its manifest (`publish_sharded_generation` writes the manifest
+/// last). Removing the manifest after a full sharded run leaves exactly that
+/// state. The loader reads only through a manifest, so the orphan generation
+/// is a cache miss: later runs must agree with cold and publish the layer
+/// again. The compact family this case first covered is no longer written
+/// (#19043), so it runs on the classified layer, the one a run still reads.
+fn orphan_sharded_generation_is_an_unpublished_layer(
+    fixture: &Fixture,
+    cold: &[u8],
+    cold_summary: &[u8],
+) -> Result<(), String> {
+    let manifests: Vec<PathBuf> = fixture
+        .layer_entries("repo-seam-facts-sharded")
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|file| file.to_str())
+                .is_some_and(|file| file.starts_with("manifest"))
+        })
+        .collect();
+    if manifests.is_empty() {
+        return Err("the sharded run published no classified manifest to remove".into());
+    }
+    for manifest in &manifests {
+        fs::remove_file(manifest).map_err(|error| format!("remove {manifest:?}: {error}"))?;
+    }
+    let label = "Sharded with an orphan classified generation";
+    same_result(
+        label,
+        cold,
+        &fixture.seam_result(SeamMode::Sharded, SEAM_FORMAT)?,
+    )?;
+    same_result(
+        &format!("{label}, summary"),
+        cold_summary,
+        &fixture.seam_result(SeamMode::Sharded, SEAM_SUMMARY_FORMAT)?,
+    )?;
+    fixture.assert_seam_layers_written(SeamMode::Sharded);
     Ok(())
 }
 

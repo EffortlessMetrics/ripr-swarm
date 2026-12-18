@@ -227,15 +227,17 @@ too, so it cannot credit what the field read refuses. A turbofish generic
 list is one argument group, so its comma does not split the operands (#19097).
 Operands wrapped alike on both sides are judged as the unwrapped operands
 (#19582): `format!("{:?}", X)` against `format!("{:?}", Y)`, the same with
-`{:#?}` or `{}`, and `X.as_slice()` against
-`Y.as_slice()` (the same pure wrapper on equal or co-moving values keeps them
-so, and the forms may nest two deep). Only a refusal is added, and only on a
+`{:#?}` or `{}`, `X.as_slice()` against `Y.as_slice()`, and the lossy
+readers `X.len()`, `X[N]` with the same integer literal `N`, and
+`X.iter().collect::<Vec<_>>()` (#19658). The same pure reader of equal or
+co-moving values keeps them so, which is enough for a refusal, and the forms
+may nest eight deep. Only a refusal is added, and only on a
 test's last assertion, because the wrapped operands read as a possible
 rewrite of the binding for any assertion after them, so a later pin earns
 nothing on its own: a wrapper on one side
 only, a different or unreadable format, an operand calling a function through
 a module path (`other::make_bag(20)`, which may not be the helper that runs
-the owner), and every other wrapper (`.len()`, `.first()`) keep the plain
+the owner), and every other wrapper (`.first()`, a variable index) keep the plain
 verdict, so a literal such as `format!("{:?}", c.items)` against `"[20]"` is
 still credited. Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
@@ -283,6 +285,9 @@ argument of a statement that touches the twin (`d.items.extend(make_bag(20).item
 `d.items.push(items_of(20)[0])`, also through a local such as `make_bag(n)`) is
 judged like a let-bound value: its callee must be resolvable and owner-free,
 otherwise the twin is dependent and the credit is withheld (#19377). A
+parenthesized callee (`(make_bag)(20)`, `((make_bag))(20)`) is the same call
+(#19677); a name inside a call's argument list (`apply(make_bag)(20)`) is not
+its callee. A
 CamelCase name with no crate body (`EmbSku(..)`, `Some(..)`) is read as a
 tuple-struct or variant constructor whose arguments are judged in turn; a local
 closure or an all-caps name (a static fn pointer) is not. Known limits: an
