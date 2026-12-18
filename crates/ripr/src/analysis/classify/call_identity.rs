@@ -4470,7 +4470,12 @@ fn site_calls_owner(
                     !rival
                         || (!module.is_empty()
                             && module_path_of(owner, true).is_some_and(|path| {
-                                anchored_rest(index, owner, test, module) == Some(&path[..])
+                                anchored_rest(index, owner, test, module).is_some_and(|rest| {
+                                    rest == &path[..]
+                                        || module_reexports_self_type(
+                                            index, owner, &path, rest, self_type,
+                                        )
+                                })
                             }))
                 }
                 _ => false,
@@ -6214,6 +6219,69 @@ fn module_reexports_owner(
     module: &[String],
     allow_inline: bool,
 ) -> bool {
+    let kind = if allow_inline {
+        ExportKind::Function
+    } else {
+        ExportKind::Qualified
+    };
+    module_exports_item(
+        index,
+        owner,
+        owner_path,
+        owner_crate,
+        module,
+        allow_inline,
+        (&owner.name, kind),
+    )
+}
+
+/// #19763: whether `module` (anchored in the owner's crate, inline modules
+/// included) re-exports the owner's self type `self_type` from the module
+/// `owner_path` that holds the owner's `impl`, so `module::C::name(..)`
+/// names the owner's own type (`pub mod r { pub use super::a::C; }`). The
+/// rules are [`module_reexports_owner`]'s: a top-level `pub use` leaf, not
+/// renamed, resolving to `owner_path::C`. A package with a `#[path]` remap
+/// reads `false`.
+fn module_reexports_self_type(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    owner_path: &[String],
+    module: &[String],
+    self_type: &str,
+) -> bool {
+    // A `#[path]` may mount a file away from the module path its layout
+    // spells, so the file read as `module` may not be it (#19760 review).
+    if package_remaps_owner_module_paths(index, owner) {
+        return false;
+    }
+    let owner_package = package_key_in(index, &owner.file);
+    let layout = CrateLayout::new(index, owner_package.as_deref());
+    let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
+        return false;
+    };
+    module_exports_item(
+        index,
+        owner,
+        owner_path,
+        &owner_crate,
+        module,
+        true,
+        (self_type, ExportKind::Qualified),
+    )
+}
+
+/// Shared reader of [`module_reexports_owner`] and
+/// [`module_reexports_self_type`]: whether `module` re-exports
+/// `owner_path::name` under `name`, read with `kind`'s binding rules.
+fn module_exports_item(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    owner_path: &[String],
+    owner_crate: &str,
+    module: &[String],
+    allow_inline: bool,
+    (name, kind): (&str, ExportKind),
+) -> bool {
     use ra_ap_syntax::ast::{self, HasModuleItem, HasName};
     let owner_package = package_key_in(index, &owner.file);
     let layout = CrateLayout::new(index, owner_package.as_deref());
@@ -6290,13 +6358,8 @@ fn module_reexports_owner(
             };
             items = body.items().collect();
         }
-        let target = join(owner_path, std::slice::from_ref(&owner.name));
-        let kind = if allow_inline {
-            ExportKind::Function
-        } else {
-            ExportKind::Qualified
-        };
-        exports_binding(&items, module, &owner.name, &target, kind)
+        let target = join(owner_path, &[name.to_string()]);
+        exports_binding(&items, module, name, &target, kind)
     })
 }
 
