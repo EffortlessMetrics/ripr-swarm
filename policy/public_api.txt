@@ -506,6 +506,7 @@ pub use ripr::domain::RelatedTest # unstable
 pub use ripr::domain::RelatedTestMiss # unstable
 pub use ripr::domain::RelatedTestMissSupport # unstable
 pub use ripr::domain::RelatedTestRole # unstable
+pub use ripr::domain::RelatedTestRowIdentity # unstable
 pub use ripr::domain::RelationConfidence # unstable
 pub use ripr::domain::RelationReason # unstable
 pub use ripr::domain::REPAIR_CARD_BUDGET_VERSION # unstable
@@ -536,8 +537,10 @@ pub use ripr::domain::RiprEvidence # unstable
 pub use ripr::domain::SOURCE_CURRENTNESS_VALUES # unstable
 pub use ripr::domain::SourceCurrentness # unstable
 pub use ripr::domain::SourceLocation # unstable
+pub use ripr::domain::StageAttributedTestRef # unstable
 pub use ripr::domain::StageEvidence # unstable
 pub use ripr::domain::StageState # unstable
+pub use ripr::domain::StageTestAttributionRole # unstable
 pub use ripr::domain::StaticLimitKind # unstable
 pub use ripr::domain::StaticMovementGoal # unstable
 pub use ripr::domain::StdinPolicy # unstable
