@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: when a method's changed line only calls a mutating method on one of its fields, such as `self.log.append(amount * 3)`, an assertion on the method's return value no longer counts as observing the change unless the returned value reads that field. `return amount` after the call now reads `weakly_exposed`, the same as a changed `self.<field>` store; `return self.log` keeps `exposed` (#19495).

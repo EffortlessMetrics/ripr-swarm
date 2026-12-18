@@ -1369,7 +1369,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    The bound-receiver credit reads the method's return value, so two shapes
    withhold it (#19409). A changed `self.<field>` store (`self.f = v`,
    `self.f += v`, `self.f: T = v`, `self.f[k] = v`, `self.f.g = v`, a tuple
-   or list target holding one) is credited only when a read of
+   or list target holding one, or a bare statement calling a mutating
+   container method on such a chain, `self.f.append(v)`, #19495) is
+   credited only when a read of
    `self.<field>` can reach the returned value: the read sits in a `return` or
    `yield` expression, or in the right side of the one assignment to a local
    name that such an expression reads (`t = self.total` then `return t`), or

@@ -26,6 +26,9 @@ tests = [
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_read_past_an_exit_after_the_store_is_not_credited",
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::bot_review_over_withholds_keep_their_credit",
   "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_returned_class_member_that_never_reads_the_stored_field_is_not_credited",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_mutating_call_on_a_field_the_result_does_not_carry_is_not_credited",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_mutating_call_on_a_field_the_result_reads_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_non_mutating_call_on_a_field_is_not_a_store",
   "crates/ripr/tests/python_effect_only_edit_result_credit.rs::a_self_field_read_through_a_method_call_keeps_exposed",
   "crates/ripr/tests/python_effect_only_edit_result_credit.rs::a_returned_property_that_never_reads_the_stored_field_stays_weak",
   "crates/ripr/tests/python_effect_only_edit_result_credit.rs::a_member_that_reads_the_stored_field_outside_its_result_stays_weak",
@@ -36,6 +39,8 @@ fixtures = [
   "fixtures/python_bound_receiver_replaced_method_no_exposed_credit",
   "fixtures/python_bound_receiver_field_store_guard_clause_no_exposed_credit",
   "fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit",
+  "fixtures/python_bound_receiver_field_mutating_call_unreturned_no_exposed_credit",
+  "fixtures/python_bound_receiver_field_mutating_call_returned_control",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/bound_receiver_guard.rs",
@@ -46,4 +51,6 @@ outputs = [
   "fixtures/python_bound_receiver_replaced_method_no_exposed_credit/expected/check.json",
   "fixtures/python_bound_receiver_field_store_guard_clause_no_exposed_credit/expected/check.json",
   "fixtures/python_bound_receiver_field_store_wrapped_or_else_branch_no_exposed_credit/expected/check.json",
+  "fixtures/python_bound_receiver_field_mutating_call_unreturned_no_exposed_credit/expected/check.json",
+  "fixtures/python_bound_receiver_field_mutating_call_returned_control/expected/check.json",
 ]

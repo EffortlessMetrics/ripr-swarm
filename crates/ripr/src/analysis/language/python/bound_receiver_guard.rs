@@ -7,7 +7,9 @@
 //!
 //! 1. The changed line is (part of) a `self.<field>` store (`self.f = v`,
 //!    `self.f += v`, `self.f: T = v`, `self.f[k] = v`, `self.f.g = v`, a
-//!    tuple/list target holding one), read from the parsed statement holding
+//!    tuple/list target holding one, or a bare statement calling a mutating
+//!    method on such a chain, `self.f.append(v)`, #19495), read from the
+//!    parsed statement holding
 //!    the line, that the returned value need not carry
 //!    (`self.total += amount * 2` before `return amount`): the result is the
 //!    same before and after the edit. [`unreturned_field_store`] parses the
@@ -134,6 +136,25 @@ pub(super) fn unreturned_field_store(
             }))
 }
 
+/// Methods that change a container in place. A bare call statement of one
+/// on a `self.<field>` chain writes into that field (#19495).
+const FIELD_MUTATING_METHODS: [&str; 14] = [
+    "append",
+    "appendleft",
+    "add",
+    "extend",
+    "extendleft",
+    "insert",
+    "update",
+    "setdefault",
+    "remove",
+    "discard",
+    "clear",
+    "pop",
+    "popitem",
+    "__setitem__",
+];
+
 /// The `self.<field>` names a store statement writes: each target (a
 /// tuple/list/starred element included) that is `self.f`, or a subscript or
 /// attribute chain rooted at `self.f` (`self.f[k] = v`, `self.f.g = v`).
@@ -142,6 +163,20 @@ fn stored_self_fields<'a>(statement: &'a Stmt, fields: &mut BTreeSet<&'a str>) {
         Stmt::Assign(stmt) => stmt.targets.iter().collect(),
         Stmt::AugAssign(stmt) => vec![&*stmt.target],
         Stmt::AnnAssign(stmt) if stmt.value.is_some() => vec![&*stmt.target],
+        // #19495: a statement that only calls a mutating method on a field
+        // (`self.log.append(amount * 3)`) stores into that field the same
+        // way a subscript store does; its call result is discarded.
+        Stmt::Expr(stmt) => match &*stmt.value {
+            Expr::Call(call) => match &*call.func {
+                Expr::Attribute(method)
+                    if FIELD_MUTATING_METHODS.contains(&method.attr.as_str()) =>
+                {
+                    vec![&*method.value]
+                }
+                _ => return,
+            },
+            _ => return,
+        },
         _ => return,
     };
     for target in targets {

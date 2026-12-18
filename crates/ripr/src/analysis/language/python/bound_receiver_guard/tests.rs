@@ -35,6 +35,7 @@ fn classify(
             line.starts_with("self.total +=")
                 || line.starts_with("self.total[")
                 || line.starts_with("self.items[")
+                || line.starts_with("self.log.")
                 || line.trim() == "return by + 2"
         })
         .ok_or("fixture must carry the changed line")?;
@@ -787,5 +788,90 @@ fn a_returned_class_member_that_never_reads_the_stored_field_is_not_credited() -
             "    ledger = Ledger()\n    assert ledger.add(3) == 0",
         )?);
     }
+    Ok(())
+}
+
+/// #19495: a bare call of a mutating method on a field writes into that
+/// field, so the same rule holds as for a store: the result must read it.
+const LOGGING: &str = "class Ledger:\n    def __init__(self):\n        self.log = []\n\n    def add(self, amount):\n        self.log.append(amount * 2)\n        return RESULT\n";
+const LOGGING_OLD: &str = "        self.log.append(amount)";
+
+fn logging(result: &str, body: &str) -> Result<Finding, String> {
+    classify(
+        &LOGGING.replace("RESULT", result),
+        "ledger",
+        "Ledger",
+        LOGGING_OLD,
+        body,
+    )
+}
+
+#[test]
+fn a_mutating_call_on_a_field_the_result_does_not_carry_is_not_credited() -> Result<(), String> {
+    for (result, body) in [
+        (
+            "amount",
+            "    ledger = Ledger()\n    assert ledger.add(3) == 3",
+        ),
+        ("amount", "    assert Ledger().add(3) == 3"),
+        (
+            "len(self.items) if False else amount",
+            "    assert Ledger().add(3) == 3",
+        ),
+    ] {
+        assert_withheld(&logging(result, body)?);
+    }
+    for method in [
+        "extend", "insert", "add", "update", "remove", "clear", "pop",
+    ] {
+        let source = LOGGING
+            .replace("append", method)
+            .replace("RESULT", "amount");
+        let finding = classify(
+            &source,
+            "ledger",
+            "Ledger",
+            &LOGGING_OLD.replace("append", method),
+            "    assert Ledger().add(3) == 3",
+        )?;
+        assert_withheld(&finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_mutating_call_on_a_field_the_result_reads_keeps_its_credit() -> Result<(), String> {
+    for result in ["self.log", "list(self.log)", "self.log[-1]"] {
+        let finding = logging(result, "    assert Ledger().add(3) == [6]")?;
+        assert_credited_by_receiver(&finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_non_mutating_call_on_a_field_is_not_a_store() -> Result<(), String> {
+    // `count` reads the field; the line is not a store, so the guard does
+    // not decide it (main's reading stands).
+    let source = LOGGING
+        .replace("append", "count")
+        .replace("RESULT", "amount");
+    let owners = extract_owners(Path::new("src/ledger.py"), &source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Ledger.add")
+        .ok_or("expected the add owner")?;
+    assert!(!unreturned_field_store(
+        &source,
+        owner,
+        6,
+        "        self.log.count(amount * 2)"
+    ));
+    let source = LOGGING.replace("RESULT", "amount");
+    assert!(unreturned_field_store(
+        &source,
+        owner,
+        6,
+        "        self.log.append(amount * 2)"
+    ));
     Ok(())
 }
