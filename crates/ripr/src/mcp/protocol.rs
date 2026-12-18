@@ -639,7 +639,13 @@ fn gap_brief_text(document: &Value, item: &Value) -> String {
         text(item.get("class")),
         identity(item.pointer("/location/file")),
         number(item.pointer("/location/line")),
-        text(item.pointer("/causal_attribution/owner")),
+        // #19768: a preview finding has no causal attribution; its probe
+        // owner is the same function name.
+        text(
+            item.pointer("/causal_attribution/owner")
+                .filter(|owner| owner.is_string())
+                .or_else(|| item.pointer("/changed_behavior/owner"))
+        ),
     )];
     lines.push(format!(
         "canonical_id: {}; snapshot_id: {}",

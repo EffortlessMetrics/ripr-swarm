@@ -304,6 +304,23 @@ impl Fixture {
                             .is_some_and(|file| file.starts_with(name))
                     })
                 };
+                // #19650: the publisher writes a generation's shards before its
+                // manifest, so a kill between the two leaves shards with no
+                // manifest. The loader reads only through a manifest, so that
+                // generation is unpublished (a cache miss). Where the layer may
+                // be unpublished, accept exactly that state: generation shards
+                // and nothing else.
+                if optional && !named("manifest") {
+                    let stray: Vec<&PathBuf> = entries
+                        .iter()
+                        .filter(|path| !is_generation_shard(path))
+                        .collect();
+                    assert!(
+                        stray.is_empty(),
+                        "{sharded} has no manifest and holds files that are not generation shards: {stray:?}"
+                    );
+                    continue;
+                }
                 assert!(named("manifest"), "{sharded} has no manifest");
                 assert!(
                     entries
@@ -2535,6 +2552,9 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
         // Prove the sweep's own fixture writes the layers before killing it.
         fixture.seam_result(mode, SEAM_FORMAT)?;
         fixture.assert_seam_layers_written(mode);
+        if mode == SeamMode::Sharded {
+            orphan_compact_generation_is_an_unpublished_layer(&fixture, &cold, &cold_summary)?;
+        }
 
         let mut interrupted = 0usize;
         for delay_micros in [0u64, 1_000, 10_000, 30_000, 60_000, 100_000, 160_000] {
@@ -2576,6 +2596,60 @@ fn terminated_seam_runs_leave_layers_every_later_run_agrees_with() -> Result<(),
         );
     }
     Ok(())
+}
+
+/// #19650: the deterministic form of a kill between a sharded compact
+/// generation's shards and its manifest. Removing the manifest after a full
+/// sharded run leaves exactly that state. Later runs must still agree with
+/// cold, and the layer must read as unpublished rather than broken.
+fn orphan_compact_generation_is_an_unpublished_layer(
+    fixture: &Fixture,
+    cold: &[u8],
+    cold_summary: &[u8],
+) -> Result<(), String> {
+    let manifests: Vec<PathBuf> = fixture
+        .layer_entries("repo-compact-classified-seams-sharded")
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|file| file.to_str())
+                .is_some_and(|file| file.starts_with("manifest"))
+        })
+        .collect();
+    if manifests.is_empty() {
+        return Err("the sharded run published no compact-classified manifest to remove".into());
+    }
+    for manifest in &manifests {
+        fs::remove_file(manifest).map_err(|error| format!("remove {manifest:?}: {error}"))?;
+    }
+    let label = "Sharded with an orphan compact generation";
+    same_result(
+        label,
+        cold,
+        &fixture.seam_result(SeamMode::Sharded, SEAM_FORMAT)?,
+    )?;
+    same_result(
+        &format!("{label}, summary"),
+        cold_summary,
+        &fixture.seam_result(SeamMode::Sharded, SEAM_SUMMARY_FORMAT)?,
+    )?;
+    fixture.assert_seam_layers_written_with(SeamMode::Sharded, false);
+    Ok(())
+}
+
+/// A shard file inside a `g<publication>` generation directory, as
+/// `publish_sharded_generation` writes it before the manifest.
+fn is_generation_shard(path: &Path) -> bool {
+    let shard = path
+        .file_name()
+        .and_then(|file| file.to_str())
+        .is_some_and(|file| file.starts_with("shard-"));
+    let in_generation = path
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|dir| dir.to_str())
+        .is_some_and(|dir| dir.starts_with('g'));
+    shard && in_generation
 }
 
 /// One publish-window kill of a seam-layer write. The hook fires on the first
