@@ -348,6 +348,32 @@ owner = \"agent-policy-cli\"
         String::from_utf8(output.stdout.clone()).map_err(|error| error.to_string())
     }
 
+    /// Typed refusal for an explicit `--suppression-policy` load/parse failure
+    /// (`suppression_policy_invalid`; docs/EXIT_CODES.md exit `2`).
+    const POLICY_REFUSAL_EXIT_CODE: i32 = 2;
+
+    fn expect_policy_refusal(output: &Output, stderr_contains: &str) -> Result<(), String> {
+        let code = output.status.code().ok_or("missing exit code")?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if code != POLICY_REFUSAL_EXIT_CODE {
+            return Err(format!(
+                "expected exit {POLICY_REFUSAL_EXIT_CODE} for policy refusal, got {code}\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            ));
+        }
+        if stdout.contains("#ripr agent static-advisory base=") {
+            return Err(format!(
+                "policy refusal must not print agent success output:\n{stdout}"
+            ));
+        }
+        if !stderr.contains(stderr_contains) {
+            return Err(format!(
+                "stderr must contain {stderr_contains:?}:\n{stderr}"
+            ));
+        }
+        Ok(())
+    }
+
     #[test]
     fn agent_cli_without_policy_omits_policy_lines() -> Result<(), String> {
         let fixture = Fixture::new()?;
@@ -414,13 +440,7 @@ owner = \"agent-policy-cli\"
             false,
             &["--suppression-policy", ".ripr/broken.toml"],
         )?;
-        let code = output.status.code().ok_or("missing exit code")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if code == 0 || stdout.contains("#ripr agent static-advisory base=") {
-            return Err(format!(
-                "malformed policy must fail closed (code={code}):\n{stdout}"
-            ));
-        }
+        expect_policy_refusal(&output, "is invalid")?;
         Ok(())
     }
 
@@ -432,13 +452,7 @@ owner = \"agent-policy-cli\"
             false,
             &["--suppression-policy", "missing-policy.toml"],
         )?;
-        let code = output.status.code().ok_or("missing exit code")?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if code == 0 || stdout.contains("#ripr agent static-advisory base=") {
-            return Err(format!(
-                "missing policy must fail closed (code={code}):\n{stdout}"
-            ));
-        }
+        expect_policy_refusal(&output, "failed to read suppression policy")?;
         Ok(())
     }
 
