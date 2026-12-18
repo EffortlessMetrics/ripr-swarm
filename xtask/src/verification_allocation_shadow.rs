@@ -459,10 +459,32 @@ fn durable_atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
             )
         })
     })();
-    if write_result.is_err() {
+    if let Err(error) = write_result {
         let _ = fs::remove_file(&temp);
+        return Err(error);
     }
-    write_result
+
+    #[cfg(unix)]
+    {
+        let sync_parent = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let dir = fs::File::open(&sync_parent).map_err(|error| {
+            format!(
+                "open recommendation journal directory `{}`: {error}",
+                sync_parent.display()
+            )
+        })?;
+        dir.sync_all().map_err(|error| {
+            format!(
+                "sync recommendation journal directory `{}`: {error}",
+                sync_parent.display()
+            )
+        })?;
+    }
+
+    Ok(())
 }
 
 struct OptionsCleanupObserver<'a> {
@@ -702,6 +724,7 @@ pub(crate) fn execute_verification_allocation_shadow_with_parts<
     let manifest_digest = manifest_semantic_digest(manifest);
     let mut subject_rows = Vec::with_capacity(manifest.subjects.len());
     let mut sequence = 0_u64;
+    let mut commitments_this_run = 0_u64;
 
     for entry in &manifest.subjects {
         sequence += 1;
@@ -713,6 +736,7 @@ pub(crate) fn execute_verification_allocation_shadow_with_parts<
         let command_line = entry.full_verification_command.clone();
         let commitment_digest =
             commit_sink.commit_recommendation(sequence, &decision, &digest, &command_line)?;
+        commitments_this_run += 1;
         let recommendation = CommittedRecommendationV1 {
             sequence,
             decision,
@@ -774,7 +798,7 @@ pub(crate) fn execute_verification_allocation_shadow_with_parts<
     for row in &receipt.subjects {
         validate_recommendation_precedes_execution(row)?;
     }
-    if commit_sink.committed_count() != manifest.subjects.len() {
+    if commitments_this_run != manifest.subjects.len() as u64 {
         return Err("recommendation journal missing committed subjects".to_string());
     }
     Ok(receipt)
