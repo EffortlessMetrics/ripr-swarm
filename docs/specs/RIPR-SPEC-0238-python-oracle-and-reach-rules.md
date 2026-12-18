@@ -1319,7 +1319,8 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line
    writes (a quoted key is a string, a decimal integer key is an integer,
-   and no other key spelling is read), or, for a changed condition, one
+   in a subscript store or a display alike, #19558, and no other key
+   spelling is read), or, for a changed condition, one
    its own branches store, or, for a changed `name = ...`, one whose
    stored value reads `name` or that the branches of a later condition
    naming `name` store, #18730; a key or keyword counts only at the top
