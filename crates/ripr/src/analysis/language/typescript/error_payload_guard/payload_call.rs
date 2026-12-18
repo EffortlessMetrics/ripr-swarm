@@ -24,7 +24,8 @@ use super::*;
 /// aliases (#19528: a direct call elsewhere in the test does not hide an
 /// aliased call in the payload). A plain local
 /// (`assert.throws(bad, ...)`) is read through its one-line binding in the
-/// body, with or without a type annotation. A string-literal member key
+/// body, with or without a type annotation, also behind `.then(onFulfilled)`
+/// or `.finally(..)` calls that forward its rejection. A string-literal member key
 /// (`lib['parse']`) names the owner too. Anything else, including an
 /// unread `observed`, is `false`.
 pub(crate) fn payload_call_may_reach_owner(
@@ -55,8 +56,68 @@ pub(crate) fn payload_call_may_reach_owner(
     if names_owner(&observed) {
         return true;
     }
-    let local = observed.trim();
+    let local = strip_rejection_forwarding(observed.trim());
     is_plain_identifier(local) && binding_line(&body, local).is_some_and(names_owner)
+}
+
+/// `observed` without trailing calls that settle with the receiver's
+/// rejection unchanged (#19528): `.then(onFulfilled)` with exactly one
+/// argument and `.finally(..)`. `pending.then(v => v)` rejects with
+/// `pending`'s error. `.then(a, b)` and `.catch(..)` handle the rejection
+/// and replace it, so they stay as they are and the local is not read.
+fn strip_rejection_forwarding(observed: &str) -> &str {
+    let mut rest = observed.trim();
+    while let Some(inner) = rest.strip_suffix(')') {
+        let Some(open) = matching_open_paren(inner) else {
+            break;
+        };
+        let arguments = &inner[open + 1..];
+        let callee = inner[..open].trim_end();
+        let receiver = if let Some(receiver) = callee.strip_suffix(".then") {
+            if arguments.trim().is_empty() || has_top_level_comma(arguments) {
+                break;
+            }
+            receiver
+        } else if let Some(receiver) = callee.strip_suffix(".finally") {
+            receiver
+        } else {
+            break;
+        };
+        rest = receiver.trim_end();
+    }
+    rest
+}
+
+/// The byte offset of the `(` that the closing `)` just after `text`
+/// matches, reading `text` backwards. `None` when it is unbalanced.
+fn matching_open_paren(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, c) in text.char_indices().rev() {
+        match c {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth == 0 => return (c == '(').then_some(at),
+            '(' | '[' | '{' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `arguments` holds a comma outside any bracket.
+fn has_top_level_comma(arguments: &str) -> bool {
+    let mut depth = 0usize;
+    arguments.chars().any(|c| match c {
+        '(' | '[' | '{' => {
+            depth += 1;
+            false
+        }
+        ')' | ']' | '}' => {
+            depth = depth.saturating_sub(1);
+            false
+        }
+        ',' => depth == 0,
+        _ => false,
+    })
 }
 
 /// Whether `text` holds `word` as a whole identifier.

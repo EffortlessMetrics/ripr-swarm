@@ -173,3 +173,47 @@ fn a_direct_call_elsewhere_does_not_hide_an_aliased_payload_call() {
         &["parseHeader"]
     ));
 }
+
+#[test]
+fn a_rejection_forwarding_chain_keeps_the_bound_owner_call() {
+    // #19528 item 3: `.then(onFulfilled)` and `.finally(..)` settle with the
+    // receiver's rejection, so the payload still observes `parse`.
+    let test = test_with_body(
+        "assert.strictEqual(parse('Text/HTML'), 'text/html')\nconst pending = parse('text')\nawait assert.rejects(pending.then(v => v), { message: 'invalid media type' })",
+    );
+    for observed in [
+        "pending.then(v => v)",
+        "pending.then((v) => { return f(v, 1) })",
+        "pending.finally(() => done())",
+        "pending.then(v => v).finally(() => {})",
+        "pending .then(v => v)",
+    ] {
+        assert!(
+            payload_call_may_reach_owner(&test, Some(observed), "parse", &[]),
+            "{observed}"
+        );
+    }
+    // Handlers that see the rejection replace it.
+    for observed in [
+        "pending.then(v => v, e => { throw new Error('other') })",
+        "pending.catch(() => { throw new Error('other') })",
+        "pending.then(v => v).catch(e => e)",
+        "pending.then()",
+        "pending.other(v => v)",
+    ] {
+        assert!(
+            !payload_call_may_reach_owner(&test, Some(observed), "parse", &[]),
+            "{observed}"
+        );
+    }
+    // A local bound to another function stays unread behind the chain.
+    let other = test_with_body(
+        "assert.strictEqual(parse('Text/HTML'), 'text/html')\nconst pending = parseStrict('text')\nawait assert.rejects(pending.then(v => v), { message: 'invalid media type' })",
+    );
+    assert!(!payload_call_may_reach_owner(
+        &other,
+        Some("pending.then(v => v)"),
+        "parse",
+        &[]
+    ));
+}
