@@ -194,7 +194,11 @@ fn settled_owner_call_views<'t>(
             };
             let unsettled = |call: &crate::analysis::facts::CallFact| {
                 call.name == owner.name
-                    && !super::call_identity::text_calls_only_owner(index, owner, test, &call.text)
+                    && (!super::call_identity::text_calls_only_owner(
+                        index, owner, test, &call.text,
+                    ) || super::related_tests::method_calls_name_a_rival_receiver(
+                        index, owner, &call.text,
+                    ))
             };
             if !test.body_calls().any(unsettled) {
                 return std::borrow::Cow::Borrowed(test);
@@ -5923,6 +5927,9 @@ pub(in crate::analysis) struct UnenteredIfBlock {
     /// The literal inputs the tests pass at that parameter, sorted and
     /// deduplicated.
     pub(in crate::analysis) inputs: Vec<String>,
+    /// The seam follows an early-returning `if` that every input takes
+    /// (#18657), rather than sitting inside an unentered block.
+    pub(in crate::analysis) after_early_return: bool,
 }
 
 /// #18636: the `if` twin of [`repo_seam_enclosing_arms_selected`]. A seam on
@@ -5941,7 +5948,10 @@ pub(in crate::analysis) struct UnenteredIfBlock {
 /// reach the owner through a helper, an owner that may run again from inside
 /// its own call or is named outside the related tests' calls, or an unread
 /// block shape answers `None`: the seam keeps the activation the owner call
-/// gave it.
+/// gave it. #18657 reads a seam after `if <condition> { return ..; }` in the
+/// same block the same way, through
+/// [`super::arm_selection::GuardEntry::establish_after_early_return`]: every
+/// call input must take that return.
 pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
     file: &std::path::Path,
     line: usize,
@@ -5950,29 +5960,40 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<UnenteredIfBlock> {
     let probe = repo_seam_arm_probe(file, line, owner)?;
-    // The cheap text read first: most seams sit in no readable `if` block.
-    let guard =
-        super::arm_selection::GuardEntry::establish_enclosing_branch(&probe, owner, |name| {
-            super::arm_selection::named_integer_bound(index, owner, name)
-        })?;
+    // The cheap text reads first: most seams sit in no readable `if` block
+    // and follow no readable early return.
+    let resolve = |name: &str| super::arm_selection::named_integer_bound(index, owner, name);
+    let guards = [
+        super::arm_selection::GuardEntry::establish_enclosing_branch(&probe, owner, resolve),
+        // #18657: a seam after `if <condition> { return ..; }` in the same
+        // block runs only when the condition does not hold.
+        super::arm_selection::GuardEntry::establish_after_early_return(&probe, owner, resolve),
+    ];
+    if guards.iter().all(Option::is_none) {
+        return None;
+    }
     let unique = arm_reading_owner_identity(owner, index)?;
     let context =
         super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
-    let mut inputs = Vec::new();
-    let mut read_any = false;
-    for test in related_tests {
-        if test_may_be_ignored(test)
-            || test.attrs.iter().any(|attr| attr.contains("should_panic"))
-            || !arm_reading_test_names_owner(&context, index, owner, test, unique, false)
-        {
-            continue;
+    let read_guard = |guard: &super::arm_selection::GuardEntry| {
+        let mut inputs = Vec::new();
+        let mut read_any = false;
+        for test in related_tests {
+            if test_may_be_ignored(test)
+                || test.attrs.iter().any(|attr| attr.contains("should_panic"))
+                || !arm_reading_test_names_owner(&context, index, owner, test, unique, false)
+            {
+                continue;
+            }
+            inputs.extend(guard.unentered_inputs(test)?);
+            read_any = true;
         }
-        inputs.extend(guard.unentered_inputs(test)?);
-        read_any = true;
-    }
-    if !read_any || inputs.is_empty() {
-        return None;
-    }
+        (read_any && !inputs.is_empty()).then_some(inputs)
+    };
+    let (guard, mut inputs) = guards
+        .into_iter()
+        .flatten()
+        .find_map(|guard| read_guard(&guard).map(|inputs| (guard, inputs)))?;
     // The same indirect-entry refusals as `unselected_match_arm` (#18656
     // review): a related test that reaches the owner through a helper (or
     // an unread macro) may pass an entering input no read call shows, and
@@ -6000,6 +6021,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
         block: guard.block(),
         parameter: guard.parameter().to_string(),
         inputs,
+        after_early_return: guard.follows_early_return(),
     })
 }
 

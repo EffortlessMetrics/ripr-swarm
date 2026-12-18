@@ -2,6 +2,7 @@ mod assertion_call_kind;
 mod associated_import_affinity;
 mod boolean_owner_pin;
 mod boundary_input_limit;
+mod early_return;
 mod enclosing_arm;
 mod enclosing_if;
 mod framework_snapshot;
