@@ -388,7 +388,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    conditions above, with no cause, and the owner holds no `try` or `with`
    block; an f-string or computed message, a pattern with regex syntax, the
    callable form, a comparison joined after the body and a body with only
-   literal arguments keep the existing verdict.
+   literal arguments keep the existing verdict. A changed `raise` line
+   (#19721) reads the same way, except that the old line must itself be a
+   single-line `raise Exc("literal")` and its message counts as one of the
+   owner's: a pattern that matches the old message fails after the edit, so
+   it keeps its credit. Any other old line keeps the existing verdict.
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
