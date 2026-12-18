@@ -102,6 +102,11 @@ asserts both sides of the edge (`gate(10) == true`, `gate(9) == false`) keeps
 also pairs through an admitted oracle whose own owner call passes a literal
 that separates the old and new comparison (`assert!(!thr(101))`), since no
 `==` boundary exists there; the literal and the asserted call are one text.
+Otherwise a moved threshold pairs at its separating input, not at the new
+threshold, for the returned comparison as for the predicate (#19799): after
+`score >= 70` becomes `score >= 71`, `assert_eq!(ok(69), false)` and
+`assert_eq!(ok(71), true)` hold on both lines, so the `return_value` finding
+reads `weakly_exposed` beside its `predicate` twin.
 A test that names the owner exactly once, as `let got = gate(10);`, pairs
 through that call when every later read of `got` sits on the lines of one
 admitted owner pin (`assert_eq!(got, true)`, or a check helper's call
@@ -414,6 +419,8 @@ boundary credit.
 - `crates/ripr/src/analysis/classify/owner_pin/tests/helper_pins.rs::the_loan_maps_only_plain_parameters_and_lone_eager_calls`
 - `fixtures/split_test_boundary_oracle` (the `return_value` probe too, #16114)
 - `fixtures/returned_comparison_same_test_boundary_pin`
+- `fixtures/rust_moved_threshold_returned_comparison_at_new_bound` (#19799)
+- `fixtures/rust_moved_threshold_returned_comparison_separating_control` (#19799)
 - `crates/ripr/tests/returned_comparison_boundary.rs`
 - `crates/ripr/tests/check_helper_argument_pins.rs`
 - `fixtures/predicate_boundary_oracle_refused`
