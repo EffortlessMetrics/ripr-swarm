@@ -8,6 +8,7 @@ tests = [
 fixtures = [
   "fixtures/javascript_assert_throws_payload_foreign_alias_weak",
   "fixtures/javascript_assert_throws_payload_owner_alias_exposed",
+  "fixtures/javascript_assert_throws_payload_method_owner_alias_weak",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",
@@ -19,4 +20,5 @@ id = "RIPR-SPEC-0108"
 fixtures = [
   "fixtures/javascript_assert_throws_payload_foreign_alias_weak",
   "fixtures/javascript_assert_throws_payload_owner_alias_exposed",
+  "fixtures/javascript_assert_throws_payload_method_owner_alias_weak",
 ]

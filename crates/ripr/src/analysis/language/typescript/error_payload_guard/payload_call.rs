@@ -43,10 +43,13 @@ pub(crate) fn payload_call_may_reach_owner(
     if names_bracket_key(raw_observed, owner_name) {
         return true;
     }
+    // An import alias is a local binding, so only a bare occurrence names
+    // it: `other.parseHeader(...)` reads another object's member.
     let names_owner = |text: &str| {
-        std::iter::once(owner_name)
-            .chain(owner_aliases.iter().copied())
-            .any(|name| names_word(text, name))
+        names_word(text, owner_name)
+            || owner_aliases
+                .iter()
+                .any(|&alias| names_bare_word(text, alias))
     };
     let observed = ts_mask_literals_and_comments(raw_observed);
     if names_owner(&observed) {
@@ -62,6 +65,22 @@ fn names_word(text: &str, word: &str) -> bool {
         && text
             .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
             .any(|token| token == word)
+}
+
+/// Whether `text` holds `word` as a whole identifier that is not a member
+/// name: no `.` (or `?.`) before it, ignoring whitespace. A spread
+/// (`...word`) is a bare reference.
+fn names_bare_word(text: &str, word: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    !word.is_empty()
+        && text.match_indices(word).any(|(start, _)| {
+            let end = start + word.len();
+            let before = &text[..start];
+            let whole = !before.chars().next_back().is_some_and(is_word)
+                && !text[end..].chars().next().is_some_and(is_word);
+            let before = before.trim_end();
+            whole && (!before.ends_with('.') || before.ends_with("..."))
+        })
 }
 
 fn is_plain_identifier(text: &str) -> bool {

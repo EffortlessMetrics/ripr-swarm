@@ -139,6 +139,29 @@ fn a_direct_call_elsewhere_does_not_hide_an_aliased_payload_call() {
         "parse",
         &["parseHeader"]
     ));
+    // An alias is a local binding: another object's member of that name is
+    // not the alias.
+    assert!(!payload_call_may_reach_owner(
+        &test,
+        Some("() => other.parseHeader('text')"),
+        "parse",
+        &["parseHeader"]
+    ));
+    assert!(!payload_call_may_reach_owner(
+        &test,
+        Some("() => other?.parseHeader('text')"),
+        "parse",
+        &["parseHeader"]
+    ));
+    let member_bound = test_with_body(
+        "assert.strictEqual(parse('Text/HTML'), 'text/html')\nconst bad = () => other.parseHeader('text')\nassert.throws(bad, { message: 'invalid media type' })",
+    );
+    assert!(!payload_call_may_reach_owner(
+        &member_bound,
+        Some("bad"),
+        "parse",
+        &["parseHeader"]
+    ));
     // A local bound to an aliased call reaches the owner too.
     let bound = test_with_body(
         "assert.strictEqual(parse('Text/HTML'), 'text/html')\nconst bad = () => parseHeader('text')\nassert.throws(bad, { message: 'invalid media type' })",

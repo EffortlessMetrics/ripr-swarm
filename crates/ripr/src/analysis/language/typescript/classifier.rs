@@ -10316,12 +10316,20 @@ pub(crate) fn strongest_family_matching_oracle(
         // #19528: the payload guard reads the owner's import aliases in
         // this test whatever relation won, so a direct call elsewhere in
         // the test does not hide `parseHeader(...)` in the payload.
-        let owner_aliases = import_alias_owner_locals(
-            candidate.test,
-            scope.owner,
-            scope.alias_map,
-            scope.workspace_root,
-        );
+        // A named import binds a module export, never a class method.
+        let owner_aliases = if matches!(
+            scope.owner.owner_kind,
+            OwnerKind::Method | OwnerKind::ClassMethod
+        ) {
+            Vec::new()
+        } else {
+            import_alias_owner_locals(
+                candidate.test,
+                scope.owner,
+                scope.alias_map,
+                scope.workspace_root,
+            )
+        };
         let mock_counts =
             if matches!(probe_family, ProbeFamily::SideEffect) && !mock_facts.line_added() {
                 mock_call_count_assertions(candidate.test)
