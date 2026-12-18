@@ -1365,6 +1365,60 @@ fn gate_admits_consumable_document_with_known_refusal_status() -> Result<(), Str
 }
 
 #[test]
+fn gate_refuses_a_blocked_gap_ledger_and_admits_an_empty_clean_one() -> Result<(), String> {
+    // #19575: `reports gap-ledger` writes this `blocked` shape (no records,
+    // no refusal marker) when its source cannot be used, then exits 2. The
+    // gate must not read it as zero gaps and pass.
+    let dir = temp_dir("gate-blocked-gap-ledger")?;
+    let blocked = write_temp_json(
+        &dir,
+        "blocked.json",
+        r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "gap_decision_ledger",
+          "status": "blocked",
+          "inputs": {"source_kind": "records", "records": "not-json.txt"},
+          "records": []
+        }"#,
+    )?;
+    for mode in [GateMode::Acknowledgeable, GateMode::VisibleOnly] {
+        let (_fixture_input, mut input) = fixture_input(mode)?;
+        input.pr_guidance = None;
+        input.gap_ledger = Some(blocked.clone());
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "config_error", "{:?}", report.config_errors);
+        assert!(
+            report
+                .config_errors
+                .iter()
+                .any(|error| error.contains("`blocked` ledger") && error.contains("blocked.json")),
+            "the refusal names the blocked ledger: {:?}",
+            report.config_errors
+        );
+    }
+    // The same document with the clean empty status is admitted.
+    let empty = write_temp_json(
+        &dir,
+        "empty.json",
+        r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "gap_decision_ledger",
+          "status": "no_records",
+          "records": []
+        }"#,
+    )?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+    input.pr_guidance = None;
+    input.gap_ledger = Some(empty);
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.status, "pass", "{:?}", report.config_errors);
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn gate_gap_ledger_refuses_generic_non_consumable_record() -> Result<(), String> {
     // #10733: a document whose disclosed run_limitations entry is explicitly
     // non-consumable under an unknown typed status is still a refusal, caught

@@ -1329,12 +1329,14 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    read `r` whole or through a key, index or attribute the changed line
    writes (a quoted key is a string, a decimal integer key is an integer,
    and no other key spelling is read), or, for a changed condition, one
-   its own branches store, or, for a changed `name = ...`, one whose
-   stored value reads `name` or that the branches of a later condition
-   naming `name` store, #18730; a key or keyword counts only at the top
-   level of the result, so a change inside a nested display or a nested
-   call's arguments selects the key that holds it, never a same-named key
-   of the result, #18920;
+   its own branches store and no unconditional later store at the
+   condition's depth overwrites, or, for a changed `name = ...`, one whose
+   stored value reads `name` before a later rebinding of `name` that does
+   not read `name` itself, or that the branches of a later condition naming
+   `name` store, #18730, #18742; a key
+   or keyword counts only at the top level of the result, so a change
+   inside a nested display or a nested call's arguments selects the key
+   that holds it, never a same-named key of the result, #18920;
    the test must not change `r` in place or pass it, positionally, starred
    or by keyword, to any call other than a bare read-only builtin such as
    `len` that neither the test nor its module rebinds, or a unittest
@@ -1343,11 +1345,16 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    test body and must be a comparison operand, a truth test, a read-only
    key or attribute read, such an argument, a loop iterable, an f-string
    value or a bare expression, so `assert normalize((r))`,
-   `normalize(payload=r)`, `alias = [r][0]`, a rebinding of `r` and a use
-   inside a lambda, comprehension or nested scope withhold, and a body that
-   does not parse withholds, #18730 (a value read out of `r` and then
-   changed, such as `r.get("a").clear()` or `inner = r["a"]` followed by
-   `inner.append(1)`, is not yet traced, #18742); and the assertion must follow the bind at the same
+   `normalize(payload=r)`, `alias = [r][0]`, a rebinding of `r`, a use
+   inside a lambda, comprehension or nested scope, and any `match` with a
+   case guard withhold, and a body that does not parse withholds, #18730,
+   #18742; a value read out of `r` is part of `r`, so a mutating method or
+   store through a read chain (`r.get("a").clear()`) withholds, and a name
+   bound to such a read (`inner = r["a"]`) must itself only be read under
+   these rules, followed three bindings deep; any other target for such a
+   read, and a use of `r` the expression walk does not reach (a lambda
+   default), withholds, #18742 (a read value passed to another call is
+   not traced); and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
    body, #17865; the assertion must read such a local exactly once and
    must not call the method itself, since `first == second`,
