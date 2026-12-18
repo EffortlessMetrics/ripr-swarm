@@ -14,11 +14,15 @@ use super::*;
 
 /// Whether an error-payload assertion whose actual argument is `observed`
 /// may observe `owner_name`'s thrown error in a test whose body is
-/// `test_body`.
+/// `test_body`. `owner_aliases` are the test's verified import locals of
+/// the owner under another name (`parse as parseHeader`,
+/// `{ parse: parseHeader }`).
 ///
 /// `true` when the test body never names the owner as a whole word (the
 /// owner is reached through another function or an alias, which this guard
-/// does not read), or when `observed` names the owner. A plain local
+/// does not read), or when `observed` names the owner or one of its
+/// aliases (#19528: a direct call elsewhere in the test does not hide an
+/// aliased call in the payload). A plain local
 /// (`assert.throws(bad, ...)`) is read through its one-line binding in the
 /// body, with or without a type annotation. A string-literal member key
 /// (`lib['parse']`) names the owner too. Anything else, including an
@@ -27,6 +31,7 @@ pub(crate) fn payload_call_may_reach_owner(
     test_body: &str,
     observed: Option<&str>,
     owner_name: &str,
+    owner_aliases: &[&str],
 ) -> bool {
     let body = ts_mask_literals_and_comments(test_body);
     if !names_word(&body, owner_name) {
@@ -38,13 +43,20 @@ pub(crate) fn payload_call_may_reach_owner(
     if names_bracket_key(raw_observed, owner_name) {
         return true;
     }
+    // An import alias is a local binding, so only a bare occurrence names
+    // it: `other.parseHeader(...)` reads another object's member.
+    let names_owner = |text: &str| {
+        names_word(text, owner_name)
+            || owner_aliases
+                .iter()
+                .any(|&alias| names_bare_word(text, alias))
+    };
     let observed = ts_mask_literals_and_comments(raw_observed);
-    if names_word(&observed, owner_name) {
+    if names_owner(&observed) {
         return true;
     }
     let local = observed.trim();
-    is_plain_identifier(local)
-        && binding_line(&body, local).is_some_and(|line| names_word(line, owner_name))
+    is_plain_identifier(local) && binding_line(&body, local).is_some_and(names_owner)
 }
 
 /// Whether `text` holds `word` as a whole identifier.
@@ -53,6 +65,22 @@ fn names_word(text: &str, word: &str) -> bool {
         && text
             .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
             .any(|token| token == word)
+}
+
+/// Whether `text` holds `word` as a whole identifier that is not a member
+/// name: no `.` (or `?.`) before it, ignoring whitespace. A spread
+/// (`...word`) is a bare reference.
+fn names_bare_word(text: &str, word: &str) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    !word.is_empty()
+        && text.match_indices(word).any(|(start, _)| {
+            let end = start + word.len();
+            let before = &text[..start];
+            let whole = !before.chars().next_back().is_some_and(is_word)
+                && !text[end..].chars().next().is_some_and(is_word);
+            let before = before.trim_end();
+            whole && (!before.ends_with('.') || before.ends_with("..."))
+        })
 }
 
 fn is_plain_identifier(text: &str) -> bool {
