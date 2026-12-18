@@ -11,6 +11,7 @@
 //! confidence, relation reason, oracle strength, activation overlap,
 //! then stable file/name/line tie-breakers.
 
+mod always_failing_pin;
 mod boolean_boundary_pin;
 mod both_diff_versions;
 mod call_budget;
@@ -1400,6 +1401,12 @@ fn credited_related_tests<'a>(
                 ) {
                     view.to_mut().assertions = assertions;
                 }
+            }
+            // #19208: a pin beside a statement that always fails.
+            if let Some(assertions) =
+                always_failing_pin::demoted_view(&view, context.index, context.pin_syntax())
+            {
+                view.to_mut().assertions = assertions;
             }
             view
         })
@@ -4002,7 +4009,8 @@ fn weaken_seam_in_unselected_arm(
 /// resolve, or one call that enters the block, keeps the activation as it
 /// was. Both the full and compact paths call this after the enclosing-arm
 /// reading, so the pairing guard's [`BeforeArmActivation`] snapshot covers
-/// both downgrades.
+/// both downgrades. A seam after `if <condition> { return ..; }` whose
+/// return every input takes reads the same way (#18657).
 fn weaken_seam_in_unentered_if(
     seam: &RepoSeam,
     related: &[&TestSummary],
@@ -4027,22 +4035,24 @@ fn weaken_seam_in_unentered_if(
         return;
     };
     missing.clear();
-    *activate = StageEvidence::new(
-        StageState::Unknown,
-        Confidence::Low,
+    let observed = unentered
+        .inputs
+        .iter()
+        .map(|input| format!("`{input}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let reason = if unentered.after_early_return {
         format!(
-            "{ENCLOSING_IF_UNENTERED_REASON_PREFIX} `{}` of `{}`: no related test input is read as entering it; observed `{}` values: {}",
-            unentered.block,
-            owner.name,
-            unentered.parameter,
-            unentered
-                .inputs
-                .iter()
-                .map(|input| format!("`{input}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    );
+            "{EARLY_RETURN_TAKEN_REASON_PREFIX} `{}` of `{}`: every related test input is read as taking that return; observed `{}` values: {observed}",
+            unentered.block, owner.name, unentered.parameter,
+        )
+    } else {
+        format!(
+            "{ENCLOSING_IF_UNENTERED_REASON_PREFIX} `{}` of `{}`: no related test input is read as entering it; observed `{}` values: {observed}",
+            unentered.block, owner.name, unentered.parameter,
+        )
+    };
+    *activate = StageEvidence::new(StageState::Unknown, Confidence::Low, reason);
 }
 
 /// Activation as it stood before the enclosing-arm downgrade, which the
@@ -4087,6 +4097,10 @@ pub(crate) const ENCLOSING_ARM_UNREAD_REASON_PREFIX: &str = "Seam sits inside a 
 /// Opens the activation reason of a seam inside an `if` block that every
 /// related test's owner call input leaves unentered (#18636).
 pub(crate) const ENCLOSING_IF_UNENTERED_REASON_PREFIX: &str = "Seam sits inside an if branch";
+
+/// Opens the activation reason of a seam after an early-returning `if`
+/// whose return every related test input takes (#18657).
+pub(crate) const EARLY_RETURN_TAKEN_REASON_PREFIX: &str = "Seam follows an early return";
 
 /// Opens the activation reason of a `match_arm` seam whose related tests
 /// call the owner with no input read as selecting the arm (#15359).

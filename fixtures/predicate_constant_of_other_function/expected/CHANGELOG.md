@@ -66,3 +66,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — predicate_constant_of_other_function (7)
+
+Reason:
+RIPR-SPEC-0197: a moved threshold (total >= 100 -> total > 200) names a separating input, total == 100 (#19067)
+
+Command:
+`cargo xtask goldens bless predicate_constant_of_other_function --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
