@@ -873,7 +873,11 @@ is read through its one-line `const` / `let` / `var` binding or
 `function bad(` line in the body, with or without a type annotation
 (`const bad: () => void = () => parse('')`, amended 2026-12-16, #19535). A
 string-literal member key after a receiver (`lib['parse']`) names the
-owner; the same string as data (`other(['parse'])`) does not. An unread
+owner; the same string as data (`other(['parse'])`) does not. A verified
+import alias of the owner in the test (`parse: parseHeader`,
+`parse as parseHeader`) names the owner too, whichever relation credited
+the test (amended 2026-12-18, #19528); an alias of a same-named export from
+another module does not. An unread
 argument, a multi-line binding and a rebound local read `broad_error` /
 weak. A test that never names the
 owner (reach through a caller or an import alias) keeps its reading: this

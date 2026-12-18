@@ -1,0 +1,22 @@
+# An error payload that calls the owner through an import alias reaches it,
+# whatever relation the test won (#19528).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/payload_call/tests.rs::a_direct_call_elsewhere_does_not_hide_an_aliased_payload_call",
+]
+fixtures = [
+  "fixtures/javascript_assert_throws_payload_foreign_alias_weak",
+  "fixtures/javascript_assert_throws_payload_owner_alias_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/payload_call.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_assert_throws_payload_foreign_alias_weak",
+  "fixtures/javascript_assert_throws_payload_owner_alias_exposed",
+]

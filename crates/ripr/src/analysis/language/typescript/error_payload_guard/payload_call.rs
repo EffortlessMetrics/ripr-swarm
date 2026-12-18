@@ -14,11 +14,15 @@ use super::*;
 
 /// Whether an error-payload assertion whose actual argument is `observed`
 /// may observe `owner_name`'s thrown error in a test whose body is
-/// `test_body`.
+/// `test_body`. `owner_aliases` are the test's verified import locals of
+/// the owner under another name (`parse as parseHeader`,
+/// `{ parse: parseHeader }`).
 ///
 /// `true` when the test body never names the owner as a whole word (the
 /// owner is reached through another function or an alias, which this guard
-/// does not read), or when `observed` names the owner. A plain local
+/// does not read), or when `observed` names the owner or one of its
+/// aliases (#19528: a direct call elsewhere in the test does not hide an
+/// aliased call in the payload). A plain local
 /// (`assert.throws(bad, ...)`) is read through its one-line binding in the
 /// body, with or without a type annotation. A string-literal member key
 /// (`lib['parse']`) names the owner too. Anything else, including an
@@ -27,6 +31,7 @@ pub(crate) fn payload_call_may_reach_owner(
     test_body: &str,
     observed: Option<&str>,
     owner_name: &str,
+    owner_aliases: &[&str],
 ) -> bool {
     let body = ts_mask_literals_and_comments(test_body);
     if !names_word(&body, owner_name) {
@@ -38,13 +43,17 @@ pub(crate) fn payload_call_may_reach_owner(
     if names_bracket_key(raw_observed, owner_name) {
         return true;
     }
+    let names_owner = |text: &str| {
+        std::iter::once(owner_name)
+            .chain(owner_aliases.iter().copied())
+            .any(|name| names_word(text, name))
+    };
     let observed = ts_mask_literals_and_comments(raw_observed);
-    if names_word(&observed, owner_name) {
+    if names_owner(&observed) {
         return true;
     }
     let local = observed.trim();
-    is_plain_identifier(local)
-        && binding_line(&body, local).is_some_and(|line| names_word(line, owner_name))
+    is_plain_identifier(local) && binding_line(&body, local).is_some_and(names_owner)
 }
 
 /// Whether `text` holds `word` as a whole identifier.

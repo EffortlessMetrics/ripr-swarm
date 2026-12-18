@@ -10283,7 +10283,9 @@ pub(crate) fn ts_push_raw_eligible(
 /// so a heuristic-only relation can never promote here.
 pub(crate) fn strongest_family_matching_oracle(
     probe_family: &ProbeFamily,
-    owner_name: &str,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     error_facts: &ErrorChangeFacts,
     mock_facts: &MockCallFacts,
@@ -10303,6 +10305,12 @@ pub(crate) fn strongest_family_matching_oracle(
         if !candidate_observes_owner_call(candidate) {
             continue;
         }
+        let owner_name = owner.name.as_str();
+        // #19528: the payload guard reads the owner's import aliases in
+        // this test whatever relation won, so a direct call elsewhere in
+        // the test does not hide `parseHeader(...)` in the payload.
+        let owner_aliases =
+            import_alias_owner_locals(candidate.test, owner, alias_map, workspace_root);
         let mock_counts =
             if matches!(probe_family, ProbeFamily::SideEffect) && !mock_facts.line_added() {
                 mock_call_count_assertions(candidate.test)
@@ -10324,6 +10332,7 @@ pub(crate) fn strongest_family_matching_oracle(
                             &candidate.test.body_text,
                             assertion.observed_expression.as_deref(),
                             owner_name,
+                            &owner_aliases,
                         ) =>
                 {
                     (OracleKind::ExactValue, OracleStrength::Strong)
@@ -10338,6 +10347,7 @@ pub(crate) fn strongest_family_matching_oracle(
                                 &candidate.test.body_text,
                                 assertion.observed_expression.as_deref(),
                                 owner_name,
+                                &owner_aliases,
                             )) =>
                 {
                     (OracleKind::BroadError, OracleStrength::Weak)
@@ -11625,7 +11635,9 @@ fn classify_resolved_owner_once(
         ts_push_raw_eligible(related_candidates, &push_facts, &probe_shape.family);
     let (strongest_strength, strongest_kind) = strongest_family_matching_oracle(
         &probe_shape.family,
-        &owner.name,
+        owner,
+        alias_map,
+        workspace_root,
         related_candidates,
         &error_facts,
         &mock_facts,
@@ -17547,7 +17559,9 @@ fn ts_rule8_mocked_changed_callee(
             .all(|candidate| candidate.relation == TypeScriptRelationKind::ModuleEntryCall);
         let (strength, _) = strongest_family_matching_oracle(
             &probe_shape.family,
-            &owner.name,
+            owner,
+            alias_map,
+            workspace_root,
             &subset,
             error_facts,
             mock_facts,
