@@ -376,6 +376,7 @@ pub(crate) fn render_check_with_config_and_progress(
                         causal_projection.as_ref(),
                         output.analysis_outcome.as_ref(),
                         output.base.is_some(),
+                        Some(config),
                     ),
                 )
             },

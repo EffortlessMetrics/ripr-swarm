@@ -20,8 +20,10 @@ run-name: ${{ format('Focused tests {0} [{1}] {2} ({3})', github.ref_name, input
 # doing both stopped fitting: on a cold build `ripr` with `all()` compiled for
 # 21 minutes and then ran out of its 50 minute test step with 375 of 31,063
 # tests left. A filter that can match on one side only should set `legs` to
-# that side, which skips the other build. `lib` needs a named package with a
-# library target; for `xtask` alone use `legs=other`.
+# that side, which skips the other build. The `lib` leg skips a named package
+# that `cargo metadata` shows has no library target (`xtask`), since Cargo
+# refuses `--lib` for it (#19774); with `legs=lib` and no library package
+# left, the leg fails. A name the metadata cannot settle is passed to Cargo.
 #
 # It is manual development evidence only. It is not qualification, it is not a
 # required check, it never saves a cache, and nothing reads its result as merge
@@ -172,9 +174,11 @@ jobs:
           read -ra args <<< "$TARGETS"
           for name in "${names[@]}"; do
             [[ "$name" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "::error::not a package name: $name"; exit 2; }
+            [ "$LEG" = lib ] && cargo metadata --locked --no-deps --format-version 1 | jq -e --arg n "$name" 'any(.packages[]; .name == $n and all(.targets[]; .kind | any(test("lib$|^proc-macro$")) | not))' > /dev/null && { echo "::notice::$name has no library target; the lib leg skips it"; continue; }
             args+=(--package "$name")
           done
           [ "${#names[@]}" -gt 0 ] || { echo "::error::no packages given"; exit 2; }
+          [[ " ${args[*]} " == *" --package "* ]] || { echo "::notice::no named package has a library target; this leg has nothing to run"; [ "$NEXTEST_NO_TESTS" = pass ]; exit; }
           { echo "### Focused tests, $LEG targets (not qualification)"; echo "commit: $(git rev-parse HEAD)"; echo "packages: ${names[*]}"; echo "filter: \`$FILTER\`"; } >> "$GITHUB_STEP_SUMMARY"
           cargo nextest run --locked --profile ci --no-fail-fast "${args[@]}" -E "($FILTER) & $LEG_FILTER"
 

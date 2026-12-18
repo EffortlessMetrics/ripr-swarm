@@ -2975,3 +2975,65 @@ fn public_repair_start_spelling_rewrites_only_the_seam_bound_template() {
         assert_eq!(displayed_repair_start(unchanged), unchanged);
     }
 }
+
+/// #19062: the record's repair start follows the configuration the start
+/// gate reads. A class turned off under `[severity.seams]`, or for the seam's
+/// file by an `[[overrides]]` row, withholds `canonical_item.repair_command`;
+/// no configuration, the default one, and an override for another file keep
+/// it. `gap_state` stays as it was.
+#[test]
+fn configured_off_class_or_file_withholds_the_record_repair_start() -> Result<(), String> {
+    let entry = sample_classified(StageState::Yes, SeamGripClass::WeaklyGripped);
+    let command = |config: Option<&crate::config::RiprConfig>| {
+        evidence_record_for(&entry, None)
+            .with_repair_start_config(&entry, config)
+            .canonical_item
+            .repair_command
+    };
+    let Some(start) = command(None) else {
+        return Err("the sample seam must carry a repair start without configuration".to_string());
+    };
+    let parse = crate::config::tests_only_parse;
+    let keeps = [
+        ("default", parse("")?),
+        (
+            "override for another file",
+            parse("[[overrides]]\npath = \"other/**\"\nseverity.seams.weakly_gripped = \"off\"\n")?,
+        ),
+        (
+            "another class off",
+            parse("[severity.seams]\nungripped = \"off\"\n")?,
+        ),
+    ];
+    for (label, config) in &keeps {
+        if command(Some(config)).as_deref() != Some(start.as_str()) {
+            return Err(format!("{label}: the record must keep its repair start"));
+        }
+    }
+    let withholds = [
+        (
+            "class off",
+            parse("[severity.seams]\nweakly_gripped = \"off\"\n")?,
+        ),
+        (
+            "override for the seam's file",
+            parse("[[overrides]]\npath = \"src/**\"\nseverity.seams.weakly_gripped = \"off\"\n")?,
+        ),
+    ];
+    for (label, config) in &withholds {
+        let record =
+            evidence_record_for(&entry, None).with_repair_start_config(&entry, Some(config));
+        if record.canonical_item.repair_command.is_some() {
+            return Err(format!(
+                "{label}: the record must withhold the repair start"
+            ));
+        }
+        if record.canonical_item.gap_state != "actionable" {
+            return Err(format!(
+                "{label}: gap_state must stay actionable, got {}",
+                record.canonical_item.gap_state
+            ));
+        }
+    }
+    Ok(())
+}

@@ -262,7 +262,8 @@ builds only the library unit tests and runs the filter's `kind(lib)` tests, and
 `other` builds every target and runs the rest. One job for both stopped fitting
 its time limit (#19693). When a filter can match on one side only, add
 `-f 'inputs[legs]=lib'` or `-f 'inputs[legs]=other'` to skip the other build;
-`lib` needs a named package with a library target. A filter that matches no test
+the `lib` job skips a named package that has no library target, such as
+`xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
 in any job fails the `Focused tests result` job rather than passing, and that
 job is the one verdict to cite. Read the run with
 `actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
@@ -395,7 +396,11 @@ exact reviewed head immediately before issuing it:
    replacing it with the new text reproduces the output, so queued fixture PRs
    with the old wording keep passing in either landing order. JSON surfaces
    never migrate. A later sweep PR re-blesses the remaining old-wording goldens
-   and deletes the entry.
+   and deletes the entry. When the old line holds a per-fixture path, or one
+   old line becomes one of several new lines, add a line rule instead
+   (`LINE_MIGRATIONS`, #17605): an old prefix, one path token with no
+   whitespace or backtick, an old suffix, and the list of accepted new spans.
+   It is checked line by line, and every other line must still match.
 
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input

@@ -2513,9 +2513,11 @@ mod let_bound_argument;
 mod module_const_inline;
 mod owner_fold;
 mod tuple_guard;
+mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 use owner_fold::{Folded, OwnerFold, literal_receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
+pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;
 
 #[cfg(test)]
 mod fold_plan;

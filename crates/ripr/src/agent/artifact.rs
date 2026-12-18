@@ -67,6 +67,13 @@ pub(crate) struct RepoExposureArtifactContext {
     /// The checkout-path independent workspace identity (#10166), captured by
     /// the analysis beside `corpus_key`; never computed by serialization.
     pub(crate) portable_workspace_identity: Option<String>,
+    /// The run's configuration, read at render time only to withhold a
+    /// record's `repair_command` that configuration keeps out of agent
+    /// results (#19062, `evidence_record::repair_start_configured_off`). Not
+    /// part of `input_identity`: seam severity is render-only configuration
+    /// (`ConfigIdentityRole::Excluded`), and the repair start re-reads the
+    /// configuration it runs under.
+    pub(crate) repair_start_config: Option<crate::config::RiprConfig>,
 }
 
 impl RepoExposureArtifactContext {
@@ -101,14 +108,16 @@ impl RepoExposureArtifactContext {
         base_revision: Option<String>,
         config: &crate::config::RiprConfig,
     ) -> Result<Self, String> {
-        Self::for_analysis_format(
+        let mut context = Self::for_analysis_format(
             root,
             mode,
             base_revision,
             crate::config::repo_exposure_config_identity_hash(config),
             REPO_EXPOSURE_ANALYSIS_FORMAT,
             INPUT_IDENTITY_VERSION,
-        )
+        )?;
+        context.repair_start_config = Some(config.clone());
+        Ok(context)
     }
 
     /// Build the same portable identity for one repo seam inventory run
@@ -121,14 +130,16 @@ impl RepoExposureArtifactContext {
         base_revision: Option<String>,
         config: &crate::config::RiprConfig,
     ) -> Result<Self, String> {
-        Self::for_analysis_format(
+        let mut context = Self::for_analysis_format(
             root,
             mode,
             base_revision,
             crate::config::repo_exposure_config_identity_hash(config),
             REPO_SEAMS_ANALYSIS_FORMAT,
             INPUT_IDENTITY_VERSION,
-        )
+        )?;
+        context.repair_start_config = Some(config.clone());
+        Ok(context)
     }
 
     /// Build the portable identity for one diff-scoped check findings run
@@ -206,6 +217,7 @@ impl RepoExposureArtifactContext {
             corpus_key: None,
             portable_workspace_identity: None,
             analyzed_production_files: None,
+            repair_start_config: None,
         })
     }
 }
