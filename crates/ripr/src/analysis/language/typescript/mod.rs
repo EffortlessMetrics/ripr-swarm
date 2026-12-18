@@ -1440,6 +1440,7 @@ impl TypeScriptAdapter {
             &reexport_index,
             alias_map_ref,
             &options.root,
+            &is_test,
         );
         let mut findings: Vec<Finding> = Vec::new();
         // Enum-member findings carry no probe owner, but their id was minted
