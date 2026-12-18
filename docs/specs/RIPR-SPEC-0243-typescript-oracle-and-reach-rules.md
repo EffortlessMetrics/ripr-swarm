@@ -2327,7 +2327,13 @@ a literal-bound string of printable ASCII characters (#17985),
 arguments (a non-empty pattern, a replacement without `$`) and
 `slice(start)` / `slice(start, end)` with integer bounds of magnitude at
 most 1e9 on such a string
-(#19680) and
+(#19680),
+literal arrays of these values (a spread of an evaluated array included,
+no holes, at most 16 elements) with `sort()` / `toSorted()`, with no
+argument (by plain-ASCII string form, which needs integer numbers) or one
+concise two-parameter arrow comparator that answers every pair with a
+number and opposite signs for swapped pairs (#19680; arrays compare
+element by element, never by `===`, and only this rule reads them) and
 `Math.min` / `max` / `abs` / `floor` / `ceil` / `trunc`. Anything else
 (a free identifier, another call, a non-literal argument, mixed-type
 coercion, a parameter reassigned in the owner, a class pin credit, a lookup
@@ -2384,11 +2390,13 @@ still reads unexercised (#9436). An operator edit changes no number, so it
 keeps the boundary-witness reading. A boolean argument is also probed at its
 negation, and a printable-ASCII string argument in upper case, in lower case,
 padded with a space on each side, empty (#17985), doubled, and repeated past
-64 characters (#19680), so `a && b` changed to
+64 characters (#19680); an array argument is probed reversed and with an
+element below every other appended (#19680), so `a && b` changed to
 `a || b` with only the `(true, true)` and `(false, false)` rows, and
 `s.toLowerCase()` changed to `s` with only a lower-case input,
 `replaceAll` changed to `replace` with only a one-match input, and a `slice`
-bound changed with only an input shorter than both bounds, read
+bound changed with only an input shorter than both bounds, and a dropped
+`sort` with only an already sorted input, read
 unexercised, while a row or input on which the versions differ keeps the
 verdict. `crates/ripr/tests/typescript_literal_inputs_agree.rs` holds the
 production-path positives and negatives; the honesty-corpus fixtures
