@@ -744,7 +744,7 @@ impl ClassifiedProbeEvidence {
             OwnerInputs {
                 integer_names_rebound: context.probe.family == ProbeFamily::ReturnValue
                     && context.owner_fn.is_some_and(|owner| {
-                        !crate::analysis::classify::owner_file_keeps_integer_names(
+                        crate::analysis::classify::owner_uses_rebound_integer_name(
                             owner,
                             context.index,
                         )
@@ -4033,8 +4033,8 @@ fn forwarding_wrapper_invisibility(
     test_summaries: &[&TestSummary],
 ) -> Option<StageEvidence> {
     let (wrapper, arguments) = sole_forwarding_wrapper(index, owner, test_summaries)?;
-    if !crate::analysis::classify::owner_file_keeps_integer_names(owner, index)
-        || !crate::analysis::classify::owner_file_keeps_integer_names(wrapper, index)
+    if crate::analysis::classify::owner_uses_rebound_integer_name(owner, index)
+        || crate::analysis::classify::owner_uses_rebound_integer_name(wrapper, index)
     {
         return None;
     }
@@ -4090,7 +4090,7 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
         test_summaries,
-        crate::analysis::classify::owner_file_keeps_integer_names(owner, index),
+        !crate::analysis::classify::owner_uses_rebound_integer_name(owner, index),
     )? {
         crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput => {
             Some(StageEvidence::new(
