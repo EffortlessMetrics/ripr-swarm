@@ -523,3 +523,61 @@ fn a_same_line_statement_before_the_if_is_read_as_a_possible_rebinding() {
     let other = "pub fn add(x: u32) -> u32 {\n    let y = 9; if x > 5 {\n        y\n    } else {\n        x\n    }\n}\n";
     assert!(branch_guard_of(other, 3).is_some());
 }
+
+#[test]
+fn closest_early_return_reads_only_a_statement_if_whose_block_returns() {
+    // `segment` is the text of a block from its `{` to the seam's line.
+    let read = |segment: &str| closest_early_return(segment).map(|(condition, _)| condition);
+    assert_eq!(
+        read("\n    if x >= 10 {\n        return 3;\n    }\n"),
+        Some("x >= 10".to_string())
+    );
+    // A `return` without a semicolon, after another statement.
+    assert_eq!(
+        read("\n    let y = 1;\n    if x > 2 { log(); return y }\n"),
+        Some("x > 2".to_string())
+    );
+    // The closest qualifying `if` wins; a later non-returning `if` is skipped.
+    assert_eq!(
+        read("\n    if x > 9 {\n        return 1;\n    }\n    if x > 5 {\n        t = 2;\n    }\n"),
+        Some("x > 9".to_string())
+    );
+    for segment in [
+        // No `return` at the block's end.
+        "\n    if x > 9 {\n        t = 2;\n    }\n",
+        "\n    if x > 9 {\n        return_value(1);\n    }\n",
+        // A nested block may leave before the `return`.
+        "\n    if x > 9 {\n        if y { stop(); }\n        return 1;\n    }\n",
+        // An `else if` depends on an earlier condition too.
+        "\n    if y {\n        go();\n    } else if x > 9 {\n        return 1;\n    }\n",
+        // A `let` value, not a statement.
+        "\n    let t = if x > 9 { return 1; } else { 2 };\n",
+        // A closure argument is not at the block's top level.
+        "\n    run(|| { if x > 9 { return 1; } });\n",
+    ] {
+        assert_eq!(read(segment), None, "{segment}");
+    }
+}
+
+#[test]
+fn an_early_return_guard_reads_the_condition_negated() -> Result<(), String> {
+    let source =
+        "pub fn tier(x: u32) -> u32 {\n    if x >= 10 {\n        return 3;\n    }\n    1\n}\n";
+    let facts = facts_for(source);
+    let owner = facts
+        .functions
+        .first()
+        .ok_or("expected the owner function")?;
+    let guard = GuardEntry::establish_after_early_return(&probe_at(5), owner, |_| None)
+        .ok_or("expected the early-return guard")?;
+    assert!(guard.follows_early_return());
+    assert_eq!(guard.block(), "if x >= 10");
+    // Inputs that take the return leave the tail unrun.
+    assert_eq!(
+        inputs_of(&guard, "    tier(10);\n    tier(12);"),
+        Some(vec!["10".to_string(), "12".to_string()])
+    );
+    // One input that falls through runs the tail.
+    assert_eq!(inputs_of(&guard, "    tier(12);\n    tier(9);"), None);
+    Ok(())
+}

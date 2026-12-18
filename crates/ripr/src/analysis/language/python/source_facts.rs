@@ -786,6 +786,26 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         owner.class_facts.import_time_called =
             owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
     }
+    let value_tables: std::collections::HashMap<String, Vec<String>> =
+        super::module_callees::module_value_tables(&module.body)
+            .into_iter()
+            .collect();
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| !owner.value_refs.is_empty())
+    {
+        let held: Vec<String> = owner
+            .value_refs
+            .iter()
+            .filter_map(|name| value_tables.get(name))
+            .flatten()
+            .cloned()
+            .collect();
+        owner.value_refs.extend(held);
+        owner.value_refs.sort();
+        owner.value_refs.dedup();
+    }
     // Calls through an attribute of a typed receiver (#19633), for the owners
     // whose qualified name is theirs alone in this file.
     let receiver_callees = super::receiver_attribute_calls::receiver_method_callees(

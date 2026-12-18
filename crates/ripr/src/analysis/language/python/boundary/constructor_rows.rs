@@ -187,29 +187,7 @@ fn dataclass_inputs(
     if owner.parameters.len() != 1 {
         return None;
     }
-    let header = lines.iter().position(|line| {
-        let trimmed = line.trim_start();
-        leading(line) == 0
-            && (trimmed.starts_with(&format!("class {class}:"))
-                || trimmed.starts_with(&format!("class {class}(")))
-    })?;
-    // Exactly one plain `@dataclass` decorator directly above the class.
-    let mut decorators = Vec::new();
-    for line in lines[..header].iter().rev() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('@') {
-            break;
-        }
-        decorators.push(trimmed);
-    }
-    if !matches!(
-        decorators.as_slice(),
-        ["@dataclass" | "@dataclass()" | "@dataclasses.dataclass" | "@dataclasses.dataclass()"]
-    ) || !lines[header].trim_end().ends_with(':')
-        || lines[header].contains('(')
-    {
-        return None;
-    }
+    let header = plain_dataclass_header(lines, class)?;
     // A store to a field before the guard replaces the constructed value.
     let (_, stored) = method_stores(owner, owner_source, class)?;
     if stored.iter().any(|target| target.starts_with("self.")) {
@@ -281,12 +259,15 @@ fn dataclass_inputs(
     // or inside a class-level `if`) changes the default the field reader
     // took (#18123 review): each field must be bound exactly once.
     let module = parse_module_result(&owner.file, owner_source).ok()?;
+    // `plain_dataclass_header` found exactly one decorator line above it.
     // The line scan stops at a blank or comment line, so a decorator above
     // one is missed: the parsed class must carry that single decorator
     // (#18123 review).
-    if !decorators
-        .first()
-        .is_some_and(|decorator| standard_dataclass_decorator(&module, decorator))
+    let decorator = header
+        .checked_sub(1)
+        .and_then(|above| lines.get(above))
+        .map(|line| line.trim())?;
+    if !standard_dataclass_decorator(&module, decorator)
         || class_definition(&module, class)?.decorator_list.len() != 1
     {
         return None;
@@ -1156,6 +1137,82 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
         }
     }
     false
+}
+
+/// Whether building the owner's class runs the owner (#17856): `__init__` of
+/// a plain top-level class with no bases and no `__new__`, or a `self`-only
+/// `__post_init__` of a plain `@dataclass` that defines neither `__init__` nor
+/// `__new__`. A base, decorator or metaclass could replace construction, so
+/// anything else is read as not run.
+pub(in crate::analysis::language::python) fn construction_runs_owner(
+    owner: &PythonOwner,
+    owner_source: &str,
+) -> bool {
+    let class = owner.class_path.as_str();
+    if owner.owner_kind != Some(OwnerKind::Method)
+        || class.is_empty()
+        || class.contains('.')
+        || owner
+            .class_facts
+            .methods
+            .iter()
+            .any(|name| name == "__new__")
+    {
+        return false;
+    }
+    match owner.name.as_str() {
+        "__init__" => owner.class_facts.plain && owner.class_facts.no_bases,
+        "__post_init__" => {
+            let lines: Vec<&str> = owner_source.lines().collect();
+            owner.parameters.len() == 1
+                && !owner
+                    .class_facts
+                    .methods
+                    .iter()
+                    .any(|name| name == "__init__")
+                && plain_dataclass_header(&lines, class).is_some()
+                // The header scan stops at a blank or comment line; the
+                // parsed class must carry that single decorator (#18123
+                // review).
+                && parse_module_result(&owner.file, owner_source)
+                    .ok()
+                    .and_then(|module| {
+                        class_definition(&module, class)
+                            .map(|definition| definition.decorator_list.len() == 1)
+                    })
+                    .unwrap_or(false)
+        }
+        _ => false,
+    }
+}
+
+/// The line of the sole top-level `class <class>` header with no bases,
+/// directly under exactly one plain `@dataclass` decorator.
+fn plain_dataclass_header(lines: &[&str], class: &str) -> Option<usize> {
+    let is_header = |line: &&str| {
+        let trimmed = line.trim_start();
+        leading(line) == 0
+            && (trimmed.starts_with(&format!("class {class}:"))
+                || trimmed.starts_with(&format!("class {class}(")))
+    };
+    let header = lines.iter().position(is_header)?;
+    if lines.iter().filter(|line| is_header(line)).count() != 1 {
+        return None;
+    }
+    let mut decorators = Vec::new();
+    for line in lines[..header].iter().rev() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('@') {
+            break;
+        }
+        decorators.push(trimmed);
+    }
+    (matches!(
+        decorators.as_slice(),
+        ["@dataclass" | "@dataclass()" | "@dataclasses.dataclass" | "@dataclasses.dataclass()"]
+    ) && lines[header].trim_end().ends_with(':')
+        && !lines[header].contains('('))
+    .then_some(header)
 }
 
 /// The test body's local names bound other than by a plain assignment of a
