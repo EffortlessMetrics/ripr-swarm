@@ -1843,7 +1843,7 @@ fn a_bare_integer_pin_requires_an_unshadowed_width() -> Result<(), String> {
 #[test]
 fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> {
     for (declaration, agrees) in [
-        ("type i32 = u8;", false),
+        ("type i32 = i8;", false),
         ("", true),
         ("type i16 = i8;", true),
         ("use std::collections::*;", true),
