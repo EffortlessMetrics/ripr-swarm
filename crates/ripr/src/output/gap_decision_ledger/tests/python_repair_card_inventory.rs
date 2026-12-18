@@ -128,6 +128,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     (
+        "python_constructor_raise_preceding_statement_no_credit",
+        Orthogonal,
+        1,
+    ),
+    (
         "python_constructor_raise_sibling_assertion_no_credit",
         Orthogonal,
         1,

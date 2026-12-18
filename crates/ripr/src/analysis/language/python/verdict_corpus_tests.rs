@@ -3691,6 +3691,58 @@ fn an_exception_assertion_that_builds_the_class_observes_its_constructor_raise()
     Ok(())
 }
 
+/// #19746 item 3: another statement in the `pytest.raises` body can raise
+/// the expected error before the class is built, or after a constructor
+/// that no longer raises, so the assertion passes with either message and
+/// building the class there earns no constructor raise credit. A body that
+/// is the one construction, bare or bound to a name, keeps it.
+#[test]
+fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -> Result<(), String>
+{
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let header = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n";
+    let withheld = [
+        "        check_retries(-1); Config(retries=-1)\n",
+        "        Config(retries=-1); check_retries(-1)\n",
+        "        [check_retries(-1), Config(retries=-1)]\n",
+        "        check_retries(-1) or Config(retries=-1)\n",
+        "        config = Config(retries=-1); config.check()\n",
+    ];
+    let credited = [
+        "        Config(retries=-1)\n",
+        "        config = Config(retries=-1)\n",
+        "        Config(\n            retries=-1,\n        )\n",
+    ];
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        for body in withheld {
+            let test = test_module(imports, &format!("{header}{body}"));
+            let finding =
+                classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+            assert_ne!(
+                finding.alignment_reason.as_deref(),
+                Some("strong_oracle_observes_constructor_call"),
+                "{body}"
+            );
+        }
+        for body in credited {
+            let test = test_module(imports, &format!("{header}{body}"));
+            let finding =
+                classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+            assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
+            assert_eq!(
+                finding.alignment_reason.as_deref(),
+                Some("strong_oracle_observes_constructor_call"),
+                "{body}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// #17853: the related call already places `now == deadline`; the finding is
 /// weak only because the `self.cache(...)` receiver is not tied to the owner
 /// class, so the next step must not ask for that boundary case again.
