@@ -1718,6 +1718,10 @@ owner and nothing else; it adds no verdict.
 - `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::policy_warnings_are_bounded_with_exact_omitted_count` — bounded `policy_warning=` plus `+K more`.
 - `crates/ripr/src/output/human/agent_suppression_policy_tests.rs::incomplete_analysis_survives_explicit_policy` — `analysis=incomplete` independent of policy.
 - `crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::suppression_policy_is_not_refused_on_agent` — CLI admission for `agent`.
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_empty_policy_discloses_exact_counts_from_foreign_cwd` — foreign-cwd CLI count reconciliation (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_all_suppressed_is_policy_stop_from_foreign_cwd` — all-suppressed policy stop (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_malformed_policy_fails_closed_from_foreign_cwd` — malformed policy refusal (#13185).
+- `crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_live_explain_from_next_preserves_scope_and_policy` — live explain preserves scope and policy (#13185).
 - `crates/ripr/tests/agent_compact_navigation.rs::compact_check_explain_context_journey_preserves_the_selected_subject` — literal built-binary check, explain and context journeys.
 - `crates/ripr/src/output/human/agent_tests.rs::static_limited_run_stops_and_names_the_limit_instead_of_a_gap` — #13594: the limited finding is named by a row with neither `missing=` nor `limit=`; `limits=` and drill-in kept.
 - `crates/ripr/src/output/human/agent_tests.rs::preview_limited_records_with_discriminators_cap_and_count_the_rest` — #13594 positive: discriminator records capped and counted.

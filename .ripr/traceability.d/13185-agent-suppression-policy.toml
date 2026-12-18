@@ -11,9 +11,12 @@ tests = [
   "crates/ripr/src/output/human/agent_suppression_policy_tests.rs::incomplete_analysis_survives_explicit_policy",
   "crates/ripr/src/output/human/agent_suppression_policy_tests.rs::exposed_only_run_without_policy_stays_done",
   "crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::suppression_policy_is_not_refused_on_agent",
-  "crates/ripr/tests/agent_suppression_policy_cli.rs::agent_cli_without_policy_omits_policy_lines",
-  "crates/ripr/tests/agent_suppression_policy_cli.rs::agent_cli_applies_explicit_empty_policy_from_foreign_cwd",
-  "crates/ripr/tests/agent_suppression_policy_cli.rs::agent_cli_refuses_missing_policy_without_success_output",
+  "crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_without_policy_omits_policy_lines",
+  "crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_empty_policy_discloses_exact_counts_from_foreign_cwd",
+  "crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_all_suppressed_is_policy_stop_from_foreign_cwd",
+  "crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_malformed_policy_fails_closed_from_foreign_cwd",
+  "crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_refuses_missing_policy_without_success_output",
+  "crates/ripr/tests/agent_compact_navigation.rs::agent_suppression_policy_cli::agent_cli_live_explain_from_next_preserves_scope_and_policy",
 ]
 code = [
   "crates/ripr/src/cli/commands/check.rs",
