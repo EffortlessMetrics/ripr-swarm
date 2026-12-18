@@ -716,7 +716,10 @@ When either bound stops the walk with a
 caller left unfollowed and no test relates to the helper or to a followed
 caller, the finding is `static_unknown` with the limit
 `python_transitive_reach_unresolved` rather than `no_static_path`: a test may
-call the unfollowed caller. A chain followed to its end with no test on it
+call the unfollowed caller. Its reach stage reads `unknown`, with a summary
+that says test reach is not established, rather than `no` with "0 related
+Python test(s)"; the same holds when the unfollowed caller is a method
+(#19639). A chain followed to its end with no test on it
 stays `no_static_path`. A test the deeper walk relates also counts as a
 path to the owner for the call-variant and constant-arithmetic rules, which
 then leave an `exposed` reading earned by a direct test's oracle in place

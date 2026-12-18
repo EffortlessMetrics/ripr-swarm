@@ -137,7 +137,7 @@ map is:
 | `ripr agent status --attempt <id>` (`agent_attempt_status`; RIPR-SPEC-0217, #4798) | `schema_version` | `0.1` |
 | `ripr agent review-summary` | `schema_version` | `0.1` |
 | `ripr receipt write/check` | `schema_version` | `0.1` |
-| `ripr reports gap-ledger` (`kind: "gap_decision_ledger"`) | `schema_version` | `0.1` |
+| `ripr reports gap-ledger` (`kind: "gap_decision_ledger"`; published as `schemas/ripr/gap-decision-ledger.schema.json`) | `schema_version` | `0.1` |
 | `ripr pr-ledger record` (`kind: "pr_evidence_ledger"`; published as `schemas/ripr/pr-evidence-ledger.schema.json`) | `schema_version` | `0.1` |
 | `ripr feedback record/export` | `schema_version` | `0.1` |
 | badge JSON (`badge-json`, `badge-plus-json`, `repo-badge-json`, `repo-badge-plus-json`; published as `schemas/ripr/badge.schema.json`) | `schema_version` | `0.8` |
@@ -203,6 +203,7 @@ records that distinction.
 | `schemas/ripr/doctor.schema.json` | `0.4` | `crates/ripr/src/output/doctor.rs`; doctor environment report (#5214) |
 | `schemas/ripr/repo-seams.schema.json` | `0.3` | `crates/ripr/src/output/repo_seams.rs` (`REPO_SEAMS_SCHEMA_VERSION`); repository seam inventory (`ripr check --format repo-seams-json`) and its refusal form |
 | `schemas/ripr/repo-exposure.schema.json` | `0.5` | `crates/ripr/src/output/repo_exposure.rs` (`REPO_EXPOSURE_SCHEMA_VERSION`); classified repository seam inventory (`ripr check --format repo-exposure-json` and `ripr pilot`'s `repo-exposure.json`) and its refusal form |
+| `schemas/ripr/gap-decision-ledger.schema.json` | `0.1` | `crates/ripr/src/output/gap_decision_ledger.rs` (`SCHEMA_VERSION`); gap decision ledger (`ripr reports gap-ledger` from `--records`, `--repo-exposure` or `--check-output`, and the ledger `ripr first-pr` writes), including the `blocked` form. `inputs.source_kind` names the route; `records[].projection_eligibility` maps each projection to `{eligible, reason}`. Record strings stay open because `--records` re-renders any GapRecord values |
 | `schemas/ripr/executed-control.schema.json` | `1` | `crates/ripr-contract/src/domain/executed_control.rs` and `crates/ripr/src/output/executed_control.rs`; executed-control obligation/result/packet vocabulary (#4641) |
 | `schemas/ripr/muse-plugin-eval.schema.json` | `muse-plugin-eval-v1` | `xtask/src/reports/dx_scoreboard/muse_plugin.rs`; canonical Muse evaluation record with optional structured observations; [contract](verification/muse-plugin-eval.md) |
 | `schemas/ripr/gate-decision.schema.json` | `0.1` | `crates/ripr/src/output/gate.rs`; gate decision envelope |
@@ -15230,6 +15231,9 @@ Field contract:
   ledger must not infer receipt success from a missing artifact.
   `repair_receipts[].canonical_gap_id` is copied from receipts or
   recommendation provenance when supplied.
+  A receipt that names only its seam takes the canonical gap id the supplied
+  gap decision ledger maps that seam to, when exactly one id is mapped;
+  otherwise it stays null.
 - `coverage_grip_frontier.status` - `available`, `not_available`, or
   `unsupported`.
 - `coverage_grip_frontier.*` - keeps coverage movement separate from RIPR
