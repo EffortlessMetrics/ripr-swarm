@@ -2104,7 +2104,10 @@ read-out: the boolean the classifier uses is derived from the surfaced
   `self`-only `__post_init__` of a plain `@dataclass` (neither class defines
   `__new__`; the dataclass defines no `__init__`), when the related row's own
   strong exception assertion builds that class inside its body through a name
-  bound to the owner's module (#17856).
+  bound to the owner's module (#17856). The `__post_init__` must be a plain
+  `def` with no `yield` or `yield from` (an `async def` or a generator returns
+  unrun), and the decorator must be the standard library's `dataclass`, not a
+  module-level function of that name, which may pass `init=False` (#19746).
   `strong_oracle_observes_removed_type_guard` (`direct`) credits an `__eq__`
   edit that deletes the leading `isinstance(other, <own class>) and` from the
   method's only `return`, when the remaining expression is exactly

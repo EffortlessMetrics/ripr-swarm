@@ -3691,6 +3691,52 @@ fn an_exception_assertion_that_builds_the_class_observes_its_constructor_raise()
     Ok(())
 }
 
+/// #19746: the generated `__init__` calls `__post_init__`, but an `async def`
+/// or a generator returns unrun, and a module-level `dataclass` wrapper may
+/// pass `init=False`, so no raise runs on construction and none is credited.
+#[test]
+fn a_post_init_that_does_not_run_on_construction_gets_no_raise_credit() -> Result<(), String> {
+    let body = "    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let header = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n";
+    let plain = format!("{header}{body}");
+    let asynchronous = format!(
+        "{header}{}",
+        body.replace("    def __post_init__", "    async def __post_init__")
+    );
+    let generator = format!("{header}{body}        yield self.retries\n");
+    let delegating = format!("{header}{body}        yield from ()\n");
+    let wrapper = format!(
+        "import dataclasses\n\n\ndef dataclass(cls):\n    return dataclasses.dataclass(init=False)(cls)\n\n\n@dataclass\nclass Config:\n{body}"
+    );
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let test = test_module(
+        "import pytest\n\nfrom src.shop import Config",
+        "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n",
+    );
+    // Control: the plain synchronous form keeps the constructor credit.
+    let finding = classify_finding_with_source(&plain, 10, old, &test, false, Some(&plain))?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(
+        finding.alignment_reason.as_deref(),
+        Some("strong_oracle_observes_constructor_call")
+    );
+    for (owner, line) in [
+        (&asynchronous, 10),
+        (&generator, 10),
+        (&delegating, 10),
+        (&wrapper, 14),
+    ] {
+        let finding = classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{owner}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+    }
+    Ok(())
+}
+
 /// #17853: the related call already places `now == deadline`; the finding is
 /// weak only because the `self.cache(...)` receiver is not tied to the owner
 /// class, so the next step must not ask for that boundary case again.
