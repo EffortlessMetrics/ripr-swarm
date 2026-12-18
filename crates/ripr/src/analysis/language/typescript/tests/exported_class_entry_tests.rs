@@ -339,3 +339,104 @@ fn a_descriptor_replacement_withholds_the_member() {
     );
     assert_eq!(class_entries(&ctor, "validate").len(), 1);
 }
+
+/// A module-private helper with the same name as the method may be called from
+/// the method without the member header counting as a shadowing declaration
+/// (#19507).
+const SAME_NAMED_HELPER_SRC: &str = "function parse(s: string) {\n  return s.trim();\n}\nexport class Parser {\n  parse(s: string) {\n    return parse(s);\n  }\n}\n";
+
+const PARSE_HELPER_LINE: usize = 2;
+
+#[test]
+fn a_same_named_helper_is_an_entry_of_the_method() {
+    assert_eq!(
+        class_entries(SAME_NAMED_HELPER_SRC, "parse"),
+        [(
+            "parse".to_string(),
+            "Parser".to_string(),
+            TypeScriptMethodKind::Ordinary
+        )]
+    );
+}
+
+fn parser_test_source(body: &str) -> String {
+    format!(
+        "import {{ it, expect }} from 'vitest';\nimport {{ Parser }} from '../src/q';\n\nit('runs', () => {{\n{body}\n}});\n"
+    )
+}
+
+#[test]
+fn a_test_of_the_same_named_wrapper_relates() -> Result<(), String> {
+    let finding = finding_for(
+        "exported-class-same-named-helper",
+        SAME_NAMED_HELPER_SRC,
+        &parser_test_source("  expect(new Parser().parse('  hi  ')).toBe('hi');"),
+        PARSE_HELPER_LINE,
+        "parse",
+    )?;
+    assert_eq!(finding.ripr.reach.state, StageState::Yes);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    Ok(())
+}
+
+#[test]
+fn a_nested_same_named_function_in_the_body_blocks_the_edge() {
+    let nested = "function parse(s: string) {\n  return s.trim();\n}\nexport class Shadowed {\n  run() {\n    function parse(s: string) {\n      return s;\n    }\n    return parse('');\n  }\n}\n";
+    assert!(
+        class_entries(nested, "parse").is_empty(),
+        "a nested function parse must not make run an entry of the top-level parse"
+    );
+    let shadowed_param = "function parse(s: string) {\n  return s.trim();\n}\nexport class Shadowed {\n  wrap(parse: string) {\n    return parse(parse);\n  }\n}\n";
+    assert!(
+        class_entries(shadowed_param, "parse").is_empty(),
+        "a shadowing parameter must not relate the helper through the method"
+    );
+}
+
+#[test]
+fn a_spy_on_an_unrelated_modules_default_does_not_withhold_the_class() -> Result<(), String> {
+    let clock = "export default function now() {\n  return 1;\n}\n";
+    let root = ts_unique_tempdir("exported-class-unrelated-default-spy")?;
+    ts_write_file(&root.join("src/q.ts"), SRC)?;
+    ts_write_file(&root.join("src/clock.ts"), clock)?;
+    let test = format!(
+        "import {{ it, expect, vi }} from 'vitest';\nimport Queue from '../src/q';\nimport * as clockModule from '../src/clock';\n\nit('runs', () => {{\n  vi.spyOn(clockModule, 'default').mockReturnValue(0 as any);\n  expect(() => new Queue(0)).toThrow('zero interval');\n}});\n"
+    );
+    ts_write_file(&root.join("tests/q.test.ts"), &test)?;
+    let line = SRC
+        .lines()
+        .nth(VALIDATE_LINE - 1)
+        .ok_or("missing validate line")?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/q.ts", &[(VALIDATE_LINE, line)])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result
+        .findings
+        .into_iter()
+        .find(|f| {
+            f.probe
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.0.ends_with("::validate"))
+        })
+        .ok_or("expected validate finding")?;
+    assert_eq!(
+        finding.ripr.reach.state,
+        StageState::Yes,
+        "unrelated default spy must not withhold Queue.constructor -> validate"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_spy_on_the_class_module_default_still_withholds() -> Result<(), String> {
+    assert_not_reached(
+        "exported-class-own-module-default-spy",
+        VALIDATE_LINE,
+        "validate",
+        "  vi.spyOn(mod, 'default').mockImplementation(() => ({}) as any);\n  expect(() => new Queue(0)).toThrow('zero interval');",
+    )
+}
