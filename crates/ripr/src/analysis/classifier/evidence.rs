@@ -601,6 +601,23 @@ impl ClassifiedProbeEvidence {
             &mut gathered,
         );
         let mut activation = gathered.activation;
+        // #19799: the same-test pairing of a returned comparison whose
+        // threshold moved reads its boundary rows at the separating input,
+        // as the #19067 stand-in does for a predicate probe.
+        let moved_returned_activation =
+            context.moved_threshold_returned_view.as_ref().map(|view| {
+                activation_and_boundary_input(
+                    view,
+                    context.owner_fn,
+                    &activation_credited,
+                    &flow_sinks,
+                    context.helper_chain.as_ref(),
+                    context.index,
+                    context.workspace_complete,
+                    context.test_value_facts,
+                )
+                .activation
+            });
         let byte_peek_assertion = |test: &TestSummary, assertion: &OracleFact| {
             let change = context.byte_peek_change?;
             if !activation_credited
@@ -2434,8 +2451,11 @@ impl ClassifiedProbeEvidence {
         // #19139: a moved threshold pairs at its separating input, not at
         // the new threshold; the returned-comparison view is a
         // `return_value` probe, which has no moved-threshold stand-in.
-        let pairing_probe = returned_comparison_pairing
+        // #19799: the view pairs at the separating input too.
+        let pairing_probe = context
+            .moved_threshold_returned_view
             .as_ref()
+            .or(returned_comparison_pairing.as_ref())
             .unwrap_or(context.boundary_probe());
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some())
@@ -2517,7 +2537,7 @@ impl ClassifiedProbeEvidence {
                 pairing_probe,
                 context.owner_fn,
                 &test_summaries,
-                &activation,
+                moved_returned_activation.as_ref().unwrap_or(&activation),
                 // #14726: a predicate that sets one record field pairs only
                 // with an assertion every owner-record read of which is
                 // that field or the whole record (#14562).

@@ -483,6 +483,27 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
                 &new_line.text,
             )
         });
+    // #19799: the returned-comparison view of a `return_value` probe pairs
+    // at the same separating input.
+    context.moved_threshold_returned_view = owner_fn
+        .zip(changed_file)
+        .zip(context.owner_sole_change.as_deref())
+        .and_then(|((owner, changed), old_line)| {
+            let mut view = super::classify::returned_comparison_view(probe)?;
+            view.family = ProbeFamily::Predicate;
+            let new_line = changed
+                .added_lines
+                .iter()
+                .find(|added| added.new_side_line == probe.location.line)?;
+            let tests = context.related_test_summaries();
+            super::classify::moved_threshold_boundary_probe(
+                &view,
+                owner,
+                &tests,
+                old_line,
+                &new_line.text,
+            )
+        });
     context.owner_file_changed_lines = changed_file.map(|changed| {
         changed
             .added_lines

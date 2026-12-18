@@ -1,0 +1,13 @@
+# Registers the moved-threshold returned-comparison fixture (#19799) under
+# RIPR-SPEC-0197 and the evidence-promotion honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = [
+  "fixtures/rust_moved_threshold_returned_comparison_pin_at_new_bound",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_moved_threshold_returned_comparison_pin_at_new_bound",
+]
