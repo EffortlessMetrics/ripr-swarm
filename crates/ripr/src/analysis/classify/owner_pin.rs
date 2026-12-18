@@ -2769,13 +2769,13 @@ impl OwnerPinSyntax {
         })
     }
 
-    /// Whether the per-file reading refuses `test` as a whole for a
-    /// top-level statement that always fails (#19186). A cheap pre-check
-    /// for the repo-seam reading (#19208): it reads only `test`'s own file,
-    /// never the workspace macro-site tables (#9211), so a test it clears
-    /// costs no workspace scan. A doctest, a property test or a generated
-    /// test reads `false`.
-    pub(in crate::analysis) fn function_reads_always_failing(
+    /// Whether the per-file reading refuses `test` as a whole for a reason
+    /// the repo grip withholds ([`AssertionRefusal::withholds_repo_grip`]).
+    /// A cheap pre-check for the repo-seam reading (#19208, #19756): it
+    /// reads only `test`'s own file, never the workspace macro-site tables
+    /// (#9211), so a test it clears costs no workspace scan. A doctest, a
+    /// property test or a generated test reads `false`.
+    pub(in crate::analysis) fn function_may_withhold_repo_grip(
         &self,
         test: &TestSummary,
         index: &RustIndex,
@@ -2792,9 +2792,7 @@ impl OwnerPinSyntax {
         };
         self.file_admissions(test, &facts, index, false)
             .function_refusal((test.start_line, test.end_line, &test.name))
-            .is_some_and(|refusal| {
-                matches!(refusal, AssertionContextRefusal::AlwaysFailingStatement(_))
-            })
+            .is_some_and(|refusal| AssertionRefusal::Syntax(refusal.clone()).withholds_repo_grip())
     }
 
     fn context_refusal_inner(
@@ -4407,6 +4405,32 @@ impl AssertionRefusal {
             self,
             Self::Syntax(AssertionContextRefusal::AlwaysFailingStatement(_))
         )
+    }
+
+    /// Whether the repo seam grip withholds an assertion `check` refuses
+    /// for this reason (#19208, #19756): the test's outcome is settled on
+    /// the old source and the changed one alike, so the assertion
+    /// discriminates nothing. That is a statement that always fails, a
+    /// panic-family macro ripr reads as opaque (`std::panic!`), or an
+    /// attribute that settles the outcome (`#[should_panic]`, `#[ignore]`).
+    /// `#[should_panic(expected = ..)]` is not withheld: its expected message
+    /// can still tell the versions apart. A macro name that may be rebound
+    /// is a fail-closed limit in `check`, not a settled outcome, and stays.
+    pub(in crate::analysis) fn withholds_repo_grip(&self) -> bool {
+        match self {
+            Self::Syntax(AssertionContextRefusal::AlwaysFailingStatement(_)) => true,
+            // Only a panic-family macro: any other unseen macro (a snapshot
+            // or third-party assertion) is the oracle the grip reads.
+            Self::Syntax(AssertionContextRefusal::OpaqueMacro(path)) => matches!(
+                path.rsplit("::").next().map(str::trim),
+                Some("panic" | "todo" | "unimplemented" | "unreachable")
+            ),
+            Self::Syntax(AssertionContextRefusal::TestAttribute(attribute)) => {
+                let compact: String = attribute.chars().filter(|c| !c.is_whitespace()).collect();
+                attribute_settles_test_outcome(attribute) && !compact.starts_with("#[should_panic(")
+            }
+            _ => false,
+        }
     }
 
     /// Whether the refusal is an enclosing `cfg` gate on the test (#9643).
