@@ -2460,7 +2460,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     A value-collapsing wrapper is coarse only for the edit it provably hides
     (#17968): `sorted(f(x))` (no `key=` or `reverse=`) when the edit permutes
     the top-level elements of one list, tuple or set display and changes
-    nothing else on the line, `set(f(x))`/`frozenset(f(x))` when it also
+    nothing else on the line, and no element holds a set or dict display in
+    its code (sets order by subset, so `sorted([{2}, {1}])` keeps the input
+    order, #19496), `set(f(x))`/`frozenset(f(x))` when it also
     repeats or drops elements of that display, a case folder (`.lower()`,
     `.upper()`, `.title()`) when the edit changes only the ASCII case of
     string-literal text (swapping one case method for another, such as
@@ -2478,6 +2480,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     `sorted(f(x)[:1])`, where a reorder changes which elements are kept). A
     case edit counts only when every literal on the line is returned text,
     not a key, call argument or f-string field (`d['Key']` to `d['key']`),
+    and no `%` operator sits on the line (`'%s-a' % x` to `'%S-A' % x`
+    changes a format spec, #19496),
     and a literal holding an escaped backslash is never a whitespace edit.
     A bare tuple return (`return a, b` to `return b, a`) is read as the
     tuple display it evaluates to.
@@ -2496,7 +2500,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     opaque-wrapper rule for every edit, not because of this one. Known
     gaps, unchanged from before and still read `exposed` for an edit the
     wrapper hides: a character reorder inside one string under `set(..)`, and a
-    conditional permutation (`return [a, b] if c else [b, a]`); and, for
+    conditional permutation (`return [a, b] if c else [b, a]`). Known
+    lost credit under `sorted` (#19496), since the order depends on runtime
+    values: elements that are names bound to sets or frozensets, a float
+    `nan` among the elements, and equal elements of different identity read
+    with `is` (`sorted([1, True])[0] is True`); and, for
     whitespace, an edge literal that is parenthesised, followed by a
     comment, repeated, inside an f-string, `%` format, implicit
     concatenation or conditional, or under `.strip(..)` with an argument. Wrappers whose effect depends on

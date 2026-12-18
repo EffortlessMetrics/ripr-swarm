@@ -80,6 +80,10 @@ pub(super) struct EditShape {
     /// the distinct elements stay, so `set(..)` / `frozenset(..)` read both
     /// alike.
     pub(super) multiplicity_only: bool,
+    /// As `reorder_only`, and no element holds a set or dict display, so
+    /// `sorted(..)` puts both versions' elements in one order. Sets order by
+    /// subset, so `sorted([{2}, {1}])` keeps the input order (#19496).
+    pub(super) sort_hides_reorder: bool,
     /// The lines differ only in the letter case of string-literal text (or in
     /// which case folder is called), so `.lower()`-style wrappers read both
     /// alike.
@@ -103,13 +107,14 @@ impl EditShape {
         if old == new {
             return Self::default();
         }
-        let (reorder_only, multiplicity_only) = display_edit(old, new);
+        let (reorder_only, multiplicity_only, totally_ordered) = display_edit(old, new);
         let (whitespace_only, leading_whitespace_only, trailing_whitespace_only) =
             whitespace_edit(old, new);
         Self {
             element_only,
             reorder_only,
             multiplicity_only,
+            sort_hides_reorder: reorder_only && totally_ordered,
             // Only literal text may change case. Swapping one case method
             // for another (`.lower()` to `.casefold()`) is a code edit: the
             // two disagree on text such as `ß`, so no folder hides it.
@@ -172,7 +177,9 @@ fn segments(line: &str) -> Vec<Segment> {
 /// yielded text itself: no literal sits in a subscript (`d['Key']`), a call
 /// argument (`s.replace('A', 'x')`) or an f-string field, where changing its
 /// case changes what the code does rather than the case of the result.
-/// Case-folding method calls (`.title()`) are allowed.
+/// Case-folding method calls (`.title()`) are allowed. A `%` operator is
+/// not: the literal may be a format string whose specs change meaning with
+/// case.
 fn case_folds_the_value(line: &str) -> bool {
     let Some(value) = ["return ", "yield "]
         .iter()
@@ -190,7 +197,10 @@ fn case_folds_the_value(line: &str) -> bool {
                 .strip_suffix(['"', '\''])
                 .and_then(|before| before.chars().next_back())
                 .is_some_and(|c| c.is_alphanumeric() || c == '_');
-            !prefixed && !code.contains(['[', ']', '(', ')', '{', '}'])
+            // `'%s-a' % x` to `'%S-A' % x` changes a format spec, not the
+            // case of the result (`%S` raises), so no `%` operator may sit on
+            // the line (#19496).
+            !prefixed && !code.contains(['[', ']', '(', ')', '{', '}', '%'])
         }
     })
 }
@@ -498,9 +508,9 @@ fn is_whole_value(line: &str, display: &Display) -> bool {
 
 /// [`display_edit_once`], also reading a bare tuple return (`return a, b`
 /// to `return b, a`) as the parenthesised display it evaluates to.
-fn display_edit(old: &str, new: &str) -> (bool, bool) {
+fn display_edit(old: &str, new: &str) -> (bool, bool, bool) {
     let shape = display_edit_once(old, new);
-    if shape != (false, false) {
+    if (shape.0, shape.1) != (false, false) {
         return shape;
     }
     match (parenthesize_return(old), parenthesize_return(new)) {
@@ -518,10 +528,11 @@ fn parenthesize_return(line: &str) -> Option<String> {
     })
 }
 
-/// `(reorder_only, multiplicity_only)`: whether the edit only rearranges
-/// (or, for the second, also repeats or drops) top-level elements of one
-/// list/tuple/set display, leaving everything else on the line as it was.
-fn display_edit_once(old: &str, new: &str) -> (bool, bool) {
+/// `(reorder_only, multiplicity_only, no_brace_element)`: whether the edit
+/// only rearranges (or, for the second, also repeats or drops) top-level
+/// elements of one list/tuple/set display, leaving everything else on the
+/// line as it was, and whether no element holds a `{` display in its code.
+fn display_edit_once(old: &str, new: &str) -> (bool, bool, bool) {
     let prefix: usize = old
         .chars()
         .zip(new.chars())
@@ -544,10 +555,10 @@ fn display_edit_once(old: &str, new: &str) -> (bool, bool) {
     };
     let (Some(old_display), Some(new_display)) = (covering(old, old_end), covering(new, new_end))
     else {
-        return (false, false);
+        return (false, false, false);
     };
     if old_display.open != new_display.open || old_display.elements == new_display.elements {
-        return (false, false);
+        return (false, false, false);
     }
     // Reordering `[next(it), next(it) * 10]` changes which value each
     // element sees, so the result is not a permutation of the old one. Only
@@ -558,7 +569,7 @@ fn display_edit_once(old: &str, new: &str) -> (bool, bool) {
         .chain(&new_display.elements)
         .all(|element| runs_no_code(element))
     {
-        return (false, false);
+        return (false, false, false);
     }
     let sorted = |elements: &[String]| {
         let mut elements = elements.to_vec();
@@ -570,9 +581,16 @@ fn display_edit_once(old: &str, new: &str) -> (bool, bool) {
         elements.dedup();
         elements
     };
+    let no_brace = |element: &String| {
+        segments(element).into_iter().all(|segment| match segment {
+            Segment::Code(code) => !code.contains('{'),
+            Segment::Literal(_) => true,
+        })
+    };
     (
         sorted(&old_display.elements) == sorted(&new_display.elements),
         distinct(&old_display.elements) == distinct(&new_display.elements),
+        old_display.elements.iter().all(no_brace),
     )
 }
 
@@ -793,7 +811,7 @@ impl Walk<'_> {
                     // slice (`sorted(f(x)[:1])`) a reorder changes which
                     // elements are kept.
                     (Some("sorted"), [argument]) if self.is_bare_owner_call(argument) => {
-                        coarse || (self.edit.reorder_only && call.keywords.is_empty())
+                        coarse || (self.edit.sort_hides_reorder && call.keywords.is_empty())
                     }
                     (Some("set" | "frozenset"), [argument])
                         if self.is_bare_owner_call(argument) =>
