@@ -1119,9 +1119,27 @@ fn classify_change_for_owner_inner<'a>(
     // A changed `self.<field>` store whose field no `return`/`yield` that can
     // follow it reads cannot reach the returned value, so a bound-receiver
     // assertion on the result observes nothing of it (#19409).
+    // #19495: a changed `self.<field>.append(..)` counts as such a store. When
+    // the recorded-container reader (#16010) can list every reader of the
+    // field, its gap explains the miss and names the reader to assert on, so
+    // the bound-receiver credit stays for that branch to downgrade.
     let unreturned_field_store = owner_source.is_some_and(|source| {
         super::bound_receiver_guard::unreturned_field_store(source, owner, line, line_text)
-    });
+    }) && !matches!(
+        self_container_reader::python_self_container_reader_gap(
+            &self_container_reader::ChangedRecord {
+                text: line_text,
+                old_text: old_line_text,
+                line,
+            },
+            owner,
+            owners,
+            owner_source,
+            &related_candidates,
+            all_tests,
+        ),
+        Some(self_container_reader::ContainerObservation::Gap(_))
+    );
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
