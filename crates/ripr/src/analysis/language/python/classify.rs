@@ -1290,6 +1290,37 @@ fn classify_change_for_owner_inner<'a>(
         },
         None => alignment,
     };
+    // An exception assertion whose body builds the owner's class runs a
+    // constructor dunder the class calls on construction (#17856).
+    let constructor_raise = (module_value.is_empty() && !alignment.observes())
+        .then(|| {
+            owner_source.and_then(|source| {
+                super::constructor_raise::constructor_raise_credit(
+                    owner,
+                    source,
+                    line,
+                    &focus,
+                    &related_candidates,
+                )
+            })
+        })
+        .flatten();
+    let alignment = match constructor_raise {
+        Some(credit) => SinkAlignment {
+            changed_sink: alignment.changed_sink,
+            observed_sink: Some(credit.assertion.text.clone()),
+            oracle_alignment: "direct".to_string(),
+            alignment_reason: "strong_oracle_observes_constructor_call".to_string(),
+            superseded_alignment_reason: None,
+            credited: Some(CreditedAssertion {
+                test_name: credit.test.name.clone(),
+                test_file: credit.test.file.clone(),
+                text: credit.assertion.text.clone(),
+                kind: OracleKind::ExactErrorVariant,
+            }),
+        },
+        None => alignment,
+    };
     let log_evidence = python_log_evidence(
         old_line_text,
         line_text,
@@ -2904,8 +2935,13 @@ fn classify_change_for_owner_inner<'a>(
         && static_limit
             .as_ref()
             .is_some_and(super::static_limits::is_generated_state_machine_limit);
-    let unbound_dunder_reach = unbound_dunder_reach || generated_machine_reach;
-    let reach_state = if unbound_dunder_reach {
+    let caller_walk_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::static_limits::is_caller_chain_cut_limit);
+    let reach_not_established =
+        unbound_dunder_reach || generated_machine_reach || caller_walk_reach;
+    let reach_state = if reach_not_established {
         StageState::Unknown
     } else {
         reach_state
@@ -2913,6 +2949,11 @@ fn classify_change_for_owner_inner<'a>(
     let reach_summary = if generated_machine_reach {
         format!(
             "`{}` is called by a generated Hypothesis state-machine test whose rules the preview adapter does not analyze; test reach is not established.",
+            owner.name
+        )
+    } else if caller_walk_reach {
+        format!(
+            "ripr related no test to `{}` or to any caller it followed, but a caller it did not follow may lead a test here; test reach is not established.",
             owner.name
         )
     } else if unbound_dunder_reach {

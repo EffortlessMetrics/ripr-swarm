@@ -2285,6 +2285,16 @@ pub(super) fn cross_module_reach_limit(
     })
 }
 
+/// Whether `limit` is the caller-walk `python_transitive_reach_unresolved`
+/// limit from [`caller_chain_cut_limit`]: a caller ripr did not follow may
+/// lead a test to the owner, so its reach stage must read `unknown`, never
+/// `no` (#19639). That function is the only producer of this kind as a
+/// `PythonStaticLimit`; the same-class RIPR-SPEC-0201 route sets the kind on
+/// the finding after classification and is not read here.
+pub(super) fn is_caller_chain_cut_limit(limit: &PythonStaticLimit) -> bool {
+    matches!(limit.kind, StaticLimitKind::PythonTransitiveReachUnresolved)
+}
+
 /// A helper no test reaches that a same-file function calls through a
 /// decorator the adapter cannot read as running its function (#19076). Such a
 /// decorator may call, replace or swallow the call, so a test of that caller
