@@ -125,5 +125,18 @@ fn body_only_builds_the_class(body: &[Stmt], local: &str) -> bool {
         }
         _ => return false,
     };
-    matches!(value, Expr::Call(call) if expr_full_name(&call.func).as_deref() == Some(local))
+    // `Config(...)()` calls the built object: only a plain name or dotted
+    // attribute callee is the class build itself.
+    matches!(value, Expr::Call(call) if plain_callee(&call.func)
+        && expr_full_name(&call.func).as_deref() == Some(local))
+}
+
+/// Whether `callee` is a name or a chain of attributes on a name, with no
+/// call anywhere in it.
+fn plain_callee(callee: &Expr) -> bool {
+    match callee {
+        Expr::Name(_) => true,
+        Expr::Attribute(attribute) => plain_callee(&attribute.value),
+        _ => false,
+    }
 }

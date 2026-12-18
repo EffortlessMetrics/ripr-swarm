@@ -3710,6 +3710,8 @@ fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -
         "        [check_retries(-1), Config(retries=-1)]\n",
         "        check_retries(-1) or Config(retries=-1)\n",
         "        config = Config(retries=-1); config.check()\n",
+        "        Config(retries=-1)()\n",
+        "        config = Config(retries=-1)()\n",
     ];
     let credited = [
         "        Config(retries=-1)\n",
