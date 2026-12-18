@@ -155,6 +155,7 @@ use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
 
 mod constant_name;
+mod let_bound_input;
 mod literal_payload;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
