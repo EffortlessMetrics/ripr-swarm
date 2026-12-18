@@ -460,7 +460,11 @@ fn imports_marker_module_as(module: &Mod, lines: &[&str]) -> bool {
     let marker_module = |module: &str| {
         ["typing", "typing_extensions", "dataclasses"]
             .iter()
-            .any(|root| module == *root || module.starts_with(&format!("{root}.")))
+            .any(|root| {
+                module
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
     };
     let mut aliases: Vec<String> = Vec::new();
     if let Mod::Module(module) = module {
@@ -490,11 +494,11 @@ fn imports_marker_module_as(module: &Mod, lines: &[&str]) -> bool {
     // `f(...)`), so only an alias spelled again, anywhere in the file,
     // strings and comments included, makes the rows unsure.
     aliases.iter().any(|alias| {
-        lines
-            .iter()
-            .map(|line| identifier_spellings(line, alias))
-            .sum::<usize>()
-            > 1
+        let mut spellings = 0;
+        lines.iter().any(|line| {
+            spellings += identifier_spellings(line, alias);
+            spellings > 1
+        })
     })
 }
 
