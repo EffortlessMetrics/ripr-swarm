@@ -1842,24 +1842,34 @@ fn a_bare_integer_pin_requires_an_unshadowed_width() -> Result<(), String> {
 
 #[test]
 fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> {
-    for (declaration, agrees) in [
-        ("type i32 = i8;", false),
-        ("", true),
-        ("type i16 = i8;", true),
-        ("use std::collections::*;", true),
+    for (declaration, expect_exposed, expect_same_value) in [
+        ("type i32 = u8;", false, false),
+        ("", false, true),
+        // #19786: file-level integer-name guard blocks the both-versions fold
+        // even when the owner signature uses another width (`i32` here).
+        ("type i16 = i8;", false, false),
+        ("use std::collections::*;", false, false),
     ] {
         let lib = format!(
             "{declaration}\npub fn check(x: i32) -> Option<bool> {{\n    Some(x * 2 > 0)\n}}\n"
         );
+        let asserted = !expect_exposed;
         let test = format!(
-            "use invisible::check;\n#[test]\nfn doubled() {{\n    assert_eq!(check(100), Some({agrees}));\n}}\n"
+            "use invisible::check;\n#[test]\nfn doubled() {{\n    assert_eq!(check(100), Some({asserted}));\n}}\n"
         );
-        let results = findings_at(&lib, 3, "    Some(x > 1)", &test)?;
+        let changed_line = if declaration.is_empty() {
+            3
+        } else {
+            4
+        };
+        let results = findings_at(&lib, changed_line, "    Some(x > 1)", &test)?;
         let finding = return_value(&results)?;
-        if !agrees {
+        if expect_exposed {
             assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        } else {
+            assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
         }
-        assert_eq!(same_value(finding), agrees, "{finding:?}");
+        assert_eq!(same_value(finding), expect_same_value, "{finding:?}");
     }
     Ok(())
 }

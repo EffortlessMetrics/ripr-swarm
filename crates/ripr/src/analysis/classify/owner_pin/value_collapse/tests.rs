@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 
 use super::{change_may_collapse_unproven, changed_part_may_collapse};
+use crate::analysis::classify::owner_file_keeps_integer_names;
 use crate::analysis::facts::compose_fixture_source_roles;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex};
 use crate::analysis::test_grip_evidence::PointerReturnChange;
@@ -120,10 +121,21 @@ fn a_glob_import_beyond_the_parent_refuses_the_both_versions_comparison() -> Res
     let owner = delay_ms_owner(source)?;
     let before = "    200u32.saturating_add(n).max(10)";
     let after = "    200u32.saturating_add(n + 1).max(10)";
-    let comparison =
-        PointerReturnChange::new(&owner, Some(before), after, false).ok_or("comparison builds")?;
+    assert!(
+        !owner_file_keeps_integer_names(&owner, &index),
+        "foreign glob import must refuse trusted integer names"
+    );
+    assert!(changed_part_may_collapse(after, before));
+    let integer_names_trusted = owner_file_keeps_integer_names(&owner, &index);
+    let comparison = PointerReturnChange::new(&owner, Some(before), after, integer_names_trusted)
+        .ok_or("comparison builds")?;
     assert!(!comparison.folds_both_versions());
-    let _ = index;
+    assert!(change_may_collapse_unproven(
+        &owner,
+        after,
+        Some(before),
+        &index
+    ));
     Ok(())
 }
 

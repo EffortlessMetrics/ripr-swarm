@@ -70,15 +70,17 @@ pub(super) fn change_may_collapse_unproven(
     let Some(before) = before else {
         return false;
     };
+    if !changed_part_may_collapse(expression, before) {
+        return false;
+    }
     let integer_names_trusted = super::owner_file_keeps_integer_names(owner, index);
-    changed_part_may_collapse(expression, before)
-        && !crate::analysis::test_grip_evidence::PointerReturnChange::new(
-            owner,
-            Some(before),
-            expression,
-            integer_names_trusted,
-        )
-        .is_some_and(|change| change.folds_both_versions())
+    !crate::analysis::test_grip_evidence::PointerReturnChange::new(
+        owner,
+        Some(before),
+        expression,
+        integer_names_trusted,
+    )
+    .is_some_and(|change| change.folds_both_versions())
 }
 
 /// Whether a collapsing step encloses the part of `expression` that differs
