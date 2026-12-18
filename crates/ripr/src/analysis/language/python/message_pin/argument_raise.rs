@@ -69,7 +69,13 @@ pub(in crate::analysis::language::python) fn python_argument_raise_gap(
             // also a message the owner raised: a pattern that matches it
             // fails after the edit, so it discriminates.
             let (_, new_message) = on_line?;
-            raises.push(single_raise_message(old_line_text)?);
+            // Only a plain literal reads here: an f-string or template old
+            // message has no fixed text to match a pattern against.
+            let (exception, message) = single_raise_message(old_line_text)?;
+            if !message.holes.is_empty() {
+                return None;
+            }
+            raises.push((exception, message.text));
             Some(new_message)
         }
     };
