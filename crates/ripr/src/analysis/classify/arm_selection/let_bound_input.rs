@@ -65,7 +65,7 @@ impl ArmSelector {
         };
         operands.iter().any(|operand| {
             let operand = operand.trim();
-            owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+            owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
                 .into_iter()
                 .filter(|call| call.span == (0, operand.len()))
                 .any(|call| {
