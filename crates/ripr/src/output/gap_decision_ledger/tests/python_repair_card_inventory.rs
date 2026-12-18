@@ -95,6 +95,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_boundary_gap", NoStrongOracle, 1),
     ("python_boundary_setup_side_unrelated_control", Direct, 1),
     ("python_caplog_alias_in_literal", FamilySelection, 1),
+    (
+        "python_class_attr_foreign_reader_no_credit",
+        FamilySelection,
+        1,
+    ),
     ("python_class_attr_text_unobserved", Direct, 1),
     ("python_class_attr_text_unrelated_operand", Direct, 1),
     (
@@ -115,6 +120,16 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     (
         "python_constant_arithmetic_qualified_import_no_exposed_credit",
         DirectThroughModule,
+        1,
+    ),
+    (
+        "python_constructor_raise_argument_call_no_credit",
+        Orthogonal,
+        1,
+    ),
+    (
+        "python_constructor_raise_sibling_assertion_no_credit",
+        Orthogonal,
         1,
     ),
     ("python_cross_test_import_alias", Orthogonal, 1),
@@ -239,6 +254,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_method_result_local_hex_key_weak", Orthogonal, 1),
     (
         "python_method_result_local_nested_sibling_key_weak",
+        Orthogonal,
+        1,
+    ),
+    (
+        "python_method_result_local_overwritten_branch_weak",
         Orthogonal,
         1,
     ),

@@ -176,3 +176,41 @@ assert!(Meter(0).over(100));\n        assert!(!Meter(0).over(99));\n    }\n}\n";
     );
     Ok(())
 }
+
+#[test]
+fn a_crate_alias_or_a_rename_the_test_build_drops_still_types_the_receiver() -> Result<(), String> {
+    // #19509: each spelling names `chan::sender` in a test build, so the
+    // receiver is the changed owner's type.
+    for test in [
+        // `sut` is the workspace crate under another name.
+        "use chan as sut;\nuse sut::sender;\n\n#[test]\nfn sends() {\n    let s = sender::<u32>();\n    assert_eq!(s.send(100), Err(101));\n}\n",
+        // The rename is gone from every test build.
+        "#[cfg(test)]\nuse chan::sender;\n#[cfg(not(test))]\nuse chan::alt::make_rx as sender;\n\n#[test]\nfn sends() {\n    let s = sender::<u32>();\n    assert_eq!(s.send(100), Err(101));\n}\n",
+    ] {
+        assert_eq!(
+            class_with(test)?,
+            ExposureClass::Exposed,
+            "the receiver is the changed owner's type:\n{test}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rename_through_a_crate_alias_or_under_an_unknown_cfg_still_refuses() -> Result<(), String> {
+    for test in [
+        // `sut::make_rx` renamed to `sender` returns a `Receiver`.
+        "use chan::alt as sut;\nuse sut::make_rx as sender;\n\n#[test]\nfn sends() {\n    let s = sender::<u32>();\n    assert_eq!(s.send(100), Ok(()));\n}\n",
+        // A foreign crate under an alias stays foreign.
+        "use std::sync::mpsc as sut;\nuse sut::*;\n\n#[test]\nfn sends() {\n    let (s, _r) = channel::<u32>();\n    assert_eq!(s.send(100), Ok(()));\n}\n",
+        // A feature ripr cannot settle may keep the rename in a test build.
+        "#[cfg(not(feature = \"alt\"))]\nuse chan::sender;\n#[cfg(feature = \"alt\")]\nuse chan::alt::make_rx as sender;\n\n#[test]\nfn sends() {\n    let s = sender::<u32>();\n    assert!(s.send(100).is_ok() || s.send(100).is_err());\n}\n",
+    ] {
+        assert_ne!(
+            class_with(test)?,
+            ExposureClass::Exposed,
+            "the call may not be the workspace factory:\n{test}"
+        );
+    }
+    Ok(())
+}
