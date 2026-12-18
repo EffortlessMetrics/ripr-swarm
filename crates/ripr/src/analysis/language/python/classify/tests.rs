@@ -4912,6 +4912,45 @@ fn matches_neither_pattern_reads_without_a_sibling_raise_or_with_an_unrelated_tr
 }
 
 #[test]
+fn test_side_translation_keeps_exposed_credit() -> Result<(), String> {
+    // #17580 review: a test that catches the raise inside its own assertion
+    // and re-raises it as another class or with other text observes this
+    // message after all (real pytest goes red when it changes), so neither
+    // the other-class nor the matches-neither reading may remove the credit.
+    let head = "import pytest\nimport unittest\nfrom contextlib import contextmanager\nfrom src.subject import check\n";
+    let index = "\ndef test_index():\n    with pytest.raises(IndexError, match=\"must be at most zero\"):\n        try:\n            check(int(\"-1\"))\n        except ValueError as e:\n            raise IndexError(str(e))\n";
+    let unittest_index = "\nclass T(unittest.TestCase):\n    def test_index(self):\n        with self.assertRaisesRegex(IndexError, \"must be at most zero\"):\n            try:\n                check(int(\"-1\"))\n            except ValueError as e:\n                raise IndexError(str(e))\n";
+    let prefixed = "\ndef test_prefixed():\n    with pytest.raises(ValueError, match=\"bad: negative value: must be at most\"):\n        try:\n            check(int(\"-1\"))\n        except ValueError as e:\n            raise ValueError(\"bad: \" + str(e))\n";
+    let wrapper = "\n@contextmanager\ndef as_index():\n    try:\n        yield\n    except ValueError as e:\n        raise IndexError(str(e))\n\ndef test_wrapped():\n    with pytest.raises(IndexError, match=\"must be at most zero\"):\n        with as_index():\n            check(int(\"-1\"))\n";
+    let combined = "\n@contextmanager\ndef as_index():\n    try:\n        yield\n    except ValueError as e:\n        raise IndexError(str(e))\n\ndef test_wrapped():\n    with pytest.raises(IndexError, match=\"must be at most zero\"), as_index():\n        check(int(\"-1\"))\n";
+    let helper = "\ndef run(x):\n    try:\n        return check(x)\n    except ValueError as e:\n        raise IndexError(str(e))\n\ndef test_helper():\n    with pytest.raises(IndexError, match=\"must be at most zero\"):\n        run(int(\"-1\"))\n        check(int(\"-1\"))\n";
+    let method = "\nclass T(unittest.TestCase):\n    def run_check(self, x):\n        try:\n            return check(x)\n        except ValueError as e:\n            raise IndexError(str(e))\n\n    def test_index(self):\n        with self.assertRaisesRegex(IndexError, \"must be at most zero\"):\n            self.run_check(int(\"-1\"))\n            check(int(\"-1\"))\n";
+    for (shape, body) in [
+        ("pytest other class", index),
+        ("unittest other class", unittest_index),
+        ("prefixed message", prefixed),
+        ("nested with", wrapper),
+        ("multi-item with", combined),
+        ("same-file helper", helper),
+        ("self method", method),
+    ] {
+        let tests = format!("{head}{body}");
+        let finding = classify_message_change(SIBLING_SOURCE, &tests)?;
+        assert!(
+            missing_boundary(&finding, "message \"negative value: must be at most zero\"")
+                .is_none(),
+            "{shape}: {finding:?}"
+        );
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{shape}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn sibling_raise_pattern_fails_open_when_the_changed_raise_may_be_wrapped() -> Result<(), String> {
     // A `try` / `with` around the changed raise could re-raise its message
     // wrapped in text the pattern does match, and a raise in a nested `def`

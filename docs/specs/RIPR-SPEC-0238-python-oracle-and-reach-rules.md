@@ -390,7 +390,16 @@ one changed raise only (#12952); the general class-only table row stays weak.
    does catch the raise, a missed credit, never an `exposed` reading for one
    that does not. The wrapper residual above applies here too: a caller or
    decorator outside the owner that re-raises the message as another class
-   (`raise RuntimeError(f"... {error}")`) is not read. In the two-step
+   (`raise RuntimeError(f"... {error}")`) is not read. Test-side translation
+   is read, and both readings (matches neither, another class) then fail
+   open for that assertion (#17580 review): a `try` or `raise` statement
+   anywhere in the related test's body (`except ValueError as e: raise
+   IndexError(str(e))` inside the assertion), a `with` statement whose items
+   are not all exception assertions (a nested or multi-item `with` whose
+   `__exit__` could translate), a call in the assertion's body or callable to
+   a function the test module defines or to a `self.` method other than a
+   unittest `assert*` / `fail*` method, or a same-module forwarder between
+   the test and the owner. In the two-step
    `name = "..."` form, the enclosing-block conditions are read at the
    resolved `raise Exc(name)` line, not the changed assignment. One pattern that matches exactly one of the two
    messages, regex syntax in a pattern, a non-literal pattern, a comparison of

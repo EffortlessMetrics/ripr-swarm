@@ -65,8 +65,8 @@ use super::exception_variant::{
 };
 use super::module_constants::{ModuleBindingFacts, assigned_attributes};
 use super::related_tests::{
-    PythonRelatedCandidate, exception_body_observes_token, import_source_module_matches_owner,
-    module_name_identifies_owner_for,
+    PythonRelatedCandidate, contains_call_name, exception_body_observes_token,
+    import_source_module_matches_owner, module_name_identifies_owner_for,
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
@@ -141,7 +141,14 @@ pub(super) fn python_message_pin_gap(
             // message or the new one, so it observes a different raise
             // whatever its pattern or joined comparison (#17580). Each
             // expected name must be an untouched builtin in the test module.
-            if let Some(classes) = expected_classes(&assertion.text)
+            // Both readings below assume the raise reaches the assertion as
+            // raised. Test-side code may catch it on the way and re-raise it
+            // with another class or text (`except ValueError as e: raise
+            // IndexError(str(e))`), so they fail open when it may (#17580
+            // review).
+            let translated = test_side_may_translate(candidate, assertion);
+            if !translated
+                && let Some(classes) = expected_classes(&assertion.text)
                 && !classes.is_empty()
                 && classes.iter().all(|class| {
                     builtin_class_cannot_catch(class, &new_exception)
@@ -189,7 +196,9 @@ pub(super) fn python_message_pin_gap(
                 // text the pattern does match (#17580 dropped the earlier
                 // sibling-raise requirement: a callee's raise is pinned the
                 // same way).
-                (PatternReading::MissesText, PatternReading::MissesText) if message_is_str() => {
+                (PatternReading::MissesText, PatternReading::MissesText)
+                    if !translated && message_is_str() =>
+                {
                     &mut neither
                 }
                 // One message matches and the other does not: the assertion
@@ -527,6 +536,117 @@ fn builtin_unbound_in_test(candidate: &PythonRelatedCandidate<'_>, name: &str) -
             .iter()
             .all(|import| import.alias != name && import.imported != "*")
         && !related_tests_may_rebind(std::slice::from_ref(candidate), name)
+}
+
+/// Whether code between the related test and the owner may catch the owner's
+/// raise and re-raise it as another class or with other text, so that what
+/// `assertion` sees is not the raise as written (#17580 review). Read
+/// conservatively, so a stray match only fails open:
+///
+/// - a `try` or `raise` statement anywhere in the test body
+///   (`except ValueError as e: raise IndexError(str(e))`, or a nested
+///   context-manager def);
+/// - a `with` statement whose items are not all exception assertions: more
+///   `with` lines than the test's `with`-form exception assertions, or a
+///   multi-item `with` (a context manager's `__exit__` may translate);
+/// - a call, in the assertion's own body or callable, to a function the test
+///   module defines or to a `self.` method other than an assertion (its
+///   handlers are not read here);
+/// - a same-module forwarder between the test and the owner (#19203), whose
+///   own handlers this gate does not read.
+fn test_side_may_translate(
+    candidate: &PythonRelatedCandidate<'_>,
+    assertion: &PythonAssertion,
+) -> bool {
+    let test = candidate.test;
+    if candidate.forwarder.is_some() {
+        return true;
+    }
+    let statement_starts = |keyword: &str| {
+        test.body_text.lines().any(|line| {
+            line.trim_start().strip_prefix(keyword).is_some_and(|rest| {
+                rest.is_empty()
+                    || rest.starts_with(|c: char| c.is_whitespace() || c == ':' || c == '(')
+            })
+        })
+    };
+    if statement_starts("try") || statement_starts("raise") {
+        return true;
+    }
+    let with_lines: Vec<&str> = test
+        .body_text
+        .lines()
+        .map(|line| {
+            let line = line.trim_start();
+            line.strip_prefix("async").map_or(line, str::trim_start)
+        })
+        .filter(|line| {
+            line.strip_prefix("with")
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
+        })
+        .collect();
+    let exception_withs = test
+        .assertions
+        .iter()
+        .filter(|assertion| assertion.exception_body_end.is_some())
+        .count();
+    if with_lines.len() > exception_withs || with_lines.iter().any(|line| with_has_items(line)) {
+        return true;
+    }
+    let observed = [
+        assertion
+            .exception_body_end
+            .and_then(|end| assertion.gate_text.get(..end))
+            .unwrap_or(""),
+        assertion.callable_call.as_deref().unwrap_or(""),
+    ];
+    observed.iter().any(|text| {
+        test.constant_rebinding
+            .helper_names
+            .iter()
+            .any(|helper| contains_call_name(text, helper))
+            || self_method_call(text)
+    })
+}
+
+/// Whether `text` calls a `self.` method that is not one of unittest's own
+/// `assert*` methods.
+fn self_method_call(text: &str) -> bool {
+    text.match_indices("self.").any(|(index, _)| {
+        let rest = text.get(index + "self.".len()..).unwrap_or("");
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect();
+        !name.is_empty()
+            && !name.starts_with("assert")
+            && !name.starts_with("fail")
+            && rest
+                .get(name.len()..)
+                .is_some_and(|after| after.trim_start().starts_with('('))
+    })
+}
+
+/// Whether the `with` header on `line` lists more than one item: a comma at
+/// bracket depth zero before the header's colon. Quotes are skipped roughly;
+/// a header that does not end on this line counts as several items.
+fn with_has_items(line: &str) -> bool {
+    let header = line.trim_start_matches("with").trim_start();
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    for c in header.chars() {
+        match (quote, c) {
+            (Some(open), _) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, ')' | ']' | '}') => depth = depth.saturating_sub(1),
+            (None, ',') if depth == 0 => return true,
+            (None, ':') if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// A raised-type replacement (`raise Old(..)` -> `raise New(..)`) whose strong
