@@ -3743,12 +3743,8 @@ fn reconcile_stage_test_attributions(
         else {
             return true;
         };
-        if entry.role == StageTestAttributionRole::Establishing
-            && row.miss == Some(RelatedTestMiss::NoCallPath)
-        {
-            return false;
-        }
-        true
+        entry.role != StageTestAttributionRole::Establishing
+            || row.miss != Some(RelatedTestMiss::NoCallPath)
     });
 }
 

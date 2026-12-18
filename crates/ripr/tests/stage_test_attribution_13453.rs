@@ -15,7 +15,7 @@ fn check_fixture(name: &str) -> Result<ripr::CheckOutput, String> {
     })
 }
 
-fn evidence_stages<'a>(finding: &'a serde_json::Value) -> Result<&'a serde_json::Value, String> {
+fn evidence_stages(finding: &serde_json::Value) -> Result<&serde_json::Value, String> {
     finding
         .get("evidence_stages")
         .ok_or_else(|| "evidence_stages missing".to_string())
@@ -60,7 +60,7 @@ fn boundary_gap_witness_emits_discriminate_stage_attribution() -> Result<(), Str
         observe
             .get("tests")
             .and_then(serde_json::Value::as_array)
-            .is_some_and(|rows| rows.len() >= 1),
+            .is_some_and(|rows| !rows.is_empty()),
         "{observe}"
     );
     Ok(())
