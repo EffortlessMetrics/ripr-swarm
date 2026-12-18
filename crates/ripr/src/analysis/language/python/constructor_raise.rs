@@ -103,12 +103,12 @@ pub(super) fn constructor_raise_credit<'a>(
 }
 
 /// Whether the exception body is one statement that builds the class
-/// through `local`: the bare call, or its result bound to a plain name. Any
-/// other statement may raise the expected error before the constructor runs
-/// (`check_retries(-1); Config(retries=-1)`) or after a constructor that no
-/// longer raises, so the assertion passes with or without the changed raise
-/// and is not shown to observe it (#19746 item 3). Missed credit for a
-/// longer body is the fail-closed side.
+/// through `local`: the bare call, or its result bound to a plain name
+/// (annotated or not). Any other statement may raise the expected error
+/// before the constructor runs (`check_retries(-1); Config(retries=-1)`) or
+/// after a constructor that no longer raises, so the assertion passes with
+/// or without the changed raise and is not shown to observe it (#19746 item
+/// 3). Missed credit for a longer body is the fail-closed side.
 fn body_only_builds_the_class(body: &[Stmt], local: &str) -> bool {
     let [statement] = body else {
         return false;
@@ -122,6 +122,14 @@ fn body_only_builds_the_class(body: &[Stmt], local: &str) -> bool {
                 .all(|target| matches!(target, Expr::Name(_))) =>
         {
             assign.value.as_ref()
+        }
+        // A local annotation is not evaluated (PEP 526), so
+        // `config: Config = Config(...)` runs only the build.
+        Stmt::AnnAssign(assign) if matches!(assign.target.as_ref(), Expr::Name(_)) => {
+            let Some(value) = assign.value.as_deref() else {
+                return false;
+            };
+            value
         }
         _ => return false,
     };
