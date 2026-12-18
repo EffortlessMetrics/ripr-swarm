@@ -409,9 +409,8 @@ fn a_spy_on_an_unrelated_modules_default_does_not_withhold_the_class() -> Result
     let root = ts_unique_tempdir("exported-class-unrelated-default-spy")?;
     ts_write_file(&root.join("src/q.ts"), SRC)?;
     ts_write_file(&root.join("src/clock.ts"), clock)?;
-    let test = format!(
-        "import {{ it, expect, vi }} from 'vitest';\nimport Queue from '../src/q';\nimport * as clockModule from '../src/clock';\n\nit('runs', () => {{\n  vi.spyOn(clockModule, 'default').mockReturnValue(0 as any);\n  expect(() => new Queue(0)).toThrow('zero interval');\n}});\n"
-    );
+    let test = "import { it, expect, vi } from 'vitest';\nimport Queue from '../src/q';\nimport * as clockModule from '../src/clock';\n\nit('runs', () => {\n  vi.spyOn(clockModule, 'default').mockReturnValue(0 as any);\n  expect(() => new Queue(0)).toThrow('zero interval');\n});\n"
+        .to_string();
     ts_write_file(&root.join("tests/q.test.ts"), &test)?;
     let line = SRC
         .lines()
