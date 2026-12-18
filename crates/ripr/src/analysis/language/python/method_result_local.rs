@@ -20,6 +20,8 @@ use super::related_tests::{is_python_identifier_char, python_text_hides_code};
 use super::sink_alignment::blank_quoted_strings;
 use super::{PythonOwner, PythonTest};
 
+mod nested;
+
 /// Calls that change a container or object in place.
 const MUTATING_METHODS: [&str; 17] = [
     "append",
@@ -72,6 +74,22 @@ pub(super) fn changed_result_selectors(
         Some(old) => changed_line_selectors(line_text, old, &start_nesting),
         None => line_selectors_in(line_text, &start_nesting),
     };
+    // Members the changed line re-values inside a selected dict or keyword
+    // call, so a read below a selector names which member it is (#19685).
+    if let Some(old) = old_line_text {
+        let new_values = stored_values(line_text, &start_nesting);
+        let old_values = stored_values(old, &start_nesting);
+        let mut paths = Vec::new();
+        for selector in &selectors {
+            if let (Some(new_value), Some(old_value)) = (
+                first_value(&new_values, selector),
+                first_value(&old_values, selector),
+            ) {
+                nested::push_changed_member_paths(selector, new_value, old_value, &mut paths);
+            }
+        }
+        push_unique(&mut selectors, paths);
+    }
     // A changed line that stores nothing writes through later stores only
     // when they depend on it (#18730 review): a changed condition through the
     // stores its own branches hold, and a changed `name = ...` through a later
@@ -196,6 +214,30 @@ fn is_condition_line(line: &str) -> bool {
 
 fn indentation(line: &str) -> usize {
     line.len() - line.trim_start().len()
+}
+
+/// The selectors one line writes with the value text each one stores. A
+/// store's value text starts at its `=`; an augmented store's value is not
+/// the stored value, so it lists no member below the selector.
+fn stored_values(line: &str, open: &[Opener]) -> Vec<(String, String)> {
+    scan_line(line, open)
+        .0
+        .into_iter()
+        .map(|(selector, value)| {
+            let stored = match value.strip_prefix('=') {
+                Some(rest) if !rest.starts_with('=') => rest.trim().to_string(),
+                _ => value,
+            };
+            (selector, stored)
+        })
+        .collect()
+}
+
+fn first_value<'v>(values: &'v [(String, String)], selector: &str) -> Option<&'v str> {
+    values
+        .iter()
+        .find(|(name, _)| name == selector)
+        .map(|(_, value)| value.as_str())
 }
 
 fn push_unique(selectors: &mut Vec<String>, more: Vec<String>) {
@@ -547,30 +589,108 @@ pub(super) fn oracle_reads_result_local(
         {
             return false;
         }
-        let rest = &blank[end..];
-        if rest.starts_with('[') {
-            return closing_bracket(&blank, end)
-                .and_then(|close| literal_key(&text[end + 1..close]))
-                .is_some_and(|key| selected(&key));
+        let (first, mut at) = member_step(text, &blank, end);
+        let mut path = match first {
+            MemberStep::Member(key) if selected(&key) => key,
+            MemberStep::Member(_) | MemberStep::Opaque | MemberStep::Call => return false,
+            MemberStep::End => return whole_operand(&blank, idx, end),
+        };
+        // A read that goes on below the selected member observes the change
+        // only through a member the changed line re-values (#19685).
+        loop {
+            let (step, next) = member_step(text, &blank, at);
+            match step {
+                // A method called on the member reads all of it.
+                MemberStep::End | MemberStep::Call => return true,
+                MemberStep::Opaque => return false,
+                MemberStep::Member(key) => {
+                    path = nested::member_path(&path, &key);
+                    if !selected(&path) {
+                        return false;
+                    }
+                    at = next;
+                }
+            }
         }
-        if let Some(args) = rest.strip_prefix(".get(") {
-            let start = end + ".get(".len();
-            let arg_end = args
-                .find([',', ')'])
-                .map_or(text.len(), |offset| start + offset);
-            return literal_key(&text[start..arg_end]).is_some_and(|key| selected(&key));
-        }
-        if let Some(after_dot) = rest.strip_prefix('.') {
-            let name_len = after_dot
-                .chars()
-                .take_while(|ch| is_python_identifier_char(*ch))
-                .map(char::len_utf8)
-                .sum::<usize>();
-            let called = after_dot[name_len..].trim_start().starts_with('(');
-            return name_len > 0 && !called && selected(&after_dot[..name_len]);
-        }
-        whole_operand(&blank, idx, end)
     })
+}
+
+/// One member access after a value in an assertion.
+enum MemberStep {
+    /// `["K"]`, `[0]`, `.get("K")` or `.attr` (not called).
+    Member(String),
+    /// A subscript or `.get` whose key is not a literal, or one the reader
+    /// cannot close.
+    Opaque,
+    /// A method call (`.lower()`, `.items()`) on the value.
+    Call,
+    /// Anything else: the value is read as it is.
+    End,
+}
+
+/// The member access starting at byte `at` of the assertion, and the byte
+/// after it.
+fn member_step(text: &str, blank: &str, at: usize) -> (MemberStep, usize) {
+    let rest = &blank[at..];
+    if rest.starts_with('[') {
+        return match closing_bracket(blank, at) {
+            Some(close) => match literal_key(&text[at + 1..close]) {
+                Some(key) => (MemberStep::Member(key), close + 1),
+                None => (MemberStep::Opaque, close + 1),
+            },
+            None => (MemberStep::Opaque, blank.len()),
+        };
+    }
+    if let Some(args) = rest.strip_prefix(".get(") {
+        let start = at + ".get(".len();
+        let arg_end = args
+            .find([',', ')'])
+            .map_or(text.len(), |offset| start + offset);
+        let Some(close) = closing_paren(blank, start - 1) else {
+            return (MemberStep::Opaque, blank.len());
+        };
+        return match literal_key(&text[start..arg_end]) {
+            Some(key) => (MemberStep::Member(key), close + 1),
+            None => (MemberStep::Opaque, close + 1),
+        };
+    }
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let name_len = after_dot
+            .chars()
+            .take_while(|ch| is_python_identifier_char(*ch))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        let called = after_dot[name_len..].trim_start().starts_with('(');
+        if name_len > 0 && !called {
+            return (
+                MemberStep::Member(after_dot[..name_len].to_string()),
+                at + 1 + name_len,
+            );
+        }
+        if name_len > 0 {
+            return (MemberStep::Call, at);
+        }
+        return (MemberStep::Opaque, blank.len());
+    }
+    (MemberStep::End, at)
+}
+
+/// The byte index of the `)` closing the `(` at `open`, in quote-blanked text.
+fn closing_paren(blank: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, byte) in blank.bytes().enumerate().skip(open) {
+        match byte {
+            b'[' | b'(' | b'{' => depth += 1,
+            b']' | b')' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return (byte == b')').then_some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The local at `idx..end` is a whole comparison operand or a whole argument
