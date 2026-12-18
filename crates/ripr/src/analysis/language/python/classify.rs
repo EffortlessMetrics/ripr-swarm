@@ -1688,14 +1688,47 @@ fn classify_change_for_owner_inner<'a>(
             {
                 return Some(read);
             }
-            python_boundary_evidence(
-                line_text,
-                old_line_text,
-                owner,
-                owner_source,
-                &related_candidates,
-                &focus,
-            )
+            let read = |candidates: &[PythonRelatedCandidate<'_>]| {
+                python_boundary_evidence(
+                    line_text,
+                    old_line_text,
+                    owner,
+                    owner_source,
+                    candidates,
+                    &focus,
+                )
+            };
+            let evidence = read(&related_candidates);
+            // #19441: the boundary rows come from owner calls in related tests
+            // only. A strong test that calls a pure forwarder of the owner
+            // (`check(x)` returning `big(x)`) passes the owner an input no row
+            // holds, so a miss is read again with that test's forwarder calls
+            // as owner rows, as the guarded-arm readers do (#19203).
+            match (evidence, owner_source) {
+                (Some(found), Some(source))
+                    if matches!(
+                        found.activation,
+                        BoundaryActivation::Missing
+                            | BoundaryActivation::UnreadInput
+                            | BoundaryActivation::UnplacedOperand
+                    ) =>
+                {
+                    let forwarded = super::caller_rows::forwarded_caller_candidates(
+                        owner, owners, all_tests, source, &focus,
+                    );
+                    if forwarded.is_empty() {
+                        Some(found)
+                    } else {
+                        let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
+                            .iter()
+                            .copied()
+                            .chain(forwarded)
+                            .collect();
+                        read(&with_forwarded)
+                    }
+                }
+                (evidence, _) => evidence,
+            }
         })
         .flatten()
     });

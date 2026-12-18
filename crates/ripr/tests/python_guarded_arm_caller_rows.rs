@@ -5,7 +5,8 @@
 //! owner row: an input that enters the changed arm refuses the reading, one
 //! that does not keeps it. A caller that is not a pure forwarder, a caller
 //! test with only a weak assertion, or no caller test at all keeps the
-//! reading and its "add a test input" advice.
+//! reading and its "add a test input" advice. The predicate boundary
+//! reading reads forwarded calls the same way (#19441).
 #![cfg(feature = "lang-python")]
 
 use std::fs;
@@ -240,6 +241,59 @@ fn aliased_forwarder_entering_the_arm_refuses_the_unentered_reading() -> Result<
     if out.contains(UNENTERED_ADVICE) {
         return Err(format!(
             "an aliased forwarder call entering the arm must refuse the reading:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+// #19441: the predicate boundary reading has the same row-set hole. Its rows
+// come from owner calls only, so a strong test that calls a pure forwarder
+// on the boundary was told to add the input it already passes.
+const BOUNDARY_SOURCE: &str =
+    "def big(x):\n    return x >= 10\n\n\ndef check(x):\n    return big(x)\n";
+const BOUNDARY_DIFF: &str = "diff --git a/app.py b/app.py\nindex 0000000..1111111 100644\n--- a/app.py\n+++ b/app.py\n@@ -1,2 +1,2 @@\n def big(x):\n-    return x > 10\n+    return x >= 10\n";
+const BOUNDARY_DIRECT_TEST: &str =
+    "from app import big, check\n\n\ndef test_big():\n    assert big(20) is True\n";
+const BOUNDARY_ADVICE: &str =
+    "does not place a related test input at the changed predicate boundary";
+
+#[test]
+fn strong_forwarder_test_on_the_boundary_refuses_the_boundary_reading() -> Result<(), String> {
+    let test = format!(
+        "{BOUNDARY_DIRECT_TEST}\n\ndef test_check_edge():\n    assert check(10) is False\n"
+    );
+    let out = check("boundary-on", BOUNDARY_SOURCE, BOUNDARY_DIFF, &test)?;
+    if out.contains(BOUNDARY_ADVICE) || !is_exposed(&out) {
+        return Err(format!(
+            "a strong test already passes 10 to `big` through `check`:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn strong_forwarder_test_off_the_boundary_keeps_the_boundary_reading() -> Result<(), String> {
+    let test =
+        format!("{BOUNDARY_DIRECT_TEST}\n\ndef test_check_far():\n    assert check(30) is True\n");
+    let out = check("boundary-off", BOUNDARY_SOURCE, BOUNDARY_DIFF, &test)?;
+    if !out.contains(BOUNDARY_ADVICE) || is_exposed(&out) {
+        return Err(format!(
+            "no strong call, direct or forwarded, sits on the boundary:\n{out}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn caller_that_shifts_its_input_keeps_the_boundary_reading() -> Result<(), String> {
+    let source = BOUNDARY_SOURCE.replace("return big(x)", "return big(x + 1)");
+    let test = format!(
+        "{BOUNDARY_DIRECT_TEST}\n\ndef test_check_edge():\n    assert check(10) is False\n"
+    );
+    let out = check("boundary-shift", &source, BOUNDARY_DIFF, &test)?;
+    if !out.contains(BOUNDARY_ADVICE) || is_exposed(&out) {
+        return Err(format!(
+            "`check` changes its input, so its call says nothing certain about `big`'s:\n{out}"
         ));
     }
     Ok(())
