@@ -945,9 +945,8 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<(Vec<ChainSte
             let preceding = trim_end_index(masked, name_start);
             let whole = preceding == 0
                 || !matches!(masked[preceding - 1], ')' | ']' | '.' | '}' | '?' | '!');
-            let inner: String = new[open + 1..end - 1].iter().collect();
-            let inner_masked: String = masked[open + 1..end - 1].iter().collect();
-            let (base, literal) = whole.then(|| literal_concat(&inner, &inner_masked))??;
+            let (base, literal) = whole
+                .then(|| literal_concat(&new[open + 1..end - 1], &masked[open + 1..end - 1]))??;
             steps.push(ChainStep::Concat(literal));
             return Some((steps, base));
         }
@@ -986,17 +985,24 @@ fn chain_steps(new: &[char], masked: &[char], at: usize) -> Option<(Vec<ChainSte
 /// `"text" + name` concatenation joins, when the expression is exactly that
 /// (one `+` outside string literals, a plain string with no escape on one
 /// side and a whole name or member path on the other).
-fn literal_concat(inner: &str, inner_masked: &str) -> Option<(String, String)> {
-    let mut plus = inner_masked.match_indices('+');
+fn literal_concat(inner: &[char], inner_masked: &[char]) -> Option<(String, String)> {
+    // `new` and `masked` align by character, not by byte: the split point
+    // is a character index read from the masked text.
+    let mut plus = inner_masked
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| **ch == '+');
     let (at, _) = plus.next()?;
     if plus.next().is_some() {
         return None;
     }
-    let (left, right) = (inner[..at].trim(), inner[at + 1..].trim());
+    let left: String = inner[..at].iter().collect();
+    let right: String = inner[at + 1..].iter().collect();
     let pair = |name: &str, literal: &str| {
         let literal = plain_string_literal(literal)?;
         identifier_path(name).then(|| (name.to_string(), literal))
     };
+    let (left, right) = (left.trim(), right.trim());
     pair(left, right).or_else(|| pair(right, left))
 }
 

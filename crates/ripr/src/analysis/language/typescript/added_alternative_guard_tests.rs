@@ -501,6 +501,18 @@ fn appended_replace_widens_its_activating_set_only_where_exact() -> Result<(), S
             r#".replace(/;/g, "")"#,
             (strings(&[";"]), false),
         ),
+        // Multi-byte text before the `+`: the split is by character, so
+        // the base still reads as `s`.
+        (
+            r#"("€€" + s)"#,
+            r#".replace(/;/g, "")"#,
+            (strings(&[";"]), false),
+        ),
+        (
+            r#"("€;" + s)"#,
+            r#".replace(/;/g, "")"#,
+            (strings(&[""]), false),
+        ),
         (
             r#"encode(s)"#,
             r#".replace(/~/g, "")"#,
