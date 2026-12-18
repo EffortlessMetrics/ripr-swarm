@@ -226,9 +226,12 @@ fn an_alias_inside_a_sibling_test_leaves_this_annotation_alone() -> Result<(), S
         ExposureClass::Exposed,
         "the sibling's alias cannot reach this annotation"
     );
-    // Controls: the same alias in this test's own body, or at the root,
-    // still reaches the annotation.
+    // Controls: the same alias in this test's own body, at the root, or in
+    // a helper whose body the test runs (and whose annotation is read with
+    // the helper's own lines) still reaches the annotation.
     for test in [
+        "use chan::*;\n\nfn helper() {\n    type Sender<T> = Receiver<T>;\n    let (_a, b) = channel::<u32>();\n    let s: Sender<u32> = b;\n    assert_eq!(s.send(100), Ok(()));\n}\n\n#[test]\nfn sends() {\n    helper();\n}\n",
+        "use chan::*;\n\n#[test]\nfn other() {\n    type Sender<T> = Receiver<T>;\n    let (_a, b) = channel::<u32>();\n    let s: Sender<u32> = b;\n    assert_eq!(s.send(100), Ok(()));\n}\n\n#[test]\nfn sends() {\n    other();\n}\n",
         "use chan::*;\n\n#[test]\nfn other() {\n    let (s, _r) = channel::<u32>();\n    assert!(s.send(1).is_ok());\n}\n\n#[test]\nfn sends() {\n    type Sender<T> = Receiver<T>;\n    let (_a, s): (chan::Sender<u32>, Sender<u32>) = channel();\n    assert_eq!(s.send(100), Ok(()));\n}\n",
         "use chan::*;\ntype Sender<T> = Receiver<T>;\n\n#[test]\nfn other() {\n    let (_a, b) = channel::<u32>();\n    assert!(b.send(1).is_ok());\n}\n\n#[test]\nfn sends() {\n    let (_a, b) = channel::<u32>();\n    let s: Sender<u32> = b;\n    assert_eq!(s.send(100), Ok(()));\n}\n",
     ] {

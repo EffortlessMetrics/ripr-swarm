@@ -161,31 +161,24 @@ pub(super) fn file_root_rebinds_free_function(index: &RustIndex, file: &Path, na
     foreign_glob && !workspace_source
 }
 
-/// The test's first and last line for [`file_respells_type`], or `None`
-/// for a macro-generated test, whose lines are the invocation's rather than
-/// its body's.
-pub(super) fn test_lines(test: &TestSummary) -> Option<(usize, usize)> {
-    test.generated
-        .is_none()
-        .then_some((test.start_line, test.end_line))
-}
-
 /// Whether `file` declares a type alias named `ty` outside an `impl`/`trait`
-/// body in a scope that can reach the test at `test_lines` (its first and
-/// last line), or renames another item to `ty` anywhere in the file. A file the index does not
+/// body in a scope that can reach `test`, or renames another item to `ty`
+/// anywhere in the file. A file the index does not
 /// hold has nothing to read and respells nothing.
 ///
 /// #19509: a type alias inside a function body is block-scoped, so one
-/// inside another function (a sibling test) cannot reach this test.
-/// Module-level aliases count wherever they are, and so does every alias
-/// when `test_lines` is `None` (a macro-generated test, whose lines are the
-/// invocation's). Renames are read file-wide as before: other receiver
-/// readers refuse a `use .. as` in a sibling body too.
+/// inside a sibling test (a test-attributed function wholly outside this
+/// test's lines, which this test's body does not name) cannot reach this
+/// test. Module-level aliases count wherever they are, and so do aliases in
+/// any other function, since a helper's annotations can be read with the
+/// helper's own lines, and every alias for a macro-generated test, whose
+/// lines are the invocation's. Renames are read file-wide as before: other
+/// receiver readers refuse a `use .. as` in a sibling body too.
 pub(super) fn file_respells_type(
     index: &RustIndex,
     file: &Path,
     ty: &str,
-    test_lines: Option<(usize, usize)>,
+    test: &TestSummary,
 ) -> bool {
     let Some(source) = index
         .files()
@@ -206,8 +199,13 @@ pub(super) fn file_respells_type(
             .get(..offset)
             .map_or(0, |before| before.matches('\n').count() + 1)
     };
-    // The alias's nearest enclosing function lies wholly outside the test,
-    // so its block scope cannot hold the test's annotation.
+    // The alias's nearest enclosing function is another test, wholly
+    // outside this one and not called by it, so its block scope cannot hold
+    // the annotation this test reads.
+    let test_lines = test
+        .generated
+        .is_none()
+        .then_some((test.start_line, test.end_line));
     let out_of_reach = |node: &SyntaxNode| {
         test_lines.is_some_and(|(first, last)| {
             node.ancestors()
@@ -218,7 +216,14 @@ pub(super) fn file_respells_type(
                         line_of(usize::from(range.start())),
                         line_of(usize::from(range.end())),
                     );
-                    end < first || start > last
+                    (end < first || start > last)
+                        && crate::analysis::syntax::ra::has_test_attribute(&function)
+                        && function.name().is_some_and(|name| {
+                            !test
+                                .body
+                                .as_str()
+                                .contains(name.text().trim_start_matches("r#"))
+                        })
                 })
         })
     };
