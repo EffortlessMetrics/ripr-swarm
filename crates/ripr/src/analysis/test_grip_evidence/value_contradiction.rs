@@ -590,13 +590,24 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     after: &str,
     tests: &[&TestSummary],
 ) -> Option<InvisibilityReason> {
-    change_is_invisible_at_receiver_discriminants(owner, before, after, tests, None)
+    change_is_invisible_at_receiver(owner, before, after, tests, ReceiverReadings::default())
+}
+
+/// What the owner's file establishes about its receiver, for reading a call
+/// whose receiver the assertion does not spell as a literal.
+#[derive(Clone, Copy, Default)]
+pub(in crate::analysis) struct ReceiverReadings<'a> {
+    /// #17347: the declared discriminants of a fieldless self enum.
+    pub(in crate::analysis) discriminants: Option<&'a ReceiverDiscriminants>,
+    /// #18865: the constructors of a tuple-struct self type.
+    pub(in crate::analysis) constructors: Option<&'a ReceiverConstructors>,
 }
 
 /// [`change_is_invisible_to_every_assertion`], also reading a method that
 /// uses its receiver only as `*self as <int>` when `discriminants` carries
 /// its self enum's declared discriminants (#17347): each `Type::Variant.name()`
 /// call is folded at that variant's discriminant. See [`enum_cast_receiver`].
+#[cfg(test)]
 pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     owner: &FunctionSummary,
     before: &str,
@@ -604,6 +615,27 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
     tests: &[&TestSummary],
     discriminants: Option<&ReceiverDiscriminants>,
 ) -> Option<InvisibilityReason> {
+    let receiver = ReceiverReadings {
+        discriminants,
+        constructors: None,
+    };
+    change_is_invisible_at_receiver(owner, before, after, tests, receiver)
+}
+
+/// [`change_is_invisible_at_receiver_discriminants`], also reading a call
+/// whose receiver one of the self type's own constructors builds at literal
+/// arguments (#18865). See [`constructor_receiver`].
+pub(in crate::analysis) fn change_is_invisible_at_receiver(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    tests: &[&TestSummary],
+    receiver: ReceiverReadings<'_>,
+) -> Option<InvisibilityReason> {
+    let ReceiverReadings {
+        discriminants,
+        constructors,
+    } = receiver;
     let current = owner.body.as_str();
     if tests.is_empty() || before == after || current.matches(after).count() != 1 {
         return None;
@@ -767,7 +799,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
                         discriminants.variant_call_argument(actual, &owner.name)
                     })
                     .map(|value| (None, vec![value.to_string()])),
-                Some(self_type) => literal_receiver_call(actual, self_type, &owner.name)
+                Some(self_type) => receiver_call(actual, self_type, &owner.name, constructors)
                     .map(|(receiver, arguments)| (Some(receiver), arguments)),
                 None => owner_call_arguments(actual, &owner.name)
                     .or_else(|| wrapped_owner_call_arguments(actual, &owner.name))
@@ -888,6 +920,20 @@ pub(in crate::analysis) fn owner_change_visibility(
     tests: &[&TestSummary],
     owner_has_other_callers: bool,
 ) -> RangeChangeVisibility {
+    owner_change_visibility_at_receiver(owner, baseline, tests, owner_has_other_callers, None)
+}
+
+/// [`owner_change_visibility`], also reading a method call on a receiver one
+/// of the self type's own `constructors` builds from literals (#18865). A
+/// receiver call is only ever read as agreeing, so the wider reading can
+/// withhold credit and never grants it.
+pub(in crate::analysis) fn owner_change_visibility_at_receiver(
+    owner: &FunctionSummary,
+    baseline: &str,
+    tests: &[&TestSummary],
+    owner_has_other_callers: bool,
+    constructors: Option<&ReceiverConstructors>,
+) -> RangeChangeVisibility {
     let current = owner.body.as_str();
     if current == baseline {
         return RangeChangeVisibility::NotEstablished;
@@ -914,7 +960,7 @@ pub(in crate::analysis) fn owner_change_visibility(
             let (receiver, arguments) = match self_type.filter(|_| current_fold.has_receiver()) {
                 Some(self_type) => {
                     let (receiver, arguments) =
-                        literal_receiver_call(called, self_type, &owner.name)?;
+                        receiver_call(called, self_type, &owner.name, constructors)?;
                     (Some(receiver), arguments)
                 }
                 None => (None, owner_call_arguments(called, &owner.name)?),
@@ -2507,7 +2553,9 @@ impl FoldPlan {
 mod branch_index;
 mod branch_line;
 mod call_wrapper_peel;
+mod constructor_receiver;
 mod enum_cast_receiver;
+pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 mod let_bound_argument;
 mod module_const_inline;
@@ -2515,7 +2563,7 @@ mod owner_fold;
 mod tuple_guard;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
-use owner_fold::{Folded, OwnerFold, literal_receiver_call};
+use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;
 
