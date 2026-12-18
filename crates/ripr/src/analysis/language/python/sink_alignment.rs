@@ -417,21 +417,6 @@ pub(super) fn owner_global_names(owner_source: &str, owner: &PythonOwner) -> Vec
     names
 }
 
-/// The attribute spelling a test uses to read an owner's module global:
-/// `status.code` for `code` in `app/status.py`, `app.code` for one in
-/// `app/__init__.py`. A bare `code` in a test is its own binding (a
-/// `from app.status import code` copy does not see a later rebinding), and
-/// `response.code` is another object's field, so neither observes it (#17644).
-fn module_global_token(owner: &PythonOwner, name: &str) -> Option<String> {
-    let stem = owner.file.file_stem()?.to_str()?;
-    let module = if stem == "__init__" {
-        owner.file.parent()?.file_name()?.to_str()?
-    } else {
-        stem
-    };
-    Some(format!("{module}.{name}"))
-}
-
 /// Parse a dict-literal line (a `return {...}` or `lhs = {...}`) into its top-level
 /// `(key, value)` pairs. Keys are unquoted; values keep their source text. Returns
 /// `None` if the line has no `{...}` body or no parseable fields.
@@ -1732,6 +1717,7 @@ pub(super) fn sink_alignment_and_rows(
     // discriminate the change. When the old line is unavailable (a pure addition),
     // every token is part of the delta.
     let mut fallback_parameter_tokens: Vec<String> = Vec::new();
+    let mut global_target: Option<String> = None;
     let delta_tokens: Vec<String> = match old_line_text {
         Some(old) => {
             let old_tokens: std::collections::BTreeSet<String> =
@@ -1771,21 +1757,18 @@ pub(super) fn sink_alignment_and_rows(
                     // (`code = 200 if ok else 503`) writes a name no test can
                     // read; the same word in an assertion (`response.code`) is
                     // another object's field, not this sink (#17644).
-                    // A name the owner declares `global` is module state, read
-                    // only as `<module>.<name>`: the token becomes that
-                    // spelling, so `response.code` still does not match it.
+                    // A name the owner declares `global` is module state. It
+                    // leaves the token group too, and is credited only where a
+                    // test reads it through a module it imports
+                    // (`global_target_read`).
                     let local_target = function_local_assignment_target(line_text, owner);
-                    let global_target = local_target
-                        .filter(|name| module_globals.iter().any(|declared| declared == name));
+                    global_target = local_target
+                        .filter(|name| module_globals.iter().any(|declared| declared == name))
+                        .map(str::to_string);
                     let (parameters, others): (Vec<String>, Vec<String>) = change_only
                         .iter()
-                        .filter_map(|token| {
-                            if local_target != Some(token.as_str()) {
-                                Some(token.clone())
-                            } else {
-                                global_target.and_then(|name| module_global_token(owner, name))
-                            }
-                        })
+                        .filter(|token| local_target != Some(token.as_str()))
+                        .cloned()
                         .partition(|token| {
                             owner
                                 .parameters
@@ -1849,6 +1832,21 @@ pub(super) fn sink_alignment_and_rows(
         } else {
             observes(unit, group)
         }
+    };
+    // A module global the owner rebinds is read only as an attribute of a
+    // module the test imports (`app.status.code` after `import app.status`).
+    // A bare `code` from `from app.status import code` is a copy taken at
+    // import, and `response.code` or a test local named `status` is another
+    // object, so neither observes it (#17644). The spellings come from the
+    // test's own import provenance, which refuses a rebound alias.
+    let global_target_read = |unit: &AlignmentUnit<'_>| -> bool {
+        let (Some(name), Some(test)) = (global_target.as_deref(), unit.test) else {
+            return false;
+        };
+        super::related_tests::module_callees_named(test, owner, name, false)
+            .iter()
+            .filter(|spelling| spelling.contains('.'))
+            .any(|spelling| observes_body_scoped(unit, std::slice::from_ref(spelling)))
     };
     let observes_imported_owner_body_scoped =
         |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
@@ -2359,7 +2357,8 @@ pub(super) fn sink_alignment_and_rows(
             &|unit| {
                 (observes_body_scoped(unit, &delta_tokens)
                     || (matches!(unit.kind, OracleKind::ExactErrorVariant)
-                        && observes_body_scoped(unit, &fallback_parameter_tokens)))
+                        && observes_body_scoped(unit, &fallback_parameter_tokens))
+                    || global_target_read(unit))
                     && change_only_credit_ok(unit)
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).
