@@ -6079,51 +6079,104 @@ pub(crate) fn test_fabricated_spy_targets_exported_class_module(
             let after_open = &body[idx + needle.len()..];
             let property_ok = spy_call_targets_name(after_open, class_name)
                 || (default_export && spy_call_targets_name(after_open, "default"));
-            if !property_ok {
+            if !property_ok || !owner_spy_call_fabricated(body, idx, after_open) {
                 return false;
             }
-            let Some(local) = spy_call_first_argument_local(after_open) else {
-                return false;
-            };
-            owner_spy_call_fabricated(body, idx, after_open)
-                && spy_target_local_imports_owner_module(
-                    test,
-                    &local,
-                    &owner_module,
-                    alias_map,
-                    workspace_root,
-                )
+            fabricated_spy_targets_class_owner_module(
+                test,
+                spy_call_first_argument_local(after_open).as_deref(),
+                &owner_module,
+                alias_map,
+                workspace_root,
+            )
         })
     })
 }
 
 fn spy_call_first_argument_local(after_open: &str) -> Option<String> {
     let close = spy_call_close_offset(after_open)?;
+    let masked = super::tests_extract::mask_comments_and_strings_text(&after_open[..close]);
     super::function_replacement::root_identifier(
-        super::function_replacement::top_level_arguments(&after_open[..close])
+        super::function_replacement::top_level_arguments(&masked)
             .first()
             .copied()?,
     )
     .map(str::to_string)
 }
 
-fn spy_target_local_imports_owner_module(
+/// When a fabricated spy names the class or its default export, withhold unless
+/// the spy target is provably a static import of another module.
+fn fabricated_spy_targets_class_owner_module(
+    test: &TypeScriptTest,
+    local: Option<&str>,
+    owner_module: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(local) = local else {
+        return true;
+    };
+    if let Some(module) = spy_target_static_import_module(test, local, alias_map, workspace_root) {
+        return module == owner_module;
+    }
+    if dynamic_import_binding_targets_module(test, local, owner_module, alias_map, workspace_root) {
+        return true;
+    }
+    true
+}
+
+fn spy_target_static_import_module(
+    test: &TypeScriptTest,
+    local: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    test.imports_in_file.iter().find_map(|import| {
+        if import.local != local {
+            return None;
+        }
+        normalized_relative_import_module(&test.file, &import.source, alias_map, workspace_root)
+    })
+}
+
+fn dynamic_import_binding_targets_module(
     test: &TypeScriptTest,
     local: &str,
     owner_module: &str,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    test.imports_in_file.iter().any(|import| {
-        import.local == local
-            && normalized_relative_import_module(
-                &test.file,
-                &import.source,
-                alias_map,
-                workspace_root,
-            )
+    let body = &test.body_text;
+    let mut from = 0usize;
+    while let Some(rel) = body[from..].find("import(") {
+        let at = from + rel;
+        from = at + "import(".len();
+        if body[..at]
+            .chars()
+            .next_back()
+            .is_some_and(is_javascript_identifier_char)
+        {
+            continue;
+        }
+        if line_prefix_looks_like_comment_or_string(body, at) || inside_block_comment(body, at) {
+            continue;
+        }
+        let Some(specifier) = quoted_literal_after(body, from) else {
+            continue;
+        };
+        let Some(binding) = awaited_import_binding_before(body, at) else {
+            continue;
+        };
+        if binding != local {
+            continue;
+        }
+        if normalized_relative_import_module(&test.file, &specifier, alias_map, workspace_root)
             .is_some_and(|resolved| resolved == owner_module)
-    })
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn test_spies_owner_with_fabrication_for_owner(

@@ -177,14 +177,7 @@ pub(super) fn exported_class_members<'s>(
             }
             let text = span_text(source, method.span);
             let shadow_scope = member_shadow_scope(source, &method.value);
-            let calls = match method.value.body.as_ref() {
-                Some(body) => {
-                    let returned = returned_functions(&body.statements);
-                    let dormant = returned_generators(&body.statements);
-                    blank_spans(text, method.span.start, returned.iter().chain(&dormant))
-                }
-                None => std::borrow::Cow::Borrowed(text),
-            };
+            let calls = member_calls_text(source, method.span, &method.value);
             members.push(ExportedClassMember {
                 key: format!("{class_name}::{name}"),
                 entry: TypeScriptModuleEntry {
@@ -228,6 +221,26 @@ fn span_text(source: &str, span: oxc_span::Span) -> &str {
     source
         .get(span.start as usize..span.end as usize)
         .unwrap_or_default()
+}
+
+/// Executable call text for a member entry: formal parameters and body, with
+/// the member key/header and returned nested functions blanked (#19507).
+fn member_calls_text<'s>(
+    source: &'s str,
+    method_span: oxc_span::Span,
+    function: &Function<'s>,
+) -> std::borrow::Cow<'s, str> {
+    let text = span_text(source, method_span);
+    let base = method_span.start;
+    let mut blanks: Vec<oxc_span::Span> = Vec::new();
+    if function.params.span.start > base {
+        blanks.push(oxc_span::Span::new(base, function.params.span.start));
+    }
+    if let Some(body) = &function.body {
+        blanks.extend(returned_functions(&body.statements));
+        blanks.extend(returned_generators(&body.statements));
+    }
+    blank_spans(text, base, blanks.iter())
 }
 
 /// Source slices for formal parameters and the body, excluding the member key

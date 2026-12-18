@@ -347,6 +347,16 @@ const SAME_NAMED_HELPER_SRC: &str = "function parse(s: string) {\n  return s.tri
 
 const PARSE_HELPER_LINE: usize = 2;
 
+const IDENTITY_PARSE_SRC: &str = "function parse(s: string) {\n  return s.trim();\n}\nexport class Parser {\n  parse(s: string) {\n    return s;\n  }\n}\n";
+
+#[test]
+fn a_same_named_method_that_never_calls_the_helper_is_not_an_entry() {
+    assert!(
+        class_entries(IDENTITY_PARSE_SRC, "parse").is_empty(),
+        "the method header must not create a call edge to the top-level parse helper"
+    );
+}
+
 #[test]
 fn a_same_named_helper_is_an_entry_of_the_method() {
     assert_eq!(
@@ -448,4 +458,49 @@ fn a_spy_on_the_class_module_default_still_withholds() -> Result<(), String> {
         "validate",
         "  vi.spyOn(mod, 'default').mockImplementation(() => ({}) as any);\n  expect(() => new Queue(0)).toThrow('zero interval');",
     )
+}
+
+#[test]
+fn a_commented_spy_target_on_the_class_module_still_withholds() -> Result<(), String> {
+    assert_not_reached(
+        "exported-class-commented-spy-target",
+        VALIDATE_LINE,
+        "validate",
+        "  vi.spyOn(mod /* ns */, 'default').mockImplementation(() => ({}) as any);\n  expect(() => new Queue(0)).toThrow('zero interval');",
+    )
+}
+
+#[test]
+fn a_dynamic_import_fabricated_default_spy_withholds_the_class() -> Result<(), String> {
+    let root = ts_unique_tempdir("exported-class-dynamic-import-spy")?;
+    ts_write_file(&root.join("src/q.ts"), SRC)?;
+    let test = "import { it, expect, vi } from 'vitest';\nimport Queue from '../src/q';\n\nit('runs', async () => {\n  const mod = await import('../src/q');\n  vi.spyOn(mod, 'default').mockImplementation(() => ({}) as any);\n  expect(() => new Queue(0)).toThrow('zero interval');\n});\n"
+        .to_string();
+    ts_write_file(&root.join("tests/q.test.ts"), &test)?;
+    let line = SRC
+        .lines()
+        .nth(VALIDATE_LINE - 1)
+        .ok_or("missing validate line")?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/q.ts", &[(VALIDATE_LINE, line)])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result
+        .findings
+        .into_iter()
+        .find(|f| {
+            f.probe
+                .owner
+                .as_ref()
+                .is_some_and(|o| o.0.ends_with("::validate"))
+        })
+        .ok_or("expected validate finding")?;
+    assert_ne!(
+        finding.ripr.reach.state,
+        StageState::Yes,
+        "dynamic-import fabricated default spy must withhold constructor reach"
+    );
+    Ok(())
 }
