@@ -10,7 +10,7 @@ tests = [
   "crates/ripr/src/output/stage_rows/tests.rs::same_line_distinct_oracle_text_resolves_the_matching_row",
   "crates/ripr/src/output/stage_rows/tests.rs::outside_window_identity_is_emitted_without_substituting_another_row",
   "crates/ripr/src/output/stage_rows/tests.rs::attributed_row_beyond_json_related_tests_window_emits_outside_window",
-  "crates/ripr/src/analysis/classifier/evidence.rs::discriminate_attribution_tests::post_reveal_override_clears_stale_attribution",
+  "crates/ripr/src/analysis/classifier/evidence/tests.rs::post_reveal_override_clears_stale_attribution",
   "crates/ripr/src/output/json/terse/tests.rs::terse_keeps_evidence_stages_when_a_row_carries_stage_test_attribution",
   "crates/ripr/src/output/stage_rows/tests.rs::downgraded_stage_omits_attribution_even_when_producer_left_rows",
   "crates/ripr/tests/stage_test_attribution_13453.rs::boundary_gap_witness_emits_discriminate_stage_attribution",

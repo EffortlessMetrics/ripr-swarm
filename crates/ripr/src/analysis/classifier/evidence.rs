@@ -3711,7 +3711,7 @@ pub(in crate::analysis) use crate::domain::UNREFERENCED_IN_WORKSPACE;
 
 /// When a post-reveal override replaces the discriminate stage, drop reveal
 /// attribution unless the override path records its own (#13453).
-fn apply_discriminate_override(
+pub(super) fn apply_discriminate_override(
     prior: &StageEvidence,
     attribution: &mut Vec<StageAttributedTestRef>,
     next: StageEvidence,
@@ -4874,39 +4874,6 @@ fn top_level_constant(source: &str, name: &str) -> Option<(String, String)> {
         }
     }
     (top_level == 1).then_some((value, declared_type?))
-}
-
-#[cfg(test)]
-mod discriminate_attribution_tests {
-    use super::apply_discriminate_override;
-    use crate::domain::{
-        Confidence, RelatedTestRowIdentity, StageAttributedTestRef, StageEvidence, StageState,
-        StageTestAttributionRole,
-    };
-
-    #[test]
-    fn post_reveal_override_clears_stale_attribution() {
-        let mut stage = StageEvidence::new(StageState::Yes, Confidence::Medium, "credited");
-        let mut attribution = vec![StageAttributedTestRef {
-            identity: RelatedTestRowIdentity {
-                name: "pins_owner".to_string(),
-                file: std::path::PathBuf::from("tests/a.rs"),
-                line: 3,
-                oracle: Some("assert_eq!(f(), 1);".to_string()),
-            },
-            role: StageTestAttributionRole::Establishing,
-        }];
-        stage = apply_discriminate_override(
-            &stage,
-            &mut attribution,
-            StageEvidence::new(StageState::Weak, Confidence::Medium, "downgraded"),
-        );
-        assert!(attribution.is_empty());
-        assert_eq!(stage.state, StageState::Weak);
-        let unchanged = apply_discriminate_override(&stage, &mut attribution, stage.clone());
-        assert_eq!(unchanged.state, StageState::Weak);
-        assert!(attribution.is_empty());
-    }
 }
 
 #[cfg(test)]
