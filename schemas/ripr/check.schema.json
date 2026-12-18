@@ -684,7 +684,7 @@
         },
         "confidence_why_capped": { "type": "string", "minLength": 1 },
         "evidence_stages": {
-          "description": "Additive (RIPR-SPEC-0423, schema 0.2): the staged-evidence row form — one row per ripr stage in Evidence-block order. `basis` is present only when the finding's confidence_basis names that stage. No row carries test or assertion references (producer-backed stage attribution is #13453).",
+          "description": "Additive (RIPR-SPEC-0423, schema 0.2): the staged-evidence row form — one row per ripr stage in Evidence-block order. `basis` is present only when the finding's confidence_basis names that stage. Optional `tests` entries appear only when the classifier recorded producer-backed attribution for that stage (#13453); absence is not a proven empty set.",
           "type": "array",
           "minItems": 5,
           "maxItems": 5,
@@ -849,7 +849,28 @@
               "summary": { "type": "string", "minLength": 1 }
             }
           }
+        },
+        "tests": {
+          "description": "Producer-backed related-test rows for this stage (#13453). Omitted when unavailable.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/evidence_stage_test_ref" }
         }
+      }
+    },
+    "evidence_stage_test_ref": {
+      "description": "One related-test assertion the classifier attributed to this stage (#13453).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role"],
+      "properties": {
+        "role": { "enum": ["establishing", "contextual"] },
+        "related_test_index": { "type": "integer", "minimum": 0 },
+        "name": { "type": "string", "minLength": 1 },
+        "file": { "type": "string", "minLength": 1 },
+        "line": { "type": "integer", "minimum": 1 },
+        "oracle": { "type": "string", "minLength": 1 },
+        "outside_window": { "const": true }
       }
     },
     "activation": {

@@ -3,7 +3,8 @@ use super::{StageRow, evidence_stage_rows, stage_rows_agent_line, stage_rows_jso
 use crate::domain::{
     ActivationEvidence, Confidence, ConfidenceCap, DeltaKind, ExposureClass, Finding, OracleKind,
     OracleStrength, Probe, ProbeFamily, ProbeId, RelatedTest, RelatedTestMiss, RelatedTestRole,
-    RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, StageState,
+    RelatedTestRowIdentity, RevealEvidence, RiprEvidence, SourceLocation, StageAttributedTestRef,
+    StageEvidence, StageState, StageTestAttributionRole,
 };
 use std::path::PathBuf;
 
@@ -172,7 +173,7 @@ fn heuristic_related_test_only_cap_lands_on_reach_row() -> Result<(), String> {
 /// stage provenance, so no row — the discriminate row included — may
 /// reference a related test, whatever its role or miss.
 #[test]
-fn no_row_claims_related_test_attribution() {
+fn no_row_claims_related_test_attribution_without_producer_records() {
     let mut finding = finding();
     finding.related_tests = vec![
         related("contributing_a", None, true),
@@ -191,6 +192,206 @@ fn no_row_claims_related_test_attribution() {
         out.contains("{\"stage\":\"discriminate\",\"state\":\"yes\",\"confidence\":\"medium\"}"),
         "{out}"
     );
+}
+
+fn attribution_identity(name: &str, line: usize, oracle: &str) -> RelatedTestRowIdentity {
+    RelatedTestRowIdentity {
+        name: name.to_string(),
+        file: PathBuf::from("tests/pricing.rs"),
+        line,
+        oracle: Some(oracle.to_string()),
+    }
+}
+
+fn attributed_stage(state: StageState, refs: Vec<StageAttributedTestRef>) -> StageEvidence {
+    let mut stage = stage(state, Confidence::Medium);
+    stage.attributed_tests = refs;
+    stage
+}
+
+#[test]
+fn producer_backed_attribution_resolves_related_test_index() -> Result<(), String> {
+    let oracle_a = "assert_eq!(discounted_total(50, 100), 50);";
+    let oracle_b = "assert_eq!(discounted_total(10_000, 100), 9_990);";
+    let mut finding = finding();
+    finding.related_tests = vec![
+        RelatedTest {
+            name: "below_threshold_has_no_discount".to_string(),
+            file: PathBuf::from("tests/pricing.rs"),
+            line: 4,
+            oracle: Some(oracle_a.to_string()),
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: OracleStrength::Strong,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: None,
+            miss_support: None,
+            role: RelatedTestRole::Contributing,
+        },
+        RelatedTest {
+            name: "far_above_threshold_discounts".to_string(),
+            file: PathBuf::from("tests/pricing.rs"),
+            line: 9,
+            oracle: Some(oracle_b.to_string()),
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: OracleStrength::Strong,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: None,
+            miss_support: None,
+            role: RelatedTestRole::Contributing,
+        },
+    ];
+    finding.ripr.reveal.discriminate = attributed_stage(
+        StageState::Yes,
+        vec![StageAttributedTestRef {
+            identity: attribution_identity("far_above_threshold_discounts", 9, oracle_b),
+            role: StageTestAttributionRole::Establishing,
+        }],
+    );
+    finding.ripr.reveal.observe = attributed_stage(
+        StageState::Yes,
+        vec![
+            StageAttributedTestRef {
+                identity: attribution_identity("below_threshold_has_no_discount", 4, oracle_a),
+                role: StageTestAttributionRole::Establishing,
+            },
+            StageAttributedTestRef {
+                identity: attribution_identity("far_above_threshold_discounts", 9, oracle_b),
+                role: StageTestAttributionRole::Establishing,
+            },
+        ],
+    );
+    let mut out = String::new();
+    stage_rows_json(&mut out, 1, &finding, true);
+    assert!(
+        out.contains(
+            "\"stage\":\"discriminate\",\"state\":\"yes\",\"confidence\":\"medium\",\"tests\":[{\"role\":\"establishing\",\"related_test_index\":1}]"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "\"stage\":\"observe\",\"state\":\"yes\",\"confidence\":\"medium\",\"tests\":[{\"role\":\"establishing\",\"related_test_index\":0},{\"role\":\"establishing\",\"related_test_index\":1}]"
+        ),
+        "{out}"
+    );
+    Ok(())
+}
+
+#[test]
+fn establishing_attribution_skips_no_call_path_rows() -> Result<(), String> {
+    let mut finding = finding();
+    finding.related_tests = vec![related(
+        "unreachable",
+        Some(RelatedTestMiss::NoCallPath),
+        true,
+    )];
+    finding.ripr.reveal.discriminate = attributed_stage(
+        StageState::Yes,
+        vec![StageAttributedTestRef {
+            identity: attribution_identity("unreachable", 12, "assert_eq!(total, 90);"),
+            role: StageTestAttributionRole::Establishing,
+        }],
+    );
+    let mut out = String::new();
+    stage_rows_json(&mut out, 1, &finding, true);
+    assert!(!out.contains("\"tests\""), "{out}");
+    Ok(())
+}
+
+#[test]
+fn same_line_distinct_oracle_text_resolves_the_matching_row() -> Result<(), String> {
+    let oracle_a = "assert_eq!(value, 1);";
+    let oracle_b = "assert_eq!(value, 2);";
+    let mut finding = finding();
+    finding.related_tests = vec![
+        RelatedTest {
+            name: "shared_test".to_string(),
+            file: PathBuf::from("tests/shared.rs"),
+            line: 7,
+            oracle: Some(oracle_a.to_string()),
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: OracleStrength::Strong,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: None,
+            miss_support: None,
+            role: RelatedTestRole::Contributing,
+        },
+        RelatedTest {
+            name: "shared_test".to_string(),
+            file: PathBuf::from("tests/shared.rs"),
+            line: 7,
+            oracle: Some(oracle_b.to_string()),
+            oracle_kind: OracleKind::ExactValue,
+            oracle_strength: OracleStrength::Strong,
+            relation_reason: None,
+            relation_confidence: None,
+            miss: None,
+            miss_support: None,
+            role: RelatedTestRole::Contributing,
+        },
+    ];
+    finding.ripr.reveal.discriminate = attributed_stage(
+        StageState::Yes,
+        vec![StageAttributedTestRef {
+            identity: attribution_identity("shared_test", 7, oracle_b),
+            role: StageTestAttributionRole::Establishing,
+        }],
+    );
+    let rows = evidence_stage_rows(&finding);
+    let discriminate = rows
+        .iter()
+        .find(|row| row.stage == "discriminate")
+        .ok_or("discriminate row missing")?;
+    assert_eq!(discriminate.tests.len(), 1);
+    assert_eq!(discriminate.tests[0].related_test_index, Some(1));
+    Ok(())
+}
+
+#[test]
+fn outside_window_identity_is_emitted_without_substituting_another_row() -> Result<(), String> {
+    let mut finding = finding();
+    finding.related_tests = Vec::new();
+    finding.ripr.reveal.discriminate = attributed_stage(
+        StageState::Yes,
+        vec![StageAttributedTestRef {
+            identity: attribution_identity("dropped_by_window", 99, "assert_eq!(value, 0);"),
+            role: StageTestAttributionRole::Establishing,
+        }],
+    );
+    let mut out = String::new();
+    stage_rows_json(&mut out, 1, &finding, true);
+    assert!(
+        out.contains(
+            "\"tests\":[{\"role\":\"establishing\",\"name\":\"dropped_by_window\",\"file\":\"tests/pricing.rs\",\"line\":99,\"oracle\":\"assert_eq!(value, 0);\",\"outside_window\":true}]"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("related_test_index"), "{out}");
+    Ok(())
+}
+
+#[test]
+fn downgraded_stage_omits_attribution_even_when_producer_left_rows() -> Result<(), String> {
+    let mut finding = finding();
+    finding.related_tests = vec![related("contributing_a", None, true)];
+    finding.ripr.reveal.discriminate = attributed_stage(
+        StageState::No,
+        vec![StageAttributedTestRef {
+            identity: attribution_identity("contributing_a", 12, "assert_eq!(total, 90);"),
+            role: StageTestAttributionRole::Establishing,
+        }],
+    );
+    let mut out = String::new();
+    stage_rows_json(&mut out, 1, &finding, true);
+    assert!(
+        out.contains("{\"stage\":\"discriminate\",\"state\":\"no\",\"confidence\":\"medium\"}"),
+        "{out}"
+    );
+    assert!(!out.contains("\"tests\""), "{out}");
+    Ok(())
 }
 
 #[test]

@@ -5,7 +5,14 @@ spec = "docs/specs/RIPR-SPEC-0429-structured-stage-evidence-rows.md"
 tests = [
   "crates/ripr/src/output/stage_rows/tests.rs::rows_project_the_five_stages_in_evidence_order",
   "crates/ripr/src/output/stage_rows/tests.rs::stage_named_basis_entries_land_on_their_stage_row_only",
-  "crates/ripr/src/output/stage_rows/tests.rs::no_row_claims_related_test_attribution",
+  "crates/ripr/src/output/stage_rows/tests.rs::no_row_claims_related_test_attribution_without_producer_records",
+  "crates/ripr/src/output/stage_rows/tests.rs::producer_backed_attribution_resolves_related_test_index",
+  "crates/ripr/src/output/stage_rows/tests.rs::establishing_attribution_skips_no_call_path_rows",
+  "crates/ripr/src/output/stage_rows/tests.rs::same_line_distinct_oracle_text_resolves_the_matching_row",
+  "crates/ripr/src/output/stage_rows/tests.rs::outside_window_identity_is_emitted_without_substituting_another_row",
+  "crates/ripr/src/output/stage_rows/tests.rs::downgraded_stage_omits_attribution_even_when_producer_left_rows",
+  "crates/ripr/tests/stage_test_attribution_13453.rs::boundary_gap_witness_emits_discriminate_stage_attribution",
+  "crates/ripr/tests/stage_test_attribution_13453.rs::rust_slice_table_try_exit_does_not_project_no_call_path_attribution",
   "crates/ripr/src/output/json/tests.rs::finding_json_emits_structured_stage_rows_without_test_attribution",
   "crates/ripr/src/output/human/agent_tests.rs::top_gap_carries_location_missing_value_test_id_and_next_command",
   "crates/ripr/src/output/human/agent_tests.rs::explain_agent_gap_is_one_record_one_test_open_terminal_and_context_next",
@@ -15,6 +22,10 @@ tests = [
 ]
 code = [
   "crates/ripr/src/output/stage_rows.rs",
+  "crates/ripr/src/output/stage_rows/attribution.rs",
+  "crates/ripr/src/analysis/classify/reveal.rs",
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+  "crates/ripr-contract/src/domain/evidence.rs",
   "crates/ripr/src/output/json/report.rs",
   "crates/ripr/src/output/human/agent.rs",
   "crates/ripr-contract/src/domain/confidence_basis.rs",

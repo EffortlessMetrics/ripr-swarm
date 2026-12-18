@@ -20,12 +20,14 @@
 //!
 //! It is a pure projection: no classification, ranking or decision lives
 //! here. Absence is honest — rows the finding's basis does not name carry no
-//! `basis` field. No row carries test or assertion references: no producer
-//! records which assertion established a stage, and the general
-//! `related_tests` decision-set role is not stage provenance (#13453 owns the
-//! producer-backed attribution that would let a row claim one).
+//! `basis` field. Optional `tests` entries appear only when the classifier
+//! recorded producer-backed, row-distinct attribution for that stage (#13453);
+//! absence means unavailable, not a proven empty set.
 
-use crate::domain::Finding;
+mod attribution;
+
+use crate::domain::{Finding, StageEvidence, StageState};
+use attribution::stage_row_tests;
 
 /// One machine-readable staged-evidence row (RIPR-SPEC-0429). `stage` uses
 /// the `ripr` object's own keys, so a consumer joins rows to the typed stage
@@ -38,6 +40,8 @@ pub struct StageRow {
     pub confidence: &'static str,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub basis: Vec<StageBasisEntry>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<attribution::StageRowTestRef>,
 }
 
 /// One capping reason a stage row claims, in the shared `{code, summary}`
@@ -62,11 +66,16 @@ pub fn evidence_stage_rows(finding: &Finding) -> Vec<StageRow> {
             })
             .collect::<Vec<_>>()
     };
-    let stage = |name: &'static str, evidence: &crate::domain::StageEvidence| StageRow {
+    let stage = |name: &'static str, evidence: &StageEvidence| StageRow {
         stage: name,
         state: evidence.state.as_str(),
         confidence: evidence.confidence.as_str(),
         basis: basis_for(name),
+        tests: if stage_credits_test_attribution(name, evidence) {
+            stage_row_tests(evidence, &finding.related_tests)
+        } else {
+            Vec::new()
+        },
     };
     vec![
         stage("reach", &finding.ripr.reach),
@@ -119,10 +128,61 @@ pub(crate) fn stage_rows_json(out: &mut String, indent: usize, finding: &Finding
                 .join(",");
             out.push_str(&format!(",\"basis\":[{entries}]"));
         }
+        if !row.tests.is_empty() {
+            let tests = row
+                .tests
+                .iter()
+                .map(emit_stage_row_test)
+                .collect::<Vec<_>>()
+                .join(",");
+            out.push_str(&format!(",\"tests\":[{tests}]"));
+        }
         out.push_str(&format!("}}{row_trailing}\n"));
     }
     let trailing_comma = if trailing { "," } else { "" };
     out.push_str(&format!("{sp}]{trailing_comma}\n"));
+}
+
+fn emit_stage_row_test(test: &attribution::StageRowTestRef) -> String {
+    let mut parts = vec![format!("\"role\":\"{}\"", test.role)];
+    if let Some(index) = test.related_test_index {
+        parts.push(format!("\"related_test_index\":{index}"));
+    }
+    if let Some(name) = &test.name {
+        parts.push(format!(
+            "\"name\":\"{}\"",
+            crate::output::json::escape(name)
+        ));
+    }
+    if let Some(file) = &test.file {
+        parts.push(format!(
+            "\"file\":\"{}\"",
+            crate::output::json::escape(file)
+        ));
+    }
+    if let Some(line) = test.line {
+        parts.push(format!("\"line\":{line}"));
+    }
+    if let Some(oracle) = &test.oracle {
+        parts.push(format!(
+            "\"oracle\":\"{}\"",
+            crate::output::json::escape(oracle)
+        ));
+    }
+    if test.outside_window {
+        parts.push("\"outside_window\":true".to_string());
+    }
+    format!("{{{}}}", parts.join(","))
+}
+
+fn stage_credits_test_attribution(stage: &str, evidence: &StageEvidence) -> bool {
+    match stage {
+        "reach" | "observe" => {
+            matches!(evidence.state, StageState::Yes | StageState::Weak)
+        }
+        "discriminate" => evidence.state == StageState::Yes,
+        _ => false,
+    }
 }
 
 #[cfg(test)]
