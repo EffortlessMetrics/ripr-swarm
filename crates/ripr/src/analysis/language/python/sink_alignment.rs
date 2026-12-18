@@ -354,31 +354,82 @@ fn function_local_assignment_target<'a>(
     (!value.starts_with('=')).then_some(name)
 }
 
-/// The names a function owner declares `global` or `nonlocal` in its body
-/// (`global code`, `nonlocal a, b`): an assignment to one writes module or
-/// enclosing state, not a local (#17644).
-pub(super) fn owner_scope_declared_names(owner_source: &str, owner: &PythonOwner) -> Vec<String> {
-    owner_source
+/// The names a function owner declares `global` in its own body
+/// (`global code`, `global a, b`): an assignment to one writes module state
+/// that a test can read as `<module>.<name>`, not a local (#17644).
+///
+/// Only the owner's own scope counts. A nested `def` or `class` body declares
+/// for that inner scope, and a line inside a triple-quoted string is not a
+/// statement. `nonlocal` names are left out: enclosing-function state has no
+/// name a test can spell, so the owner-call branches are its only observers.
+pub(super) fn owner_global_names(owner_source: &str, owner: &PythonOwner) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut nested_indent: Option<usize> = None;
+    let mut open_quote: Option<&str> = None;
+    for line in owner_source
         .lines()
         .skip(owner.start_line)
         .take(owner.end_line.saturating_sub(owner.start_line))
-        .filter_map(|line| {
-            let line = line.trim_start();
-            line.strip_prefix("global ")
-                .or_else(|| line.strip_prefix("nonlocal "))
-        })
-        .flat_map(|names| {
-            let names = names.split('#').next().unwrap_or_default();
-            names
-                .split([',', ';'])
+    {
+        let code = line.trim_start();
+        let indent = line.len() - code.len();
+        if let Some(quote) = open_quote {
+            if line.matches(quote).count() % 2 == 1 {
+                open_quote = None;
+            }
+            continue;
+        }
+        if let Some(quote) = ["\"\"\"", "'''"]
+            .into_iter()
+            .find(|quote| line.matches(quote).count() % 2 == 1)
+        {
+            open_quote = Some(quote);
+            continue;
+        }
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        if nested_indent.is_some_and(|nested| indent > nested) {
+            continue;
+        }
+        nested_indent = None;
+        let mut words = code.splitn(2, char::is_whitespace);
+        let keyword = words.next().unwrap_or_default();
+        if matches!(keyword, "def" | "class" | "async") {
+            nested_indent = Some(indent);
+            continue;
+        }
+        if keyword != "global" {
+            continue;
+        }
+        let declared = words.next().unwrap_or_default();
+        let declared = declared.split(['#', ';']).next().unwrap_or_default();
+        names.extend(
+            declared
+                .split(',')
                 .map(str::trim)
                 .take_while(|name| {
                     !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
                 })
-                .map(str::to_string)
-                .collect::<Vec<_>>()
-        })
-        .collect()
+                .map(str::to_string),
+        );
+    }
+    names
+}
+
+/// The attribute spelling a test uses to read an owner's module global:
+/// `status.code` for `code` in `app/status.py`, `app.code` for one in
+/// `app/__init__.py`. A bare `code` in a test is its own binding (a
+/// `from app.status import code` copy does not see a later rebinding), and
+/// `response.code` is another object's field, so neither observes it (#17644).
+fn module_global_token(owner: &PythonOwner, name: &str) -> Option<String> {
+    let stem = owner.file.file_stem()?.to_str()?;
+    let module = if stem == "__init__" {
+        owner.file.parent()?.file_name()?.to_str()?
+    } else {
+        stem
+    };
+    Some(format!("{module}.{name}"))
 }
 
 /// Parse a dict-literal line (a `return {...}` or `lhs = {...}`) into its top-level
@@ -1069,9 +1120,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
-    /// Names the owner declares `global` or `nonlocal`: an assignment to one
-    /// writes module or enclosing state, not a local (#17644).
-    pub(super) scope_declared: &'a [String],
+    /// Names the owner declares `global`: an assignment to one writes module
+    /// state a test reads as `<module>.<name>`, not a local (#17644).
+    pub(super) module_globals: &'a [String],
     pub(super) feeds_return: bool,
     /// The changed line is a `self.<field>` store that no `return`/`yield`
     /// able to follow it reads, so the returned value cannot carry it (#19409).
@@ -1510,7 +1561,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
-        scope_declared,
+        module_globals,
         feeds_return,
         unreturned_field_store,
     } = site;
@@ -1720,14 +1771,21 @@ pub(super) fn sink_alignment_and_rows(
                     // (`code = 200 if ok else 503`) writes a name no test can
                     // read; the same word in an assertion (`response.code`) is
                     // another object's field, not this sink (#17644).
-                    // A name the owner declares `global` or `nonlocal` is
-                    // module or enclosing state a test can read, not a local.
-                    let local_target = function_local_assignment_target(line_text, owner)
-                        .filter(|name| !scope_declared.iter().any(|declared| declared == name));
+                    // A name the owner declares `global` is module state, read
+                    // only as `<module>.<name>`: the token becomes that
+                    // spelling, so `response.code` still does not match it.
+                    let local_target = function_local_assignment_target(line_text, owner);
+                    let global_target = local_target
+                        .filter(|name| module_globals.iter().any(|declared| declared == name));
                     let (parameters, others): (Vec<String>, Vec<String>) = change_only
                         .iter()
-                        .filter(|token| local_target != Some(token.as_str()))
-                        .cloned()
+                        .filter_map(|token| {
+                            if local_target != Some(token.as_str()) {
+                                Some(token.clone())
+                            } else {
+                                global_target.and_then(|name| module_global_token(owner, name))
+                            }
+                        })
                         .partition(|token| {
                             owner
                                 .parameters

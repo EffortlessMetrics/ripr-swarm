@@ -50,7 +50,7 @@ use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
-    classify_sink_alignment_prepared, enclosing_literal_pair, owner_scope_declared_names,
+    classify_sink_alignment_prepared, enclosing_literal_pair, owner_global_names,
     sink_alignment_and_rows,
 };
 use super::static_limits::{
@@ -1092,8 +1092,8 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
     });
-    let scope_declared = owner_source
-        .map(|source| owner_scope_declared_names(source, owner))
+    let module_globals = owner_source
+        .map(|source| owner_global_names(source, owner))
         .unwrap_or_default();
     // Only the owner-result branch reads this, for a method owner's changed
     // predicate; skip the parse for every other line.
@@ -1146,7 +1146,7 @@ fn classify_change_for_owner_inner<'a>(
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
-            scope_declared: &scope_declared,
+            module_globals: &module_globals,
             feeds_return,
             unreturned_field_store,
         },
@@ -2855,7 +2855,7 @@ fn classify_change_for_owner_inner<'a>(
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
-                scope_declared: &scope_declared,
+                module_globals: &module_globals,
                 feeds_return,
                 unreturned_field_store,
             },
@@ -3584,7 +3584,7 @@ fn classify_change_for_owner_inner<'a>(
             line_facts,
             feeds_return,
             literal_pair: literal_pair.as_ref(),
-            scope_declared: &scope_declared,
+            module_globals: &module_globals,
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,
             focus: &focus,
