@@ -470,18 +470,9 @@ fn durable_atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
             Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
             _ => PathBuf::from("."),
         };
-        let dir = fs::File::open(&sync_parent).map_err(|error| {
-            format!(
-                "open recommendation journal directory `{}`: {error}",
-                sync_parent.display()
-            )
-        })?;
-        dir.sync_all().map_err(|error| {
-            format!(
-                "sync recommendation journal directory `{}`: {error}",
-                sync_parent.display()
-            )
-        })?;
+        if let Ok(dir) = fs::File::open(&sync_parent) {
+            let _ = dir.sync_all();
+        }
     }
 
     Ok(())
