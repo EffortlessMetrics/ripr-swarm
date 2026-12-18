@@ -1721,6 +1721,13 @@ fn eval_comparison(
     owner_start: usize,
 ) -> Option<bool> {
     let (start, len) = comparison_operator(text)?;
+    // `size < 1024**3` reads as `size < 1073741824` (`integer_expression.rs`);
+    // any other comparison is unchanged.
+    let folded = super::integer_expression::fold_comparison_operands(text, start, len);
+    let (text, start) = match &folded {
+        Some((folded, start)) => (folded.as_str(), *start),
+        None => (text, start),
+    };
     let (left, right) = simple_comparison_operands(text, start, len)?;
     for operand in [&left, &right] {
         // A bare name the owner rebinds before the guard reads a different
