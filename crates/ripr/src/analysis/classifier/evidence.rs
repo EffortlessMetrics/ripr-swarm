@@ -1302,8 +1302,13 @@ impl ClassifiedProbeEvidence {
                     }
                     Some(WholeFunctionArm::RepeatedValue) | None => None,
                 };
-                let pin =
-                    OwnerReturnPin::establish_for_diff(context.probe, owner, context.index, old)?;
+                let pin = OwnerReturnPin::establish_for_diff(
+                    context.probe,
+                    owner,
+                    context.index,
+                    old,
+                    context.owner_file_changed_lines.as_deref(),
+                )?;
                 // #14387: a closed guard-return pin needs the actual old owner.
                 // A single paired replacement reconstructs it from the diff.
                 pin.with_closed_guard_old_owner(
