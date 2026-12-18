@@ -1482,7 +1482,9 @@ impl<'a> EffectStateCarrier<'a> {
                     {
                         return true;
                     }
-                } else if self.written_fields.contains(name) {
+                } else if self.written_fields.contains(name)
+                    && self.field_receiver_may_carry(tokens, index, test_body, depth)
+                {
                     return true;
                 }
                 continue;
@@ -1581,6 +1583,57 @@ impl<'a> EffectStateCarrier<'a> {
             }
         }
         false
+    }
+
+    /// Whether the receiver of a written-field read `root.field` (the field
+    /// token at `index`) may hold the callee's receiver. A field name is no
+    /// identity: `o.log` on `let o = Other { .. }` reads another value's
+    /// field of the same name (#19159). Only a plain let-bound root is
+    /// resolved, through the same initializer reading as a binding root; a
+    /// chained, path, `self` or unresolved receiver may carry.
+    fn field_receiver_may_carry(
+        &self,
+        tokens: &[Tok],
+        index: usize,
+        test_body: &TestBody,
+        depth: usize,
+    ) -> bool {
+        let Some(root_at) = index.checked_sub(2) else {
+            return true;
+        };
+        let Some(root) = ident(tokens, root_at) else {
+            return true;
+        };
+        if root_at > 0 && (punct(tokens, root_at - 1, '.') || punct(tokens, root_at - 1, ':')) {
+            return true;
+        }
+        if root == self.self_ty
+            || root == "Self"
+            || root == "self"
+            || KEYWORDS.contains(&root)
+            || !root.starts_with(|c: char| c.is_lowercase() || c == '_')
+            || depth >= MAX_BINDING_DEPTH
+        {
+            return true;
+        }
+        let Some((annotation, initializer)) = test_body.single_let_initializer(root) else {
+            return true;
+        };
+        if annotation
+            .iter()
+            .any(|token| matches!(token, Tok::Ident(ty) if *ty == self.self_ty || ty == "Self"))
+        {
+            return true;
+        }
+        // A macro may capture the receiver inside a string the tokenizer
+        // masks (`format!("{s:?}")`); `vec!` arguments are ordinary tokens
+        // that the initializer reading below scans.
+        if initializer.iter().enumerate().any(|(at, token)| {
+            matches!(token, Tok::Ident(name) if name != "vec") && punct(initializer, at + 1, '!')
+        }) {
+            return true;
+        }
+        self.may_carry(initializer, test_body, depth + 1)
     }
 }
 

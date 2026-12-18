@@ -200,6 +200,42 @@ fn receipt_write_missing_verify_command_exits_nonzero() -> Result<(), String> {
 // ── check happy path ──────────────────────────────────────────────────────
 
 #[test]
+fn receipt_check_names_the_rewrite_for_a_not_run_receipt() -> Result<(), String> {
+    // A ledger-printed receipt command records `--status not_run`; the check
+    // says how to turn it into a verification record. A passed receipt gets
+    // no such step.
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
+    let dir =
+        std::env::temp_dir().join(format!("ripr-receipt-check-not-run-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create temp dir failed: {e}"))?;
+    let check = |status: &str| -> Result<String, String> {
+        let path = dir.join(format!("{status}.json"));
+        let rendered = write_receipt(&write_opts("gap:check:notrun", status))?;
+        std::fs::write(&path, &rendered).map_err(|e| format!("write temp receipt failed: {e}"))?;
+        let (message, _) = check_receipt(&ReceiptCheckOptions {
+            gap: None,
+            path: Some(path),
+            ledger: None,
+            json: false,
+            root: None,
+        })?;
+        Ok(message)
+    };
+    let not_run = check("not_run")?;
+    assert!(not_run.contains("structurally valid"), "{not_run}");
+    assert!(
+        not_run.contains("verify_status is not_run")
+            && not_run.contains("`--status passed`")
+            && not_run.contains("same --gap, --verify-command and --out"),
+        "{not_run}"
+    );
+    let passed = check("passed")?;
+    assert!(!passed.contains("not_run"), "{passed}");
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
 fn receipt_check_valid_receipt_exits_zero() -> Result<(), String> {
     let _cwd = crate::testing::cwd_lock::hold_cwd();
     let dir = std::env::temp_dir().join(format!("ripr-receipt-check-test-{}", std::process::id()));
