@@ -879,10 +879,11 @@ import alias of the owner in the test (`parse: parseHeader`,
 the test (amended 2026-12-18, #19528); an alias of a same-named export from
 another module, a member of that name on another object
 (`other.parseHeader`) and any alias for a class-method owner do not. A
-plain local is also read behind trailing `.then(onFulfilled)` (exactly one
-argument) and `.finally(..)` calls, which settle with the local's rejection
-(`pending.then(v => v)`, amended 2026-12-18, #19528); `.catch(..)` and a
-two-argument `.then` replace the rejection and are not read. An unread
+plain local is also read behind trailing `.then(onFulfilled)` calls
+(exactly one argument, not a spread), which settle with the local's
+rejection (`pending.then(v => v)`, amended 2026-12-18, #19528);
+`.catch(..)`, a two-argument or spread `.then` and `.finally(..)` (whose
+callback can throw or reject in its place) are not read. An unread
 argument, a multi-line binding and a rebound local read `broad_error` /
 weak. A test that never names the
 owner (reach through a caller or an import alias) keeps its reading: this

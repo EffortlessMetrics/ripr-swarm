@@ -1,5 +1,6 @@
 # An error payload that forwards a bound owner promise's rejection through
-# `.then(onFulfilled)` or `.finally(..)` still reaches the owner (#19528).
+# `.then(onFulfilled)` still reaches the owner; `.catch(..)` and `.finally(..)`
+# do not (#19528).
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
@@ -8,6 +9,7 @@ tests = [
 fixtures = [
   "fixtures/javascript_assert_rejects_payload_then_forward_exposed",
   "fixtures/javascript_assert_rejects_payload_catch_replaced_weak",
+  "fixtures/javascript_assert_rejects_payload_finally_throws_weak",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/error_payload_guard/payload_call.rs",
@@ -18,4 +20,5 @@ id = "RIPR-SPEC-0108"
 fixtures = [
   "fixtures/javascript_assert_rejects_payload_then_forward_exposed",
   "fixtures/javascript_assert_rejects_payload_catch_replaced_weak",
+  "fixtures/javascript_assert_rejects_payload_finally_throws_weak",
 ]

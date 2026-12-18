@@ -37,7 +37,7 @@ read `weakly_exposed`. `node --test` fails on the edit.
 ## Must Not
 
 - Demote an error payload that forwards the owner's rejection through
-  `.then(onFulfilled)` or `.finally(..)`.
+  `.then(onFulfilled)`.
 - Claim a runtime result from this static fixture.
 
 The expected class is pinned per finding (`expected/check.json`, checked by
