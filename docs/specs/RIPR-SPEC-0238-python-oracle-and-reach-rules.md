@@ -1340,6 +1340,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    or keyword counts only at the top level of the result, so a change
    inside a nested display or a nested call's arguments selects the key
    that holds it, never a same-named key of the result, #18920;
+   a read that goes on below that key, index or attribute
+   (`r["outer"]["b"]`, `r.get("outer").get("b")`, `r.status.code`) must
+   name, at every level, a member the changed line re-values inside a dict
+   literal or keyword call that both versions of the line spell out, so a
+   sibling member, a computed key or a value the line does not spell out
+   withholds, while a method called on the member reads all of it, #19685;
    the test must not change `r` in place or pass it, positionally, starred
    or by keyword, to any call other than a bare read-only builtin such as
    `len` that neither the test nor its module rebinds, or a unittest
