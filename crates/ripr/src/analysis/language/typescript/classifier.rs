@@ -3189,7 +3189,7 @@ pub(crate) fn ts_returned_expression_unexercised(
                 if !nullish_param_guard::arguments_skip_guards(&arguments, &guarded_params) {
                     return false;
                 }
-                match literal_eval::return_expressions_agree(
+                match literal_eval::return_expressions_agree_over_arrays(
                     &owner.file,
                     &old_expression,
                     &new_expression,
