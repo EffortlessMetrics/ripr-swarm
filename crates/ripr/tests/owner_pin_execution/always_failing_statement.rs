@@ -396,14 +396,15 @@ const REPO_ONLY_CASES: &[(&str, &str, &str, ExposureClass, bool)] = &[
     ),
 ];
 
-/// Cases `check` refuses for another reason (an opaque or rebound macro, an
-/// expected panic). The audit does not read those refusals yet (#19756).
-const REPO_READING_PENDING: &[&str] = &[
+/// Cases `check` refuses fail-closed for a macro the audit does not read:
+/// a panic-family name the workspace may rebind, and a local macro that can
+/// `return` and hides its expansion. A rebinding is possible, not settled,
+/// so the audit keeps its grip there for now (#19756). Each of these tests
+/// does pass on the old source and fail on the changed one as written.
+const REPO_READS_UNSETTLED_MACRO: &[&str] = &[
     "rebound_panic_is_not_read",
     "rebound_todo_is_not_read",
     "local_returning_macro_then_failing",
-    "pin_then_std_qualified_panic",
-    "should_panic_trailing_panic",
 ];
 
 /// The seam grip class the full-repo audit should give the changed return
@@ -425,7 +426,7 @@ fn grip_class(class: &ExposureClass) -> Option<&'static str> {
 fn the_repo_audit_reads_an_always_failing_test_as_check_does() -> Result<(), String> {
     let mut mismatches = Vec::new();
     for (case, attribute, body, expected, _) in CASES.iter().chain(REPO_ONLY_CASES) {
-        if REPO_READING_PENDING.contains(case) {
+        if REPO_READS_UNSETTLED_MACRO.contains(case) {
             continue;
         }
         let scratch = Scratch::create()?;
