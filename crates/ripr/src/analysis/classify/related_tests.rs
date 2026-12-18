@@ -7812,6 +7812,44 @@ fn method_call_resolves_to_impl_in(
     })
 }
 
+/// #19647: whether every method-call spelling of `owner`'s name on the call
+/// line `text` names its receiver as another indexed type that defines a
+/// `self` method of that name (`L.check(10)` beside a test-file `impl L {
+/// fn check(&self, ..) }`, or a second library type's trait impl). Such a
+/// call runs that type's method, never the owner. A receiver the line does
+/// not name, or names as the owner's own self type, is not refused here.
+pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    text: &str,
+) -> bool {
+    let own_type = match &owner.impl_context {
+        FunctionImplContext::Impl { self_type } => Some(self_type.as_str()),
+        _ => None,
+    };
+    let rivals = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.id != owner.id && other.name == owner.name && other.item.has_self_param
+        })
+        .filter_map(|other| match &other.impl_context {
+            FunctionImplContext::Impl { self_type } if Some(self_type.as_str()) != own_type => {
+                Some(self_type.as_str())
+            }
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let mut sites = method_call_sites(text, &owner.name).peekable();
+    sites.peek().is_some()
+        && !rivals.is_empty()
+        && sites.all(|at| {
+            rivals.iter().any(|rival| {
+                call_site_resolves_to_type(text, at, &owner.name, rival, None, "", "", false)
+            })
+        })
+}
+
 /// An indexed name is not the receiver authority for an inherent method:
 /// dependency methods are absent from the workspace's same-name count (#7415).
 pub(in crate::analysis) fn requires_inherent_receiver_identity(owner: &FunctionSummary) -> bool {

@@ -364,6 +364,7 @@ mod call_variant;
 mod closure_argument;
 mod connective_swap;
 mod constant_arithmetic;
+mod constructor_raise;
 mod default_equal_keyword;
 mod discriminators;
 mod effect_alignment;
@@ -726,6 +727,13 @@ struct PythonOwner {
     /// `async def` helper only through an awaited one (#15882 review). Empty
     /// for other owners.
     route_scope_awaited_callees: Vec<String>,
+    /// Names this function/method body loads as values rather than calls (a
+    /// dispatch-dict entry, a `functools.partial` argument, a callback), minus
+    /// parameters and names it binds. A module-level table the body loads adds
+    /// the names that table holds. Used only to name an untraced reach limit on
+    /// a function no test calls (#18171).
+    #[serde(default)]
+    value_refs: Vec<String>,
     /// `receiver.name` spellings this function/method body calls as
     /// `receiver.name(`, where `receiver` is one bare name that is not a
     /// parameter and that the body does not rebind. Read only to follow a

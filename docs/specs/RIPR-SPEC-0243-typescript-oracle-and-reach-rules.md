@@ -1433,6 +1433,31 @@ Candidates come from the first non-empty tier:
    under a spelling the scan cannot see; and a mention after `.` reads as
    another binding only when the `.` does not follow a digit, which may end a
    numeric literal before a line break (`1.\nX.prototype.m = f`).
+   **Members of an exported class (#17560).** The constructor, each plain
+   instance method and each getter of an `export class X` or
+   `export default class X` declaration is an exported entry `X::member` of
+   the same graph: it calls what its text bare-calls, the methods it runs on
+   a module-private class it constructs, and the imported bindings it
+   bare-calls, under the same hop bound. Its stand-in is the class member
+   itself, so a test relates only when it constructs `X` (constructor), calls
+   the method on a receiver it built, or reads the getter, through the
+   receiver relation and its import, shadow, mock and replacement gates; a
+   test that fabricates the class or the member with a `spyOn` replacement
+   is not related through it. The finding names the entry `X.member`. Over an
+   import the chain ends at the member: a class member is no binding another
+   module imports. Fail-closed: the class is named, not `abstract` or
+   `declare`, has no decorator and no `@` in its code, and the module never
+   reassigns its name; a member is an entry only when it is non-static and
+   not computed, has a body, is not a generator, its plain identifier key is
+   shared by no other member of the class (quoted keys included), and, for a
+   method or getter, the class never rebinds it on `this`, the module never
+   assigns a member of that name on any receiver and never names it as a
+   literal bracket key. An `extends` clause does not refuse the class: the
+   test runs the member this class declares, the premise of the direct
+   method-owner relation. Limits: a static method, a setter, a field arrow,
+   a `#private` method, a member reached only through `this.other(...)`, an
+   anonymous default class and a class exported by a separate
+   `export { X }` add no entry.
    **Cross-module continuation (#13592).** The same chain continues across an
    import: an exported function of module X that bare-calls a binding it
    imported from module Y reaches the owner Y declares (or the owner Y's own
@@ -4239,6 +4264,15 @@ keys); do not take the next number.
   `static_unknown` and `no_static_path` readings;
   `fixtures/typescript_built_class_entry_reach` pins the rendered check.
 
+- #17560 (members of an exported class): `tests/exported_class_entry_tests.rs`
+  pins the constructor, method and getter entries, the `extends` class, the
+  method no test calls, the static method, the setter, the replaced member and
+  the fabricated class;
+  `fixtures/typescript_exported_class_member_entry` pins the same-module
+  constructor and cross-module getter readings (`static_unknown`) and
+  `fixtures/typescript_exported_class_member_unreached` the uncalled method,
+  static method and setter (`no_static_path`).
+
 - #15928 (methods of a module-private class): `tests/plain_class_entry_tests.rs`
   pins the constructed method, the sibling called on `this`, the function only
   a method calls, the hop bound, the method off the call path, the parameter,
@@ -4693,6 +4727,41 @@ keys); do not take the next number.
   `typescript_text_length_guard_entered_input` and
   `typescript_null_guard_object_argument` /
   `typescript_null_guard_null_argument`.
+- #17978: the head of a first-level `for (const x of p)` (or `let x`) reads
+  as the condition `p.length > 0` of the same rule, so an empty array literal
+  argument leaves the loop body unrun. It is read where the array length is:
+  for an array literal argument without a spread or a hole, at a first-level
+  statement that nothing but inert declarations precedes. A destructured loop
+  variable, `for await`, `for .. in`, a counted `for`, a computed iterable, a
+  text argument, a rest parameter, a braceless loop and a nested loop read no
+  condition. The finding names the
+  loop head, not the derived length test.
+  `a_for_of_head_over_one_identifier_reads_as_a_length_test` pins the reader,
+  and `an_empty_array_argument_never_runs_a_for_of_body` and
+  `a_for_of_body_some_call_may_run_keeps_credit` in
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` are the
+  production-path positive and negatives, with the fixture pair
+  `typescript_for_of_empty_array_argument` /
+  `typescript_for_of_filled_array_argument`.
+- #17978: the rule requires that the owner's module names the owner once and
+  that every mention of it in a test is a call. An owner that shares its name
+  with a property (`price(item)` typed `item: { price: number }` that returns
+  `item.price`, called as `price({ price: 4 })`) used to fail both counts and
+  keep `exposed`. A property key is not a use of the owner: the word directly
+  after `{` or `,` and before `:`, inside braces written where a value or a
+  type is expected. Neither is a plain member read off one of the owner's own
+  parameters inside the owner, when the body never rewrites that parameter.
+  A shorthand `{ price }`, a property value, a call through the member
+  (`item.price()`), a longer chain, optional chaining, and every other
+  mention still count, so recursion, a sibling that calls the owner and an
+  owner passed along as a value keep the verdict.
+  `only_object_keys_in_value_position_are_blanked` and
+  `only_a_plain_member_read_off_a_parameter_is_blanked` pin the readers, and
+  `an_owner_named_like_a_property_it_reads_is_still_read` and
+  `another_use_of_a_property_named_owner_keeps_credit` are the
+  production-path positive and negatives, with the fixture pair
+  `typescript_property_named_owner_object_argument` /
+  `typescript_property_named_owner_null_argument`.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,
@@ -5198,6 +5267,12 @@ keys); do not take the next number.
   against each refusal (a parameter, local, inner function, nested callback
   parameter, reassignment and type-position reference; the hop bounds; a test
   of an export that reaches nothing; a mocked module).
+- #17560: `exported_class_members.rs` (`exported_class_members`) admits the
+  members of an exported class; `module_entries.rs` makes each an entry node
+  carrying `TypeScriptModuleEntry::exported_class`; `related_tests.rs`
+  `module_entry_owner` builds the class member stand-in, and
+  `cross_module_entries` keys the member under its class and ends the chain
+  there.
 - #13592: `module_entries.rs` (`module_entries_and_outbound`) records, from the
   same module graph as the entries, the imported bindings each export's code
   bare-calls (`OutboundImportCall`, persisted in `ModuleExportFacts`);
