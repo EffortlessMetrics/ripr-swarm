@@ -23,7 +23,7 @@
 
 use crate::analysis::classify::changed_span::ChangedSpan;
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::rust_index::FunctionSummary;
+use crate::analysis::rust_index::{FunctionSummary, RustIndex};
 use ra_ap_syntax::{AstNode, SyntaxNode, ast};
 
 /// Methods (and same-named functions such as `cmp::max`) that map many
@@ -65,15 +65,18 @@ pub(super) fn change_may_collapse_unproven(
     owner: &FunctionSummary,
     expression: &str,
     before: Option<&str>,
+    index: &RustIndex,
 ) -> bool {
     let Some(before) = before else {
         return false;
     };
+    let integer_names_trusted = super::owner_file_keeps_integer_names(owner, index);
     changed_part_may_collapse(expression, before)
         && !crate::analysis::test_grip_evidence::PointerReturnChange::new(
             owner,
             Some(before),
             expression,
+            integer_names_trusted,
         )
         .is_some_and(|change| change.folds_both_versions())
 }

@@ -1375,7 +1375,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         && !assertion_rebinding.after_module_resolution
                 })
                 .and_then(|(owner, before)| {
-                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver(
+                        crate::analysis::test_grip_evidence::change_is_invisible_at_receiver(
                         owner,
                         before,
                         &probe.expression,
@@ -1384,6 +1384,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             discriminants: receiver_discriminants,
                             constructors: receiver_constructors,
                         },
+                        !integer_names_rebound,
                     )
                     .or_else(|| {
                         // #17347: the same reading once the module integer
@@ -1396,6 +1397,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             related_tests,
                             || file.source(),
                             file.changed_lines,
+                            !integer_names_rebound,
                         )
                     })
                 })
