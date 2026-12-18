@@ -293,7 +293,7 @@ fn caller_that_shifts_its_input_keeps_the_boundary_reading() -> Result<(), Strin
     let out = check("boundary-shift", &source, BOUNDARY_DIFF, &test)?;
     if !out.contains(BOUNDARY_ADVICE) || is_exposed(&out) {
         return Err(format!(
-            "`check` changes its input, so its call says nothing certain about `big`'s:\n{out}"
+            "`check` changes its input, so its call says nothing certain about the input `big` gets:\n{out}"
         ));
     }
     Ok(())
