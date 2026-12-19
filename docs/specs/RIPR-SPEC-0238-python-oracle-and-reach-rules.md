@@ -1358,7 +1358,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    read `r` whole or through a key, index or attribute the changed line
    writes (a quoted key is a string, a decimal integer key is an integer,
    in a subscript store or a display alike, #19558, and no other key
-   spelling is read), or, for a changed condition, one
+   spelling is read; an attribute is never a string key of the same name,
+   while a keyword argument is read as either, a bytes key `b"k"` is its
+   own key, `r"k"` and `u"k"` spell `"k"`, and an f-string key is no key,
+   #18742), or, for a changed condition, one
    its own branches store and no unconditional later store at the
    condition's depth overwrites, or, for a changed `name = ...`, one whose
    stored value reads `name` before a later rebinding of `name` that does

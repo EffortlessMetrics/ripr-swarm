@@ -239,18 +239,29 @@ fn line_selectors_read_stores_keys_and_keywords() {
         line_selectors("    out[9223372036854775808] = 1"),
         vec!["#9223372036854775808"]
     );
-    assert_eq!(line_selectors("    self.kind = \"plain\""), vec!["kind"]);
+    // #18742: an attribute selector starts with `.`, apart from string keys.
+    assert_eq!(line_selectors("    self.kind = \"plain\""), vec![".kind"]);
+    assert_eq!(line_selectors("    out[\".kind\"] = 1"), vec!["#.kind"]);
+    // A keyword builds a dict or an object, so it selects both.
     assert_eq!(
         line_selectors("    return Out(kind=\"plain\", status=200)"),
-        vec!["kind", "status"]
+        vec!["kind", ".kind", "status", ".status"]
     );
+    // #18742: a bytes key is not the string key; `r` and `u` prefixes are.
+    assert_eq!(
+        line_selectors("    return {b\"k\": 1, rb'j': 2, r\"m\": 3, u'n': 4}"),
+        vec!["#b:k", "#b:j", "m", "n"]
+    );
+    assert_eq!(line_selectors("    out[b\"k\"] = 1"), vec!["#b:k"]);
+    assert!(line_selectors("    out[f\"k\"] = 1").is_empty());
+    assert!(line_selectors("    return {f\"k\": 1}").is_empty());
     assert_eq!(
         line_selectors("    return {'k': 1, \"j\": x}"),
         vec!["k", "j"]
     );
     assert_eq!(
         line_selectors("    setattr(out, \"kind\", v)"),
-        vec!["kind"]
+        vec![".kind"]
     );
     // Reads, comparisons and plain locals store nothing a result carries.
     assert!(line_selectors("    if out[\"a\"] == 1 and x.y >= 2:").is_empty());
@@ -261,8 +272,9 @@ fn line_selectors_read_stores_keys_and_keywords() {
 fn only_the_whole_local_or_a_changed_selector_is_read() {
     let keys = [
         "Cache-Control".to_string(),
-        "kind".to_string(),
+        ".kind".to_string(),
         "#1".to_string(),
+        "#b:raw".to_string(),
     ];
     let keys = Some(&keys[..]);
     for read in [
@@ -273,6 +285,9 @@ fn only_the_whole_local_or_a_changed_selector_is_read() {
         "assert response.get(\"Cache-Control\") == \"no-store\"",
         "assert response.kind == \"plain\"",
         "assert response[1] == 2",
+        "assert response[b\"raw\"] == 2",
+        "assert response.get(rb'raw') == 2",
+        "assert response[r\"Cache-Control\"] == \"no-store\"",
         "self.assertEqual(response, expected)",
         "self.assertDictEqual(expected, response)",
     ] {
@@ -288,6 +303,12 @@ fn only_the_whole_local_or_a_changed_selector_is_read() {
         // #18730 review: nor is the string key "#1".
         "assert response[\"#1\"] == 2",
         "assert response.get('#1') == 2",
+        // #18742: the attribute `kind` is not the key "kind", nor is the
+        // bytes key b"raw" the string key "raw".
+        "assert response[\"kind\"] == \"plain\"",
+        "assert response.get(\"kind\") == \"plain\"",
+        "assert response[\"raw\"] == 2",
+        "assert response[f\"Cache-Control\"] == \"no-store\"",
         "assert response[key] == 1",
         "assert len(response) == 2",
         "assert response.items() == []",
@@ -499,11 +520,11 @@ fn a_nested_key_selects_only_the_key_that_holds_it() -> Result<(), String> {
     );
     assert_eq!(
         line_selectors("    return Resp(meta=Inner(kind=\"x\"), status=1)"),
-        vec!["meta", "status"]
+        vec!["meta", ".meta", "status", ".status"]
     );
     assert_eq!(
         line_selectors("    return Resp(Inner(kind=\"x\"), status=1)"),
-        vec!["status"]
+        vec!["status", ".status"]
     );
     assert_eq!(line_selectors("    out[\"a\"] = {\"b\": 1}"), vec!["a"]);
     assert!(line_selectors("    out[\"a\"][\"b\"] = 1").is_empty());
@@ -714,7 +735,12 @@ fn a_store_the_scan_cannot_fully_read_does_not_replace_the_key() -> Result<(), S
         ),
     ];
     for (source, line, old) in cases {
-        assert_eq!(selectors_in(source, line, old)?, kept, "{source}");
+        let expected = if source.contains("r.k") {
+            Some(vec![".k".to_string()])
+        } else {
+            kept.clone()
+        };
+        assert_eq!(selectors_in(source, line, old)?, expected, "{source}");
     }
     // Control: a later plain attribute store replaces the attribute.
     assert_eq!(
@@ -850,7 +876,13 @@ fn changed_member_paths_follow_dicts_and_keyword_calls() {
         "Status(code=1, text=\"ok\")",
         &mut paths,
     );
-    assert_eq!(paths, vec![super::nested::member_path("status", "code")]);
+    assert_eq!(
+        paths,
+        vec![
+            super::nested::member_path("status", "code"),
+            super::nested::member_path("status", ".code"),
+        ]
+    );
     let mut paths = Vec::new();
     super::nested::push_changed_member_paths(
         "outer",
@@ -910,6 +942,60 @@ fn an_attribute_store_lists_its_re_valued_keywords() -> Result<(), String> {
         "assert result.status.code == 2",
         "result",
         Some(&added[..])
+    ));
+    Ok(())
+}
+
+/// #18742: an attribute and a string key of the same name are different
+/// selectors, so a store into one neither replaces nor is read through the
+/// other.
+#[test]
+fn attributes_and_string_keys_are_separate_selectors() -> Result<(), String> {
+    let attribute = selectors_in(
+        "class View:\n    def build(self):\n        r = Box()\n        r.k = [7, 8]\n        r['k'] = [9]\n        return r\n",
+        4,
+        "        r.k = [8, 7]",
+    )?;
+    assert_eq!(attribute, Some(vec![".k".to_string()]));
+    let keys = attribute.unwrap_or_default();
+    assert!(oracle_reads_result_local(
+        "assert r.k == [7, 8]",
+        "r",
+        Some(&keys)
+    ));
+    assert!(!oracle_reads_result_local(
+        "assert r['k'] == [9]",
+        "r",
+        Some(&keys)
+    ));
+    let key = selectors_in(
+        "class View:\n    def build(self):\n        r = Box()\n        r['k'] = [7, 8]\n        r.k = [9]\n        return r\n",
+        4,
+        "        r['k'] = [8, 7]",
+    )?;
+    assert_eq!(key, Some(vec!["k".to_string()]));
+    let keys = key.unwrap_or_default();
+    assert!(oracle_reads_result_local(
+        "assert r['k'] == [7, 8]",
+        "r",
+        Some(&keys)
+    ));
+    assert!(!oracle_reads_result_local(
+        "assert r.k == [9]",
+        "r",
+        Some(&keys)
+    ));
+    // A keyword is read either way.
+    let keyword = line_selectors("    return dict(k=[7, 8])");
+    assert!(oracle_reads_result_local(
+        "assert r['k'] == [7, 8]",
+        "r",
+        Some(&keyword)
+    ));
+    assert!(oracle_reads_result_local(
+        "assert r.k == [7, 8]",
+        "r",
+        Some(&keyword)
     ));
     Ok(())
 }
