@@ -203,19 +203,31 @@ fn rebinds_builtin_error_class(masked: &str, owner_params: &[String]) -> bool {
     })
 }
 
-/// Where a statement that stopped at the line break `end` resumes: the
-/// first character of the next line when it can only continue an
-/// expression (an operator, a member access, a call or an index).
+/// Where a statement that stopped at the line break `end` resumes: just
+/// past the start of the next line when it can only continue an expression
+/// (an operator, a member access, a call or an index, or one of the word
+/// operators `instanceof`, `in`, `as` and `satisfies`).
 fn continuation_start(masked: &str, end: usize) -> Option<usize> {
     if !masked[end..].starts_with('\n') {
         return None;
     }
     let rest = &masked[end..];
     let offset = rest.find(|c: char| !c.is_whitespace())?;
-    let next = rest[offset..].chars().next()?;
-    "+-*/%&|^?:.([,=<>`"
-        .contains(next)
-        .then_some(end + offset + next.len_utf8())
+    let line = &rest[offset..];
+    let next = line.chars().next()?;
+    if "+-*/%&|^?:.([,=<>`".contains(next) {
+        return Some(end + offset + next.len_utf8());
+    }
+    // `throw new Error('a')` then `instanceof Error && supplied` throws
+    // `supplied`: the word only starts the continuation.
+    ["instanceof", "in", "as", "satisfies"]
+        .iter()
+        .find(|word| {
+            line.strip_prefix(**word).is_some_and(|after| {
+                !after.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+            })
+        })
+        .map(|word| end + offset + word.len())
 }
 
 fn is_punctuation(token: &LineToken, punctuation: &str) -> bool {

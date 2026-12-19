@@ -159,6 +159,35 @@ fn a_line_that_continues_the_expression_belongs_to_the_site() {
             .iter()
             .any(|site| site_may_carry(site, "old"))
     );
+    // A word operator continues the expression too (second reviewer's
+    // `node --test` repro): `.. instanceof Error && supplied` throws
+    // `supplied`.
+    for tail in [
+        "instanceof Error && supplied",
+        "instanceof Error ? supplied : a",
+        "in supplied && supplied",
+        "as unknown && supplied",
+        "satisfies unknown && supplied",
+    ] {
+        let wordy = format!(
+            "function f (a, supplied) {{\n  if (a) throw new TypeError('empty media type')\n    {tail}\n  throw new Error('new')\n}}"
+        );
+        let sites = other_throw_sites(&wordy, &[], "throw new Error('new')").unwrap_or_default();
+        assert_eq!(sites.len(), 1, "{tail}");
+        assert!(sites[0].ends_with(tail), "{tail}");
+        assert!(site_may_carry(&sites[0], "invalid media type"), "{tail}");
+    }
+    // A next statement that merely starts with those letters is no continuation.
+    for next in ["instanceofCheck(a)", "index(a)", "assert(a)"] {
+        let plain = format!(
+            "function f (a) {{\n  if (a) throw new TypeError('empty media type')\n  {next}\n  throw new Error('new')\n}}"
+        );
+        assert_eq!(
+            other_throw_sites(&plain, &[], "throw new Error('new')"),
+            Some(vec!["throw new TypeError('empty media type')".to_string()]),
+            "{next}"
+        );
+    }
     // A comment before the joined line must not hide the continuation.
     for tail in ["// note\n    + kind", "/* note */\n    + kind"] {
         let commented = format!(
