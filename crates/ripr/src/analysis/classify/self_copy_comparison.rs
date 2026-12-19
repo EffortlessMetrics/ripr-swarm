@@ -1,7 +1,7 @@
 //! #16227: admit a copy self-comparison only through an owner-side authority
-//! that establishes non-reflexive equality or a hand-written `PartialEq` the
-//! change touches. Text shape alone never lifts the #16154 cap; `call_deletion`
-//! and ordinary derived-equality controls stay capped.
+//! that establishes non-reflexive equality on a witnessed `f64` push. Text shape
+//! alone never lifts the #16154 cap; `call_deletion` and ordinary derived-equality
+//! controls stay capped.
 
 use super::owner_pin::{OwnerPinSyntax, non_reflexive_f64_push_receiver};
 use super::reveal::{compares_value_with_its_own_copy, self_copy_compared_place};
@@ -11,18 +11,9 @@ use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::domain::{Probe, ProbeFamily};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(in crate::analysis::classify) enum SelfCopyAuthority {
-    /// `side_effect` push of a same-operand `f64` division into a `&mut Vec<f64>`
-    /// parameter (`assert_eq!(b.0, b.0.clone())` after `add(&mut b.0, ..)`).
-    NonReflexivePush { receiver: String },
-    /// `field_construction` on a type whose `PartialEq` is hand-written in the
-    /// workspace, outside the #6692 clone-field route.
-    HandWrittenReturnField { type_name: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::analysis) struct SelfCopyComparisonAuthority {
-    kind: SelfCopyAuthority,
+    /// `&mut Vec<f64>` parameter that receives the non-reflexive push.
+    receiver: String,
 }
 
 impl SelfCopyComparisonAuthority {
@@ -31,19 +22,11 @@ impl SelfCopyComparisonAuthority {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
-        if matches!(probe.family, ProbeFamily::SideEffect) {
-            let receiver = non_reflexive_f64_push_receiver(probe, owner, index)?;
-            return Some(Self {
-                kind: SelfCopyAuthority::NonReflexivePush { receiver },
-            });
+        if !matches!(probe.family, ProbeFamily::SideEffect) {
+            return None;
         }
-        if matches!(probe.family, ProbeFamily::FieldConstruction) && owner.name != "clone" {
-            let type_name = super::owner_pin::hand_written_return_field_type(probe, owner, index)?;
-            return Some(Self {
-                kind: SelfCopyAuthority::HandWrittenReturnField { type_name },
-            });
-        }
-        None
+        let receiver = non_reflexive_f64_push_receiver(probe, owner, index)?;
+        Some(Self { receiver })
     }
 
     pub(in crate::analysis) fn admits(
@@ -53,45 +36,63 @@ impl SelfCopyComparisonAuthority {
         owner: &FunctionSummary,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
-        _collection_binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
     ) -> bool {
         if !compares_value_with_its_own_copy(&assertion.text)
             || !syntax.admits(test, assertion, index)
         {
             return false;
         }
-        match &self.kind {
-            SelfCopyAuthority::NonReflexivePush { receiver: _ } => {
-                non_reflexive_push_assertion_admits(test, assertion, owner, index, syntax)
-            }
-            SelfCopyAuthority::HandWrittenReturnField { type_name } => {
-                super::owner_pin::hand_written_self_copy_assertion_admits(
-                    test, assertion, owner, type_name, index,
-                )
-            }
-        }
+        non_reflexive_push_assertion_admits(test, assertion, owner)
     }
 }
 
 /// The assertion compares the same `&mut` collection place the test lent to
-/// the owner for the non-reflexive push.
+/// the owner for the non-reflexive push, on a call recorded before the assertion.
 fn non_reflexive_push_assertion_admits(
     test: &TestSummary,
     assertion: &OracleFact,
     owner: &FunctionSummary,
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
 ) -> bool {
     let Some(compared) = self_copy_compared_place(&assertion.text) else {
         return false;
     };
-    if !syntax.admits(test, assertion, index) {
-        return false;
-    }
     let place = compact_text(&compared);
-    let body = compact_text(&mask_comments_and_strings(&test.body));
-    let owner_call = format!("{}(&mut{}", owner.name, place);
-    body.contains(&owner_call)
+    test.calls.iter().any(|call| {
+        call.name == owner.name
+            && call.line < assertion.line
+            && owner_mut_place_call_matches(
+                &compact_text(&mask_comments_and_strings(call.text.as_str())),
+                &owner.name,
+                &place,
+            )
+    })
+}
+
+fn owner_mut_place_call_matches(compact: &str, owner: &str, place: &str) -> bool {
+    let bytes = compact.as_bytes();
+    let mut search = 0usize;
+    while let Some(relative) = compact[search..].find(owner) {
+        let offset = search + relative;
+        let end_owner = offset + owner.len();
+        let before_ok = offset == 0 || !is_ident_byte(bytes[offset - 1]);
+        let after_owner = bytes.get(end_owner) == Some(&b'(');
+        if before_ok && after_owner {
+            let suffix = &compact[end_owner..];
+            let needle = format!("(&mut{place}");
+            if let Some(after_needle) = suffix.strip_prefix(&needle) {
+                let boundary = after_needle.chars().next();
+                if !matches!(boundary, Some(ch) if ch.is_ascii_alphanumeric() || ch == '_') {
+                    return true;
+                }
+            }
+        }
+        search = end_owner.max(search + 1);
+    }
+    false
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
 fn compact_text(text: &str) -> String {

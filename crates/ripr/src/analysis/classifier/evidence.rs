@@ -2296,23 +2296,7 @@ impl ClassifiedProbeEvidence {
                         return false;
                     };
                     self_copy_authority.as_ref().is_some_and(|authority| {
-                        authority.admits(
-                            test,
-                            assertion,
-                            owner,
-                            context.index,
-                            pin_syntax,
-                            &|test, assertion, receiver| {
-                                crate::analysis::classify::direct_collection_call_reaches_read(
-                                    test,
-                                    assertion,
-                                    receiver,
-                                    owner,
-                                    context.index,
-                                    pin_syntax,
-                                )
-                            },
-                        )
+                        authority.admits(test, assertion, owner, context.index, pin_syntax)
                     })
                 },
             },
