@@ -4809,16 +4809,18 @@ rows in Evidence-block order (`reach`, `infect`, `propagate`, `observe`,
   `syntax_first_no_type_resolution`, `oracle_below_strong`,
   `boundary_input_not_matched`, `boundary_input_not_established`) claim no row. Rust findings carry no
   `confidence_basis`, so no row carries `basis`.
-- No row carries test or assertion references. No producer records which
-  assertion established a stage, and the general `related_tests` role is
-  the legacy decision set, not stage provenance (a row of that set can
-  carry a `no_call_path` miss while the stage reads `yes`), so projecting
-  it onto a row would be a wrong actionable signal. Producer-backed,
-  row-distinct attribution is #13453; consumers read `related_tests` and
-  `assertion_texts` for the test-side facts.
+- `tests` — present only when the classifier recorded producer-backed,
+  row-distinct attribution for that stage (#13453). Each entry names
+  `role` (`establishing` or `contextual`) and either `related_test_index`
+  into the finding's `related_tests` array or identity fields plus
+  `outside_window: true` when the row fell outside the bounded window.
+  Omitted means unavailable, not a proven empty set; the general
+  `related_tests` decision set is not stage provenance on its own.
 
 `json-terse` codes nothing in this field. It omits the whole array when the
-rows are exactly the five basis-free rows the finding's `ripr` stages yield,
+rows are exactly the five basis-free `{stage, state, confidence}` rows the
+finding's `ripr` stages yield (any `basis` or `tests` entry keeps the array
+inline),
 and lists `evidence_stages` in `dropped_aliases`; a consumer restores the rows
 from `ripr` (see the json-terse alias table above), not from the legend. The
 `stages=` agent line (see the agent grammars above) is the compact projection

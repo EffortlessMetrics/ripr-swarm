@@ -326,7 +326,7 @@ fn miss_reading_closures(source: &str) -> Vec<String> {
 
 /// Documented explanation-only readers and producers allowed to name the miss
 /// inside such a closure: `(path suffix, snippet fragment)`.
-const MISS_CLOSURE_ALLOWLIST: [(&str, &str); 7] = [
+const MISS_CLOSURE_ALLOWLIST: [(&str, &str); 9] = [
     // RIPR-SPEC-0090: chooses the closing note's wording after counting
     // all retained rows. It does not select rows for reach or oracle credit.
     (
@@ -368,6 +368,17 @@ const MISS_CLOSURE_ALLOWLIST: [(&str, &str); 7] = [
     (
         "analysis/classifier.rs",
         ".filter(|miss| *miss != RelatedTestMiss::NoCallPath)",
+    ),
+    // #13453 producer: reach establishing rows skip typed no-call-path rows.
+    (
+        "analysis/classifier/evidence.rs",
+        "row.miss != Some(RelatedTestMiss::NoCallPath)",
+    ),
+    // #13453 producer: final reconcile drops establishing rows that matched
+    // a no-call-path related-test row before JSON projection.
+    (
+        "analysis/classifier/evidence.rs",
+        "row.miss == Some(RelatedTestMiss::NoCallPath)",
     ),
 ];
 

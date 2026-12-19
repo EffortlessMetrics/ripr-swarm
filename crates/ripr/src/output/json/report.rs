@@ -35,7 +35,7 @@ use super::{array_field, escape, field, float_field, number_field};
 /// The cap keeps the artifact review-sized. The pre-cap count is always disclosed
 /// in `related_tests_total` so consumers see what was elided.
 /// Mirrors `MAX_RELATED_TESTS_PER_SEAM_JSON` in `output/repo_exposure.rs`.
-const MAX_RELATED_TESTS_PER_FINDING_JSON: usize = 8;
+use crate::output::finding_json_limits::MAX_RELATED_TESTS_PER_FINDING_JSON;
 
 /// Environment variable overriding the check-JSON findings-array byte budget
 /// (#5203). Set to `0` to remove the cap (unbounded); any positive integer

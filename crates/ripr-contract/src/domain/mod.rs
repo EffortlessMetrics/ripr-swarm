@@ -81,8 +81,9 @@ pub use confidence_basis::{
 pub use evidence::BOUNDARY_INPUT_OBSERVED_SUMMARY;
 pub use evidence::indefinite_article;
 pub use evidence::{
-    Confidence, OracleKind, OracleStrength, RelationConfidence, RelationReason, RevealEvidence,
-    RiprEvidence, StageEvidence, StageState,
+    Confidence, OracleKind, OracleStrength, RelatedTestRowIdentity, RelationConfidence,
+    RelationReason, RevealEvidence, RiprEvidence, StageAttributedTestRef, StageEvidence,
+    StageState, StageTestAttributionRole,
 };
 pub use evidence_state::EvidenceState;
 pub use executed_control::{
