@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/classify/flow/tests.rs::predicate_in_a_returned_tuple_tail_reaches_the_tuple_return",
+  "crates/ripr/src/analysis/classify/flow/tests.rs::predicate_tuple_tail_negative_controls_refuse_unreturned_or_mismatched_shapes",
+  "crates/ripr/tests/invisible_change.rs::a_tuple_tail_predicate_reaches_the_returned_tuple",
+]
+code = [
+  "crates/ripr/src/analysis/classify/flow.rs",
+]

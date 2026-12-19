@@ -906,6 +906,26 @@ fn a_tuple_the_versions_build_differently_keeps_the_credit() -> Result<(), Strin
 }
 
 #[test]
+fn a_tuple_tail_predicate_reaches_the_returned_tuple() -> Result<(), String> {
+    // #16006 item 1: the bool component reaches the returned tuple the test
+    // compares, so propagation must not stay unknown once a separating input
+    // exists (`pair(0)`).
+    let findings = findings(
+        PAIR,
+        PAIR_OLD,
+        "use invisible::pair;\n\n#[test]\nfn five() {\n    assert_eq!(pair(5), (5, true));\n}\n\n#[test]\nfn zero() {\n    assert_eq!(pair(0), (0, true));\n}\n",
+    )?;
+    let predicate = of_family(&findings, "predicate")?;
+    assert_eq!(predicate.class, ExposureClass::Exposed, "{predicate:?}");
+    assert_ne!(
+        predicate.ripr.propagate.state,
+        ripr::domain::StageState::Unknown,
+        "{predicate:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_equivalent_boundary_rewrite_is_not_sent_after_a_missing_input() -> Result<(), String> {
     // `if x > 50 { 50 } else { x }` and `if x >= 50 { 50 } else { x }` agree
     // at every input, so no test could separate them. Saying "no test input
