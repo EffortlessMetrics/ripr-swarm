@@ -4282,7 +4282,8 @@ fn check_suppression_policy_rejects_unsupported_formats() -> Result<(), String> 
     // #15377: the refusal is a usage error, so the machine formats write no
     // `run_status=analysis_failed` record an agent would read as an analyzer
     // failure; stdout stays empty and stderr names the requested format.
-    for format in ["agent", "json-terse"] {
+    // `agent` admits explicit policy (#13185); only non-findings formats refuse.
+    for format in ["json-terse"] {
         let output = run_ripr(&[
             "check",
             "--root",
