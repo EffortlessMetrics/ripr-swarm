@@ -14,7 +14,9 @@ struct-literal field initialiser (`Bag { items: make_bag(20).items }.items`,
 (`Ok::<_, ()>(make_bag(20)).unwrap().items`), or when both operands carry the
 same `format!("{:?}", ..)` or `.as_slice()` wrapper around such a helper
 read (#19582), including a wrapped helper read bound to a local first
-(`let exp = format!("{:?}", make_bag(20).items);`, #19658).
+(`let exp = format!("{:?}", make_bag(20).items);`, #19658), or when the owner-fed
+side is a `.len()` read and the expected side reaches the same helper inside a
+block, `if` or `match` (#19093).
 
 ## Then
 
