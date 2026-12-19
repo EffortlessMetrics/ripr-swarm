@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::refusal_miss"))]
 use super::{RefusalMemo, module_edge_gate};
 use crate::analysis::facts::{FileFacts, SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
 use crate::analysis::rust_index::RustIndex;

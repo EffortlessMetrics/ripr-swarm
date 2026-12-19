@@ -106,6 +106,7 @@ fn stage_named_caps_map_to_their_ripr_stage_key() {
         ConfidenceCap::SyntaxFirstNoTypeResolution,
         ConfidenceCap::OracleBelowStrong,
         ConfidenceCap::BoundaryInputNotMatched,
+        ConfidenceCap::BoundaryInputNotEstablished,
     ] {
         assert_eq!(cap.capped_stage(), None, "{cap:?}");
     }
@@ -176,6 +177,10 @@ fn caps_serialize_as_their_wire_codes_with_their_summaries() {
         (
             ConfidenceCap::BoundaryInputNotMatched,
             "boundary_input_not_matched",
+        ),
+        (
+            ConfidenceCap::BoundaryInputNotEstablished,
+            "boundary_input_not_established",
         ),
         (
             ConfidenceCap::ObservationNotConfirmed,

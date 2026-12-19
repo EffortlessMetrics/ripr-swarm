@@ -12,11 +12,12 @@ mod owner_scopes;
 mod probe_shapes;
 mod property_macros;
 pub(crate) use closure_callbacks::{
-    ForwardedCallbackParam, InvokedCallbackParam, call_making_closure_positions,
+    ForwardedCallbackParam, InvokedCallbackParam, LendableNames, call_making_closure_positions,
     closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
-    invoked_callback_params, invoked_callback_params_many, macro_call_columns,
-    param_never_mentioned, passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions,
+    invoked_callback_params, invoked_callback_params_many, lendable_names, macro_call_columns,
+    opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
+    passes_call_making_closure_many, unconditionally_invoked_param_positions,
+    visible_module_static_names,
 };
 pub(crate) use owner_scopes::{EnclosingScopeKind, enclosing_scopes};
 use probe_shapes::extract_parser_probe_shapes;
@@ -1529,6 +1530,9 @@ fn function_item_fact(function: &ast::Fn) -> FunctionItemFact {
                     (Some(trait_ty), Some(self_ty)) => FunctionContainer::TraitImpl {
                         trait_path: compact_syntax_text(trait_ty.syntax().text().to_string()),
                         self_ty,
+                        impl_generics: impl_block
+                            .generic_param_list()
+                            .map(|list| compact_syntax_text(list.syntax().text().to_string())),
                     },
                 });
             }
@@ -1617,20 +1621,25 @@ fn compact_syntax_text(text: String) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Same-named owners in one file (cfg-gated twins) get a 1-based `#<n>`
+/// suffix in source order. The ordinal, unlike a line number, does not move
+/// when an edit lands above the twins, so their seams and canonical gap ids
+/// stay put (#18075). Readers treat a suffixed owner as one that cannot
+/// establish identity on its own (`duplicate_owner_base` in the outcome output).
 fn disambiguate_duplicate_symbol_ids(functions: &mut [FunctionFact]) {
-    let mut totals = BTreeMap::new();
-    for function in functions.iter() {
-        let entry = totals.entry(function.id.0.clone()).or_insert(0usize);
-        *entry += 1;
+    let mut by_id = BTreeMap::<String, Vec<(usize, usize)>>::new();
+    for (index, function) in functions.iter().enumerate() {
+        by_id
+            .entry(function.id.0.clone())
+            .or_default()
+            .push((function.start_line, index));
     }
-
-    for function in functions.iter_mut() {
-        let total = match totals.get(&function.id.0) {
-            Some(total) => *total,
-            None => 0,
-        };
-        if total > 1 {
-            function.id.0 = format!("{}#L{}", function.id.0, function.start_line);
+    for mut twins in by_id.into_values().filter(|twins| twins.len() > 1) {
+        twins.sort_unstable();
+        for (ordinal, (_, index)) in twins.into_iter().enumerate() {
+            if let Some(function) = functions.get_mut(index) {
+                function.id.0 = format!("{}#{}", function.id.0, ordinal + 1);
+            }
         }
     }
 }

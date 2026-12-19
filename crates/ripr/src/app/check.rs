@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod cache_store_note;
+mod language_line;
 pub(crate) mod options_builder;
 mod output_builder;
 
@@ -438,15 +439,12 @@ fn check_with_progress_and_origins_run(
     }
 
     if crate::stderr_diagnostics() {
-        eprintln!(
-            "ripr: analyzing {} language(s): {}",
-            languages.len(),
-            languages
-                .iter()
-                .map(|l| l.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+        let reasons = language_line::language_reasons(
+            &languages,
+            config.languages().enabled(),
+            config.languages_enabled_explicit,
         );
+        eprintln!("ripr: {}", language_line::analyzing_line(&reasons));
         // The report header calls the effort profile "mode" (`mode: draft`),
         // so this line uses the same word for the same value and names the
         // diff scope separately, with the token the progress lines print.

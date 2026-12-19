@@ -42,6 +42,60 @@ pub(super) fn bare_callees(owner_text: &str, parameters: &[PythonParameter]) -> 
     })
 }
 
+/// Sorted, de-duplicated `receiver.name` spellings `owner_text` calls as
+/// `receiver.name(` (#17854). The receiver is one bare name: not itself an
+/// attribute (`a.b.name(`), not a parameter (`self`, `cls` and any other),
+/// and not a name the text binds, so it can only be a module-level binding
+/// such as an imported module. The call site is read like a bare call's:
+/// outside comments, strings and docstrings.
+pub(super) fn attribute_callees(owner_text: &str, parameters: &[PythonParameter]) -> Vec<String> {
+    let mut callees: Vec<String> = Vec::new();
+    for (open, _) in owner_text.match_indices('(') {
+        let prefix = &owner_text[..open];
+        let Some(name_start) = identifier_start(prefix) else {
+            continue;
+        };
+        let Some(receiver_end) = prefix[..name_start].strip_suffix('.').map(str::len) else {
+            continue;
+        };
+        let Some(receiver_start) = identifier_start(&prefix[..receiver_end]) else {
+            continue;
+        };
+        let receiver = &prefix[receiver_start..receiver_end];
+        let name = &prefix[name_start..];
+        if receiver.chars().next().is_none_or(|ch| ch.is_ascii_digit())
+            || name.chars().next().is_none_or(|ch| ch.is_ascii_digit())
+            || parameters
+                .iter()
+                .any(|parameter| parameter.name == receiver)
+            || !is_bare_call_site(owner_text, receiver_start)
+            || text_binds_name(owner_text, receiver)
+        {
+            continue;
+        }
+        let spelled = format!("{receiver}.{name}");
+        if callees.contains(&spelled) {
+            continue;
+        }
+        callees.push(spelled);
+        if callees.len() >= MAX_CALLEES {
+            break;
+        }
+    }
+    callees.sort();
+    callees
+}
+
+/// Byte offset where the identifier that ends `prefix` starts.
+fn identifier_start(prefix: &str) -> Option<usize> {
+    prefix
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| is_python_identifier_char(*ch))
+        .last()
+        .map(|(index, _)| index)
+}
+
 /// The bare `name(` calls of a routed handler's own scope, and among them
 /// the ones it awaits.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -269,6 +323,331 @@ pub(super) fn own_scope_callees(
     }
 }
 
+/// Sorted, de-duplicated names a scope lets escape as a value (#18171): a bare
+/// `name` in a position where something else may later call it, so the call
+/// that runs it is not spelled where the name is. The positions are a call
+/// argument or keyword value (`partial(fn, 1)`, `register(fn)`), a dict, list,
+/// tuple or set element, a comprehension element, a `return`, `yield` or
+/// `lambda` body value (through a conditional or `or`), the subscripted or
+/// `.get`/`.items`/`.values` base of a read (a dispatch table), and the
+/// right-hand side of `alias = name` when the scope then calls or lets escape
+/// `alias`. Anything else is not an escape: a comparison or `is` operand, an
+/// attribute base (`name.__name__`), an operand, an unused assignment. A name
+/// a `lambda` or comprehension binds shadows within it, and a parameter or a
+/// name the scope binds is not a module name. The parse reads a comment, a
+/// string and an attribute (`obj.name`) as no reference. Facts are advisory:
+/// they name an untraced reach path, never grant credit.
+pub(super) fn own_scope_value_refs(body: &[Stmt], parameters: &[PythonParameter]) -> Vec<String> {
+    let mut state = ValueRefs::default();
+    own_scope_statements(body, &mut |stmt| match stmt {
+        Stmt::Return(stmt) => {
+            if let Some(value) = &stmt.value {
+                state.escape(value);
+            }
+        }
+        Stmt::Assign(assign) => {
+            if let [Expr::Name(alias)] = assign.targets.as_slice() {
+                state.alias(alias.id.as_str(), &assign.value);
+            }
+        }
+        Stmt::AnnAssign(assign) => {
+            if let (Expr::Name(alias), Some(value)) = (&*assign.target, &assign.value) {
+                state.alias(alias.id.as_str(), value);
+            }
+        }
+        _ => {}
+    });
+    own_scope_expressions(body, &mut |expr| state.visit(expr));
+    let mut refs = state.finish();
+    refs.retain(|name| {
+        !parameters.iter().any(|parameter| &parameter.name == name) && !own_scope_binds(body, name)
+    });
+    refs.sort();
+    refs.dedup();
+    refs.truncate(MAX_CALLEES);
+    refs
+}
+
+/// Sorted, de-duplicated names the scope calls through a local alias
+/// (#19035): `alias = name` (or `alias: T = name`) in the scope's own
+/// statements, and a bare `alias(...)` call in its own expressions. Branches
+/// are not read, so `if m: f = a` / `else: f = b` then `f(x)` yields both `a`
+/// and `b`, the same over-approximation the textual callee list makes. A
+/// parameter, a name the scope binds itself and the alias's own name are left
+/// out, so only a name that resolves outside the scope remains. Read only by
+/// the caller walk to make a reach edge; never an oracle.
+pub(super) fn own_scope_alias_calls(body: &[Stmt], parameters: &[PythonParameter]) -> Vec<String> {
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    own_scope_statements(body, &mut |stmt| match stmt {
+        Stmt::Assign(assign) => {
+            if let ([Expr::Name(alias)], Expr::Name(name)) =
+                (assign.targets.as_slice(), &*assign.value)
+            {
+                aliases.push((alias.id.to_string(), name.id.to_string()));
+            }
+        }
+        Stmt::AnnAssign(assign) => {
+            if let (Expr::Name(alias), Some(Expr::Name(name))) =
+                (&*assign.target, assign.value.as_deref())
+            {
+                aliases.push((alias.id.to_string(), name.id.to_string()));
+            }
+        }
+        _ => {}
+    });
+    if aliases.is_empty() {
+        return Vec::new();
+    }
+    let mut called: Vec<String> = Vec::new();
+    own_scope_expressions(body, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Name(name) = &*call.func
+        {
+            called.push(name.id.to_string());
+        }
+    });
+    let mut names: Vec<String> = aliases
+        .into_iter()
+        .filter(|(alias, name)| {
+            alias != name
+                && called.contains(alias)
+                && !parameters.iter().any(|parameter| &parameter.name == name)
+                && !own_scope_binds(body, name)
+        })
+        .map(|(_, name)| name)
+        .collect();
+    names.sort();
+    names.dedup();
+    names.truncate(MAX_CALLEES);
+    names
+}
+
+/// The escaping-position reading shared by a function scope and a module
+/// table's value (see [`own_scope_value_refs`]).
+#[derive(Default)]
+struct ValueRefs {
+    escaped: Vec<(String, TextRange)>,
+    called: Vec<String>,
+    aliases: Vec<(String, String)>,
+    shadows: Vec<(TextRange, Vec<String>)>,
+}
+
+impl ValueRefs {
+    /// Visits one expression of the scope, in pre-order, so a `lambda` or
+    /// comprehension registers its shadow before the names inside it.
+    fn visit(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Call(call) => {
+                if let Expr::Name(name) = &*call.func {
+                    self.called.push(name.id.to_string());
+                }
+                call.args.iter().for_each(|arg| self.escape(arg));
+                call.keywords
+                    .iter()
+                    .for_each(|keyword| self.escape(&keyword.value));
+            }
+            Expr::Dict(dict) => dict.values.iter().for_each(|value| self.escape(value)),
+            Expr::List(list) => list.elts.iter().for_each(|elt| self.escape(elt)),
+            Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| self.escape(elt)),
+            Expr::Set(set) => set.elts.iter().for_each(|elt| self.escape(elt)),
+            Expr::Yield(yield_expr) => {
+                if let Some(value) = &yield_expr.value {
+                    self.escape(value);
+                }
+            }
+            Expr::Lambda(lambda) => {
+                let args = &lambda.args;
+                let mut names: Vec<String> = args
+                    .posonlyargs
+                    .iter()
+                    .chain(&args.args)
+                    .chain(&args.kwonlyargs)
+                    .map(|arg| arg.def.arg.to_string())
+                    .collect();
+                names.extend(args.vararg.iter().map(|arg| arg.arg.to_string()));
+                names.extend(args.kwarg.iter().map(|arg| arg.arg.to_string()));
+                self.shadows.push((lambda.range(), names));
+                self.escape(&lambda.body);
+            }
+            Expr::ListComp(comp) => {
+                self.shadow_generators(comp.range(), &comp.generators);
+                self.escape(&comp.elt);
+            }
+            Expr::SetComp(comp) => {
+                self.shadow_generators(comp.range(), &comp.generators);
+                self.escape(&comp.elt);
+            }
+            Expr::GeneratorExp(comp) => {
+                self.shadow_generators(comp.range(), &comp.generators);
+                self.escape(&comp.elt);
+            }
+            Expr::DictComp(comp) => {
+                self.shadow_generators(comp.range(), &comp.generators);
+                self.escape(&comp.key);
+                self.escape(&comp.value);
+            }
+            Expr::Subscript(subscript) => self.escape(&subscript.value),
+            Expr::Attribute(attribute)
+                if matches!(attribute.attr.as_str(), "get" | "items" | "values") =>
+            {
+                self.escape(&attribute.value);
+            }
+            _ => {}
+        }
+    }
+
+    fn shadow_generators(&mut self, range: TextRange, generators: &[Comprehension]) {
+        let mut names = Vec::new();
+        for generator in generators {
+            bind_target(&generator.target, &mut |name| names.push(name.to_string()));
+        }
+        self.shadows.push((range, names));
+    }
+
+    /// Records the names an expression in an escaping position hands on: the
+    /// name itself, or either branch of a conditional or an `or`/`and`.
+    fn escape(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Name(name) if name.ctx == rustpython_parser::ast::ExprContext::Load => {
+                self.escaped.push((name.id.to_string(), name.range()));
+            }
+            Expr::IfExp(if_exp) => {
+                self.escape(&if_exp.body);
+                self.escape(&if_exp.orelse);
+            }
+            Expr::BoolOp(bool_op) => bool_op.values.iter().for_each(|value| self.escape(value)),
+            Expr::NamedExpr(named) => self.escape(&named.value),
+            _ => {}
+        }
+    }
+
+    /// `alias = name`: `name` escapes only if the scope later calls or lets
+    /// `alias` escape. Order is not read, so this over-approximates.
+    fn alias(&mut self, alias: &str, value: &Expr) {
+        if let Expr::Name(name) = value {
+            self.aliases.push((alias.to_string(), name.id.to_string()));
+        }
+    }
+
+    fn finish(self) -> Vec<String> {
+        let mut refs: Vec<String> = self
+            .escaped
+            .iter()
+            .filter(|(name, range)| {
+                !self
+                    .shadows
+                    .iter()
+                    .any(|(scope, bound)| scope.contains_range(*range) && bound.contains(name))
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        for (alias, name) in &self.aliases {
+            if self.called.contains(alias) || self.escaped.iter().any(|(held, _)| held == alias) {
+                refs.push(name.clone());
+            }
+        }
+        refs
+    }
+}
+
+/// Every statement of the scope that holds `statements`, nested blocks of
+/// compound statements included and nested definitions' bodies not.
+fn own_scope_statements(statements: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
+    for stmt in statements {
+        visit(stmt);
+        match stmt {
+            Stmt::For(stmt) => {
+                own_scope_statements(&stmt.body, visit);
+                own_scope_statements(&stmt.orelse, visit);
+            }
+            Stmt::AsyncFor(stmt) => {
+                own_scope_statements(&stmt.body, visit);
+                own_scope_statements(&stmt.orelse, visit);
+            }
+            Stmt::While(stmt) => {
+                own_scope_statements(&stmt.body, visit);
+                own_scope_statements(&stmt.orelse, visit);
+            }
+            Stmt::If(stmt) => {
+                own_scope_statements(&stmt.body, visit);
+                own_scope_statements(&stmt.orelse, visit);
+            }
+            Stmt::With(stmt) => own_scope_statements(&stmt.body, visit),
+            Stmt::AsyncWith(stmt) => own_scope_statements(&stmt.body, visit),
+            Stmt::Match(stmt) => stmt
+                .cases
+                .iter()
+                .for_each(|case| own_scope_statements(&case.body, visit)),
+            Stmt::Try(stmt) => try_statements(
+                &[&stmt.body, &stmt.orelse, &stmt.finalbody],
+                &stmt.handlers,
+                visit,
+            ),
+            Stmt::TryStar(stmt) => try_statements(
+                &[&stmt.body, &stmt.orelse, &stmt.finalbody],
+                &stmt.handlers,
+                visit,
+            ),
+            _ => {}
+        }
+    }
+}
+
+fn try_statements(
+    blocks: &[&Vec<Stmt>],
+    handlers: &[rustpython_parser::ast::ExceptHandler],
+    visit: &mut impl FnMut(&Stmt),
+) {
+    for block in blocks {
+        own_scope_statements(block, visit);
+    }
+    for handler in handlers {
+        let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+        own_scope_statements(&handler.body, visit);
+    }
+}
+
+/// Module-level names bound once, to a value that reads other names as values:
+/// `CONVERTERS = {"pct": percentage}` yields `("CONVERTERS", ["percentage"])`.
+/// A function that loads the table reaches what it holds only by a lookup
+/// ripr does not trace (#18171).
+pub(super) fn module_value_tables(body: &[Stmt]) -> Vec<(String, Vec<String>)> {
+    // One count per bound name, so the once-bound check is linear in the
+    // module's statements (a constants-heavy module has thousands).
+    let mut bindings: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    own_scope_bindings(body, &mut |name| {
+        *bindings.entry(name.to_string()).or_default() += 1
+    });
+    let mut tables: Vec<(String, Vec<String>)> = Vec::new();
+    for stmt in body {
+        let (name, value) = match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [Expr::Name(name)] => (name.id.to_string(), &*assign.value),
+                _ => continue,
+            },
+            Stmt::AnnAssign(assign) => match (&*assign.target, &assign.value) {
+                (Expr::Name(name), Some(value)) => (name.id.to_string(), &**value),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if bindings.get(&name).copied() != Some(1) {
+            continue;
+        }
+        let mut state = ValueRefs::default();
+        state.escape(value);
+        walk_expr(value, &mut |expr| state.visit(expr));
+        let mut refs = state.finish();
+        refs.sort();
+        refs.dedup();
+        refs.truncate(MAX_CALLEES);
+        if !refs.is_empty() {
+            tables.push((name, refs));
+        }
+    }
+    tables
+}
+
 /// The extent of a statement list, from its first statement to its last.
 fn span_of(statements: &[Stmt]) -> Option<TextRange> {
     let (first, last) = (statements.first()?, statements.last()?);
@@ -340,7 +719,7 @@ fn read_start(span: TextRange, statements: &[Stmt]) -> TextSize {
 /// nothing where the scope's own statements run; the one exception withholds
 /// only, a walrus written inside a `lambda`. A comprehension's target and a
 /// `global` declaration bind nothing in this scope, so they do not count.
-fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
+pub(super) fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
     let mut found = false;
     own_scope_bindings(statements, &mut |bound| found |= bound == name);
     found
@@ -544,7 +923,7 @@ fn bind_pattern(pattern: &rustpython_parser::ast::Pattern, out: &mut impl FnMut(
 /// `async def` and `class` lends only what runs where it is defined (its
 /// decorators, defaults, annotations and bases); its block is its own scope.
 /// Every statement kind is named, so a new one cannot pass unvisited.
-fn own_scope_expressions(statements: &[Stmt], visit: &mut impl FnMut(&Expr)) {
+pub(super) fn own_scope_expressions(statements: &[Stmt], visit: &mut impl FnMut(&Expr)) {
     for stmt in statements {
         match stmt {
             Stmt::FunctionDef(function) => {
@@ -714,6 +1093,294 @@ fn try_block(
     }
     own_scope_expressions(orelse, visit);
     own_scope_expressions(finalbody, visit);
+}
+
+/// Whether the owner makes a call the boundary rule cannot see through, in
+/// its own scope or its parameter defaults (#19501). Such a call may run
+/// project code that calls the owner back with inputs no test names. Every
+/// call counts except a method of a literal (`", ".join(..)`) and a bare
+/// call of a builtin in `SAFE_BARE_CALLS` that the owner neither binds nor
+/// takes as a parameter, and that is handed no callable it could run
+/// as `key=` or through a `**` spread (`sorted(xs, key=score)` counts):
+///
+/// - any method call: `registry.retry(cls, qty)`, `type(cls).retry(..)`,
+///   `self.store.retry(..)`, `super().retry(..)`, `math.floor(..)` (the
+///   owner's file can bind `math` to anything), and `self.max(..)` (a
+///   same-class method named like a builtin);
+/// - a call of a parameter or local (`callback(qty)`, `fn = registry.retry;
+///   fn(qty)`), a subscript or a call result (`handlers[k](qty)`);
+/// - any nested `def` or `class` (or a `match`): its body is not
+///   walked, so it counts as opaque whole.
+///
+/// `module_callees` and `same_class_callees` keep their own readings; this
+/// fact only withholds.
+pub(super) fn calls_opaque_attribute(
+    body: &[Stmt],
+    arguments: &rustpython_parser::ast::Arguments,
+    parameters: &[PythonParameter],
+) -> bool {
+    if holds_nested_scope(body) {
+        return true;
+    }
+    let parameter_names: Vec<String> = parameters
+        .iter()
+        .map(|parameter| parameter.name.clone())
+        .chain(arguments.vararg.iter().map(|arg| arg.arg.to_string()))
+        .chain(arguments.kwarg.iter().map(|arg| arg.arg.to_string()))
+        .collect();
+    let mut bound = parameter_names.clone();
+    statement_bound_names(body, &mut bound);
+    // A lambda parameter or comprehension target can shadow a builtin
+    // (`[max(x) for max in fs]`; review round 2 on #19501), but only for
+    // calls inside that expression (#19513). The whole expression counts,
+    // so a lambda default or a first iterable, which run outside its scope,
+    // stay withheld too.
+    let mut scoped: Vec<(TextRange, Vec<String>)> = Vec::new();
+    let mut opaque = false;
+    let mut visit = |expr: &Expr| match expr {
+        Expr::NamedExpr(named) => binding_targets(&named.target, &mut bound),
+        Expr::Lambda(lambda) => {
+            let args = &lambda.args;
+            let mut names = Vec::new();
+            for arg in args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs)
+            {
+                names.push(arg.def.arg.to_string());
+            }
+            for arg in args.vararg.iter().chain(args.kwarg.iter()) {
+                names.push(arg.arg.to_string());
+            }
+            scoped.push((lambda.range(), names));
+        }
+        Expr::ListComp(node) => scoped.push((node.range(), comprehension_names(&node.generators))),
+        Expr::SetComp(node) => scoped.push((node.range(), comprehension_names(&node.generators))),
+        Expr::DictComp(node) => scoped.push((node.range(), comprehension_names(&node.generators))),
+        Expr::GeneratorExp(node) => {
+            scoped.push((node.range(), comprehension_names(&node.generators)));
+        }
+        Expr::Call(call) => {
+            opaque |= match call.func.as_ref() {
+                Expr::Attribute(attribute) => match attribute.value.as_ref() {
+                    Expr::Constant(_) => false,
+                    // A display of constants only (`{"on": False}.get("on")`,
+                    // `[1, 2].index(x)`) holds no project object either
+                    // (#19513), unless the method is handed a callable it
+                    // could run (`[3, 1].sort(key=score)`).
+                    receiver if is_constant_display(receiver) => {
+                        call.keywords.iter().any(|keyword| {
+                            matches!(keyword.arg.as_deref(), None | Some("key"))
+                                && !matches!(keyword.value, Expr::Lambda(_))
+                        })
+                    }
+                    _ => true,
+                },
+                Expr::Name(_) => false,
+                _ => true,
+            };
+        }
+        _ => {}
+    };
+    walk_arguments(arguments, &mut visit);
+    own_scope_expressions(body, &mut visit);
+    if opaque {
+        return true;
+    }
+    // Bare calls, read once every binding is known (a walrus binds too).
+    let mut opaque_bare = false;
+    let mut visit = |expr: &Expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Name(name) = call.func.as_ref()
+        {
+            let name = name.id.as_str();
+            // A builtin calls what it is handed as `key`: `sorted(xs,
+            // key=score)` runs `score`, which may call the owner back (review
+            // round 2 on #19501). No other `SAFE_BARE_CALLS` builtin runs an
+            // argument, so only `key=` and a `**` spread count. A lambda key
+            // is fine as such: its body is walked like any other code.
+            let hands_callable = call.keywords.iter().any(|keyword| {
+                matches!(keyword.arg.as_deref(), None | Some("key"))
+                    && !matches!(keyword.value, Expr::Lambda(_))
+            });
+            let shadowed_here = scoped.iter().any(|(range, names)| {
+                range.contains_range(call.range()) && names.iter().any(|bound| bound == name)
+            });
+            opaque_bare |= !super::row_reach::SAFE_BARE_CALLS.contains(&name)
+                || bound.iter().any(|bound| bound == name)
+                || shadowed_here
+                || hands_callable;
+        }
+    };
+    walk_arguments(arguments, &mut visit);
+    own_scope_expressions(body, &mut visit);
+    opaque_bare
+}
+
+/// Whether the statements hold a `def` or `class` at any depth.
+fn holds_nested_scope(statements: &[Stmt]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => true,
+        Stmt::If(node) => holds_nested_scope(&node.body) || holds_nested_scope(&node.orelse),
+        Stmt::For(node) => holds_nested_scope(&node.body) || holds_nested_scope(&node.orelse),
+        Stmt::AsyncFor(node) => holds_nested_scope(&node.body) || holds_nested_scope(&node.orelse),
+        Stmt::While(node) => holds_nested_scope(&node.body) || holds_nested_scope(&node.orelse),
+        Stmt::With(node) => holds_nested_scope(&node.body),
+        Stmt::AsyncWith(node) => holds_nested_scope(&node.body),
+        Stmt::Try(node) => {
+            holds_nested_scope(&node.body)
+                || holds_nested_scope(&node.orelse)
+                || holds_nested_scope(&node.finalbody)
+                || node.handlers.iter().any(|handler| {
+                    let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    holds_nested_scope(&handler.body)
+                })
+        }
+        Stmt::TryStar(node) => {
+            holds_nested_scope(&node.body)
+                || holds_nested_scope(&node.orelse)
+                || holds_nested_scope(&node.finalbody)
+                || node.handlers.iter().any(|handler| {
+                    let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    holds_nested_scope(&handler.body)
+                })
+        }
+        // A `match` binds capture names this reader does not collect.
+        Stmt::Match(_) => true,
+        _ => false,
+    })
+}
+
+fn binding_targets(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Name(name) => out.push(name.id.to_string()),
+        Expr::Tuple(tuple) => tuple.elts.iter().for_each(|elt| binding_targets(elt, out)),
+        Expr::List(list) => list.elts.iter().for_each(|elt| binding_targets(elt, out)),
+        Expr::Starred(starred) => binding_targets(&starred.value, out),
+        _ => {}
+    }
+}
+
+/// The names a comprehension's targets bind in its own scope.
+fn comprehension_names(generators: &[Comprehension]) -> Vec<String> {
+    let mut names = Vec::new();
+    for generator in generators {
+        binding_targets(&generator.target, &mut names);
+    }
+    names
+}
+
+/// A list, tuple, set or dict display whose elements are all constants, at
+/// any depth, with no unpacking (`[1, (2, "a")]`, `{"on": False}`).
+fn is_constant_display(expr: &Expr) -> bool {
+    let constant_or_display =
+        |expr: &Expr| matches!(expr, Expr::Constant(_)) || is_constant_display(expr);
+    match expr {
+        Expr::List(node) => node.elts.iter().all(constant_or_display),
+        Expr::Tuple(node) => node.elts.iter().all(constant_or_display),
+        Expr::Set(node) => node.elts.iter().all(constant_or_display),
+        Expr::Dict(node) => {
+            node.keys
+                .iter()
+                .all(|key| key.as_ref().is_some_and(constant_or_display))
+                && node.values.iter().all(constant_or_display)
+        }
+        _ => false,
+    }
+}
+
+/// Every name a statement binds at any depth: assignment, loop and `with`
+/// targets, handler names, imports, `global`/`nonlocal` and deletions.
+/// Over-approximate: a binding anywhere makes the name untrusted everywhere.
+fn statement_bound_names(statements: &[Stmt], out: &mut Vec<String>) {
+    let targets = binding_targets;
+    for statement in statements {
+        match statement {
+            Stmt::Assign(node) => node.targets.iter().for_each(|target| targets(target, out)),
+            Stmt::AugAssign(node) => targets(&node.target, out),
+            Stmt::AnnAssign(node) => targets(&node.target, out),
+            Stmt::Delete(node) => node.targets.iter().for_each(|target| targets(target, out)),
+            Stmt::Import(node) => {
+                for alias in &node.names {
+                    let name = alias.asname.as_ref().unwrap_or(&alias.name);
+                    out.push(name.split('.').next().unwrap_or_default().to_string());
+                }
+            }
+            Stmt::ImportFrom(node) => {
+                for alias in &node.names {
+                    out.push(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
+                }
+            }
+            Stmt::Global(node) => node
+                .names
+                .iter()
+                .for_each(|name| out.push(name.to_string())),
+            Stmt::Nonlocal(node) => node
+                .names
+                .iter()
+                .for_each(|name| out.push(name.to_string())),
+            Stmt::If(node) => {
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+            }
+            Stmt::For(node) => {
+                targets(&node.target, out);
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+            }
+            Stmt::AsyncFor(node) => {
+                targets(&node.target, out);
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+            }
+            Stmt::While(node) => {
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+            }
+            Stmt::With(node) => {
+                for item in &node.items {
+                    if let Some(vars) = item.optional_vars.as_deref() {
+                        targets(vars, out);
+                    }
+                }
+                statement_bound_names(&node.body, out);
+            }
+            Stmt::AsyncWith(node) => {
+                for item in &node.items {
+                    if let Some(vars) = item.optional_vars.as_deref() {
+                        targets(vars, out);
+                    }
+                }
+                statement_bound_names(&node.body, out);
+            }
+            Stmt::Try(node) => {
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+                statement_bound_names(&node.finalbody, out);
+                for handler in &node.handlers {
+                    let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    if let Some(name) = &handler.name {
+                        out.push(name.to_string());
+                    }
+                    statement_bound_names(&handler.body, out);
+                }
+            }
+            Stmt::TryStar(node) => {
+                statement_bound_names(&node.body, out);
+                statement_bound_names(&node.orelse, out);
+                statement_bound_names(&node.finalbody, out);
+                for handler in &node.handlers {
+                    let rustpython_parser::ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    if let Some(name) = &handler.name {
+                        out.push(name.to_string());
+                    }
+                    statement_bound_names(&handler.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Whether `owner_text` calls `name` anywhere other than its own `def name(`
