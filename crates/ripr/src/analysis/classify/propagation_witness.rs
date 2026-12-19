@@ -2169,7 +2169,7 @@ pub(in crate::analysis) fn field_collection_insert_key(expression: &str) -> Opti
 
 /// Whether `subject` ends in a count of a collection (`.len()`,
 /// `.is_empty()`) rather than a read of its elements.
-fn reads_only_count(subject: &str) -> bool {
+pub(in crate::analysis) fn reads_only_count(subject: &str) -> bool {
     let compact: String = subject.chars().filter(|ch| !ch.is_whitespace()).collect();
     compact.ends_with(".len()") || compact.ends_with(".is_empty()")
 }
@@ -2188,7 +2188,10 @@ fn names_ident(text: &str, ident: &str) -> bool {
     })
 }
 
-fn subject_field_collection_read(subject: &str, path: &str) -> Option<FieldCollectionRead> {
+pub(in crate::analysis) fn subject_field_collection_read(
+    subject: &str,
+    path: &str,
+) -> Option<FieldCollectionRead> {
     let mut bare = subject.trim();
     bare = bare.strip_prefix('&').map_or(bare, str::trim);
     bare = bare.strip_prefix("mut ").map_or(bare, str::trim);
