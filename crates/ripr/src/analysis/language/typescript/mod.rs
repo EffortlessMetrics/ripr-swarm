@@ -494,7 +494,6 @@ fn changed_owner_line_context<'a>(
     workspace_root: &Path,
     reexport_index: &related_tests::ReExportIndex,
     relation_index: &relation_index::RelationIndex,
-    alias_map: Option<&TsAliasMap>,
     reach_limits: OwnerReachLimits<'_>,
     module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
 ) -> OwnerLineContext<'a> {
@@ -516,7 +515,12 @@ fn changed_owner_line_context<'a>(
     // disclosure replaces a `no_static_path` and nothing else.
     if !computed_load_reach.is_empty() {
         context.computed_module_load = computed_load_reach
-            .importer_of(owner, reexport_index, alias_map, Some(workspace_root))
+            .importer_of(
+                owner,
+                reexport_index,
+                module_graph.alias_map,
+                Some(workspace_root),
+            )
             .map(|(load, module)| {
                 classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
             });
@@ -1902,7 +1906,6 @@ impl TypeScriptAdapter {
                                 &options.root,
                                 &reexport_index,
                                 &relation_index,
-                                alias_map_ref,
                                 OwnerReachLimits {
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
@@ -2125,7 +2128,6 @@ impl TypeScriptAdapter {
                             &options.root,
                             &reexport_index,
                             &relation_index,
-                            alias_map_ref,
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
