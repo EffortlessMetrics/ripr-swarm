@@ -17211,7 +17211,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::getattr_and_foreign_receiver_are_not_edges",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::nested_inner_function_self_call_is_not_an_edge",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::lambda_self_call_is_not_an_edge",
-  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::depth_five_relates_and_depth_six_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::depth_eight_relates_and_depth_nine_stays_silent",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::direct_owner_call_stays_related_not_this_limitation",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_function_facade_without_class_construction_stays_silent",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::no_tests_stay_silent",

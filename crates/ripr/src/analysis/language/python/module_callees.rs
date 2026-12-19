@@ -368,6 +368,60 @@ pub(super) fn own_scope_value_refs(body: &[Stmt], parameters: &[PythonParameter]
     refs
 }
 
+/// Sorted, de-duplicated names the scope calls through a local alias
+/// (#19035): `alias = name` (or `alias: T = name`) in the scope's own
+/// statements, and a bare `alias(...)` call in its own expressions. Branches
+/// are not read, so `if m: f = a` / `else: f = b` then `f(x)` yields both `a`
+/// and `b`, the same over-approximation the textual callee list makes. A
+/// parameter, a name the scope binds itself and the alias's own name are left
+/// out, so only a name that resolves outside the scope remains. Read only by
+/// the caller walk to make a reach edge; never an oracle.
+pub(super) fn own_scope_alias_calls(body: &[Stmt], parameters: &[PythonParameter]) -> Vec<String> {
+    let mut aliases: Vec<(String, String)> = Vec::new();
+    own_scope_statements(body, &mut |stmt| match stmt {
+        Stmt::Assign(assign) => {
+            if let ([Expr::Name(alias)], Expr::Name(name)) =
+                (assign.targets.as_slice(), &*assign.value)
+            {
+                aliases.push((alias.id.to_string(), name.id.to_string()));
+            }
+        }
+        Stmt::AnnAssign(assign) => {
+            if let (Expr::Name(alias), Some(Expr::Name(name))) =
+                (&*assign.target, assign.value.as_deref())
+            {
+                aliases.push((alias.id.to_string(), name.id.to_string()));
+            }
+        }
+        _ => {}
+    });
+    if aliases.is_empty() {
+        return Vec::new();
+    }
+    let mut called: Vec<String> = Vec::new();
+    own_scope_expressions(body, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Name(name) = &*call.func
+        {
+            called.push(name.id.to_string());
+        }
+    });
+    let mut names: Vec<String> = aliases
+        .into_iter()
+        .filter(|(alias, name)| {
+            alias != name
+                && called.contains(alias)
+                && !parameters.iter().any(|parameter| &parameter.name == name)
+                && !own_scope_binds(body, name)
+        })
+        .map(|(_, name)| name)
+        .collect();
+    names.sort();
+    names.dedup();
+    names.truncate(MAX_CALLEES);
+    names
+}
+
 /// The escaping-position reading shared by a function scope and a module
 /// table's value (see [`own_scope_value_refs`]).
 #[derive(Default)]

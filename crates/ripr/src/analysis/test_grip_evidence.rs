@@ -6598,6 +6598,39 @@ pub(crate) fn pins_other_arm(kind: &OracleKind, strength: &OracleStrength) -> bo
     matches!(kind, OracleKind::ExactErrorVariant) && matches!(strength, OracleStrength::None)
 }
 
+/// Whether a related-test row may be named as an example for the reader to follow.
+pub(crate) fn related_test_is_example_to_follow(test: &RelatedTestGrip) -> bool {
+    !pins_other_arm(&test.oracle_kind, &test.oracle_strength)
+}
+
+pub(crate) fn first_related_test_to_follow<'a, I>(tests: I) -> Option<&'a RelatedTestGrip>
+where
+    I: IntoIterator<Item = &'a RelatedTestGrip>,
+{
+    tests
+        .into_iter()
+        .find(|test| related_test_is_example_to_follow(test))
+}
+
+/// Preferred pick when a surface names one related test for the reader to follow:
+/// direct owner call first, then the first ranked followable test (#12825).
+pub(crate) fn related_test_to_follow(evidence: &TestGripEvidence) -> Option<&RelatedTestGrip> {
+    evidence
+        .related_tests
+        .iter()
+        .find(|test| {
+            test.relation_reason == RelationReason::DirectOwnerCall
+                && related_test_is_example_to_follow(test)
+        })
+        .or_else(|| {
+            evidence
+                .related_tests
+                .iter()
+                .find(|test| related_test_is_example_to_follow(test))
+        })
+        .map(std::sync::Arc::as_ref)
+}
+
 /// #15071: the existing boolean-tail pin selects both repo seams. Branch
 /// predicates in other return shapes retain their own oracle admission.
 /// Note the seam discriminate summary carries when the strongest oracle's
