@@ -2449,9 +2449,12 @@ impl ClassifiedProbeEvidence {
                 view.family = ProbeFamily::Predicate;
                 view
             });
+        // #19139: a moved threshold pairs at its separating input, not at
+        // the new threshold; the returned-comparison view is a
+        // `return_value` probe, which has no moved-threshold stand-in.
         let pairing_probe = returned_comparison_pairing
             .as_ref()
-            .unwrap_or(context.probe);
+            .unwrap_or(context.boundary_probe());
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some())
             && infect.state == StageState::Yes
