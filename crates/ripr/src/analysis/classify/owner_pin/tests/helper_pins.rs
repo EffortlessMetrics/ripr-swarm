@@ -877,14 +877,14 @@ fn a_qualified_predicate_assert_eq_is_admitted_like_the_bare_assert() -> Result<
         .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
         .ok_or("premise: `gate` is indexed from src/python.rs")?;
     let probe = super::predicate_probe(owner, "10 <= value");
-    let assertion = parser_oracles_for_function(&test.body, test.start_line)
-        .unwrap_or_default()
-        .into_iter()
-        .find(|oracle| oracle.text.starts_with("std::assert_eq!(gate("))
-        .ok_or("premise: the test's std::assert_eq! parses")?;
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|assertion| assertion.text.starts_with("std::assert_eq!(gate("))
+        .ok_or("premise: the test's std::assert_eq! is indexed")?;
     let syntax = OwnerPinSyntax::default();
     assert!(
-        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index),
         "a qualified predicate assert_eq! is admitted like the bare assert! when the owner is reached only through the gated mod"
     );
     Ok(())
@@ -905,20 +905,20 @@ fn a_qualified_predicate_assert_eq_in_a_known_disabled_module_is_still_refused()
         .ok_or("premise: `pins` is indexed")?;
     let owner = owner(&index, "gate");
     let probe = super::predicate_probe(owner, "10 <= value");
-    let assertion = parser_oracles_for_function(&test.body, test.start_line)
-        .unwrap_or_default()
-        .into_iter()
-        .find(|oracle| oracle.text.starts_with("std::assert_eq!(gate("))
-        .ok_or("premise: the test's std::assert_eq! parses")?;
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|assertion| assertion.text.starts_with("std::assert_eq!(gate("))
+        .ok_or("premise: the test's std::assert_eq! is indexed")?;
     let syntax = OwnerPinSyntax::default();
-    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, assertion, &index);
     assert!(
         matches!(refusal, Some(AssertionRefusal::ModuleDeclaration { .. })),
         "a qualified predicate assert_eq! in a `#[cfg(any())]` module keeps the \
          module-declaration refusal (refusal={refusal:?})"
     );
     assert!(
-        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, assertion, &index),
         "a qualified predicate assert_eq! in a module no build compiles is not admitted"
     );
     Ok(())
