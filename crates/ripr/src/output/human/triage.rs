@@ -2767,9 +2767,10 @@ fn has_no_distinct_change(unknown: &Finding) -> bool {
 fn prefix_let_static_unknown(unknown: &Finding) -> bool {
     matches!(unknown.class, ExposureClass::StaticUnknown)
         && (unknown.probe.expression.trim_start().starts_with("let ")
-            || unknown.canonical_gap.as_ref().is_some_and(|gap| {
-                gap.normalized_discriminator.starts_with("let_")
-            }))
+            || unknown
+                .canonical_gap
+                .as_ref()
+                .is_some_and(|gap| gap.normalized_discriminator.starts_with("let_")))
 }
 
 /// Whether a decisive production verdict shadows an unknown probe:
