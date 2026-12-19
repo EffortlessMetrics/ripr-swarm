@@ -2284,7 +2284,8 @@ pub(crate) use sections::HUMAN_EVIDENCE_LEGEND;
 pub(crate) use sections::render_finding_with_config;
 pub(crate) use triage::{
     last_commit_retry_applies, last_commit_retry_command, multi_comparison_predicate,
-    uncredited_boundary_reason_and_step, uncredited_boundary_test, unresolved_boundary_operand,
+    python_no_card_generic_reason, uncredited_boundary_reason_and_step, uncredited_boundary_test,
+    unresolved_boundary_operand,
 };
 
 #[cfg(test)]

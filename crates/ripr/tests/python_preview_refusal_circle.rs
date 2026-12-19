@@ -207,6 +207,6 @@ fn python_no_card_finding_check_and_agent_repair_agree() -> Result<(), String> {
         &repo,
         "src/lib.py:8",
         "probe:src_lib.py:python_preview:",
-        "static evidence names no concrete missing check",
+        "static evidence names the missing check but not enough to build a card from it",
     )
 }

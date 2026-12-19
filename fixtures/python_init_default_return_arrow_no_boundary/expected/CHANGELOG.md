@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — python_init_default_return_arrow_no_boundary (2)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_init_default_return_arrow_no_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_init_default_return_arrow_no_boundary (1)
 
 Reason:
