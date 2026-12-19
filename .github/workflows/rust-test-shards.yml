@@ -62,6 +62,26 @@ jobs:
       matrix:
         shard: [1, 2]
     steps:
+      # Shard 1 ran out of root disk in four of the 05:35Z merge groups on
+      # 2026-12-18 ("No space left on device" from the runner, job 154929550691)
+      # and again at 09:03Z with the linker terminated by SIGBUS while writing the
+      # ripr lib test binary (job 154992752880). Every group behind the failed
+      # head then stopped, so main did not move for hours. The test build, the
+      # dependency seed and the extra shard-1 steps fit only with the image's
+      # unused SDKs removed. Nothing here uses .NET, Android, Haskell, Swift or
+      # CodeQL. A removal that fails is logged and the job continues.
+      - name: Free hosted runner disk for the test build
+        run: |
+          df -h / /mnt 2>/dev/null || df -h /
+          start=$SECONDS
+          for path in /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL; do
+            if [ -e "$path" ]; then
+              sudo rm -rf -- "$path" || echo "::warning::could not remove $path; the build runs with less free disk"
+            fi
+          done
+          echo "freed in $((SECONDS - start)) s"
+          df -h / /mnt 2>/dev/null || df -h /
+
       - name: Isolate hosted Rust toolchain
         # The cache action hashes the home path. Keep it stable across images.
         run: |
