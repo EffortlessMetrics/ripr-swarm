@@ -528,7 +528,7 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replace(/(a)/g, "$1;")"#,
             r#"s.replace(/(a)/g, "$1;").replace(/;/g, "")"#,
             "'a'",
-            "weakly_exposed",
+            "exposed",
         ),
         // Devin review survivors: a later step removes the written needle, a sticky
         // pattern, and a folded value search matched by substring.
@@ -573,14 +573,14 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             r#"s.replace(/x/y, ";")"#,
             r#"s.replace(/x/y, ";").replace(/;/g, "")"#,
             "'x'",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "under-negative-from-index-B",
             r#"["b"].includes(s.toLowerCase(), -1)"#,
             r#"["b", "B"].includes(s.toLowerCase(), -1)"#,
             "'B'",
-            "weakly_exposed",
+            "exposed",
         ),
     ];
     let mut misses = Vec::new();

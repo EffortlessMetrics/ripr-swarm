@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript preview: the added-alternative rule reads three more exact earlier shapes, so tests that reach an appended alternative through them keep `exposed` instead of `weakly_exposed`: a one-literal capture replacement that writes a one-character needle through `$1`, a sticky replace that matches only at index zero, and an appended array element reached solely through a negative `fromIndex` shift. `join-a-b` remains fail-closed (#19614).

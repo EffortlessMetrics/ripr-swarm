@@ -333,6 +333,14 @@ fn value_search_through_a_case_change_folds_the_activating_input() -> Result<(),
         read("b", "s.toLowerCase().toUpperCase()"),
         Some((None, false))
     );
+    // A negative `fromIndex` that shifts onto the appended element only.
+    let found = ts_added_alternative(
+        r#"return ["b"].includes(s.toLowerCase(), -1);"#,
+        r#"return ["b", "B"].includes(s.toLowerCase(), -1);"#,
+    )
+    .ok_or("from-index addition not read")?;
+    assert_eq!(found.needles, None);
+    assert_eq!(found.from_index_prior_elements, Some(vec!["b".to_string()]));
     // Any other argument keeps the plain reading: the activating input must
     // still hold the element, and a `fromIndex` can only skip it.
     for argument in [
@@ -443,6 +451,11 @@ fn appended_replace_widens_its_activating_set_only_where_exact() -> Result<(), S
         (
             r#"s.replace(/(a)/g, "$1;")"#,
             r#".replace(/;/g, "")"#,
+            (strings(&[";", "a"]), false),
+        ),
+        (
+            r#"s.replace(/(a)/g, "$1")"#,
+            r#".replace(/;/g, "")"#,
             (strings(&[";"]), false),
         ),
         (
@@ -539,7 +552,7 @@ fn appended_replace_widens_its_activating_set_only_where_exact() -> Result<(), S
         (
             r#"s.replace(/x/y, ";")"#,
             r#".replace(/;/g, "")"#,
-            (strings(&[";"]), false),
+            (strings(&[";", "x"]), false),
         ),
         (
             r#"s.replace(/x/g, ";")"#,
