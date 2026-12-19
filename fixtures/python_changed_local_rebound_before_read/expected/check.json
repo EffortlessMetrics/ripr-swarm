@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"code = 21","line":2}
       ],
       "evidence": ["owner: respond", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_svc.py", "suggested_test_name: test_respond", "suggested_test_node_id: tests/test_svc.py::test_respond", "suggested_verify_command: python -m pytest tests/test_svc.py::test_respond", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_respond)", "test_verify_command: python -m pytest tests/test_svc.py::test_respond (test_respond)", "related_test_relation: syntactic_call (test_respond)", "test_oracle: exact_value strong (test_respond)", "test_oracle_shape: field_assertion (test_respond)"],
-      "missing": ["A strong Python oracle reaches `respond`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `respond`, but the changed value is replaced before `respond` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not."],
       "assertion_texts": {
       },
       "activation": {

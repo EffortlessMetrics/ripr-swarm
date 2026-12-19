@@ -35,7 +35,10 @@ fn a_store_rebound_before_any_read_is_unread() -> Result<(), String> {
     let source = "def respond(flag):\n    code = flag\n    code = \"#7\"\n    return code\n";
     assert!(rebound(source, 2, "    code = None")?);
     let source = "def respond(flag):\n    code = 2 * 10 + 1\n    code = 7\n    return code\n";
-    assert!(rebound(source, 2, "    code = \"a\" + \"b\"")?);
+    assert!(rebound(source, 2, "    code = 4 * 5")?);
+    // A multi-line parameter list still names `flag` as a parameter.
+    let source = "def respond(\n    flag: int = 0,\n    *rest,\n):\n    code = flag\n    code = 7\n    return code\n";
+    assert!(rebound(source, 5, "    code = rest")?);
     Ok(())
 }
 
@@ -186,6 +189,42 @@ fn any_read_or_unsure_shape_keeps_the_credit() -> Result<(), String> {
             2,
             "    code = 20; seen = code",
         ),
+        (
+            "a keyword argument of a call spread over lines is no rebinding",
+            "def respond(flag):\n    code = 21\n    consume(\n    code = 7,\n    )\n    return code + 1\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "a changed keyword argument of a call spread over lines is no store",
+            "def respond(flag):\n    result = compute(\n    code = 21\n    )\n    code = 7\n    return result\n",
+            3,
+            "    code = 20",
+        ),
+        (
+            "an operator beside None can raise",
+            "def respond(flag):\n    code = 21\n    code = 7\n    return code\n",
+            2,
+            "    code = None + 1",
+        ),
+        (
+            "an operator beside a string can raise",
+            "def respond(flag):\n    code = \"a\" + 1\n    code = 7\n    return code\n",
+            2,
+            "    code = 21",
+        ),
+        (
+            "a name that is not a parameter can be unbound",
+            "def respond(flag):\n    code = later\n    later = 1\n    code = 7\n    return code\n",
+            2,
+            "    code = 21",
+        ),
+        (
+            "a deleted parameter can be unbound",
+            "def respond(flag):\n    del flag\n    code = flag\n    code = 7\n    return code\n",
+            3,
+            "    code = 21",
+        ),
     ] {
         assert!(!rebound(source, line, old)?, "{case}: {source}");
     }
@@ -204,4 +243,16 @@ fn repo_mode_without_an_old_line_keeps_the_credit() -> Result<(), String> {
         None
     ));
     Ok(())
+}
+
+#[test]
+fn parameters_reads_each_name_without_markers_annotations_or_defaults() {
+    assert_eq!(
+        parameters(&["def f(self, a: int = (1, 2), *, b, **kw) -> int:"]),
+        vec!["self", "a", "b", "kw"]
+    );
+    assert_eq!(
+        parameters(&["def respond(", "    flag: int = 0,", "    *rest,", "):"]),
+        vec!["flag", "rest"]
+    );
 }

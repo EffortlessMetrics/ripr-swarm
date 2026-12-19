@@ -2832,6 +2832,14 @@ fn classify_change_for_owner_inner<'a>(
                     "A strong Python list oracle reaches `{}`, but static evidence cannot establish that list equality discriminates this change. Review the old and new return values under Python equality; mixed scalar kinds and nonliteral returns remain outside this bounded evidence.",
                     owner.name
                 )
+            } else if changed_local_unread {
+                // The changed store is replaced before anything reads it
+                // (#18742), so another assertion on the same output cannot
+                // tell the versions apart either (#19856 review).
+                format!(
+                    "A strong Python oracle reaches `{}`, but the changed value is replaced before `{}` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
+                    owner.name, owner.name
+                )
             } else {
                 format!(
                     "A strong Python oracle reaches `{}`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.",

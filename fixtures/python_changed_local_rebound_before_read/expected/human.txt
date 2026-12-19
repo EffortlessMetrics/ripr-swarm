@@ -33,9 +33,9 @@ Start here:
   Why weak: a related test reaches this change but does not observe the exact changed value
   Gap ID (for scripts): gap:python:app/svc.py:respond:return_value:return_value:code=21
   Changed behavior: code = 21
-  Missing check: A strong Python oracle reaches `respond`, but its assertion does not observe the
-    changed owner's output; static evidence cannot confirm the changed behavior is discriminated.
-    Add an assertion on the changed owner's output
+  Missing check: A strong Python oracle reaches `respond`, but the changed value is replaced before
+    `respond` reads it, so no assertion on its output can tell the two versions apart. Check whether
+    the changed line still does anything, and remove it if not
   Related test: tests/test_svc.py:4 test_respond
   Suggested test file: tests/test_svc.py
   Suggested test: test_respond

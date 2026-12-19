@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_svc.py:4 test_respond uses strong exact value oracle: assert response["stable"] == 7
 
 Weakness
-  - A strong Python oracle reaches `respond`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
+  - A strong Python oracle reaches `respond`, but the changed value is replaced before `respond` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not
 
 Repair placement
   suggested file: tests/test_svc.py
