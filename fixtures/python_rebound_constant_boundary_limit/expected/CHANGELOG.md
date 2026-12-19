@@ -474,21 +474,11 @@ Updated:
 ## Pending — python_rebound_constant_boundary_limit (40)
 
 Reason:
-RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
 
 Command:
 `cargo xtask goldens bless python_rebound_constant_boundary_limit --reason "..."`
 
 Updated:
-- `expected/human.txt`
-
-## Pending — python_rebound_constant_boundary_limit (41)
-
-Reason:
-RIPR-SPEC-0028: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
-
-Command:
-`cargo xtask goldens bless python_rebound_constant_boundary_limit --reason "..."`
-
-Updated:
+- `expected/check.json`
 - `expected/human.txt`

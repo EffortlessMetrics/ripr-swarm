@@ -29,7 +29,7 @@ Updated:
 ## Pending — python_doctest_glob_skipped_text (3)
 
 Reason:
-RIPR-SPEC-0238: a Python finding a base would not start says it has no startable repair packet (#17401)
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
 
 Command:
 `cargo xtask goldens bless python_doctest_glob_skipped_text --reason "..."`

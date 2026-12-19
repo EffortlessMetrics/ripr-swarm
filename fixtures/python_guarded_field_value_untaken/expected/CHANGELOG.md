@@ -96,7 +96,7 @@ Updated:
 ## Pending — python_guarded_field_value_untaken (9)
 
 Reason:
-RIPR-SPEC-0260: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
 
 Command:
 `cargo xtask goldens bless python_guarded_field_value_untaken --reason "..."`

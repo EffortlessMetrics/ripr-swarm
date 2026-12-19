@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! #17865: an assertion on a method-result local observes the change only
 //! through the part of the result it reads.
 use super::super::owners_tests::{extract_owners, extract_tests};
@@ -47,10 +48,150 @@ fn a_changed_condition_selects_the_stores_after_it() -> Result<(), String> {
     Ok(())
 }
 
+/// #18730 review: a changed value selects only the stores whose value reads
+/// it, and a changed condition only the stores in its own branches; the
+/// `stable` store after the branches runs on every path.
+#[test]
+fn only_a_changed_condition_selects_its_own_branch_stores() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self, status):\n        code = 10\n        out = {\"code\": code, \"stable\": 7}\n        if status >= 500:\n            out[\"a\"] = 1\n        elif status >= 400:\n            out[\"b\"] = 1\n        else:\n            out[\"c\"] = 2\n        out[\"stable\"] = 7\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line = |n: usize| OWNER.lines().nth(n - 1).unwrap_or_default();
+    assert_eq!(
+        changed_result_selectors(Some(OWNER), owner, 3, line(3), Some("        code = 20")),
+        Some(vec!["code".to_string()])
+    );
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            5,
+            line(5),
+            Some("        if status > 500:")
+        ),
+        Some(vec!["a".to_string(), "b".to_string(), "c".to_string()])
+    );
+    Ok(())
+}
+
+/// #18742: a later rebinding ends the changed value's reach, and a store
+/// after the branches overwrites what the branches stored under that key.
+#[test]
+fn rebinding_and_overwrites_end_the_changed_selectors() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self, status):\n        code = 20\n        code = 7\n        out = {\"stable\": code}\n        if status >= 500:\n            out[\"k\"] = 1\n            out[\"a\"] = 1\n        else:\n            out[\"k\"] = 2\n        out[\"k\"] = 7\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line = |n: usize| OWNER.lines().nth(n - 1).unwrap_or_default();
+    // The changed `code = 20` is replaced before `stable` reads `code`.
+    assert_eq!(
+        changed_result_selectors(Some(OWNER), owner, 3, line(3), Some("        code = 10")),
+        None
+    );
+    // The unrebound `code = 7` still reaches `stable`.
+    assert_eq!(
+        changed_result_selectors(Some(OWNER), owner, 4, line(4), Some("        code = 8")),
+        Some(vec!["stable".to_string()])
+    );
+    // `k` is overwritten after the branches; `a` is not.
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            6,
+            line(6),
+            Some("        if status > 500:")
+        ),
+        Some(vec!["a".to_string()])
+    );
+    Ok(())
+}
+
+/// #18743 review: a rebinding that reads the changed name (`code = int(code)`)
+/// carries the changed value on, so later stores that read it still count;
+/// a rebinding that does not read it still ends the scan.
+#[test]
+fn a_rebinding_that_reads_the_name_carries_the_change_on() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        code = 20\n        code = int(code)\n        out = {\"k\": code}\n        code = 7\n        out[\"late\"] = code\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line = OWNER.lines().nth(2).ok_or("expected the line")?;
+    assert_eq!(
+        changed_result_selectors(Some(OWNER), owner, 3, line, Some("        code = 10")),
+        Some(vec!["k".to_string()])
+    );
+    Ok(())
+}
+
+/// #18730 review: the dict-literal reader drops quotes, so an integer key of
+/// any width, even past `i64`, is not taken for the string key it spells.
+#[test]
+fn a_wide_integer_dict_key_is_not_a_string_selector() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        return {9223372036854775808: 20, \"9223372036854775808\": 7}\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line = OWNER.lines().nth(2).ok_or("expected the line")?;
+    let selectors = changed_result_selectors(
+        Some(OWNER),
+        owner,
+        3,
+        line,
+        Some("        return {9223372036854775808: 10, \"9223372036854775808\": 7}"),
+    );
+    // The dict-literal reader reads only quoted keys, so the changed integer
+    // key selects nothing and the unchanged string key is not a change: no
+    // selector at all, which withholds credit.
+    assert_eq!(selectors, None);
+    Ok(())
+}
+
+/// #18730 review: a hexadecimal integer key is not the string key it spells.
+#[test]
+fn a_hex_integer_dict_key_is_not_a_string_selector() -> Result<(), String> {
+    const OWNER: &str =
+        "class View:\n    def build(self):\n        return {0x10: 20, \"0x10\": 7}\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line = OWNER.lines().nth(2).ok_or("expected the line")?;
+    let selectors = changed_result_selectors(
+        Some(OWNER),
+        owner,
+        3,
+        line,
+        Some("        return {0x10: 10, \"0x10\": 7}"),
+    );
+    // The dict-literal reader reads only quoted keys, so the changed integer
+    // key selects nothing and the unchanged string key is not a change: no
+    // selector at all, which withholds credit.
+    assert_eq!(selectors, None);
+    Ok(())
+}
+
 #[test]
 fn line_selectors_read_stores_keys_and_keywords() {
     assert_eq!(line_selectors("    out[\"a\"] = 1"), vec!["a"]);
-    assert_eq!(line_selectors("    out[0] += 1"), vec!["0"]);
+    assert_eq!(line_selectors("    out[0] += 1"), vec!["#0"]);
+    // #18730 review: a string key that starts with `#` is not an integer key.
+    assert_eq!(line_selectors("    out[\"#0\"] = 1"), vec!["##0"]);
+    assert_eq!(line_selectors("    return {\"#0\": 1}"), vec!["##0"]);
+    assert_eq!(
+        line_selectors("    out[9223372036854775808] = 1"),
+        vec!["#9223372036854775808"]
+    );
     assert_eq!(line_selectors("    self.kind = \"plain\""), vec!["kind"]);
     assert_eq!(
         line_selectors("    return Out(kind=\"plain\", status=200)"),
@@ -74,7 +215,7 @@ fn only_the_whole_local_or_a_changed_selector_is_read() {
     let keys = [
         "Cache-Control".to_string(),
         "kind".to_string(),
-        "1".to_string(),
+        "#1".to_string(),
     ];
     let keys = Some(&keys[..]);
     for read in [
@@ -95,6 +236,11 @@ fn only_the_whole_local_or_a_changed_selector_is_read() {
         "assert response.get('Content-Type') == \"text/plain\"",
         "assert response.status == 200",
         "assert response[0] == 1",
+        // #18730 review: the string key "1" is not the integer key 1.
+        "assert response[\"1\"] == 2",
+        // #18730 review: nor is the string key "#1".
+        "assert response[\"#1\"] == 2",
+        "assert response.get('#1') == 2",
         "assert response[key] == 1",
         "assert len(response) == 2",
         "assert response.items() == []",
@@ -143,8 +289,44 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    assert helpers.len(response) == 1\n",
         "    assert normalize_result(\n        response\n    )\n",
         "    if normalize_result(response):\n        pass\n",
+        // #18706: a change made through an alias is not traced.
+        "    alias = response\n    normalize(alias)\n",
+        "    alias, other = response, 1\n    normalize(alias)\n",
+        "    alias: dict = response\n",
+        "    assert (alias := response)\n",
+        // #18730 review: a body that does not parse cannot rule out an alias.
+        "    alias = response\n    normalize(alias\n",
+        // #18730 review: every other use may alias or change the local.
+        "    alias = response or {}\n",
+        "    alias = [response][0]\n",
+        "    (alias, other), x = (response, 1), 2\n",
+        "    (lambda len: len(response))(normalize)\n",
+        "    assert all(len(response) for len in [normalize])\n",
+        "    response = View().m()\n    response, ignored = {}, None\n",
+        "    response [\"k\"] = 1\n",
+        "    response .clear()\n",
+        "    response += {}\n",
+        "    with response:\n        pass\n",
+        "    return response\n",
+        // #18742: the visitor does not walk match guards.
+        "    match 0:\n        case _ if normalize_result(response):\n            pass\n",
+        // #18742: a value read out of the local and then changed changes the
+        // local's nested value.
+        "    response.get(\"k\").clear()\n",
+        "    response.get(\"k\")[\"x\"] = 1\n",
+        "    response.items()[0].append(1)\n",
+        "    inner = response[\"k\"]\n    inner.clear()\n",
+        "    inner = response.get(\"k\")\n    normalize(inner)\n",
+        "    inner: list = response[\"k\"]\n    inner[0] = 1\n",
+        "    inner = response[\"k\"]\n    deeper = inner[0]\n    deeper.append(1)\n",
+        "    (inner := response[\"k\"]).clear()\n",
+        "    first, second = response[\"k\"]\n",
+        "    a = b = response[\"k\"]\n",
+        // #18730 review: a use the expression walk does not reach (a lambda
+        // default) still counts.
+        "    callback = lambda value=normalize(response): value\n",
     ] {
-        assert!(result_local_mutated(body, "response"), "{body}");
+        assert!(result_local_mutated(body, "response", &|_| false), "{body}");
     }
     for body in [
         "    response = View().m()\n",
@@ -162,9 +344,31 @@ fn in_place_changes_to_the_local_are_mutations() {
         "    assert len((response)) == 1\n",
         "    self.assertEqual(first=response, second={})\n",
         "    assert response[\"code\"] == normalize(other)\n",
+        "    assert response and response[\"k\"] == 1\n",
+        "    assert not response\n",
+        "    assert \"k\" in response\n",
+        "    for key in response:\n        pass\n",
+        "    log(f\"{response}\")\n",
+        "    value = response.get(\"k\", 1) if response else None\n",
+        // #18742: a value read out of the local that is itself only read.
+        "    status = response[\"status\"]\n    assert status == 200\n",
+        "    items = response.get(\"items\")\n    assert len(items) == 2\n",
     ] {
-        assert!(!result_local_mutated(body, "response"), "{body}");
+        assert!(
+            !result_local_mutated(body, "response", &|_| false),
+            "{body}"
+        );
     }
+}
+
+/// #18706: a read-only builtin name the test or its module rebinds is a user
+/// helper that may change its argument.
+#[test]
+fn shadowed_read_only_builtin_is_a_mutation() {
+    let body = "    assert len(response) == 1\n";
+    assert!(!result_local_mutated(body, "response", &|_| false));
+    assert!(result_local_mutated(body, "response", &|name| name == "len"));
+    assert!(!result_local_mutated(body, "response", &|name| name == "sorted"));
 }
 
 fn runs_after_bind(body: &str) -> Result<bool, String> {
@@ -215,18 +419,75 @@ fn a_changed_line_selects_only_the_re_valued_selectors() {
         super::changed_line_selectors(
             "        return Resp(status=200, body=\"x\" * n, kind=\"html\")",
             "        return Resp(status=200, body=\"x\" * n, kind=\"plain\")",
+            &[],
         ),
         vec!["kind"]
     );
     assert_eq!(
         super::changed_line_selectors(
             "    out = {\"a\": 1, \"b\": f(2, 3)}",
-            "    out = {\"a\": 1}"
+            "    out = {\"a\": 1}",
+            &[],
         ),
         vec!["b"]
     );
     assert_eq!(
-        super::changed_line_selectors("    out[\"a\"] = 2", "    out[\"a\"] = 1"),
+        super::changed_line_selectors("    out[\"a\"] = 2", "    out[\"a\"] = 1", &[]),
         vec!["a"]
     );
+}
+
+/// #18920 review: a key or keyword inside a nested display or a nested call
+/// writes into the value of the selector that holds it, never into the
+/// result, so a same-named top-level key is not selected.
+#[test]
+fn a_nested_key_selects_only_the_key_that_holds_it() -> Result<(), String> {
+    assert_eq!(
+        super::changed_line_selectors(
+            "        return {\"outer\": {\"stable\": 20}, \"stable\": [7]}",
+            "        return {\"outer\": {\"stable\": 10}, \"stable\": [7]}",
+            &[],
+        ),
+        vec!["outer"]
+    );
+    assert_eq!(
+        line_selectors("    return Resp(meta=Inner(kind=\"x\"), status=1)"),
+        vec!["meta", "status"]
+    );
+    assert_eq!(
+        line_selectors("    return Resp(Inner(kind=\"x\"), status=1)"),
+        vec!["status"]
+    );
+    assert_eq!(line_selectors("    out[\"a\"] = {\"b\": 1}"), vec!["a"]);
+    assert!(line_selectors("    out[\"a\"][\"b\"] = 1").is_empty());
+    assert!(line_selectors("    out.meta.kind = 1").is_empty());
+    assert!(line_selectors("    return [{\"k\": 1}]").is_empty());
+    // A multi-line display: the nested key's line starts inside two braces.
+    let source = "class View:\n    def payload_for(self, status):\n        return {\n            \"outer\": {\n                \"stable\": 20,\n            },\n            \"stable\": [7],\n        }\n";
+    let owners = extract_owners(Path::new("src/view.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.payload_for")
+        .ok_or("expected the payload_for owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(source),
+            owner,
+            5,
+            "                \"stable\": 20,",
+            Some("                \"stable\": 10,"),
+        ),
+        None
+    );
+    assert_eq!(
+        changed_result_selectors(
+            Some(source),
+            owner,
+            7,
+            "            \"stable\": [8],",
+            Some("            \"stable\": [7],"),
+        ),
+        Some(vec!["stable".to_string()])
+    );
+    Ok(())
 }

@@ -42,6 +42,26 @@ fn miss_of(finding: &Finding, name: &str) -> Option<RelatedTestMiss> {
     rows[0].miss
 }
 
+#[test]
+fn a_bare_owner_assertion_on_a_compound_boundary_has_unconfirmed_observation() -> Result<(), String>
+{
+    let source = "def valid(value):\n    mask = int(value.split('/')[1])\n    if mask < 2 or mask > 32:\n        return False\n    return True\n";
+    let finding = classify(
+        source,
+        "from subject import valid\n\ndef test_cidr():\n    assert valid('10.0.0.0/1')\n",
+        3,
+        "    if mask < 1 or mask > 32:",
+        "    if mask < 2 or mask > 32:",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        miss_of(&finding, "test_cidr"),
+        Some(RelatedTestMiss::ObservationUnconfirmed)
+    );
+    assert!(finding.activation.missing_discriminators.is_empty());
+    Ok(())
+}
+
 const SCORE: &str = "def score(value):\n    return 8\n";
 const SCORE_IMPORT: &str = "from src.subject import score\n";
 
@@ -1282,11 +1302,13 @@ fn off_boundary_strong_row_is_missing_input_and_a_weak_sibling_is_not() -> Resul
 /// #5564: only the row whose own omission proof holds carries the boundary as
 /// `miss_support`; a weak sibling carries none, and the finding-wide fact is
 /// not copied onto rows that did not establish it. An unresolved strong
-/// sibling instead withholds the fact entirely (#10990, next test).
+/// sibling instead withholds the fact entirely (#10990, next test). The weak
+/// sibling stays off the boundary here: a truthiness call on the boundary
+/// withholds the fact instead (#17344, next-but-one test).
 #[test]
 fn missing_input_support_belongs_to_the_row_that_proved_the_omission() -> Result<(), String> {
     let finding = reserve_case(
-        "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_on_boundary():\n    assert can_reserve(4, 4)\n",
+        "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_off_boundary():\n    assert can_reserve(4, 3)\n",
     )?;
     let support_of = |name: &str| {
         finding
@@ -1309,12 +1331,41 @@ fn missing_input_support_belongs_to_the_row_that_proved_the_omission() -> Result
     assert_eq!(owner.flow_sink, fact.flow_sink);
     // Discriminating negative: the weak sibling keeps its own miss and no
     // borrowed support.
-    assert_eq!(support_of("test_weak_on_boundary"), Some(None));
+    assert_eq!(support_of("test_weak_off_boundary"), Some(None));
     for row in &finding.related_tests {
         if row.miss != Some(RelatedTestMiss::MissingInput) {
             assert_eq!(row.miss_support, None, "{}", row.name);
         }
     }
+    Ok(())
+}
+
+/// #17344: a bare truthiness call on the changed boundary (`can_reserve(4, 4)`)
+/// would already notice the change, so the finding names no boundary fact and
+/// no row carries borrowed support; the finding stays weakly exposed.
+#[test]
+fn on_boundary_truthiness_call_withholds_the_boundary_fact_and_row_support() -> Result<(), String> {
+    let finding = reserve_case(
+        "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_on_boundary():\n    assert can_reserve(4, 4)\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .all(|fact| !fact.value.contains(" == ")),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .all(|row| row.miss_support.is_none()),
+        "{:?}",
+        misses(&finding)
+    );
     Ok(())
 }
 
@@ -1773,9 +1824,11 @@ mod direct {
                 owner: &case.owner,
                 line_text: &case.after,
                 old_line_text: Some(&case.before),
-                guard_entered: false,
+                line_facts: Default::default(),
+                feeds_return: false,
                 literal_pair: None,
                 result_selectors: None,
+                unreturned_field_store: false,
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -1957,7 +2010,9 @@ mod direct {
         let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n";
         for body in [
             "def test_unresolved(n):\n    assert can_reserve(n, 3) == True\n",
-            "def test_computed():\n    assert can_reserve(2 + 3, 3) == True\n",
+            // Closed integer arithmetic (`2 + 3`) is read since #17965; a
+            // floor division still is not.
+            "def test_computed():\n    assert can_reserve(10 // 2, 3) == True\n",
         ] {
             let case = case(
                 source,
@@ -2521,9 +2576,11 @@ mod direct {
                 line_text: &case.after,
                 old_line_text: Some(&case.before),
                 focus: &focus,
-                guard_entered: false,
+                line_facts: Default::default(),
+                feeds_return: false,
                 literal_pair: None,
                 result_selectors: None,
+                unreturned_field_store: false,
                 boundary_fact: Some(&fact),
                 exact_discriminator_fact: None,
             },
@@ -2576,9 +2633,11 @@ mod direct {
                     owner: &case.owner,
                     line_text: &case.after,
                     old_line_text: Some(&case.before),
-                    guard_entered: false,
+                    line_facts: Default::default(),
+                    feeds_return: false,
                     literal_pair: None,
                     result_selectors: None,
+                    unreturned_field_store: false,
                     focus: &focus,
                     boundary_fact: None,
                     exact_discriminator_fact: None,
@@ -2631,9 +2690,11 @@ mod direct {
                 owner: &case.owner,
                 line_text: &case.after,
                 old_line_text: Some(&case.before),
-                guard_entered: false,
+                line_facts: Default::default(),
+                feeds_return: false,
                 literal_pair: None,
                 result_selectors: None,
+                unreturned_field_store: false,
                 focus: &focus,
                 boundary_fact: None,
                 exact_discriminator_fact: None,
@@ -2802,4 +2863,135 @@ fn python_miss_matrix_cases() -> Result<Vec<Finding>, String> {
 /// Production-classified matrix findings for output-side invariance tests.
 pub(crate) fn python_miss_matrix_findings() -> Result<Vec<Finding>, String> {
     python_miss_matrix_cases()
+}
+
+/// #19501: an owner that calls a method on anything but its receiver or a
+/// literal may be called back, through that call, with inputs no test
+/// names, so a strong off-boundary row does not get `missing_input`. The
+/// same owner without the call keeps it.
+#[test]
+fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
+    let row = "def test_off_boundary():\n    assert can_reserve(5, 3) == True\n";
+    let owner_with = |call: &str| {
+        format!(
+            "import registry\n\n\ndef can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    {call}\n    return False\n"
+        )
+    };
+    let case = |source: &str| {
+        classify(
+            source,
+            &format!("from src.subject import can_reserve\n{row}"),
+            5,
+            "    if qty > on_hand:",
+            "    if qty >= on_hand:",
+        )
+    };
+    // Honest twins: a builtin, a literal's method, or nothing at all.
+    for call in [
+        "len([qty])",
+        "max(qty, 1)",
+        "max(qty, on_hand)",
+        "int(str(qty))",
+        "min(qty, LIMIT)",
+        "sorted([qty], reverse=True)",
+        "max([qty], default=on_hand)",
+        "\", \".join([\"a\"])",
+        "pass",
+        // #19513: a display of constants holds no project object.
+        "{\"enabled\": False}.get(\"enabled\")",
+        "[1, 2].count(qty)",
+        "(1, (2, \"a\")).count(qty)",
+    ] {
+        let finding = case(&owner_with(call))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
+        assert_eq!(
+            miss_of(&finding, "test_off_boundary"),
+            Some(RelatedTestMiss::MissingInput),
+            "{call}"
+        );
+    }
+    for call in [
+        "registry.retry(qty)",
+        "registry.store.retry(qty)",
+        "type(qty).retry(qty)",
+        "on_hand.retry(qty)",
+        "x = registry.retry(qty)",
+        "math.floor(qty)",
+        // Review round 1: a call that is no method call still may call back.
+        "handlers[qty](qty)",
+        "registry.factory()(qty)",
+        "fn = registry.retry\n    fn(qty)",
+        "max = registry.retry\n    max(qty)",
+        "on_hand(qty)",
+        "def go():\n        return registry.retry(qty)\n    go()",
+        "class Later:\n        value = registry.retry(qty)",
+        // Review round 2: a builtin handed a callable, and a builtin name
+        // bound by a walrus, a comprehension or `*args`.
+        "sorted([qty], key=score)",
+        "max([qty], key=registry.score)",
+        "f = registry.score\n    sorted([qty], key=f)",
+        "sorted([qty], **options)",
+        "sorted([qty], key=lambda max: max(1))",
+        "if (max := registry.retry):\n        max(qty)",
+        "[max(qty) for max in [registry.retry]]",
+        // #19513: a display that is not all constants, one handed a
+        // callable, and a call inside the lambda or comprehension that
+        // binds the name keep withholding.
+        "{\"a\": registry}.get(\"a\")",
+        "[*registry.items].count(qty)",
+        "[3, 1].sort(key=registry.score)",
+        "pick = lambda max: max(qty)\n    pick(registry.retry)",
+        "{max(qty) for max in [registry.retry]}",
+    ] {
+        let finding = case(&owner_with(call))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
+        assert_eq!(miss_of(&finding, "test_off_boundary"), None, "{call}");
+    }
+    // A call in a parameter default runs when the module is defined, but
+    // the fact over-approximates and withholds there too.
+    let finding = case(
+        "import registry\n\n\ndef can_reserve(qty, on_hand=registry.limit()):\n    if qty >= on_hand:\n        return True\n    return False\n",
+    )?;
+    assert_eq!(miss_of(&finding, "test_off_boundary"), None);
+    Ok(())
+}
+
+/// #19501, the classmethod form Devin raised on #18676: `type(cls)` is the
+/// metaclass, and a call through it may call `reserve` back with any
+/// quantity. The local alias and `super()` rows were already withheld
+/// through `same_class_callees` (#17472) and `module_callees`; the direct
+/// `type(cls).retry`, module-object and `cls.max` rows were not.
+#[test]
+fn a_classmethod_call_through_its_metaclass_withholds_missing_input() -> Result<(), String> {
+    let owner_with = |call: &str| {
+        format!(
+            "class Store:\n    @classmethod\n    def reserve(cls, qty):\n        if qty >= 10:\n            return True\n        {call}\n        return False\n"
+        )
+    };
+    let case = |source: &str| {
+        classify(
+            source,
+            "from src.subject import Store\n\n\ndef test_off_boundary():\n    assert Store.reserve(12) == True\n",
+            4,
+            "        if qty > 10:",
+            "        if qty >= 10:",
+        )
+    };
+    let control = case(&owner_with("pass"))?;
+    let control_miss = miss_of(&control, "test_off_boundary");
+    for call in [
+        "meta = type(cls)\n        meta.retry(cls, qty)",
+        "type(cls).retry(cls, qty)",
+        "registry.retry(cls, qty)",
+        "super().retry(qty)",
+        "cls.max(qty)",
+    ] {
+        let finding = case(&owner_with(call))?;
+        assert_eq!(finding.class, control.class, "{call}");
+        assert_eq!(miss_of(&finding, "test_off_boundary"), None, "{call}");
+    }
+    // The control must actually carry the advice, or the rows above prove
+    // nothing.
+    assert_eq!(control_miss, Some(RelatedTestMiss::MissingInput));
+    Ok(())
 }

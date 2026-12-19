@@ -39,7 +39,7 @@ Updated:
 ## Pending — python_unittest_plain_case_base_not_collected (4)
 
 Reason:
-RIPR-SPEC-0028: a Python finding a base would not start says it has no startable repair packet (#17401)
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
 
 Command:
 `cargo xtask goldens bless python_unittest_plain_case_base_not_collected --reason "..."`

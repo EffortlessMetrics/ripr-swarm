@@ -84,7 +84,7 @@ Updated:
 ## Pending — python_package_alias_attribute_write (8)
 
 Reason:
-RIPR-SPEC-0238: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
 
 Command:
 `cargo xtask goldens bless python_package_alias_attribute_write --reason "..."`

@@ -31,9 +31,9 @@ Start here:
     class before and after, and no test can tell those raises apart
   Related test (1 of 2 matched rows): tests/test_version.py:7 test_rejects_letters (no assertion pins `pytest.raises(InvalidVersion) on a class distinct from ValueError`)
   Suggested test file: tests/test_version.py
-  Suggested test: test_parses_digits
-  Test node: tests/test_version.py::test_parses_digits
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_imported_builtin_alias_raise_match/input && python -m pytest tests/test_version.py::test_parses_digits) (high)
+  Suggested test: test_rejects_letters
+  Test node: tests/test_version.py::test_rejects_letters
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_imported_builtin_alias_raise_match/input && python -m pytest tests/test_version.py::test_rejects_letters) (high)
   Next step — Python preview: strengthen the existing related test with an exception assertion for
     the missing check `pytest.raises(InvalidVersion) on a class distinct from ValueError`
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak

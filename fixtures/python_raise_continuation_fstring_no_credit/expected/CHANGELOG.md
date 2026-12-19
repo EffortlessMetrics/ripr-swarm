@@ -61,21 +61,12 @@ Updated:
 ## Pending — python_raise_continuation_fstring_no_credit (6)
 
 Reason:
-RIPR-SPEC-0028: formatting-only re-bless; a Python or TypeScript finding's no-repair-start line names the missing Git base instead of a Rust-only spot list (#17401)
+RIPR-SPEC-0028: an error-path repair targets the related test that asserts the exception, not a happy-path test (#17436)
 
 Command:
 `cargo xtask goldens bless python_raise_continuation_fstring_no_credit --reason "..."`
 
 Updated:
+- `expected/check.json`
 - `expected/human.txt`
-
-## Pending — python_raise_continuation_fstring_no_credit (7)
-
-Reason:
-RIPR-SPEC-0028: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
-
-Command:
-`cargo xtask goldens bless python_raise_continuation_fstring_no_credit --reason "..."`
-
-Updated:
-- `expected/human.txt`
+- `expected/human-full.txt`

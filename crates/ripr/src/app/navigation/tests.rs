@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::super::task_first::RefusalKind;
 use super::*;
 use std::path::PathBuf;
@@ -619,7 +620,6 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     let terminal = RepairRouteRefusal::NoSeamInventory {
         language: "Perl".to_string(),
         file: "lib/Pricing.pm".to_string(),
-        needs_base: false,
     }
     .advisory(gate);
     assert!(
@@ -635,25 +635,40 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
         "terminal reason must name language, file and manual route: {terminal}"
     );
     // #17401: TypeScript, JavaScript and Python start from a gap, so the check screen
-    // never tells them the Rust-only spot list is why there is no start.
+    // never tells them the Rust-only spot list is why there is no start. A
+    // patch-only run that would otherwise start gets `PatchNeedsBase` (#17363).
     for language in ["Python", "TypeScript", "JavaScript"] {
-        for needs_base in [true, false] {
-            let preview = RepairRouteRefusal::NoSeamInventory {
-                language: language.to_string(),
-                file: "pricing/core.py".to_string(),
-                needs_base,
-            }
-            .advisory(gate);
-            assert!(
-                preview.starts_with("no repair start offered: ")
-                    && !preview.contains("Rust")
-                    && !preview.contains("terminal state")
-                    && preview.contains("add the missing check by hand")
-                    && preview.contains("--base") == needs_base,
-                "{language} reason must not claim a Rust-only route: {preview}"
-            );
+        let preview = RepairRouteRefusal::NoSeamInventory {
+            language: language.to_string(),
+            file: "pricing/core.py".to_string(),
         }
+        .advisory(gate);
+        assert!(
+            preview.starts_with("no repair start offered: ")
+                && !preview.contains("Rust")
+                && !preview.contains("terminal state")
+                && preview.contains(&format!(
+                    "no startable repair packet for this {language} finding"
+                ))
+                && preview.contains("add the missing check by hand"),
+            "{language} reason must not claim a Rust-only route: {preview}"
+        );
     }
+    // #17363: a patch-only Python/TypeScript run names the missing base,
+    // not the Rust-only seam inventory, and routes to the Git-selected check.
+    let patch = RepairRouteRefusal::PatchNeedsBase {
+        language: "Python".to_string(),
+    }
+    .advisory(gate);
+    assert!(
+        patch.starts_with("no repair start offered: ")
+            && patch.contains("read a patch (`--diff`) without a base")
+            && patch.contains("this Python finding")
+            && patch.contains("rerun `ripr check --base <base>` without `--diff`")
+            && !patch.contains("covers Rust files only")
+            && !patch.contains("ripr repair probe:one"),
+        "patch-only refusal must name the missing base and its recovery: {patch}"
+    );
     let budget = RepairRouteRefusal::SeamLimit.advisory(gate);
     assert!(
         budget.contains("how many gaps ripr analyzes") && budget.contains("wider gap budget"),

@@ -400,6 +400,13 @@ pub(crate) enum RepairRouteRefusal {
     /// `ripr check --diff` refuses the same way, so the recovery names the
     /// Git-selected check that can print the start.
     PatchHasNoRevisions,
+    /// A TypeScript or Python finding whose gap-bound start is otherwise
+    /// ready, read from a patch (`--diff`) with no `--base` (#17363). The
+    /// start binds to the analyzed base, so the recovery is the Git-selected
+    /// check that prints it; the language is not the reason.
+    PatchNeedsBase {
+        language: String,
+    },
     /// The finding has no canonical gap to bind a seam from.
     NoCanonicalGap,
     /// A TypeScript/JavaScript preview finding whose repair packet is not
@@ -419,9 +426,6 @@ pub(crate) enum RepairRouteRefusal {
     NoSeamInventory {
         language: String,
         file: String,
-        /// The run read a patch, not a Git base (`--diff`), so a
-        /// TypeScript/Python gap-bound start could not be considered.
-        needs_base: bool,
     },
     /// The root is below the Git top-level, where a repair attempt cannot
     /// start (#15488): a start printed here would refuse at the before
@@ -554,6 +558,12 @@ impl RepairRouteRefusal {
                  needs committed; commit them, then run `ripr check` without `--diff` and use \
                  the start it prints"
                 .to_string(),
+            Self::PatchNeedsBase { language } => format!(
+                "no repair start offered: this check read a patch (`--diff`) without a base, \
+                 and the `ripr agent repair --gap-id` start for this {language} finding binds \
+                 to the Git base the change was analyzed against; rerun `ripr check --base <base>` \
+                 without `--diff` and use the start it prints"
+            ),
             Self::NoCanonicalGap => {
                 "no repair start offered: this finding has no gap ID, so there is \
                  no gap to start a repair from; follow the Next step above"
@@ -584,26 +594,16 @@ impl RepairRouteRefusal {
             // #17401: TypeScript, JavaScript and Python can start from a gap
             // (`ripr agent repair --gap-id`), so the Rust-only spot list is
             // not why this finding has no start; say what is missing.
-            Self::NoSeamInventory {
-                language,
-                needs_base: true,
-                ..
-            } if matches!(language.as_str(), "TypeScript" | "JavaScript" | "Python") => format!(
-                "no repair start offered: this check read a patch (`--diff`), and a {language} \
-                 repair start needs a Git base; `ripr check --base <base>` prints one when the \
-                 finding's repair packet is complete, or add the missing check by hand as the \
-                 steps above say"
-            ),
-            Self::NoSeamInventory {
-                language,
-                needs_base: false,
-                ..
-            } if matches!(language.as_str(), "TypeScript" | "JavaScript" | "Python") => format!(
-                "no repair start offered: ripr has no startable repair packet for this \
-                 {language} finding yet; add the missing check by hand as the steps above say, \
-                 then rerun `ripr check`"
-            ),
-            Self::NoSeamInventory { language, file, .. } => format!(
+            Self::NoSeamInventory { language, .. }
+                if matches!(language.as_str(), "TypeScript" | "JavaScript" | "Python") =>
+            {
+                format!(
+                    "no repair start offered: ripr has no startable repair packet for this \
+                     {language} finding yet; add the missing check by hand as the steps above \
+                     say, then rerun `ripr check`"
+                )
+            }
+            Self::NoSeamInventory { language, file } => format!(
                 "no repair start offered: {}",
                 super::task_first::no_seam_inventory_reason_plain(language, file)
             ),
@@ -931,6 +931,14 @@ impl FindingNavigation {
     /// fresh scope: `ripr check` has no `--from`.
     pub(crate) fn list_command(&self) -> String {
         format!("{} --json", self.list_prefix)
+    }
+
+    /// The `ripr check --format human-full` command for the same scope, where
+    /// `explain` sends a reader for the full preview actionability record it
+    /// trims (#18348). Like [`list_command`](Self::list_command) it re-runs
+    /// the original scope, since `ripr check` has no `--from`.
+    pub(crate) fn full_record_command(&self) -> String {
+        format!("{} --format human-full", self.list_prefix)
     }
 }
 

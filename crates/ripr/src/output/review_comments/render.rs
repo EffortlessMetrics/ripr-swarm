@@ -19,7 +19,7 @@ use crate::output::agent_seam_packets::missing_discriminator_records_for as miss
 use crate::output::evidence_record::{
     CROSS_LANGUAGE_TARGET_UNRESOLVED_CATEGORY, CROSS_LANGUAGE_TARGET_UNRESOLVED_REPAIR_ROUTE,
     NO_TEST_REACHES_OWNER_CATEGORY, canonical_receipt_command_for, canonical_repair_command_for,
-    cross_language_test_target_unresolved, static_limitations_for,
+    cross_language_test_target_unresolved, repair_start_configured_off, static_limitations_for,
 };
 use crate::output::gap_decision_ledger::{GapRecord, GapRepairRoute};
 use serde_json::{Value, json};
@@ -610,7 +610,8 @@ pub(super) fn review_recommendation_json(
     // repair-packet flip. The evidence record owns the decision; the card
     // projects it.
     if let (Some(cmd), Some(guidance)) = (
-        canonical_repair_command_for(entry, gap_state, &root_display),
+        canonical_repair_command_for(entry, gap_state, &root_display)
+            .filter(|_| !repair_start_configured_off(entry, Some(config))),
         recommendation
             .get_mut("llm_guidance")
             .and_then(Value::as_object_mut),
