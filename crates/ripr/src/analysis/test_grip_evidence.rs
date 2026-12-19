@@ -5261,7 +5261,80 @@ fn guarded_boundary_unheld(
             })
         })
     });
-    (!held).then_some(describe)
+    if held {
+        return None;
+    }
+    let mut saw_guard_holding = false;
+    let mut all_guard_holding_resolved_away = true;
+    for indexed in tests {
+        for call in &indexed.test.calls {
+            let Some(expr) = (call.name == owner_fn.name
+                && super::classify::qualified_owner_calls_resolve(
+                    index,
+                    owner_fn,
+                    indexed.test,
+                    &call.text,
+                    call.line,
+                ))
+            .then(|| owner_call_text(&call.text, owner_fn))
+            .flatten()
+            .and_then(|text| single_owner_call(text, &owner_fn.name)) else {
+                continue;
+            };
+            let Some(arguments) = call_arguments(expr, &owner_fn.name) else {
+                continue;
+            };
+            let guards_hold = guards.iter().all(|(guard, required)| {
+                parameters
+                    .iter()
+                    .position(|parameter| parameter == guard)
+                    .and_then(|at| arguments.get(at))
+                    .is_some_and(|argument| {
+                        let wanted = if *required { "true" } else { "false" };
+                        argument.trim() == wanted
+                            || stable_local_values(seam, indexed, index, argument.trim(), call)
+                                .iter()
+                                .any(|resolved| resolved == wanted)
+                    })
+            });
+            if !guards_hold {
+                continue;
+            }
+            saw_guard_holding = true;
+            let Some(argument) = arguments.get(tested_at) else {
+                all_guard_holding_resolved_away = false;
+                break;
+            };
+            let values: Vec<String> = std::iter::once(argument.trim().to_string())
+                .chain(stable_local_values(
+                    seam,
+                    indexed,
+                    index,
+                    argument.trim(),
+                    call,
+                ))
+                .collect();
+            if !values.iter().all(|resolved| {
+                super::classify::guarded_boundary_argument_resolved(
+                    owner_fn,
+                    compared,
+                    &boundary.token,
+                    index,
+                    resolved,
+                ) && comparable_value(resolved) != comparable_value(value)
+            }) {
+                all_guard_holding_resolved_away = false;
+                break;
+            }
+        }
+        if !all_guard_holding_resolved_away {
+            break;
+        }
+    }
+    if saw_guard_holding && all_guard_holding_resolved_away {
+        return None;
+    }
+    Some(describe)
 }
 
 /// The one owner call a test line holds, as `name(args)`. A line with two

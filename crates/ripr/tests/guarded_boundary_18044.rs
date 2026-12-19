@@ -1,0 +1,213 @@
+//! #18044: a compound guard (`is_member && total > 100`) whose related tests
+//! pass resolved literals away from the boundary reads `weakly_exposed` with a
+//! missing boundary discriminator, matching the single-operand twin in the
+//! same crate.
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const SOURCE: &str = "pub fn discount(total: i32, is_member: bool) -> i32 {
+    if is_member && total > 100 {
+        total - 20
+    } else {
+        total
+    }
+}
+
+pub fn shipping(weight: i32) -> i32 {
+    if weight > 10 {
+        20
+    } else {
+        5
+    }
+}
+";
+
+const PATCH: &str = "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,6 @@
+ pub fn discount(total: i32, is_member: bool) -> i32 {
+-    if is_member && total >= 100 {
++    if is_member && total > 100 {
+         total - 20
+     } else {
+         total
+@@ -9,7 +9,7 @@ pub fn discount(total: i32, is_member: bool) -> i32 {
+ }
+
+ pub fn shipping(weight: i32) -> i32 {
+-    if weight >= 10 {
++    if weight > 10 {
+         20
+     } else {
+         5
+";
+
+struct TempRepo(PathBuf);
+
+impl TempRepo {
+    fn create(tests: &str) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-guarded-boundary-18044-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"guarded-18044\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let lib =
+            format!("{SOURCE}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}\n}}\n");
+        std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+        std::fs::write(root.join("change.diff"), PATCH).map_err(|error| error.to_string())?;
+        Ok(Self(root))
+    }
+
+    fn check(&self) -> Result<Vec<ripr::Finding>, String> {
+        let output = check_workspace(CheckInput {
+            root: self.0.clone(),
+            diff_file: Some(self.0.join("change.diff")),
+            mode: Mode::Ready,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        Ok(output.findings)
+    }
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn test_fn(name: &str, body: &str) -> String {
+    format!("    #[test]\n    fn {name}() {{\n        {body}\n    }}\n")
+}
+
+fn predicate_for_owner<'a>(
+    findings: &'a [ripr::Finding],
+    owner: &str,
+) -> Result<&'a ripr::Finding, String> {
+    let mut matched = findings.iter().filter(|finding| {
+        finding.probe.family == ripr::ProbeFamily::Predicate
+            && finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|symbol| symbol.0.ends_with(owner))
+    });
+    match (matched.next(), matched.next()) {
+        (Some(finding), None) => Ok(finding),
+        other => Err(format!(
+            "expected one predicate finding for owner {owner}, got {other:?}"
+        )),
+    }
+}
+
+#[test]
+fn compound_guard_away_from_boundary_matches_single_operand_reading() -> Result<(), String> {
+    let tests = format!(
+        "{}{}",
+        test_fn("discounts", "assert_eq!(discount(200, true), 180);"),
+        test_fn("shipping_fee", "assert_eq!(shipping(20), 20);"),
+    );
+    let findings = TempRepo::create(&tests)?.check()?;
+    let compound = predicate_for_owner(&findings, "::discount")?;
+    let single = predicate_for_owner(&findings, "::shipping")?;
+    assert_eq!(compound.class, ExposureClass::WeaklyExposed, "{compound:?}");
+    assert_eq!(single.class, ExposureClass::WeaklyExposed, "{single:?}");
+    assert!(
+        compound
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value == "total == 100"),
+        "{compound:?}"
+    );
+    assert!(
+        single
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value == "weight == 10"),
+        "{single:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn boundary_witness_with_every_guard_stays_exposed() -> Result<(), String> {
+    let tests = test_fn(
+        "pins",
+        "assert_eq!(discount(100, true), 80);\n        assert_eq!(discount(200, true), 180);",
+    );
+    let findings = TempRepo::create(&tests)?.check()?;
+    let compound = predicate_for_owner(&findings, "::discount")?;
+    assert_eq!(compound.class, ExposureClass::Exposed, "{compound:?}");
+    Ok(())
+}
+
+#[test]
+fn boundary_row_that_misses_a_guard_does_not_witness() -> Result<(), String> {
+    let tests = test_fn("pins", "assert_eq!(discount(100, false), 100);");
+    let findings = TempRepo::create(&tests)?.check()?;
+    let compound = predicate_for_owner(&findings, "::discount")?;
+    assert_eq!(
+        compound.class,
+        ExposureClass::InfectionUnknown,
+        "{compound:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unresolved_guard_operand_stays_infection_unknown() -> Result<(), String> {
+    let source = SOURCE
+        .replace("is_member: bool", "flag: bool")
+        .replace("is_member", "flag");
+    let patch = PATCH.replace("is_member", "flag");
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-guarded-boundary-18044-unresolved-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"guarded-18044\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let tests = test_fn(
+        "from_helper",
+        "let flag = helper();\n        assert_eq!(discount(200, flag), 180);",
+    );
+    let lib = format!(
+        "fn helper() -> bool {{ true }}\n{source}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}\n}}\n"
+    );
+    std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("change.diff"), patch).map_err(|error| error.to_string())?;
+    let output = check_workspace(CheckInput {
+        root: root.clone(),
+        diff_file: Some(root.join("change.diff")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let _ = std::fs::remove_dir_all(root);
+    let compound = predicate_for_owner(&output.findings, "::discount")?;
+    assert_eq!(
+        compound.class,
+        ExposureClass::InfectionUnknown,
+        "{compound:?}"
+    );
+    Ok(())
+}
