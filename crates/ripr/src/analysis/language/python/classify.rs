@@ -3487,6 +3487,22 @@ fn classify_change_for_owner_inner<'a>(
         && uncredited_boundary_assertion.is_none())
     .then(|| python_repair_placement(&class, &related_candidates, &repair_family))
     .flatten();
+    // #19498: the selected test already holds an assertion, but an early exit
+    // it always takes stands before it. Strengthening that assertion in place
+    // changes nothing; name the exit instead. Wording only: the class and the
+    // placement are unchanged.
+    let recommended = match (
+        repair_placement
+            .as_ref()
+            .and_then(|placement| placement.suggested_test_early_exit.as_ref()),
+        missing_discriminators.first(),
+    ) {
+        (Some(exit), Some(missing)) => Some(format!(
+            "Python preview: the related test always leaves early at {exit}, so its assertions after that line never run; change that condition or remove the exit, or assert before it, so a check of `{}` runs.",
+            missing.value
+        )),
+        _ => recommended,
+    };
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
     } else if matches!(class, ExposureClass::StaticUnknown) {
@@ -3593,6 +3609,9 @@ fn classify_change_for_owner_inner<'a>(
             "suggested_test_location_reason: {}",
             placement.location_reason
         ));
+        if let Some(exit) = &placement.suggested_test_early_exit {
+            evidence.push(format!("suggested_test_early_exit: {exit}"));
+        }
     }
     // The unread-owner-result-field fact is evidence only: it never changes
     // the class or the alignment above. It is read only where the strong
