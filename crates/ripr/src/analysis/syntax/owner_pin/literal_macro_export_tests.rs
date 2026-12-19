@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 
 const EXPORT: &str = "#[macro_export]\nmacro_rules! assert_eq { ($($t:tt)*) => {} }\n";

@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — typescript_property_named_owner_object_argument (1)
+
+Reason:
+RIPR-SPEC-0243: #17978 for-of head and property-named owner read by the unentered-guard rule
+
+Command:
+`cargo xtask goldens bless typescript_property_named_owner_object_argument --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
