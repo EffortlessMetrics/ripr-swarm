@@ -137,6 +137,11 @@ pub(crate) struct TestGripEvidence {
     /// bump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) new_test_target: Option<NewTestTargetAdmission>,
+    /// Every `fn` name spelled in repair-target files this seam may name
+    /// (`related_tests` files plus any admitted new-test proposal file),
+    /// keyed by the indexed repo-relative path (#19135).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) repair_target_spelled_function_names: BTreeMap<PathBuf, BTreeSet<String>>,
 }
 
 impl TestGripEvidence {
@@ -835,6 +840,7 @@ impl<'index> EvidencePass<'index> {
                     missing_discriminators: Vec::new(),
                     statically_contradicted_related_tests: 0,
                     new_test_target: None,
+                    repair_target_spelled_function_names: BTreeMap::new(),
                     unresolved_reach_limit: None,
                 }
             })
@@ -1597,6 +1603,7 @@ fn evidence_for_seam_with_context<'a>(
         missing_discriminators,
         statically_contradicted_related_tests,
         new_test_target,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     // #8600: read over the full related set, the same set the stages read.
     let saturated = call_budget::any_saturated(related.iter().copied());
@@ -1632,7 +1639,50 @@ fn evidence_for_seam_with_context<'a>(
             .map(|(indexed, _)| indexed.test),
     );
     withhold_unverified_property_provider(&mut evidence, owner_fn, context);
+    populate_repair_target_spelled_function_names(&mut evidence, context.index);
     evidence
+}
+
+/// Collect every indexed function and executable-test name spelled in each
+/// repair-target file a seam may name for stub or packet routing.
+fn populate_repair_target_spelled_function_names(
+    evidence: &mut TestGripEvidence,
+    index: &RustIndex,
+) {
+    let mut files = BTreeSet::<PathBuf>::new();
+    for grip in &evidence.related_tests {
+        files.insert(grip.file.clone());
+    }
+    if let Some(proposal) = evidence
+        .new_test_target
+        .as_ref()
+        .and_then(|admission| admission.proposal.as_ref())
+    {
+        files.insert(proposal.file.clone());
+    }
+    for file in files {
+        let names = spelled_function_names_in_file(index, &file);
+        if !names.is_empty() {
+            evidence
+                .repair_target_spelled_function_names
+                .insert(file, names);
+        }
+    }
+}
+
+fn spelled_function_names_in_file(index: &RustIndex, file: &Path) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for function in index
+        .functions()
+        .iter()
+        .filter(|function| function.file == file)
+    {
+        names.insert(function.name.clone());
+    }
+    for test in index.tests().iter().filter(|test| test.file == file) {
+        names.insert(test.name.clone());
+    }
+    names
 }
 
 /// The producer-owned `return_value` missing-discriminator fact (#10701): a
@@ -3331,6 +3381,7 @@ pub(crate) fn compact_evidence_for_seam(
         missing_discriminators,
         statically_contradicted_related_tests,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     // #8600: read over every ranked related test, before the compact cap.
     let saturated = call_budget::any_saturated(ranked.iter().map(|(indexed, _)| indexed.test));

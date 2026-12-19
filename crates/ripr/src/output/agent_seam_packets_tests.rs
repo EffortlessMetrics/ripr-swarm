@@ -63,6 +63,7 @@ use crate::domain::{
     StageEvidence, StageState, ValueContext, ValueFact,
 };
 use crate::repair_guidance::{GuidanceReason, GuidanceRecovery};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 #[test]
@@ -429,6 +430,7 @@ fn classified_with(
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class,
     }
@@ -535,6 +537,7 @@ fn weakly_gripped_classified() -> ClassifiedSeam {
             drafted_boundary: None,
         }],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     ClassifiedSeam {
@@ -559,6 +562,7 @@ fn ungripped_classified() -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
@@ -582,6 +586,7 @@ fn strongly_gripped_classified() -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
@@ -2911,6 +2916,55 @@ fn recommended_test_name_avoids_existing_test_in_target_file() {
         recommended.name,
         format!("{expected_base}_3"),
         "must skip every taken spelling in the target file"
+    );
+}
+
+#[test]
+fn recommended_test_name_suffixes_when_unrelated_function_occupies_base() {
+    let mut entry = weakly_gripped_classified();
+    let base = recommended_test_for(&entry).name;
+    entry.evidence.repair_target_spelled_function_names.insert(
+        PathBuf::from("tests/pricing.rs"),
+        BTreeSet::from([base.clone()]),
+    );
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        format!("{base}_2"),
+        "unrelated existing function names must reserve the base spelling"
+    );
+}
+
+#[test]
+fn recommended_test_name_keeps_base_when_target_file_has_no_collision() {
+    let mut entry = weakly_gripped_classified();
+    let base = recommended_test_for(&entry).name;
+    entry.evidence.repair_target_spelled_function_names.insert(
+        PathBuf::from("tests/pricing.rs"),
+        BTreeSet::from(["unrelated_helper".to_string()]),
+    );
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        base,
+        "a free base name must stay unchanged"
+    );
+}
+
+#[test]
+fn recommended_test_name_skips_second_and_third_suffixes_from_target_file_names() {
+    let mut entry = weakly_gripped_classified();
+    let base = recommended_test_for(&entry).name;
+    entry.evidence.repair_target_spelled_function_names.insert(
+        PathBuf::from("tests/pricing.rs"),
+        BTreeSet::from([
+            base.clone(),
+            format!("{base}_2"),
+            "another_helper".to_string(),
+        ]),
+    );
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        format!("{base}_3"),
+        "must walk _2, _3 while unrelated names do not occupy the suffixes"
     );
 }
 
@@ -5298,6 +5352,7 @@ fn field_write_assertion_templates(borrows: Option<bool>) -> Vec<String> {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         crate::analysis::field_write_read(&seam),
         seam.expression(),
