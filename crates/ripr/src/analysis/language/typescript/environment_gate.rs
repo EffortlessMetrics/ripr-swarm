@@ -18,19 +18,13 @@
 //! runs its body; it is decidable like `while (false)` and withheld the same
 //! way, with the same named site.
 //!
-//! Kept: an environment `if` whose two arms each run an assertion on every
-//! path (one of them runs), and an environment `switch` with a `default` arm
-//! whose every non-empty arm does. An arm that is itself a one-armed `if`
-//! can run none, and an environment-conditioned `return` nested in a block,
-//! an `if` arm, a loop, a `switch` arm or a `try` withholds what follows its
-//! enclosing statement (#18640, `flow`).
+//! Kept: an environment `if` whose two arms both hold an assertion (one of
+//! them runs), and an environment `switch` with a `default` arm whose every
+//! non-empty arm holds one.
 
 use super::oracle::{AssertionContext, collect_expect_assertions_in_statement};
 use super::*;
 use oxc_ast::ast::{IfStatement, SwitchStatement};
-
-mod flow;
-pub(crate) use flow::environment_exit;
 
 /// Environment reads a condition can be made of. `process.version` also
 /// covers `process.versions`.
@@ -118,10 +112,10 @@ pub(crate) fn early_return_guard<'a, 'b>(stmt: &'b Statement<'a>) -> Option<&'b 
     returns.then_some(&if_stmt.test)
 }
 
-/// Whether `stmt` can end the test body early on an environment condition,
-/// at any statement depth (#18640), so the statements after it are withheld.
+/// Whether `stmt` ends the test body early on an environment condition, so
+/// the statements after it are withheld.
 pub(crate) fn exits_on_environment(stmt: &Statement<'_>, source: &str) -> bool {
-    environment_exit(stmt, source).is_some()
+    early_return_guard(stmt).is_some_and(|test| reads_environment(expression_text(test, source)))
 }
 
 /// Whether the `if` condition reads the environment.
@@ -146,28 +140,26 @@ pub(crate) fn is_empty_array_literal(expression: &Expression<'_>) -> bool {
     }
 }
 
-/// An environment `if` keeps its assertions only when each arm runs one on
-/// every path (#18640): `else if (x) { expect(..) }` and
-/// `else { if (x) expect(..) }` can run none. `holds` answers whether one
-/// statement holds an assertion.
+/// An environment `if` keeps its assertions only when both arms hold one.
+/// `arm_holds` answers for one arm.
 pub(crate) fn environment_if_keeps_credit(
     if_stmt: &IfStatement<'_>,
-    mut holds: impl FnMut(&Statement<'_>) -> bool,
+    mut arm_holds: impl FnMut(&Statement<'_>) -> bool,
 ) -> bool {
-    if_stmt.alternate.as_ref().is_some_and(|alternate| {
-        flow::arm_certainly_asserts(&if_stmt.consequent, &mut holds)
-            && flow::arm_certainly_asserts(alternate, &mut holds)
-    })
+    if_stmt
+        .alternate
+        .as_ref()
+        .is_some_and(|alternate| arm_holds(&if_stmt.consequent) && arm_holds(alternate))
 }
 
 /// An environment `switch` keeps its assertions only when it has a `default`
-/// arm, every arm with statements runs one on every path, and the last arm
-/// has statements: an empty arm falls through into the next one, so an empty
-/// last arm (`default:` with nothing after it) runs no assertion at all.
-/// `holds` answers whether one statement holds an assertion.
-pub(crate) fn environment_switch_keeps_credit(
-    switch: &SwitchStatement<'_>,
-    mut holds: impl FnMut(&Statement<'_>) -> bool,
+/// arm, every arm with statements holds one, and the last arm has statements:
+/// an empty arm falls through into the next one, so an empty last arm
+/// (`default:` with nothing after it) runs no assertion at all. `arm_holds`
+/// answers for one arm's statements.
+pub(crate) fn environment_switch_keeps_credit<'a>(
+    switch: &SwitchStatement<'a>,
+    mut arm_holds: impl FnMut(&[Statement<'a>]) -> bool,
 ) -> bool {
     switch.cases.iter().any(|case| case.test.is_none())
         && switch
@@ -178,24 +170,13 @@ pub(crate) fn environment_switch_keeps_credit(
             .cases
             .iter()
             .filter(|case| !case.consequent.is_empty())
-            .all(|case| flow::statements_certainly_assert(&case.consequent, &mut holds))
-}
-
-/// Whether the collector would credit an assertion in `stmt`.
-fn statement_holds_assertion(
-    stmt: &Statement<'_>,
-    source: &SourceText<'_>,
-    context: &AssertionContext<'_>,
-) -> bool {
-    let mut probe = Vec::new();
-    collect_expect_assertions_in_statement(stmt, source, context, &mut probe);
-    !probe.is_empty()
+            .all(|case| arm_holds(&case.consequent))
 }
 
 /// Collector side of the `if` rule. Returns `false` when the condition does
 /// not read the environment, leaving the statement to the ordinary recursion.
 /// Otherwise the statement is handled here: both arms' assertions are kept
-/// when each arm certainly runs one, and nothing is collected otherwise.
+/// when each arm holds one, and nothing is collected when only one does.
 pub(crate) fn collect_environment_if(
     if_stmt: &IfStatement<'_>,
     source: &SourceText<'_>,
@@ -205,13 +186,14 @@ pub(crate) fn collect_environment_if(
     if !if_reads_environment(if_stmt, source.text()) {
         return false;
     }
-    if environment_if_keeps_credit(if_stmt, |stmt| {
-        statement_holds_assertion(stmt, source, context)
-    }) {
-        collect_expect_assertions_in_statement(&if_stmt.consequent, source, context, out);
-        if let Some(alternate) = &if_stmt.alternate {
-            collect_expect_assertions_in_statement(alternate, source, context, out);
-        }
+    let mut collected = Vec::new();
+    let keeps = environment_if_keeps_credit(if_stmt, |arm| {
+        let before = collected.len();
+        collect_expect_assertions_in_statement(arm, source, context, &mut collected);
+        collected.len() > before
+    });
+    if keeps {
+        out.append(&mut collected);
     }
     true
 }
@@ -227,12 +209,16 @@ pub(crate) fn collect_environment_switch(
     if !switch_reads_environment(switch, source.text()) {
         return false;
     }
-    if environment_switch_keeps_credit(switch, |stmt| {
-        statement_holds_assertion(stmt, source, context)
-    }) {
-        for stmt in switch.cases.iter().flat_map(|case| case.consequent.iter()) {
-            collect_expect_assertions_in_statement(stmt, source, context, out);
+    let mut collected = Vec::new();
+    let keeps = environment_switch_keeps_credit(switch, |arm| {
+        let before = collected.len();
+        for stmt in arm {
+            collect_expect_assertions_in_statement(stmt, source, context, &mut collected);
         }
+        collected.len() > before
+    });
+    if keeps {
+        out.append(&mut collected);
     }
     true
 }

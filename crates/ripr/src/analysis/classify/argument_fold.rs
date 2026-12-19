@@ -35,13 +35,17 @@ pub(super) struct FoldScope<'a> {
 }
 
 impl<'a> FoldScope<'a> {
-    /// The scope of `test`'s own file in `index`.
+    /// The scope of `test`'s own file in `index`. A doc example is its own
+    /// crate, so its declarations come from its synthetic source, never from
+    /// the file that holds the comment (#19478).
     pub(super) fn of_test(test: &TestSummary, index: &'a RustIndex) -> Self {
         Self {
-            file_source: index
-                .files()
-                .get(&test.file)
-                .map(|facts| facts.data().source.as_ref()),
+            file_source: index.doctest_source(test).or_else(|| {
+                index
+                    .files()
+                    .get(&test.file)
+                    .map(|facts| facts.data().source.as_ref())
+            }),
             test_line: test.start_line,
             property_singleton: index.proptest_singleton_value(test),
         }
@@ -367,7 +371,7 @@ fn is_decimal(text: &str) -> bool {
 }
 
 /// `LIMIT`, `MAX_ORDER`: an upper-case constant name.
-fn is_const_like(name: &str) -> bool {
+pub(super) fn is_const_like(name: &str) -> bool {
     name.starts_with(|ch: char| ch.is_ascii_uppercase())
         && name
             .chars()

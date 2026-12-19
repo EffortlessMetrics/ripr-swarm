@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::owners_tests::extract_owners;
 use super::*;
 
@@ -11,6 +12,7 @@ fn quote_owner(source: &str) -> Result<PythonOwner, String> {
 fn test_row(bindings: &[(&str, &str)]) -> CallRow {
     use super::super::boundary::Binding;
     CallRow {
+        expansion: None,
         file: std::path::PathBuf::from("tests/test_subject.py"),
         line: 1,
         text: "quote(..)".to_string(),
@@ -183,7 +185,7 @@ fn walk_guards_never_bridges_unrelated_headers_into_a_chain() -> Result<(), Stri
     // directly with a parsed dummy owner instead of through the AST.
     let owner = quote_owner("def quote(total):\n    return total\n")?;
     let chain = |source: &str, else_index: usize| {
-        let lines: Vec<&str> = source.lines().collect();
+        let lines = super::super::line_index::line_index(source);
         else_chain_conditions(&lines, else_index, owner.start_line)
     };
     // Blank lines and comments between arms belong to the chain.
@@ -283,6 +285,88 @@ fn compare_literal_values_refuses_an_inexact_integer_against_a_float() {
         compare_literal_values("9007199254740993.0", ">", "9007199254740992.0"),
         Some(false)
     );
+}
+
+/// #19502: a `with` item that is not the last, a parenthesized `with` item,
+/// a `case` capture and an `async for` target bind the parameter before the
+/// guard; the assignment reading misses each, and the guard then trusted the
+/// call-site value.
+#[test]
+fn rebound_scan_reads_header_targets_as_rebindings() -> Result<(), String> {
+    let guard = "    if x > 3:\n        return 1\n    return 0\n";
+    for header in [
+        "    with first() as x, second():\n        pass\n",
+        "    with (\n        first() as x,\n        second(),\n    ):\n        pass\n",
+        "    match (\"text\",):\n        case (x,):\n            pass\n",
+        "    match [1, 2]:\n        case [_, *x]:\n            pass\n",
+        "    match {\"k\": 1}:\n        case {\"k\": x}:\n            pass\n",
+        "    match 1:\n        case int() as x if x > 0:\n            pass\n",
+        "    async for x in rows():\n        pass\n",
+        "    async for _, x in rows():\n        pass\n",
+        // Bracketed `as` targets and function-local imports.
+        "    with pair() as (x, other):\n        pass\n",
+        "    with pair() as (other, x):\n        pass\n",
+        "    with one() as [x]:\n        pass\n",
+        "    with (first() as (x, other), second()):\n        pass\n",
+        "    from os import sep as x\n",
+        "    from text import x\n",
+        "    import x\n",
+        // Review on #19574: unspaced and nested spellings, one-line suites.
+        "    match [5]:\n        case[x]:\n            pass\n",
+        "    match {\"k\": 5}:\n        case{\"k\": x}:\n            pass\n",
+        "    with one() as[x]:\n        pass\n",
+        "    with pair() as  (x, other):\n        pass\n",
+        "    with pair() as ((first, second), x):\n        pass\n",
+        "    if True: from text import x\n",
+    ] {
+        let source = format!("def kind(x):\n{header}{guard}");
+        let guard_line = source
+            .lines()
+            .position(|line| line.trim_start().starts_with("if x > 3"))
+            .ok_or("fixture has a guard")?;
+        assert!(
+            parameter_rebound_before(&source, 1, guard_line, "x"),
+            "{header}"
+        );
+        // The gate's own reading: the row's `5` no longer excludes the arm.
+        let row = test_row(&[("x", "5")]);
+        assert_eq!(
+            condition_holds("x > 3", guard_line, &row, &[], &source, 1),
+            None,
+            "{header}"
+        );
+    }
+    // Headers that bind another name, or only read this one, bind nothing.
+    for header in [
+        "    with first() as y, second(x):\n        pass\n",
+        "    with first(x) as taxes:\n        pass\n",
+        "    match 1:\n        case y.x:\n            pass\n",
+        "    async for y in rows(x):\n        pass\n",
+        "    has = x\n",
+        "    with pair() as (y, other), second(x):\n        pass\n",
+        "    from text import y\n",
+        "    import y.x\n",
+        "    with pair() as ((first, second), y), other(x):\n        pass\n",
+        "    if True: from text import y\n",
+        "    casex = x\n",
+    ] {
+        let source = format!("def kind(x):\n{header}{guard}");
+        let guard_line = source
+            .lines()
+            .position(|line| line.trim_start().starts_with("if x > 3"))
+            .ok_or("fixture has a guard")?;
+        assert!(
+            !parameter_rebound_before(&source, 1, guard_line, "x"),
+            "{header}"
+        );
+        let row = test_row(&[("x", "5")]);
+        assert_eq!(
+            condition_holds("x > 3", guard_line, &row, &[], &source, 1),
+            Some(true),
+            "{header}"
+        );
+    }
+    Ok(())
 }
 
 /// #13769: an NFKC spelling binds the parameter without containing its text,
@@ -409,7 +493,7 @@ fn walks_fail_open_on_a_header_that_opens_a_multiline_string() -> Result<(), Str
     let owner = quote_owner("def quote(total):\n    return total\n")?;
     // for/else after an `if`: the `for` header line is masked string text.
     let source = "def quote(total):\n    if total > 1:\n        y = 1\n    for s in (\"\"\"\na\"\"\", \"b\"):\n        pass\n    else:\n        return 3\n";
-    let lines: Vec<&str> = source.lines().collect();
+    let lines = super::super::line_index::line_index(source);
     assert_eq!(else_chain_conditions(&lines, 6, owner.start_line), None);
     // Line 8 is the `return 3` inside the loop's `else`; line 7 is the
     // `else:` itself.
@@ -417,7 +501,7 @@ fn walks_fail_open_on_a_header_that_opens_a_multiline_string() -> Result<(), Str
     // Control: a plain `if`/`else` chain is still read.
     let plain =
         "def quote(total):\n    if total > 1:\n        return 1\n    else:\n        return 3\n";
-    let lines: Vec<&str> = plain.lines().collect();
+    let lines = super::super::line_index::line_index(plain);
     assert!(else_chain_conditions(&lines, 3, owner.start_line).is_some());
     // A loop body under a string-opening header is not under the `if`.
     let body = "def quote(total):\n    if total > 1:\n        return 1\n    for s in (\"\"\"\na\"\"\", \"b\"):\n        return 2\n";
@@ -800,5 +884,27 @@ fn entered_guard_stops_at_the_queried_line() -> Result<(), String> {
             .any(|token| token.is_err())
     );
     assert_eq!(entered_if_conditions(&owner, &broken, 3), guard);
+    Ok(())
+}
+
+#[test]
+fn owner_binding_lines_cache_ignores_the_module_tail() -> Result<(), String> {
+    let owner_text = "def quote(total, rate):\n    rate = rate + 1\n    return rate\n";
+    let short = format!("{owner_text}\nNOTE = \"{}\"\n", "a".repeat(64));
+    let long = format!("{owner_text}\nOTHER = \"{}\"\n", "b".repeat(64 * 1024));
+    let owner = quote_owner(&short)?;
+    let scans = || OWNER_BINDING_SCANS.with(std::cell::Cell::get);
+    let start = scans();
+    let expected = vec![(1, "rate = rate + 1")];
+    assert_eq!(owner_binding_lines(&short, &owner, "rate"), expected);
+    // A different, much longer tail after the owner reuses the same answer:
+    // the tail is neither part of the key nor copied into the cache.
+    assert_eq!(owner_binding_lines(&long, &owner, "rate"), expected);
+    assert_eq!(scans() - start, 1);
+    assert_eq!(cached_owner_binding_source_len(), Some(owner_text.len()));
+    // Text inside the owner still keys the cache.
+    let edited = long.replace("rate = rate + 1", "pass");
+    assert!(owner_binding_lines(&edited, &owner, "rate").is_empty());
+    assert_eq!(scans() - start, 2);
     Ok(())
 }

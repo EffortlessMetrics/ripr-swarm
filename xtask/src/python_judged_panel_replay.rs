@@ -49,6 +49,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+pub(crate) use crate::corpus_identity::sha256_hex;
 use crate::python_judged_panel::{
     INVENTORY_PATHS, PythonJudgedPanelItem, RowKind, load_validated_inventory, row_kind,
 };
@@ -1521,13 +1522,6 @@ fn sha256_file_or_blank(path: &Path) -> String {
     fs::read(path)
         .map(|bytes| sha256_hex(&bytes))
         .unwrap_or_default()
-}
-
-/// Shared digest helper for the #3555 report/adjudication identity binding.
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    let mut digest = Sha256::new();
-    digest.update(bytes);
-    to_hex(&digest.finalize())
 }
 
 fn to_hex(bytes: &[u8]) -> String {

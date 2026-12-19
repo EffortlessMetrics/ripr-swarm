@@ -504,7 +504,8 @@ mod tests {
                 "summary": {
                     "repairable_total": 1,
                     "static_limitation_total": 0,
-                    "receipt_improved_total": 0
+                    "receipt_improved_total": 0,
+                    "receipt_unchanged_after_attempt_total": 0
                 }
             }),
         )?;
