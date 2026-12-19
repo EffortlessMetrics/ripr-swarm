@@ -3953,6 +3953,7 @@ fn repair_route_lookup(
         && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
     {
         return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+            missed_input: false,
             language: crate::domain::LanguageId::Python.display_name().to_string(),
             reason: crate::output::human::plain_internal_wording(&reason),
             production_side_limit: false,
@@ -3972,6 +3973,7 @@ fn repair_route_lookup(
         {
             // An unplaced test input is a test-side limit, not production.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                missed_input: false,
                 language: language.to_string(),
                 reason,
                 production_side_limit: false,
