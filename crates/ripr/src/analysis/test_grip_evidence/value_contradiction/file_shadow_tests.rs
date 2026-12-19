@@ -25,6 +25,17 @@ fn index_with_test(test: &str) -> Result<crate::analysis::RustIndex, String> {
         .map_err(|error| format!("index builds: {error}"))
 }
 
+fn index_with_inline_lib_test(lib: &str) -> Result<crate::analysis::RustIndex, String> {
+    let root = PathBuf::from("fixtures/file-shadow-inline-lib");
+    let files = [
+        (PathBuf::from("Cargo.toml"), MANIFEST.as_bytes().to_vec()),
+        (PathBuf::from("src/lib.rs"), lib.as_bytes().to_vec()),
+    ];
+    build_index_from_loaded_files_with_cache_and_test_harnesses(&root, &files, &[])
+        .map(|cached| cached.index)
+        .map_err(|error| format!("index builds: {error}"))
+}
+
 fn owner_from_index(
     index: &crate::analysis::RustIndex,
 ) -> Result<crate::analysis::facts::FunctionSummary, String> {
@@ -103,6 +114,24 @@ fn module_level_local_fn_shadows_the_owner_fold() -> Result<(), String> {
         owner_change_visibility(&owner, &baseline, &[&fact], false, Some(&index)),
         RangeChangeVisibility::NotEstablished
     );
+    Ok(())
+}
+
+#[test]
+fn inline_lib_test_does_not_shadow_the_owner_fold() -> Result<(), String> {
+    let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(4), 10);\n}\n";
+    let index = index_with_inline_lib_test(lib)?;
+    let owner = owner_from_index(&index)?;
+    let fact = test_from_index(&index)?;
+    let baseline = owner
+        .body
+        .as_str()
+        .replace("    (0..=n).sum()", "    (0..n).sum()");
+    assert!(matches!(
+        owner_change_visibility(&owner, &baseline, &[&fact], false, Some(&index)),
+        RangeChangeVisibility::ExactInputSeparates(_)
+            | RangeChangeVisibility::InexactInputSeparates(_)
+    ));
     Ok(())
 }
 

@@ -7,7 +7,7 @@ use crate::analysis::classify::{
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::{ast, ast::HasModuleItem, ast::HasName};
+use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
 use std::path::Path;
 
 use super::count_name_tokens;
@@ -25,7 +25,7 @@ pub(super) fn test_file_shadows_owner_name(
     };
     let preamble =
         module_level_source_excluding_test_bodies(file.source.as_ref(), index, &test.file);
-    if module_level_declares_same_name_fn(&preamble, &owner.name) {
+    if module_level_declares_same_name_fn(&preamble, owner, test) {
         return true;
     }
     if module_level_binding_shadows_imports(&preamble, &owner.name, owner, test, index) {
@@ -71,18 +71,43 @@ fn non_glob_use_binds_name(source: &str, name: &str) -> bool {
     })
 }
 
-fn module_level_declares_same_name_fn(preamble: &str, owner_name: &str) -> bool {
+fn module_level_declares_same_name_fn(
+    preamble: &str,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(preamble) else {
         return false;
     };
+    let owner_name = owner.name.as_str();
+    let same_file = test.file == owner.file;
     parse.tree().items().any(|item| {
         let ast::Item::Fn(function) = item else {
             return false;
         };
-        function
+        if !function
             .name()
             .is_some_and(|declared| declared.text() == owner_name)
+        {
+            return false;
+        }
+        if same_file {
+            let fn_start = function
+                .fn_token()
+                .map(|token| token.text_range().start())
+                .unwrap_or_else(|| function.syntax().text_range().start());
+            if line_at_offset(preamble, usize::from(fn_start)) == owner.start_line {
+                return false;
+            }
+        }
+        true
     })
+}
+
+fn line_at_offset(source: &str, offset: usize) -> usize {
+    source
+        .get(..offset.min(source.len()))
+        .map_or(1, |prefix| prefix.matches('\n').count() + 1)
 }
 
 /// Top-level `const` / `static` items in the test-file root module only.

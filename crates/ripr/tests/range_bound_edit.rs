@@ -1029,6 +1029,14 @@ fn a_module_level_local_fn_of_the_owner_name_does_not_supply_a_separating_input(
 }
 
 #[test]
+fn an_inline_lib_test_still_credits_a_separating_input() -> Result<(), String> {
+    let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(4), 10);\n}\n";
+    let findings = findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", "")?;
+    assert_eq!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
 fn a_nested_module_fn_of_the_owner_name_does_not_count_as_module_level_shadow() -> Result<(), String>
 {
     let lib = &sum_to("(0..=n).sum()");
