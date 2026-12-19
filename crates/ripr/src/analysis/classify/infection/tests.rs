@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::infection"))]
 use super::{RangeConsumer, range_bound_change, range_endpoints_moved, several_range_change};
 
 #[test]
@@ -449,10 +450,12 @@ fn an_rstest_fixture_input_reads_unknown_through_the_owner_reading() {
                 slice_counter_boundary: None,
                 unary_tail: None,
                 literal_condition: None,
+                owner_file_source: None,
                 receiver_discriminants: None,
+                receiver_constructors: None,
             },
             false,
-            false,
+            InputAssertionRebinding::default(),
         )
     };
     let rstest = |body: &str, attrs: &[&str], call: &str, literals: &[&str]| {
@@ -759,10 +762,12 @@ fn local_predicate_evidence(
             slice_counter_boundary: None,
             unary_tail: None,
             literal_condition: None,
+            owner_file_source: None,
             receiver_discriminants: None,
+            receiver_constructors: None,
         },
         true,
-        false,
+        InputAssertionRebinding::default(),
     )
 }
 
@@ -809,10 +814,15 @@ fn added_string_arm_evidence_with(
             slice_counter_boundary: None,
             unary_tail: None,
             literal_condition: None,
+            owner_file_source: None,
             receiver_discriminants: None,
+            receiver_constructors: None,
         },
         other_callers,
-        assertion_macros_rebound,
+        InputAssertionRebinding {
+            possible: assertion_macros_rebound,
+            after_module_resolution: assertion_macros_rebound,
+        },
     )
 }
 

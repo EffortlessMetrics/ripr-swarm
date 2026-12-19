@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 #[test]
 fn canonical_identity_divergence_matrix_is_pinned_for_gate_and_delta() {
     use super::canonical_identity_divergence as div;
@@ -1229,6 +1230,35 @@ fn baseline_delta_markdown_renders_document_complete_line_only_when_bounded() {
 }
 
 #[test]
+fn baseline_delta_markdown_discloses_in_tree_only_workspace_inputs() {
+    // #10166: a gate decision admitted on in-tree inputs only carries
+    // `workspace_inputs_compared` in its scope; the delta shows it in the human
+    // surface (the JSON propagates the scope verbatim). The same-machine route
+    // carries no such line.
+    let render = |extra: &str| {
+        let current = format!(
+            r#"{{"schema_version": "0.1", "decisions": [], "analysis_scope": {{"scope": "rust_workspace_complete", "run_status": "complete"{extra}}}}}"#
+        );
+        render_baseline_delta_markdown(&build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(r#"{"schema_version": "0.1", "entries": []}"#.to_string()),
+            current_gate_decision_json: Ok(current),
+        }))
+    };
+    let admitted = render(
+        r#", "workspace_inputs_compared": "in_tree_only", "workspace_inputs_note": "Cargo setup outside the checkout was not compared.""#,
+    );
+    assert!(
+        admitted.contains("Workspace inputs compared (propagated from the current run): `in_tree_only`. Cargo setup outside the checkout was not compared."),
+        "{admitted}"
+    );
+    let control = render("");
+    assert!(!control.contains("Workspace inputs compared"), "{control}");
+}
+
+#[test]
 fn zero_status_withholds_achieved_over_self_produced_limited_delta() -> Result<(), String> {
     // Issue #6257: the existing #5251/#6095 guard becomes reachable on
     // self-produced deltas. An all-clear delta built from a limited
@@ -2247,6 +2277,45 @@ fn absence_predicate_covers_scope_edge_cases() {
     assert!(reason(&scope(json!({"unevaluated_seams": 0})), Some("src/a.rs")).is_none());
     assert!(reason(&scope(json!({"unevaluated_seams": "1"})), Some("src/a.rs")).is_some());
     assert!(reason(&scope(json!({"cap_omitted_seams": 1})), Some("src/a.rs")).is_some());
+    // #18050: strongly gripped policy omissions were evaluated, so they
+    // alone do not block resolution; any other policy omission still does,
+    // and a malformed or overstated strong count establishes nothing.
+    assert!(reason(&scope(json!({"omitted_by_policy": 3})), Some("src/a.rs")).is_some());
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 3, "strongly_gripped_omitted_seams": 3})),
+            Some("src/a.rs")
+        )
+        .is_none()
+    );
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 3, "strongly_gripped_omitted_seams": 2})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("`omitted_by_policy` > 0"))
+    );
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 1, "strongly_gripped_omitted_seams": 2})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("more `strongly_gripped_omitted_seams`"))
+    );
+    assert!(
+        reason(
+            &scope(json!({"omitted_by_policy": 3, "strongly_gripped_omitted_seams": "3"})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("malformed `strongly_gripped_omitted_seams`"))
+    );
+    assert!(
+        reason(
+            &scope(json!({"cap_omitted_seams": 1, "omitted_by_policy": 3, "strongly_gripped_omitted_seams": 3})),
+            Some("src/a.rs")
+        )
+        .is_some_and(|r| r.contains("`cap_omitted_seams` > 0"))
+    );
     assert!(
         reason(
             &scope(json!({"absent_changed_files": ["src/a.rs"]})),

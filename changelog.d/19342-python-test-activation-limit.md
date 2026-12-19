@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a finding whose only related test is controlled by a skip or xfail mark, a `collect_ignore` entry, an `addopts` selection or a collection hook now reports the new `test_activation_unresolved` limit kind instead of `decorator_indirection`. Its text and next step point at the activation condition or an independent active test; before, the output said a decorator wrapped the owner and suggested testing the undecorated function. Owner decorators and route registration edits keep `decorator_indirection` (#19342).
