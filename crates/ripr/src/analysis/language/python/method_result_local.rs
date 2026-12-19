@@ -189,7 +189,12 @@ fn replaced_later(
     start_nesting: &Nesting,
 ) -> Vec<String> {
     let mut replaced = Vec::new();
-    if let Some(old) = old_line_text {
+    // An assignment expression on the changed line can carry the changed
+    // value into a later entry whose text is the same in both versions
+    // (`{'k': (v := [7, 8]), 'k': v}`), so its later entries replace
+    // nothing (#19808 review).
+    let walrus = line_text.contains(":=");
+    if let Some(old) = old_line_text.filter(|_| !walrus) {
         let new = scan_line(line_text, start_nesting).0;
         let old = scan_line(old, start_nesting).0;
         let last = |writes: &[(String, String)], key: &str| {
@@ -225,9 +230,15 @@ fn replaced_later(
     if start_nesting.is_empty() {
         statement = line_text;
     }
+    // A `try` or `with` around the changed statement can catch an exception
+    // raised before a later store and still return the earlier value, so no
+    // later store replaces it (#19808 review).
+    if enclosed_by_try_or_with(source, owner, line, indentation(statement)) {
+        return replaced;
+    }
     let base = statement_base(statement);
     let mut min_depth = indentation(statement);
-    let mut in_display = !start_nesting.is_empty();
+    let mut in_display = !start_nesting.is_empty() && !walrus;
     let mut at_start = scan_line(line_text, start_nesting).1;
     for text in source.lines().take(owner.end_line).skip(line) {
         let starts = at_start.clone();
@@ -240,7 +251,16 @@ fn replaced_later(
             continue;
         }
         let code = text.trim_start();
-        if !starts.is_empty() || code.is_empty() || code.starts_with('#') {
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        if !starts.is_empty() {
+            // A continuation line of a later statement may use the name
+            // (`out = dict(\n    r,\n)`), which can keep the earlier value
+            // (#19808 review).
+            if base.is_some_and(|base| super::module_constants::mentions_identifier(text, base)) {
+                break;
+            }
             continue;
         }
         in_display = false;
@@ -267,6 +287,33 @@ fn replaced_later(
         }
     }
     replaced
+}
+
+/// Whether a `try:` or `with` block encloses the statement at `line` with
+/// indentation `depth`, walking up the owner's enclosing headers.
+fn enclosed_by_try_or_with(source: &str, owner: &PythonOwner, line: usize, depth: usize) -> bool {
+    let mut current = depth;
+    let before: Vec<&str> = source
+        .lines()
+        .take(line.saturating_sub(1))
+        .skip(owner.start_line)
+        .collect();
+    for text in before.iter().rev() {
+        let code = text.trim_start();
+        if code.is_empty() || code.starts_with('#') || indentation(text) >= current {
+            continue;
+        }
+        current = indentation(text);
+        let header = code.strip_prefix("async ").map_or(code, str::trim_start);
+        if ["try", "with"].iter().any(|word| {
+            header
+                .strip_prefix(word)
+                .is_some_and(|rest| !rest.starts_with(is_python_identifier_char))
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The name a statement builds (`name = ...`) or stores into (`name[K] =
@@ -305,9 +352,16 @@ fn plain_store(line: &str, base: &str) -> Option<String> {
         (name[..len].to_string(), after + 1 + len)
     };
     let value = blank[value_at..].trim_start().strip_prefix('=')?;
+    // The whole value must sit on this line: a value that continues (an open
+    // bracket or a trailing backslash) may read `base` further down. The
+    // read check uses the unblanked text, since an f-string interpolation
+    // (`f"{r['k']}"`) reads `base` inside quotes (#19808 review).
+    let continues =
+        !scan_line(code, &Nesting::new()).1.is_empty() || code.trim_end().ends_with('\\');
     if selector.is_empty()
         || value.starts_with('=')
-        || super::module_constants::mentions_identifier(value, base)
+        || continues
+        || super::module_constants::mentions_identifier(&code[value_at..], base)
     {
         return None;
     }
