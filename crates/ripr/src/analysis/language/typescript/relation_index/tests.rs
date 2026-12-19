@@ -26,6 +26,8 @@ fn test_with_body(file: &str, body: &str, imports: Vec<TypeScriptImport>) -> Typ
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        require_rebound_in_file: false,
+        testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),

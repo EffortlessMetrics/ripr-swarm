@@ -11,6 +11,7 @@
 //! confidence, relation reason, oracle strength, activation overlap,
 //! then stable file/name/line tie-breakers.
 
+mod always_failing_pin;
 mod boolean_boundary_pin;
 mod both_diff_versions;
 mod call_budget;
@@ -46,11 +47,13 @@ use value_contradiction::{
     exact_value_assertion_verdict_for_test,
 };
 pub(in crate::analysis) use value_contradiction::{
-    InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverDiscriminants,
-    change_is_invisible_at_receiver_discriminants, change_is_invisible_to_every_assertion,
-    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
-    range_change_visibility, reached_tail_pin_operands, return_seam_tail_reached_by_call,
-    skipped_branch_change, tuple_branch_reached,
+    InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
+    ReceiverDiscriminants, ReceiverReadings, change_is_invisible_at_receiver,
+    change_is_invisible_to_every_assertion, change_is_invisible_with_module_constants,
+    every_call_zeroes_a_factor_of_the_product, every_owner_call_separates, fold_owner_body_at,
+    owner_change_visibility, owner_change_visibility_at_receiver, range_change_visibility,
+    reached_tail_pin_operands, return_seam_tail_reached_by_call, skipped_branch_change,
+    tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -1013,6 +1016,7 @@ impl<'index> EvidencePass<'index> {
             // An empty stage must not pay the whole-index warm below.
             return Vec::new();
         }
+        super::work_counts::record_evidence_seams_evaluated(seams.len());
         #[cfg(test)]
         EVIDENCE_SEAMS_EVALUATED.with(|count| count.set(count.get() + seams.len()));
         let evidence_started = Instant::now();
@@ -1231,6 +1235,7 @@ fn credited_related_tests<'a>(
     related: &[(&'a TestSummary, RelationReason)],
     refuse_other_function_oracle: bool,
     seam_kind: SeamKind,
+    seam_expression: &str,
     claims_pin: Option<&claims_payload_pin::ClaimsPayloadPin<'_>>,
 ) -> Vec<std::borrow::Cow<'a, TestSummary>> {
     let owner_reach = refuse_other_function_oracle
@@ -1282,6 +1287,29 @@ fn credited_related_tests<'a>(
             })
         })
     };
+    // #19151: the repo reading of the #18943 rule. A test related only by
+    // proximity (or assertion affinity, which for a function owner is a name
+    // match, not a call) whose assertion shares nothing but a crate-constant
+    // name with the changed return expression does not show it observes the
+    // owner's result while another related test reaches the owner by a call.
+    // Opaque macros keep the established allowance, as in `ripr check`, and
+    // so does a test with a named call path to the owner (it calls the owner
+    // or an indexed helper that reaches it, the #18943 review's allowance).
+    // An owner the name walk cannot follow (`From::from` run by `.into()`,
+    // `Default::default`, a macro body naming it) is left alone: dropping
+    // the oracle of a test that does run it would publish a seam with no
+    // oracle, where `ripr check` only weakens the same assertion.
+    let constant_name_refusal = (seam_kind == SeamKind::ReturnValue
+        && owner_reach
+            .as_ref()
+            .is_some_and(|(owner, reach)| !reach.name_walk_is_blind(owner))
+        && !related.iter().any(|(test, reason)| {
+            reason.establishes_reach(true) && super::classify::invokes_opaque_macro(&test.body)
+        }))
+    // The parameter names are the ones `ripr check` reads, so a signature
+    // wrapped over several lines exempts them the same way.
+    .then(|| owner_fn.map(super::classifier::owner_parameter_names))
+    .flatten();
     related
         .iter()
         .map(|(test, reason)| {
@@ -1311,6 +1339,33 @@ fn credited_related_tests<'a>(
                     view.to_mut().assertions.retain(|_| {
                         position += 1;
                         !pins[position - 1]
+                    });
+                }
+            }
+            if let Some(parameters) = &constant_name_refusal
+                && (reason.is_proximity_only()
+                    || *reason == RelationReason::AssertionTargetAffinity)
+                && !super::classify::invokes_opaque_macro(&test.body)
+                && !owner_reach
+                    .as_ref()
+                    .is_some_and(|(_, reach)| reach.test_calls_owner_reaching(test))
+            {
+                let keep: Vec<bool> = view
+                    .assertions
+                    .iter()
+                    .map(|oracle| {
+                        !super::classify::assertion_shares_only_constant_names(
+                            seam_expression,
+                            &oracle.text,
+                            parameters,
+                        )
+                    })
+                    .collect();
+                if keep.contains(&false) {
+                    let mut position = 0;
+                    view.to_mut().assertions.retain(|_| {
+                        position += 1;
+                        keep[position - 1]
                     });
                 }
             }
@@ -1347,6 +1402,12 @@ fn credited_related_tests<'a>(
                 ) {
                     view.to_mut().assertions = assertions;
                 }
+            }
+            // #19208: a pin beside a statement that always fails.
+            if let Some(assertions) =
+                always_failing_pin::demoted_view(&view, context.index, context.pin_syntax())
+            {
+                view.to_mut().assertions = assertions;
             }
             view
         })
@@ -1444,6 +1505,7 @@ fn evidence_for_seam_with_context<'a>(
         &related_reasons,
         refuse,
         seam.kind(),
+        seam.expression(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
@@ -3153,6 +3215,7 @@ pub(crate) fn compact_evidence_for_seam(
     seam: &RepoSeam,
     context: &CompactGripContext<'_>,
 ) -> TestGripEvidence {
+    super::work_counts::record_compact_evidence_seam_evaluated();
     let ranked = find_related_tests_ranked(seam, context);
     let related_reasons: Vec<(&TestSummary, RelationReason)> = ranked
         .iter()
@@ -3234,6 +3297,7 @@ pub(crate) fn compact_evidence_for_seam(
         &limited_reasons,
         refuse,
         seam.kind(),
+        seam.expression(),
         claims_pin.as_ref(),
     );
     let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
@@ -3317,11 +3381,20 @@ fn unresolved_reach_limit_for_owner(
     reach_summary: &str,
 ) -> Option<StaticLimitKind> {
     match reach_state {
-        StageState::Opaque | StageState::Weak => owner_fn
-            .and_then(|owner| reach_limit::unresolved_reach_evidence(owner, context))
-            .filter(|(summary, _kind)| reach_summary.contains(summary.as_str()))
-            .map(|(_summary, kind)| kind)
-            .or_else(|| reach_limit::summary_limit_kind(reach_summary)),
+        StageState::Opaque | StageState::Weak => {
+            // Every producer summary embeds its own limit-kind token, one of
+            // the five `summary_limit_kind` reads. A stage summary with none
+            // of them therefore carries no producer witness and has no token
+            // fallback either, so the producer is not asked: its trait-dispatch
+            // tier builds the whole-index type-mention table, which a `weak`
+            // reach with another cause would pay for only to discard.
+            let fallback = reach_limit::summary_limit_kind(reach_summary)?;
+            owner_fn
+                .and_then(|owner| reach_limit::unresolved_reach_evidence(owner, context))
+                .filter(|(summary, _kind)| reach_summary.contains(summary.as_str()))
+                .map(|(_summary, kind)| kind)
+                .or(Some(fallback))
+        }
         _ => None,
     }
 }
@@ -3937,7 +4010,8 @@ fn weaken_seam_in_unselected_arm(
 /// resolve, or one call that enters the block, keeps the activation as it
 /// was. Both the full and compact paths call this after the enclosing-arm
 /// reading, so the pairing guard's [`BeforeArmActivation`] snapshot covers
-/// both downgrades.
+/// both downgrades. A seam after `if <condition> { return ..; }` whose
+/// return every input takes reads the same way (#18657).
 fn weaken_seam_in_unentered_if(
     seam: &RepoSeam,
     related: &[&TestSummary],
@@ -3962,22 +4036,24 @@ fn weaken_seam_in_unentered_if(
         return;
     };
     missing.clear();
-    *activate = StageEvidence::new(
-        StageState::Unknown,
-        Confidence::Low,
+    let observed = unentered
+        .inputs
+        .iter()
+        .map(|input| format!("`{input}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let reason = if unentered.after_early_return {
         format!(
-            "{ENCLOSING_IF_UNENTERED_REASON_PREFIX} `{}` of `{}`: no related test input is read as entering it; observed `{}` values: {}",
-            unentered.block,
-            owner.name,
-            unentered.parameter,
-            unentered
-                .inputs
-                .iter()
-                .map(|input| format!("`{input}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    );
+            "{EARLY_RETURN_TAKEN_REASON_PREFIX} `{}` of `{}`: every related test input is read as taking that return; observed `{}` values: {observed}",
+            unentered.block, owner.name, unentered.parameter,
+        )
+    } else {
+        format!(
+            "{ENCLOSING_IF_UNENTERED_REASON_PREFIX} `{}` of `{}`: no related test input is read as entering it; observed `{}` values: {observed}",
+            unentered.block, owner.name, unentered.parameter,
+        )
+    };
+    *activate = StageEvidence::new(StageState::Unknown, Confidence::Low, reason);
 }
 
 /// Activation as it stood before the enclosing-arm downgrade, which the
@@ -4022,6 +4098,10 @@ pub(crate) const ENCLOSING_ARM_UNREAD_REASON_PREFIX: &str = "Seam sits inside a 
 /// Opens the activation reason of a seam inside an `if` block that every
 /// related test's owner call input leaves unentered (#18636).
 pub(crate) const ENCLOSING_IF_UNENTERED_REASON_PREFIX: &str = "Seam sits inside an if branch";
+
+/// Opens the activation reason of a seam after an early-returning `if`
+/// whose return every related test input takes (#18657).
+pub(crate) const EARLY_RETURN_TAKEN_REASON_PREFIX: &str = "Seam follows an early return";
 
 /// Opens the activation reason of a `match_arm` seam whose related tests
 /// call the owner with no input read as selecting the arm (#15359).
@@ -6516,6 +6596,39 @@ fn pins_success_payload_only(text: &str) -> bool {
 /// producer path yields that pair.
 pub(crate) fn pins_other_arm(kind: &OracleKind, strength: &OracleStrength) -> bool {
     matches!(kind, OracleKind::ExactErrorVariant) && matches!(strength, OracleStrength::None)
+}
+
+/// Whether a related-test row may be named as an example for the reader to follow.
+pub(crate) fn related_test_is_example_to_follow(test: &RelatedTestGrip) -> bool {
+    !pins_other_arm(&test.oracle_kind, &test.oracle_strength)
+}
+
+pub(crate) fn first_related_test_to_follow<'a, I>(tests: I) -> Option<&'a RelatedTestGrip>
+where
+    I: IntoIterator<Item = &'a RelatedTestGrip>,
+{
+    tests
+        .into_iter()
+        .find(|test| related_test_is_example_to_follow(test))
+}
+
+/// Preferred pick when a surface names one related test for the reader to follow:
+/// direct owner call first, then the first ranked followable test (#12825).
+pub(crate) fn related_test_to_follow(evidence: &TestGripEvidence) -> Option<&RelatedTestGrip> {
+    evidence
+        .related_tests
+        .iter()
+        .find(|test| {
+            test.relation_reason == RelationReason::DirectOwnerCall
+                && related_test_is_example_to_follow(test)
+        })
+        .or_else(|| {
+            evidence
+                .related_tests
+                .iter()
+                .find(|test| related_test_is_example_to_follow(test))
+        })
+        .map(std::sync::Arc::as_ref)
 }
 
 /// #15071: the existing boolean-tail pin selects both repo seams. Branch

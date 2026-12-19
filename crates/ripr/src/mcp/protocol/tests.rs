@@ -643,6 +643,55 @@ fn brief_gap_text_carries_the_test_author_facts_and_drops_bulk_evidence() -> Res
     Ok(())
 }
 
+/// #19768: a preview finding has no causal attribution, so the brief names
+/// the probe owner from `changed_behavior.owner`; a canonical owner wins.
+#[test]
+fn brief_gap_text_names_the_probe_owner_when_no_causal_attribution() -> Result<(), String> {
+    let preview = json!({
+        "schema_version": "ripr-mcp-gap-v1",
+        "snapshot_id": "snapshot-123",
+        "item": {
+            "canonical_id": "probe:a", "class": "weakly_exposed",
+            "location": {"file": "src/lru.ts", "line": 13},
+            "causal_attribution": null,
+            "changed_behavior": {"expression": "x > y", "owner": "insert"},
+        },
+    });
+    let text = brief_text_of(preview)?;
+    if !text.contains("ripr gap: weakly_exposed src/lru.ts:13 owner=insert.") {
+        return Err(format!("probe owner not named: {text}"));
+    }
+    let null_owner = json!({
+        "schema_version": "ripr-mcp-gap-v1",
+        "snapshot_id": "snapshot-123",
+        "item": {
+            "canonical_id": "gap:b", "class": "weakly_exposed",
+            "location": {"file": "src/lru.ts", "line": 13},
+            "causal_attribution": {"owner": null},
+            "changed_behavior": {"expression": "x > y", "owner": "insert"},
+        },
+    });
+    let text = brief_text_of(null_owner)?;
+    if !text.contains("owner=insert.") {
+        return Err(format!("null canonical owner hid the probe owner: {text}"));
+    }
+    let canonical = json!({
+        "schema_version": "ripr-mcp-gap-v1",
+        "snapshot_id": "snapshot-123",
+        "item": {
+            "canonical_id": "gap:a", "class": "weakly_exposed",
+            "location": {"file": "src/lib.rs", "line": 2},
+            "causal_attribution": {"owner": "levy"},
+            "changed_behavior": {"expression": "x > y", "owner": "other"},
+        },
+    });
+    let text = brief_text_of(canonical)?;
+    if !text.contains("owner=levy.") {
+        return Err(format!("canonical owner not preferred: {text}"));
+    }
+    Ok(())
+}
+
 /// Discriminating negatives for the gap brief: absent facts are marked,
 /// never invented; long lists say how many stay structured; a hostile
 /// string cannot forge a line; and a gap-schema document without an
@@ -1762,10 +1811,17 @@ fn tools_list_byte_budget_pins_the_session_context_sink() -> Result<(), String> 
     // prepare schemas (one `with_stale_marker` helper; `const` without a
     // redundant `type`). Measured full 44,433 over stdio (slim 12,090,
     // unchanged), so only the opt-in full budget moves, from 43,900 to 44,600.
+    // #18063 budget decision: the full listing declares the closed
+    // `since_previous` re-check object on the refresh document (+1,278
+    // bytes; measured full 45,744 on the tree composed with #18296, slim
+    // unchanged), so only the opt-in full budget moves, from 44,600 to
+    // 45,900. A loose
+    // `{"type":"object"}` would fit the old ceiling but leave a validating
+    // host unable to type the fields agents read to judge a re-check.
     // AGENT_QUICKSTART.md rounds the complete stdio reply, not this result
     // payload. The default_tools_list_is_slim_and_full_is_the_opt_in test
     // checks the guide when a descriptor change moves that rounded cost.
-    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 44_600)] {
+    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 45_900)] {
         let payload = tools_list_result_for(mode);
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("measure tools/list payload: {error}"))?

@@ -5,7 +5,8 @@
 //! select, the `expected` fill-in's label names that constant, and for a
 //! relational boundary also the constant the owner returns with the changed
 //! operator's neighbor (`>` as `>=`). The stub never writes either as the
-//! expected value: the changed code may be the bug, so which one is intended
+//! expected value. If both operators give the same known result the producer
+//! refuses this input; otherwise the changed code may be the bug, so which one is intended
 //! stays the developer's choice, and the stub still stops at that `todo!()`.
 //!
 //! The evaluation is deliberately small and fail-closed. The owner has no
@@ -69,6 +70,113 @@ pub(super) struct ExpectedHint {
     pub(super) neighbor: Option<(&'static str, String)>,
 }
 
+impl ExpectedHint {
+    /// Equality is established only when both evaluations yield a value.
+    /// Integer spellings can differ between a derived input and a literal,
+    /// also inside a tuple or wrapper (`Some(0x78_u32)` is `Some(120)`).
+    pub(super) fn same_boundary_output(&self) -> bool {
+        self.neighbor.as_ref().is_some_and(|(_, value)| {
+            self.changed == *value
+                || integer_spellings_normalized(&self.changed)
+                    .zip(integer_spellings_normalized(value))
+                    .is_some_and(|(changed, neighbor)| changed == neighbor)
+        })
+    }
+}
+
+/// `text` with every integer literal token spelled as its decimal value, so
+/// two constant texts that differ only in literal spelling compare equal. A
+/// token is a run of identifier characters that starts with a digit and is
+/// not part of a longer identifier; one `parse_integer` cannot read stays as
+/// written. String and char literal contents are copied as written: digits
+/// inside quotes are content, not integers, so `"0x78"` and `"120"` stay
+/// different while `(0x78, "same")` equals `(120, "same")` and `(0x78, 'a')`
+/// equals `(120, 'a')`. A lifetime's apostrophe is copied alone. Text this
+/// scan cannot delimit safely (a raw string, an unterminated literal) is not
+/// normalized at all and compares only exactly; the raw-string prefix is
+/// recognised only outside quoted text, so `"bar"` is an ordinary string.
+pub(super) fn integer_spellings_normalized(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.char_indices().peekable();
+    let mut previous_is_ident = false;
+    while let Some((start, ch)) = chars.next() {
+        if ch == '"' {
+            // A raw string (`r"…"`, `r#"…"#`, `br"…"`) has no escapes and may
+            // contain bare quotes: it can't be delimited here.
+            if out.ends_with(['r', '#']) {
+                return None;
+            }
+            out.push(ch);
+            let mut closed = false;
+            while let Some((_, inner)) = chars.next() {
+                out.push(inner);
+                if inner == '\\' {
+                    out.push(chars.next()?.1);
+                } else if inner == '"' {
+                    closed = true;
+                    break;
+                }
+            }
+            if !closed {
+                return None;
+            }
+            previous_is_ident = false;
+            continue;
+        }
+        if ch == '\'' {
+            out.push(ch);
+            let mut ahead = text[start + ch.len_utf8()..].chars();
+            let first = ahead.next();
+            if first == Some('\\') {
+                // Escaped char literal: copy through the closing quote.
+                let mut closed = false;
+                chars.next();
+                out.push('\\');
+                out.push(chars.next()?.1);
+                for (_, inner) in chars.by_ref() {
+                    out.push(inner);
+                    if inner == '\'' {
+                        closed = true;
+                        break;
+                    }
+                }
+                if !closed {
+                    return None;
+                }
+            } else if first.is_some() && ahead.next() == Some('\'') {
+                // Plain char literal `'x'`: copy it whole.
+                out.push(chars.next()?.1);
+                out.push(chars.next()?.1);
+            }
+            // Otherwise a lifetime: its name starts with a letter, which the
+            // identifier rule below copies as written.
+            previous_is_ident = false;
+            continue;
+        }
+        if ch.is_ascii_digit() && !previous_is_ident {
+            let mut end = start + ch.len_utf8();
+            while let Some(&(index, next)) = chars.peek() {
+                if next.is_ascii_alphanumeric() || next == '_' {
+                    end = index + next.len_utf8();
+                    chars.next();
+                } else {
+                    break;
+                }
+            }
+            let token = &text[start..end];
+            match parse_integer(token) {
+                Some(value) => out.push_str(&value.to_string()),
+                None => out.push_str(token),
+            }
+            previous_is_ident = true;
+            continue;
+        }
+        previous_is_ident = ch.is_alphanumeric() || ch == '_';
+        out.push(ch);
+    }
+    Some(out)
+}
+
 /// What a statement does to the walk.
 enum Flow {
     /// The owner returns this constant.
@@ -90,6 +198,16 @@ pub(super) fn expected_value(
     if signature.receiver.is_some() || signature.has_type_generics || signature.is_async {
         return None;
     }
+    // Predicate seams are measured in the same CRLF/BOM-normalized source
+    // as the index. Keep placement in file bytes, but look up the comparison
+    // in the coordinate space that produced its offset.
+    let indexed;
+    let source = if seam.kind() == super::SeamKind::PredicateBoundary {
+        indexed = crate::analysis::facts::rust_source_text(source.as_bytes());
+        indexed.text.as_ref()
+    } else {
+        source
+    };
     let parse = parse_clean_source_file(source)?;
     let file = parse.tree();
     let offset = TextSize::try_from(seam.byte_offset()).ok()?;

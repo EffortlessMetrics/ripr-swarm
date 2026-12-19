@@ -31,6 +31,26 @@ pub(super) fn extract_owners(file: &Path, source: &str) -> Vec<PythonOwner> {
     extract_source_facts(file, source).owners
 }
 
+/// Whether the enclosing def of a nested function is itself reached from its
+/// own parent chain (#19075): a def nested in a def nested in a method runs
+/// only if each enclosing def calls the next. An enclosing def that is not
+/// nested (a module function or a method) is the chain's root and holds. The
+/// second value is whether an enclosing nested def's result is discarded,
+/// which discards everything beneath it.
+fn enclosing_chain_reading(out: &[PythonOwner], file: &Path, parent: &str) -> (bool, bool) {
+    match out.iter().rev().find(|candidate| {
+        candidate.file == file
+            && candidate.qualified_name == parent
+            && candidate.owner_kind == Some(OwnerKind::Function)
+    }) {
+        Some(enclosing) if enclosing.qualified_name != enclosing.name => (
+            enclosing.nested_called_by_parent,
+            enclosing.nested_result_discarded,
+        ),
+        _ => (true, false),
+    }
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "owner collection mirrors the per-file extraction inputs; the function-context input names the enclosing def for nested owners"
@@ -49,6 +69,7 @@ pub(super) fn collect_owners_from_statements(
         file,
         source,
         class_context,
+        nested_in_function: function_context.is_some(),
         imports,
         module_constants,
     };
@@ -69,11 +90,14 @@ pub(super) fn collect_owners_from_statements(
                 push_function_owner(stmt, owner_context, out);
                 if let Some(parent) = function_context {
                     let reading = body_calls_nested_def(source, statements, &function.name);
+                    let (parent_chain_called, parent_result_discarded) =
+                        enclosing_chain_reading(out, file, parent);
                     if let Some(owner) = out.last_mut() {
                         owner.qualified_name = format!("{parent}.{}", function.name);
                         owner.owner_kind = Some(OwnerKind::Function);
-                        owner.nested_called_by_parent = reading.called;
-                        owner.nested_result_discarded = reading.result_discarded;
+                        owner.nested_called_by_parent = reading.called && parent_chain_called;
+                        owner.nested_result_discarded =
+                            reading.result_discarded || parent_result_discarded;
                     }
                 }
                 let parent_qualified = out
@@ -95,11 +119,14 @@ pub(super) fn collect_owners_from_statements(
                 push_function_owner(stmt, owner_context, out);
                 if let Some(parent) = function_context {
                     let reading = body_calls_nested_def(source, statements, &function.name);
+                    let (parent_chain_called, parent_result_discarded) =
+                        enclosing_chain_reading(out, file, parent);
                     if let Some(owner) = out.last_mut() {
                         owner.qualified_name = format!("{parent}.{}", function.name);
                         owner.owner_kind = Some(OwnerKind::Function);
-                        owner.nested_called_by_parent = reading.called;
-                        owner.nested_result_discarded = reading.result_discarded;
+                        owner.nested_called_by_parent = reading.called && parent_chain_called;
+                        owner.nested_result_discarded =
+                            reading.result_discarded || parent_result_discarded;
                     }
                 }
                 let parent_qualified = out
@@ -157,6 +184,7 @@ pub(super) fn collect_owners_from_statements(
                         file,
                         source,
                         class_context,
+                        nested_in_function: function_context.is_some(),
                         imports,
                         module_constants,
                     },
@@ -216,6 +244,7 @@ struct PythonOwnerContext<'a> {
     file: &'a Path,
     source: &'a SourceText<'a>,
     class_context: Option<&'a str>,
+    nested_in_function: bool,
     imports: &'a [PythonImport],
     module_constants: &'a [PythonModuleConstant],
 }
@@ -520,6 +549,25 @@ fn text_without_ranges(
     String::from_utf8(bytes).unwrap_or_default()
 }
 
+/// Whether a memoization decorator keeps the decorated function's own
+/// behavior. The decision keys on the canonical functools member the name
+/// imports (so `from functools import cache as lru_cache` is still `cache`,
+/// and `cached_property` is never transparent), not on the spelling:
+/// `cache` bare only, `lru_cache` bare or with literal size/flag arguments
+/// (`approx_band::lru_cache_arguments_are_size_literals`). A call-of-a-call
+/// callee fails closed.
+fn memoization_form_followable(decorator: &Expr, name: &str, imports: &[PythonImport]) -> bool {
+    let member = super::static_limits::functools_memoization_member(name, imports);
+    match decorator {
+        Expr::Call(call) => {
+            !matches!(call.func.as_ref(), Expr::Call(_))
+                && member == Some("lru_cache")
+                && super::approx_band::lru_cache_arguments_are_size_literals(call)
+        }
+        _ => super::approx_band::memoization_member_followable(member, false),
+    }
+}
+
 fn owner_from_function(
     context: PythonOwnerContext<'_>,
     name: &str,
@@ -530,15 +578,53 @@ fn owner_from_function(
     is_async: bool,
 ) -> PythonOwner {
     let decorator_names = decorator_names(decorators);
-    // Only bare `classmethod` / `staticmethod` / `property` names are known
-    // not to wrap the call; any other decorator (unreadable, call form,
-    // attribute) may not call the function, so it yields no helper edges.
-    let transparent_decorators = decorators.iter().all(|decorator| {
+    // Only bare `classmethod` / `staticmethod` / `property` names, imported
+    // `functools` memoization decorators and a bare same-file wrapper that
+    // forwards the call unchanged (`forwarding_decorator.rs`) are known to run
+    // the decorated function; any other decorator (unreadable, attribute,
+    // unrecognized call form) may not call it, so it yields no helper edges
+    // (#19076).
+    let decorator_transparent = |decorator: &Expr| -> bool {
+        let Some(name) = expr_full_name(decorator) else {
+            return false;
+        };
+        if matches!(decorator, Expr::Name(_))
+            && matches!(name.as_str(), "classmethod" | "staticmethod" | "property")
+        {
+            return true;
+        }
+        // The import read ignores later rebinding (`cache = fake`,
+        // `functools = Fake()`, `functools.cache = fake`), so the spelling's
+        // leading name must be bound exactly once and no later segment
+        // assigned as an attribute in the module.
+        // Only module-level, non-nested owners: the module-scope binding
+        // check cannot see a class-scope `def cache` or a parameter named
+        // `cache`, so a method or nested def stays opaque.
+        if context.class_context.is_none()
+            && !context.nested_in_function
+            && super::static_limits::has_explicit_functools_memoization_provenance(
+                &name,
+                context.imports,
+            )
+            && memoization_form_followable(decorator, &name, context.imports)
+            && super::forwarding_decorator::module_name_bound_once(&name, context.source)
+        {
+            return true;
+        }
         matches!(decorator, Expr::Name(_))
-            && expr_full_name(decorator).is_some_and(|name| {
-                matches!(name.as_str(), "classmethod" | "staticmethod" | "property")
-            })
-    });
+            && super::forwarding_decorator::is_forwarding_decorator_in(
+                &name,
+                context.class_context.is_some(),
+                context.source,
+            )
+    };
+    let transparent_decorators = decorators.iter().all(decorator_transparent);
+    // The first decorator the adapter cannot follow, for the
+    // `decorator_indirection` limit naming it (#19076).
+    let opaque_decorator = decorators
+        .iter()
+        .find(|decorator| !decorator_transparent(decorator))
+        .map(|decorator| expr_full_name(decorator).unwrap_or_else(|| "<unreadable>".to_string()));
     // A click command's decorators build a command that runs this body when
     // invoked, so a helper it calls is reached through the command (#9226).
     let click_command = !is_async
@@ -597,6 +683,9 @@ fn owner_from_function(
                 line_for_range_end(context.source, last.range()),
             )
         });
+    // Read before `decorators` becomes the recorded names below.
+    let classmethod_only =
+        matches!(decorators, [Expr::Name(name)] if name.id.as_str() == "classmethod");
     let mut decorators = decorator_names;
     if is_async {
         decorators.push("async_def".to_string());
@@ -644,8 +733,20 @@ fn owner_from_function(
     } else {
         text_for_range(context.source, range)
     };
-    let module_callees = if transparent_decorators || click_command || routed_handler {
-        super::module_callees::bare_callees(&callee_text, &parameters)
+    let (module_callees, opaque_callees) =
+        if transparent_decorators || click_command || routed_handler {
+            (
+                super::module_callees::bare_callees(&callee_text, &parameters),
+                Vec::new(),
+            )
+        } else {
+            (
+                Vec::new(),
+                super::module_callees::bare_callees(&callee_text, &parameters),
+            )
+        };
+    let module_attribute_callees = if transparent_decorators || click_command || routed_handler {
+        super::module_callees::attribute_callees(&callee_text, &parameters)
     } else {
         Vec::new()
     };
@@ -660,6 +761,20 @@ fn owner_from_function(
     } else {
         (Vec::new(), Vec::new())
     };
+    let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
+    let alias_callees = if transparent_decorators || click_command || routed_handler {
+        super::module_callees::own_scope_alias_calls(body, &parameters)
+    } else {
+        Vec::new()
+    };
+    let constructs_own_class = context.class_context.is_some()
+        && classmethod_only
+        && super::owner_method_result::constructs_own_class(
+            args,
+            body,
+            is_async,
+            term_facts.may_yield(),
+        );
     PythonOwner {
         name: name.to_string(),
         qualified_name,
@@ -691,13 +806,19 @@ fn owner_from_function(
         ),
         same_class_callees,
         module_callees,
+        opaque_callees,
+        opaque_decorator,
         route_scope_callees,
         route_scope_awaited_callees,
+        value_refs,
+        alias_callees,
+        module_attribute_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
         class_facts: super::related_tests::PythonClassFacts {
             direct_statements: direct_expression_statements(context.source, body),
             direct_class_return: direct_class_return(body),
+            constructs_own_class,
             bound_names: super::module_constants::function_bound_names(
                 args,
                 body,
@@ -840,8 +961,13 @@ fn owner_from_class(
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        opaque_callees: Vec::new(),
+        opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
+        alias_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -891,8 +1017,13 @@ pub(super) fn module_owner(
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        opaque_callees: Vec::new(),
+        opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
+        alias_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -1080,7 +1211,7 @@ fn almost_receiver<'a>(
 
 /// Preserve each assertion's native byte position inside the exact test slice.
 /// Assertions after an early exit the body is known to take are not read
-/// (#18853).
+/// (#18853); that exit is returned when it hides an assertion (#19498).
 fn test_assertions(
     statements: &[Stmt],
     exit_scope: &super::oracles::taken_exit::ExitScope<'_>,
@@ -1088,10 +1219,28 @@ fn test_assertions(
     test_range: TextRange,
     standard_unittest_list: bool,
     almost_receiver: Option<&str>,
-) -> Vec<super::PythonAssertion> {
+) -> (
+    Vec<super::PythonAssertion>,
+    Option<super::oracles::taken_exit::TakenExit>,
+) {
     let live = super::oracles::taken_exit::live_statements(statements, exit_scope);
     let mut assertions =
         collect_assertions_from_statements(&live, source, standard_unittest_list, almost_receiver);
+    let taken_exit = match &live {
+        std::borrow::Cow::Owned(_)
+            if collect_assertions_from_statements(
+                statements,
+                source,
+                standard_unittest_list,
+                almost_receiver,
+            )
+            .len()
+                > assertions.len() =>
+        {
+            super::oracles::taken_exit::taken_exit(statements, exit_scope)
+        }
+        _ => None,
+    };
     for assertion in &mut assertions {
         assertion.source_range = assertion.source_range.and_then(|range| {
             (range.start() >= test_range.start() && range.end() <= test_range.end()).then(|| {
@@ -1112,7 +1261,7 @@ fn test_assertions(
             true
         });
     }
-    assertions
+    (assertions, taken_exit)
 }
 
 /// Follow the default pytest `python_functions` and unittest
@@ -1218,7 +1367,7 @@ pub(super) fn collect_tests_from_statements(
                     file,
                     source,
                 };
-                let mut assertions = test_assertions(
+                let (mut assertions, taken_exit) = test_assertions(
                     &function.body,
                     &exit_scope,
                     source,
@@ -1282,6 +1431,10 @@ pub(super) fn collect_tests_from_statements(
                     file: file.to_path_buf(),
                     line: line_for_range_start(source, function.range),
                     body_text,
+                    dead_ranges: super::dead_code::dead_ranges(
+                        &function.body,
+                        function.range.start(),
+                    ),
                     imports,
                     decorators: decorator_names(&function.decorator_list),
                     simple_literal_parametrize: simple_literal_parametrize(
@@ -1346,6 +1499,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &text_for_range(source, function.range),
                     ),
+                    taken_exit,
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1395,7 +1549,7 @@ pub(super) fn collect_tests_from_statements(
                     file,
                     source,
                 };
-                let mut assertions = test_assertions(
+                let (mut assertions, taken_exit) = test_assertions(
                     &function.body,
                     &exit_scope,
                     source,
@@ -1455,6 +1609,10 @@ pub(super) fn collect_tests_from_statements(
                     file: file.to_path_buf(),
                     line: line_for_range_start(source, function.range),
                     body_text,
+                    dead_ranges: super::dead_code::dead_ranges(
+                        &function.body,
+                        function.range.start(),
+                    ),
                     imports,
                     decorators: decorator_names(&function.decorator_list),
                     simple_literal_parametrize: simple_literal_parametrize(
@@ -1519,6 +1677,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &text_for_range(source, function.range),
                     ),
+                    taken_exit,
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {

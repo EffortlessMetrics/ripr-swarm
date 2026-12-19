@@ -1545,6 +1545,20 @@ fn check_inner(
     {
         eprintln!("{}", terminal_safe(warning));
     }
+    // #17531: the walk may also climb past a closer project of a language
+    // this root does not analyze; name it and its `--root` spelling.
+    if candidate_tree.is_none()
+        && let Some(start) = implicit_invocation.as_deref()
+        && let Ok(analysis_root) = std::fs::canonicalize(&input.root)
+        && let Some(note) = closer_project::skipped_closer_project_note(
+            start,
+            &analysis_root,
+            config.languages().enabled(),
+            closer_project::analyzes_at,
+        )
+    {
+        eprintln!("{}", terminal_safe(note));
+    }
     apply_to_check_input(&mut input, &config, explicit);
     // Post-config-merge snapshot: mode may now come from ripr.toml.
     envelope_input = input.clone();
@@ -1995,6 +2009,7 @@ fn check_inner(
                     )?
                     .with_rust_inventory(
                         report.corpus_key.as_ref(),
+                        report.portable_workspace_identity.as_deref(),
                         &report.analyzed_production_files,
                     );
                 analysis::cancellation::begin_cli_publication()?;
@@ -2140,13 +2155,13 @@ fn check_inner(
         && !input_diff_file_is_some
         && candidate_tree.is_none()
         && !format.is_repo_scope())
-    .then(|| super::check_pr_target::github_pull_request_target(|name| std::env::var(name).ok()))
+    .then(|| super::check_pr_target::ci_review_target(|name| std::env::var(name).ok()))
     .flatten();
     let mut output = match output_result {
         Ok(output) => output,
         Err(err) => {
-            // #17756: in a pull-request job, name the branch it merges into.
-            let err = match (err, pr_target.as_deref()) {
+            // #17756/#18115: in a CI review job, name the branch it merges into.
+            let err = match (err, pr_target.as_ref()) {
                 (
                     crate::core_error::CoreError::CheckFailure {
                         kind: crate::core_error::CheckFailureKind::BaseUnresolvable,
@@ -2267,14 +2282,14 @@ fn check_inner(
             limited_check_input.base = Some(app::diff_source::LAST_COMMIT_BASE.to_string());
         }
     }
-    // #17756: a pull-request job whose default base is not the branch it
+    // #17756/#18115: a CI review job whose default base is not the branch it
     // merges into. The base is unchanged; stderr names the `--base` to use.
-    if let (Some(target), Some(base)) = (pr_target.as_deref(), output.base.as_deref())
+    if let (Some(target), Some(base)) = (pr_target.as_ref(), output.base.as_deref())
         && base != app::diff_source::LAST_COMMIT_BASE
     {
         let root = &limited_check_input.root;
         let timeout = limited_check_input.git_timeout;
-        let target_ref = format!("origin/{target}");
+        let target_ref = format!("origin/{}", target.branch);
         let target_fetched =
             analysis::resolve_base_commit(root, Some(&target_ref), timeout).is_some();
         // Only a clone that tracks `origin` can be on the wrong remote
@@ -2406,28 +2421,33 @@ fn check_inner(
         }
     }
     // #16956: an empty diff at a nested root hides edits made elsewhere in the
-    // same repository. Computed once here; the human render formats it in its
-    // next action, other formats get the same fact as one stderr note. Only a
-    // default-scope run gets it: the suggested `ripr check --root <top>` keeps
-    // the default source and base, so after an explicit --base, --worktree,
-    // --committed or --path it would analyze a different file set.
-    if output.findings.is_empty()
-        && !scope_explicitly_provided
+    // same repository. #17537: a root with findings still leaves those edits
+    // out of the result, so it gets the same fact worded as a partial scope.
+    // Computed once here; the human render formats it (next action when the
+    // root is unchanged, scope note otherwise), other formats get the same fact
+    // as one stderr note. Only a default-scope run gets it: the suggested
+    // `ripr check --root <top> --base <base>` keeps the default source and this
+    // run's base, so after an explicit --base, --worktree, --committed or
+    // --path it would analyze a different file set.
+    if !scope_explicitly_provided
         && !committed_explicitly_provided
         && !file_scope_provided
-        && !analyzed_changed_files
         && !input_diff_file_is_some
         && candidate_tree.is_none()
         && !format.is_repo_scope()
     {
+        let root_has_changes = !output.findings.is_empty() || analyzed_changed_files;
         output.outside_root_changes = crate::git::outside_root_changes(
             &limited_check_input.root,
             output.base.as_deref(),
             limited_check_input.git_timeout,
-        );
-        if !matches!(format, OutputFormat::Human)
-            && let Some(changes) = output.outside_root_changes.as_ref()
-        {
+        )
+        .map(|changes| changes.with_root_changes(root_has_changes));
+        // The human render prints the unchanged-root case in its next action;
+        // both human renders print the partial-scope case as a scope note.
+        let rendered_on_stdout = matches!(format, OutputFormat::Human)
+            || (root_has_changes && matches!(format, OutputFormat::HumanFull));
+        if !rendered_on_stdout && let Some(changes) = output.outside_root_changes.as_ref() {
             eprintln!("{}", terminal_safe(changes.note()));
         }
     }
@@ -2867,6 +2887,25 @@ fn render_check_gap_ledger_badge(
     format: &OutputFormat,
     config: &RiprConfig,
 ) -> Result<String, String> {
+    // #19227: refuse a FIFO, device or socket before the read below opens it.
+    // Only for the badge formats, so a non-badge format keeps its own refusal.
+    if matches!(
+        format,
+        OutputFormat::RepoBadgeJson
+            | OutputFormat::RepoBadgeShields
+            | OutputFormat::RepoBadgePlusJson
+            | OutputFormat::RepoBadgePlusShields
+    ) {
+        // A missing or unreadable path falls through to the read, which names it.
+        if crate::bounded_input::refuse_non_regular_input(gap_ledger)
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::InvalidInput)
+        {
+            return Err(format!(
+                "failed to read gap ledger {}: it is not a regular file (FIFO, device or socket); pass a regular file to `--gap-ledger`",
+                gap_ledger.display()
+            ));
+        }
+    }
     let (kind, shields) = match format {
         OutputFormat::RepoBadgeJson => (output::badge::BadgeKind::Ripr, false),
         OutputFormat::RepoBadgeShields => (output::badge::BadgeKind::Ripr, true),
@@ -2957,6 +2996,9 @@ fn last_commit_fallback_notes(disclosures: Vec<String>) -> Vec<String> {
     notes.extend(disclosures);
     notes
 }
+
+#[path = "check_closer_project.rs"]
+mod closer_project;
 
 #[cfg(test)]
 #[path = "check_argv_refusal_tests.rs"]

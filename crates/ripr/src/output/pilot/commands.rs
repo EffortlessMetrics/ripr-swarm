@@ -1,7 +1,6 @@
 use crate::agent::loop_commands::{self, display_path};
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::repair_route::{RepairPacketIneligibility, repair_packet_eligibility};
-use crate::app::agent_brief::AgentBriefPolicy;
 use crate::config::RiprConfig;
 use crate::domain::{
     CanonicalNextActionV1, NextActionCurrentness, NextActionDiffSource, NextActionInput,
@@ -198,11 +197,7 @@ pub(super) fn repair_ineligibility(
             missing_evidence,
         });
     }
-    if config.is_some_and(|config| {
-        AgentBriefPolicy::from_config(config)
-            .omission_reason_for_class(entry.class, Some(entry.seam.file()))
-            .is_some()
-    }) {
+    if crate::output::evidence_record::repair_start_configured_off(entry, config) {
         return Some(PilotRepairIneligibility {
             reason: PilotRepairIneligibilityReason::ConfiguredOff,
             missing_evidence: Vec::new(),

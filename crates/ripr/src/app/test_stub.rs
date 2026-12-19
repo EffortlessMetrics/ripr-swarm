@@ -1658,6 +1658,25 @@ fn resolve_at(
             )
             .map(|candidate| candidate.seam())
             .collect::<Vec<_>>();
+        // A one-line compound condition also has a seam for the whole
+        // condition, starting where its first operand starts (#16996). It
+        // encloses that operand's seam, so it is not another disjoint choice:
+        // the line still holds one seam per operand, and naming the whole
+        // condition would let a choice skip the operand the change touched.
+        // Drop only such same-origin enclosing seams; a nested seam that
+        // starts elsewhere keeps its existing treatment.
+        let tied = tied
+            .iter()
+            .copied()
+            .filter(|outer| {
+                !tied.iter().any(|inner| {
+                    inner.id() != outer.id()
+                        && inner.byte_offset() == outer.byte_offset()
+                        && inner.expression().len() < outer.expression().len()
+                        && seam_spans_nest(outer, inner)
+                })
+            })
+            .collect::<Vec<_>>();
         let disjoint = tied.iter().enumerate().any(|(index, a)| {
             tied[index + 1..]
                 .iter()
@@ -1695,7 +1714,14 @@ fn resolve_at(
                 resolution.owner
             ));
         }
-        if resolution.outcome.is_ok() {
+        // An exact predicate selector has enough evidence to explain why its
+        // input cannot distinguish the operators. A different line's stub
+        // would discard that answer and write a test for a different predicate.
+        if resolution.outcome.is_ok()
+            || (kind.is_some()
+                && seam_line == line
+                && matches!(resolution.outcome, Err(TestStubRefusal::SameBoundaryOutput)))
+        {
             return Ok(resolution);
         }
         first_refusal.get_or_insert(resolution);

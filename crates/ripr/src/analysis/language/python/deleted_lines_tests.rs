@@ -296,6 +296,55 @@ fn whole_match_arm_uses_its_own_rows_on_either_side() -> Result<(), String> {
 }
 
 #[test]
+fn whole_match_arm_declines_when_the_owner_runs_again() -> Result<(), String> {
+    // `kind('no')` reaches `fallback`, which calls `kind('yes')` back: the
+    // test tells the arm's loss apart though no test call spells `'yes'`
+    // (#19548). The control `fallback` returns the same value directly.
+    let arm = "        case 'yes' | 'y': return True\n";
+    let source = |back: &str| {
+        format!(
+            "def kind(val):\n    match val:\n{arm}        case 'no': return fallback()\n        case _: return None\n\n\ndef fallback():\n    return {back}\n"
+        )
+    };
+    let short = |back: &str| {
+        format!(
+            "def kind(val):\n    match val:\n        case 'no': return fallback()\n        case _: return None\n\n\ndef fallback():\n    return {back}\n"
+        )
+    };
+    let test = "from src.cart import kind\n\ndef test_kind():\n    assert kind('no') == True\n";
+    let missing_yes = |findings: &[Finding]| {
+        findings.iter().any(|finding| {
+            finding
+                .activation
+                .missing_discriminators
+                .iter()
+                .any(|fact| fact.value == "val == 'yes'")
+        })
+    };
+    for (back, gap) in [("True", true), ("kind('yes')", false)] {
+        let inserted = analyze_with_test("whole-case-reentry", &source(back), test, &[3], vec![])?;
+        assert_eq!(
+            missing_yes(&inserted),
+            gap,
+            "inserted, fallback returns {back}"
+        );
+        let deleted = analyze_with_test(
+            "whole-case-reentry-deleted",
+            &short(back),
+            test,
+            &[],
+            vec![line(3, 3, arm.trim_end_matches('\n'))],
+        )?;
+        assert_eq!(
+            missing_yes(&deleted),
+            gap,
+            "deleted, fallback returns {back}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn whole_match_arm_requires_a_distinguishing_return_pin() -> Result<(), String> {
     let header = "def kind(val):\n    match val:\n";
     let arm = "        case 'yes' | 'y': return True";
@@ -1416,9 +1465,10 @@ fn deleted_guard_block_fails_open_on_unreadable_or_changed_structure() -> Result
         line(3, 3, "    if validate(total):"),
         line(4, 3, "        result = total - 50"),
     ];
-    // An `or` condition is not read.
+    // An `or` with an operand the reader cannot read is not read. (A
+    // readable one is, since #17965: `total > 1000 or vip`.)
     let or_block = vec![
-        line(3, 3, "    if total > 1000 or vip:"),
+        line(3, 3, "    if total > 1000 or validate(total):"),
         line(4, 3, "        result = total - 50"),
     ];
     // The owner header differs between the old and the new file.

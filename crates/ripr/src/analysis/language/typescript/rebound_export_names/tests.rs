@@ -68,6 +68,11 @@ fn a_slot_bound_to_another_value_is_rebound() {
         "module.exports = { price };\nmodule.exports.price = flat;\n",
         // A runtime specifier beside a type-only one still counts.
         "export { type Rate as cost, flat as price };\n",
+        // A compound inner assignment yields the slot's existing value, not
+        // its right side (#19408): `||=` keeps `flat`, `+=` adds to it.
+        "exports.cost = flat;\nexports.price = (exports.cost ||= price);\n",
+        "exports.cost = flat;\nexports.price = exports.cost ??= price;\n",
+        "exports.cost = flat;\nexports.price = (exports.cost += price);\n",
     ] {
         let names = rebound(source);
         assert!(names.contains(&price[0]), "{source}: {names:?}");
@@ -86,6 +91,14 @@ fn a_slot_bound_to_another_value_is_rebound() {
     assert_eq!(
         rebound("exports.price = exports.cost = flat;\n"),
         ["cost", "price"]
+    );
+    // A plain inner assignment still hands its right side to every target.
+    assert_eq!(rebound("exports.price = exports.cost = price;\n"), ["cost"]);
+    // The compound write itself is not a plain store, so only the outer slot
+    // is named.
+    assert_eq!(
+        rebound("exports.price = (exports.cost ||= price);\n"),
+        ["price"]
     );
 }
 

@@ -549,7 +549,7 @@ pub(crate) fn gap_ledger_analysis_scope_json(
     owner_opt_outs: Option<&Value>,
 ) -> Value {
     let mut scope = if let Some(coverage) = coverage {
-        json!({
+        let mut scope = json!({
             "scope": "rust_workspace_complete",
             "run_status": "complete",
             "basis": "repo_exposure_complete_run",
@@ -557,7 +557,19 @@ pub(crate) fn gap_ledger_analysis_scope_json(
             "records_total": records.len(),
             "records_digest": coverage.get("records_digest").cloned().unwrap_or(Value::Null),
             "downstream_consumable": true,
-        })
+        });
+        // #10166: admitted without comparing machine-level Cargo setup; say so
+        // beside the scope, additive and absent on the same-path route.
+        if coverage
+            .get(crate::output::gap_source_subject::IN_TREE_ONLY_KEY)
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            scope["workspace_inputs_compared"] = json!("in_tree_only");
+            scope["workspace_inputs_note"] =
+                json!(crate::output::gap_source_subject::IN_TREE_ONLY_NOTE);
+        }
+        scope
     } else {
         let mut scope =
             analysis_scope_json(&ReviewCommentsAnalysisScope::gap_ledger_artifact(records));

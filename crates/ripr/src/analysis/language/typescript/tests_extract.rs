@@ -324,6 +324,10 @@ fn extract_tests_expanding_suite_factories(
                 source,
                 &imports,
             ),
+            file_has_focus: super::focused_registration::file_has_focused_registration(
+                &ret.program,
+                &imports,
+            ),
             ..TestScope::default()
         };
         scope.fixtures = super::fixture_receivers::PlaywrightFixtures::of_program(
@@ -432,6 +436,11 @@ fn extract_tests_expanding_suite_factories(
                 test.function_replacements_in_file = function_replacements.clone();
             }
         }
+        if super::inline_require::file_binds_require(&ret.program) {
+            for test in &mut tests {
+                test.require_rebound_in_file = true;
+            }
+        }
         let mut loads = dynamic_load_specifiers(source);
         inline_loader::record(&ret.program.body, &imports, &mut loads);
         if !loads.is_empty() {
@@ -456,9 +465,14 @@ fn extract_tests_expanding_suite_factories(
         }
         // Same silence conditions as `detect_conditional_assertion_credit`:
         // no credited assertion means the walker cannot disclose anything.
-        let conditional_credit_gap = if tests.iter().any(|test| !test.assertions.is_empty()) {
+        // A withheld site (#17987) sits in a test that may hold no credited
+        // assertion at all, so any registered test is enough to walk.
+        let conditional_credit_gap = if !tests.is_empty() {
             let source_text = SourceText::new(source);
-            let mut sample = CreditSites::default();
+            let mut sample = CreditSites {
+                bindings: Some(&scope.assertion_bindings),
+                ..CreditSites::default()
+            };
             find_conditional_assertion_credit(&ret.program.body, &source_text, source, &mut sample);
             sample.into_gap(file)
         } else {
@@ -1294,10 +1308,14 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             );
             scope.iterables.push(Vec::new());
             scope.describe_names.push(describe_name);
+            let focused_suite =
+                statement_call(stmt).is_some_and(super::focused_registration::call_is_focused);
+            scope.focused_suites += usize::from(focused_suite);
             let inherited_strict = scope.admission.block_functions_are_lexical;
             scope.admission.block_functions_are_lexical |= statement_callback_is_strict(stmt);
             collect_tests_from_statements(body, file, source, imports, scope, tests);
             scope.admission.block_functions_are_lexical = inherited_strict;
+            scope.focused_suites -= usize::from(focused_suite);
             scope.describe_names.pop();
             scope.iterables.pop();
             scope.levels.pop();
@@ -1502,20 +1520,24 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 resolved.into()
             };
             test.setup_hook_bodies = scope.hook_levels.iter().flatten().cloned().collect();
-            if !scope.guards.is_empty() || alias_guard.is_some() {
+            // #17986: a focused registration elsewhere in the file keeps the
+            // runner from running this test.
+            let unfocused = scope.file_has_focus
+                && scope.focused_suites == 0
+                && !statement_call(stmt).is_some_and(super::focused_registration::call_is_focused);
+            if !scope.guards.is_empty() || alias_guard.is_some() || unfocused {
                 // Fail-closed cap: the test still reaches its owner, but a
                 // registration that may not happen cannot credit an oracle.
                 // A conditional runner alias (`cond ? test.skip : test`) is
                 // one more guard (#18016 review).
-                test.conditional_registration = Some(
-                    scope
-                        .guards
-                        .iter()
-                        .map(String::as_str)
-                        .chain(alias_guard.as_deref())
-                        .collect::<Vec<_>>()
-                        .join(" && "),
-                );
+                let conditions: Vec<&str> = scope
+                    .guards
+                    .iter()
+                    .map(String::as_str)
+                    .chain(alias_guard.as_deref())
+                    .chain(unfocused.then_some(super::focused_registration::FOCUSED_ELSEWHERE))
+                    .collect();
+                test.conditional_registration = Some(conditions.join(" && "));
                 test.assertions.clear();
                 test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
             }
@@ -1695,6 +1717,11 @@ pub(crate) struct TestScope {
     /// File-level tables of namespace imports a loop may run a suite over
     /// (#13592, unjs/ohash).
     implementation_tables: super::implementation_tables::ImplementationTables,
+    /// #17986: the file holds a focused (`.only`) registration its runner
+    /// honours, so its unfocused tests do not run.
+    file_has_focus: bool,
+    /// How many enclosing suites of the statements being walked are focused.
+    focused_suites: usize,
 }
 
 /// One binding a scope-level statement makes, and when it runs.
@@ -2268,7 +2295,8 @@ fn identity_helpers(statements: &[Statement<'_>], code: &str) -> Vec<String> {
 /// `importActual(` calls anywhere in the file (#13750), with optional ASCII
 /// whitespace between the callee and `(`. Textual and whole-file, so it
 /// over-collects (comments, strings, the literal prefix of a concatenation)
-/// and never misses a literal load; non-literal arguments are not recorded.
+/// and never misses a literal load; a non-literal argument is recorded as
+/// [`NON_LITERAL_LOAD`].
 fn dynamic_load_specifiers(source: &str) -> Vec<String> {
     let mut specifiers: Vec<String> = Vec::new();
     for callee in ["import", "require", "requireActual", "importActual"] {
@@ -2287,15 +2315,34 @@ fn dynamic_load_specifiers(source: &str) -> Vec<String> {
                 continue;
             }
             let open = after + (rest.len() - trimmed.len()) + 1;
-            if let Some(specifier) = quoted_literal_after(source, open)
-                && !specifiers.contains(&specifier)
-            {
+            // A load whose whole argument is not one plain literal
+            // (`require(path)`, `import(`./${name}`)`, `require('./' + x)`)
+            // may name any module, the owner's included; it is recorded as
+            // `*` so a reader that matches specifiers fails closed (#13750).
+            let specifier = quoted_literal_after(source, open)
+                .filter(|specifier| !specifier.contains("${"))
+                .filter(|specifier| {
+                    let literal_start =
+                        open + (source[open..].len() - source[open..].trim_start().len());
+                    // Quote, payload, quote: the argument list continues with
+                    // `)` or a second argument (import attributes).
+                    source
+                        .get(literal_start + specifier.len() + 2..)
+                        .map(str::trim_start)
+                        .is_some_and(|tail| tail.starts_with([')', ',']))
+                })
+                .unwrap_or_else(|| NON_LITERAL_LOAD.to_string());
+            if !specifiers.contains(&specifier) {
                 specifiers.push(specifier);
             }
         }
     }
     specifiers
 }
+
+/// The entry `dynamic_load_specifiers` records for a load whose argument is
+/// not one plain string literal (#13750).
+pub(crate) const NON_LITERAL_LOAD: &str = "*";
 
 /// `(local, member)` for each default import whose local is used, across the
 /// whole file, only as its own `import local` binding and as direct calls
@@ -3974,6 +4021,8 @@ pub(crate) fn test_from_statement<'s, 'a>(
         written_locals_in_file: Default::default(),
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
+        require_rebound_in_file: false,
+        testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
@@ -3984,10 +4033,49 @@ pub(crate) fn test_from_statement<'s, 'a>(
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
     };
+    if referenced.is_none() {
+        test.testing_module_receivers =
+            body_testing_module_receivers(call, source, &test.body_text);
+    }
     if source_type_for(file).is_typescript() {
         erased_signature::filter(&mut test, call, referenced);
     }
     Some(test)
+}
+
+/// NestJS testing-module receivers a test callback declares itself (#18085
+/// body form), read from the registration's only inline callback. A name
+/// the body writes more than once (a later reassignment, a nested
+/// redeclaration) may hold another object at the call, so it is dropped.
+fn body_testing_module_receivers(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    source: &str,
+    body_text: &str,
+) -> Vec<(String, String)> {
+    let mut callbacks = call.arguments.iter().filter_map(|argument| {
+        function_body_statements_from_argument(argument).map(|statements| (argument, statements))
+    });
+    let (Some((callback, statements)), None) = (callbacks.next(), callbacks.next()) else {
+        return Vec::new();
+    };
+    let receivers = super::nest_testing_module::body_receivers(callback, statements, source);
+    if receivers.is_empty() {
+        return Vec::new();
+    }
+    // A write anywhere but the declaration itself (`service = other`) may
+    // leave another object in the name. A typed declaration
+    // (`const service: AppService = ...`) records no write of its own.
+    let writes = strict_identifier_writes(body_text);
+    let call_start = call.span.start as usize;
+    receivers
+        .into_iter()
+        .filter(|(name, _, declared_at)| {
+            writes
+                .iter()
+                .all(|(write, at)| write != name || call_start + at == *declared_at)
+        })
+        .map(|(name, class, _)| (name, class))
+        .collect()
 }
 
 /// The shared masker preserves characters, but not byte widths of masked
@@ -6677,8 +6765,15 @@ pub(crate) fn detect_conditional_assertion_credit(
 /// first/last-line range (#8714 review): a line-range check credits
 /// `if (flag) {} expect(...)` when the empty branch and the assertion share
 /// one line, while the probe reads the branch body's real content.
-fn branch_statements_hold_assertion(statements: &[Statement<'_>], source: &SourceText<'_>) -> bool {
-    statements_collect_assertion_probe(statements, source)
+fn branch_statements_hold_assertion(
+    statements: &[Statement<'_>],
+    source: &SourceText<'_>,
+    sample: &CreditSites<'_>,
+) -> bool {
+    match sample.bindings {
+        Some(bindings) => statements_collect_assertion_probe_with(statements, source, bindings),
+        None => statements_collect_assertion_probe(statements, source),
+    }
 }
 
 /// Every unevaluated-condition branch the walker finds in one test file, in
@@ -6686,18 +6781,29 @@ fn branch_statements_hold_assertion(statements: &[Statement<'_>], source: &Sourc
 /// rule 11): which test a conditional assertion belongs to decides whether a
 /// finding that never consulted that test is affected by it.
 #[derive(Default)]
-struct CreditSites {
+struct CreditSites<'b> {
     sites: Vec<TypeScriptCreditSite>,
     /// Start lines of the call expressions the walker is currently inside.
     calls: Vec<usize>,
+    /// The file's assertion-library bindings, so a branch holding a
+    /// `node:assert` or chai assertion is seen (#17987). `None` probes with
+    /// the runner-global bindings only.
+    bindings: Option<&'b TypeScriptAssertionBindings>,
 }
 
-impl CreditSites {
+impl CreditSites<'_> {
     fn record(&mut self, line: usize, condition: String) {
+        self.record_site(line, condition, false);
+    }
+
+    /// `withheld` marks a site whose assertions the collector did not credit
+    /// (an environment condition or an empty loop, `environment_gate`).
+    fn record_site(&mut self, line: usize, condition: String, withheld: bool) {
         self.sites.push(TypeScriptCreditSite {
             line,
             condition,
             enclosing_call_lines: self.calls.clone(),
+            withheld,
         });
     }
 
@@ -6725,7 +6831,7 @@ fn find_conditional_assertion_credit(
     statements: &[Statement<'_>],
     source: &SourceText<'_>,
     raw: &str,
-    sample: &mut CreditSites,
+    sample: &mut CreditSites<'_>,
 ) {
     // Statements after an unconditional exit are dead; the collector withholds
     // their assertions, so no live conditional credit can sit there.
@@ -6734,7 +6840,27 @@ fn find_conditional_assertion_credit(
         .position(super::oracle::statement_completes_abruptly)
         .map_or(statements.len(), |index| index + 1);
     let statements = &statements[..live_len];
-    for stmt in statements {
+    for (index, stmt) in statements.iter().enumerate() {
+        // `if (cond) return;` followed by an assertion (#17987): the
+        // assertion runs only when the guard does not fire. An environment
+        // guard withholds what follows; any other guard keeps the credit and
+        // is disclosed like a branch.
+        if let Some(test) = super::environment_gate::early_return_guard(stmt)
+            && constant_condition_value(test).is_none()
+            && branch_statements_hold_assertion(&statements[index + 1..], source, sample)
+        {
+            let (start, end) = (test.span().start as usize, test.span().end as usize);
+            let withheld =
+                super::environment_gate::reads_environment(raw.get(start..end).unwrap_or_default());
+            sample.record_site(
+                source.line_for_offset(stmt.span().start as usize),
+                snippet_for_span(raw, start, end),
+                withheld,
+            );
+            if withheld {
+                break;
+            }
+        }
         match stmt {
             Statement::BlockStatement(block) => {
                 find_conditional_assertion_credit(&block.body, source, raw, sample)
@@ -6766,11 +6892,13 @@ fn find_conditional_assertion_credit(
                         let consequent_holds = branch_statements_hold_assertion(
                             std::slice::from_ref(&if_stmt.consequent),
                             source,
+                            sample,
                         );
                         let alternate_holds = if_stmt.alternate.as_ref().is_some_and(|alternate| {
                             branch_statements_hold_assertion(
                                 std::slice::from_ref(alternate),
                                 source,
+                                sample,
                             )
                         });
                         if consequent_holds || alternate_holds {
@@ -6779,9 +6907,14 @@ fn find_conditional_assertion_credit(
                                 if_stmt.test.span().start as usize,
                                 if_stmt.test.span().end as usize,
                             );
-                            sample.record(
+                            // #17987: an environment condition with a
+                            // one-armed assertion was withheld, not credited.
+                            let withheld = !(consequent_holds && alternate_holds)
+                                && super::environment_gate::if_reads_environment(if_stmt, raw);
+                            sample.record_site(
                                 source.line_for_offset(if_stmt.span().start as usize),
                                 condition,
+                                withheld,
                             );
                             continue;
                         }
@@ -6816,6 +6949,7 @@ fn find_conditional_assertion_credit(
                     && branch_statements_hold_assertion(
                         std::slice::from_ref(&while_stmt.body),
                         source,
+                        sample,
                     )
                 {
                     let condition = snippet_for_span(
@@ -6861,6 +6995,7 @@ fn find_conditional_assertion_credit(
                     && branch_statements_hold_assertion(
                         std::slice::from_ref(&for_stmt.body),
                         source,
+                        sample,
                     )
                 {
                     let condition = for_stmt
@@ -6893,6 +7028,23 @@ fn find_conditional_assertion_credit(
                 raw,
                 sample,
             ),
+            // #17987: a loop over an empty array literal never runs; the
+            // collector withholds its body.
+            Statement::ForOfStatement(for_stmt)
+                if super::environment_gate::is_empty_array_literal(&for_stmt.right) =>
+            {
+                if branch_statements_hold_assertion(
+                    std::slice::from_ref(&for_stmt.body),
+                    source,
+                    sample,
+                ) {
+                    sample.record_site(
+                        source.line_for_offset(for_stmt.span().start as usize),
+                        "loop over an empty array literal".to_string(),
+                        true,
+                    );
+                }
+            }
             Statement::ForOfStatement(for_stmt) => find_conditional_assertion_credit(
                 std::slice::from_ref(&for_stmt.body),
                 source,
@@ -6905,6 +7057,31 @@ fn find_conditional_assertion_credit(
                 raw,
                 sample,
             ),
+            // #17987: an environment `switch` without an assertion in every
+            // arm (and a `default`) was withheld by the collector.
+            Statement::SwitchStatement(switch)
+                if super::environment_gate::switch_reads_environment(switch, raw)
+                    && !super::environment_gate::environment_switch_keeps_credit(
+                        switch,
+                        |arm| branch_statements_hold_assertion(arm, source, sample),
+                    ) =>
+            {
+                if switch
+                    .cases
+                    .iter()
+                    .any(|case| branch_statements_hold_assertion(&case.consequent, source, sample))
+                {
+                    sample.record_site(
+                        source.line_for_offset(switch.span().start as usize),
+                        snippet_for_span(
+                            raw,
+                            switch.discriminant.span().start as usize,
+                            switch.discriminant.span().end as usize,
+                        ),
+                        true,
+                    );
+                }
+            }
             Statement::SwitchStatement(switch) => {
                 for case in &switch.cases {
                     find_conditional_assertion_credit(&case.consequent, source, raw, sample);
@@ -6964,7 +7141,7 @@ fn find_conditional_assertion_credit_in_expression(
     expression: &Expression<'_>,
     source: &SourceText<'_>,
     raw: &str,
-    sample: &mut CreditSites,
+    sample: &mut CreditSites<'_>,
 ) {
     match expression {
         Expression::ArrowFunctionExpression(arrow) => {
@@ -7107,7 +7284,11 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
     let prototype = super::prototype_write_guard::prototype_writes(source);
     // A literal key names the one member replaced (#18840 review).
     names.extend(prototype.named);
-    if prototype.dynamic {
+    // `Object.assign(service, { m })` replaces `m` on an object the test
+    // holds; a source that names no member may replace any method (#19707).
+    let assigned = super::instance_assign_guard::instance_assign_writes(source);
+    names.extend(assigned.named);
+    if prototype.dynamic || assigned.dynamic {
         names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
     }
     names.sort();
@@ -7117,8 +7298,10 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
 
 /// Marker in [`member_replacement_names`] (#18227): the file writes members
 /// through a prototype-shaped target in a form that names no member (see
-/// `prototype_write_guard`), so any class method may be replaced. A write
-/// with a string-literal key records that member's name instead.
+/// `prototype_write_guard`), or `Object.assign`s a source that names no
+/// member onto an object it holds (`instance_assign_guard`, #19707), so any
+/// class method may be replaced. A write with a string-literal key records
+/// that member's name instead.
 /// Unlike [`MEMBER_REPLACEMENT_ANY`] it refuses a class-method relation.
 pub(crate) const MEMBER_REPLACEMENT_PROTOTYPE: &str = "*prototype";
 
