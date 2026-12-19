@@ -1,0 +1,159 @@
+use super::*;
+use crate::analysis::language::python::owners_tests::extract_owners;
+use std::path::Path;
+
+fn rebound(source: &str, line: usize, old: &str) -> Result<bool, String> {
+    let owners = extract_owners(Path::new("app/svc.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.start_line <= line && line <= owner.end_line)
+        .ok_or("fixture must parse an owner around the changed line")?;
+    let line_text = source
+        .lines()
+        .nth(line - 1)
+        .ok_or("fixture must hold the changed line")?;
+    Ok(changed_local_rebound_unread(
+        source,
+        owner,
+        line,
+        line_text,
+        Some(old),
+    ))
+}
+
+const REBOUND: &str =
+    "def respond(flag):\n    code = 21\n    code = 7\n    return {\"stable\": code}\n";
+
+#[test]
+fn a_store_rebound_before_any_read_is_unread() -> Result<(), String> {
+    assert!(rebound(REBOUND, 2, "    code = 20")?);
+    // A docstring, a comment and unrelated lines between do not matter.
+    let source = "def respond(flag):\n    \"\"\"Respond.\"\"\"\n    code = 21  # tuned\n    other = flag\n    # code is reset below\n    code = 7\n    return {\"stable\": code, \"o\": other}\n";
+    assert!(rebound(source, 3, "    code = 20  # tuned")?);
+    Ok(())
+}
+
+#[test]
+fn any_read_or_unsure_shape_keeps_the_credit() -> Result<(), String> {
+    for (case, source, line, old) in [
+        (
+            "read before the rebinding",
+            "def respond(flag):\n    code = 21\n    first = code\n    code = 7\n    return {\"a\": first, \"b\": code}\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "rebinding reads the name",
+            "def respond(flag):\n    code = 21\n    code = code + 1\n    return code\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "augmented rebinding",
+            "def respond(flag):\n    code = 21\n    code += 1\n    return code\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "rebinding only on one branch",
+            "def respond(flag):\n    code = 21\n    if flag:\n        code = 7\n    return code\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "changed store inside a branch",
+            "def respond(flag):\n    if flag:\n        code = 21\n    code = 7\n    return code\n",
+            3,
+            "        code = 20",
+        ),
+        (
+            "changed store inside a loop",
+            "def respond(items):\n    for item in items:\n        code = 21\n    code = 7\n    return code\n",
+            3,
+            "        code = 20",
+        ),
+        (
+            "no rebinding",
+            "def respond(flag):\n    code = 21\n    return code\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "value calls code",
+            "def respond(flag):\n    code = int(\"21\")\n    code = 7\n    return code\n",
+            2,
+            "    code = int(\"20\")",
+        ),
+        (
+            "value divides",
+            "def respond(flag):\n    code = 21 / flag\n    code = 7\n    return code\n",
+            2,
+            "    code = 20 / flag",
+        ),
+        (
+            "f-string value",
+            "def respond(flag):\n    code = f\"{flag}1\"\n    code = 7\n    return code\n",
+            2,
+            "    code = f\"{flag}0\"",
+        ),
+        (
+            "global name",
+            "def respond(flag):\n    global code\n    code = 21\n    code = 7\n    return code\n",
+            3,
+            "    code = 20",
+        ),
+        (
+            "closure may read it",
+            "def respond(flag):\n    read = lambda: code\n    code = 21\n    seen = read()\n    code = 7\n    return seen\n",
+            3,
+            "    code = 20",
+        ),
+        (
+            "nested def",
+            "def respond(flag):\n    def read():\n        return code\n    code = 21\n    seen = read()\n    code = 7\n    return seen\n",
+            4,
+            "    code = 20",
+        ),
+        (
+            "locals() read",
+            "def respond(flag):\n    code = 21\n    seen = dict(locals())\n    code = 7\n    return seen\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "rebinding continues onto the next line",
+            "def respond(flag):\n    code = 21\n    code = (\n        code + 1\n    )\n    return code\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "old line stores another name",
+            "def respond(flag):\n    code = 21\n    code = 7\n    return code\n",
+            2,
+            "    other = 20",
+        ),
+        (
+            "semicolon statement",
+            "def respond(flag):\n    code = 21; seen = code\n    code = 7\n    return seen\n",
+            2,
+            "    code = 20; seen = code",
+        ),
+    ] {
+        assert!(!rebound(source, line, old)?, "{case}: {source}");
+    }
+    Ok(())
+}
+
+#[test]
+fn repo_mode_without_an_old_line_keeps_the_credit() -> Result<(), String> {
+    let owners = extract_owners(Path::new("app/svc.py"), REBOUND);
+    let owner = owners.first().ok_or("fixture must parse `respond`")?;
+    assert!(!changed_local_rebound_unread(
+        REBOUND,
+        owner,
+        2,
+        "    code = 21",
+        None
+    ));
+    Ok(())
+}
