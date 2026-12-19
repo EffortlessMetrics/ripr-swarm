@@ -63,6 +63,7 @@ pub(crate) use pipeline::{
 pub(crate) use pipeline::{capture_disclosures, emit_disclosure};
 pub(crate) use pipeline::{names_parsed_file_limitation, unsupported_diff_outcomes};
 mod diff_intake_disclosure;
+pub(crate) mod evidence_only;
 /// Honest seam-count reports for repo-scope inventory progress (#8643).
 /// Installed by the app progress owner for the duration of one walk; the
 /// evidence pass reports `processed`/`total` here instead of inventing a
@@ -384,6 +385,12 @@ pub(crate) fn targeted_typescript_findings_for_scope(
             absolute.display()
         )
     })?;
+    // A UTF-8 BOM is encoding metadata, not line-1 text (#18315).
+    let source = if let Some(rest) = source.strip_prefix('\u{feff}') {
+        rest.to_owned()
+    } else {
+        source
+    };
     let mut added_lines = Vec::new();
     match line {
         Some(line) if line > 0 => {

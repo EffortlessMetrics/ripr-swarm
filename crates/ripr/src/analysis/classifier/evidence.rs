@@ -2049,6 +2049,13 @@ impl ClassifiedProbeEvidence {
                                 && reach.only_other_tests_use_owner(test))
                     })
                 },
+                proximity_calls_owner_reaching: &|test| {
+                    context.owner_fn.is_none_or(|owner| {
+                        owner_reach
+                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                            .test_calls_owner_reaching(test)
+                    })
+                },
                 assertion_pins_other_function: &|test, assertion| {
                     context.owner_fn.is_some_and(|owner| {
                         // #12056: a local the assertion reads is the function
@@ -2441,6 +2448,27 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 getter_reads_field: &closed_getter_reads_field,
+                callee_bodies: &|name| {
+                    // `Type::name` selects that type's associated function.
+                    let (impl_type, name) = match name.rsplit_once("::") {
+                        Some((ty, name)) => (Some(ty), name),
+                        None => (None, name),
+                    };
+                    context
+                        .index
+                        .functions()
+                        .iter()
+                        .filter(|function| function.name == name)
+                        .filter(|function| {
+                            impl_type.is_none_or(|ty| {
+                                crate::analysis::classify::impl_self_type_name(&function.id.0)
+                                    .as_deref()
+                                    == Some(ty)
+                            })
+                        })
+                        .map(|function| function.body.as_str().to_string())
+                        .collect()
+                },
                 getter_reads_key: &|impl_type, getter, field| {
                     crate::analysis::classify::builder_override::keyed_getter_dispatch_body(
                         context.index,

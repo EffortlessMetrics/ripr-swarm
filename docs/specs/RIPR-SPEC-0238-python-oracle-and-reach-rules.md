@@ -307,8 +307,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    a different raise of the owner (a sibling `raise` whose
    `assertRaisesRegex` shares the owner, #16972) and counts with the
    non-discriminating patterns; this reading applies only when the raised
-   class is a builtin exception other than `KeyError` that neither the owner
-   module nor the owner's own scope binds, so `str()` of the exception is its
+   class is `BaseException` itself or another builtin exception other than
+   `KeyError`, and neither the owner
+   module nor the owner's own scope binds the name, so `str()` of the exception is its
    one message argument, and only when the owner's own body holds another
    `raise` and no `try` or `with` block that could re-raise the changed
    message wrapped in text the pattern matches (the owner must be a
@@ -316,12 +317,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    when no related test may rebind the class, since a rebound class can give
    `str()` other text. Only syntactic writes count: the test's file assigns
    that attribute anywhere (top level, `setUp` or the test,
-   `subject.ValueError = Tagged`); the test carries a `patch` decorator; or
+   `subject.ValueError = Tagged`), including in a file with a dynamic namespace
+   writer; the test carries a `patch` decorator; or
    its body or a requested fixture assigns the attribute or calls a writer
    whose own arguments name the class (`setattr(subject, "ValueError", ...)`,
    `monkeypatch.setattr("mod.ValueError", ...)`, `patch("mod.ValueError")`,
    `patch.object(subject, "ValueError", ...)`, `patch.multiple(subject,
-   ValueError=...)`, `vars(subject)["ValueError"] = ...`). A regex literal
+   ValueError=...)`, `vars(subject)["ValueError"] = ...`). Adjacent ordinary
+   string literals in these writes form one class name (`"Value" "Error"`,
+   #17068). A regex literal
    `"ValueError"`, a read such as `alias = builtins.ValueError`, a callee such
    as `dispatch` and a writer's name used as a message string (`msg="patch"`)
    are not writes. A writer call outside the test body and its requested
@@ -910,6 +914,16 @@ admits.
    workspace module that defines `name`, under the RIPR-SPEC-0028 module
    identity rules. That import is a local binding for the reference check
    of R6. A bare call with no import of the name keeps R1.
+   A bare call of a builtin name is the builtin (#17858): a bare `name(`
+   does not relate a free-function owner in another file, by R1 or by the
+   reference and proximity rules after it, when `name` is a Python builtin
+   (`sum`, `all`, `len`, ...) and the test module binds it nowhere: no
+   import under that name or alias, no star import, no module, global or
+   test-body rebinding, and no module the scan could not read. A dotted
+   call through an imported module (`pkg.sum(`) and a bound name keep
+   their relation. Pinned by
+   `python_builtin_call_not_module_function` and its control
+   `python_builtin_named_function_imported_control`.
 
 ### Static limits
 
@@ -1568,7 +1582,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     run without the old line (repo mode). `py-bands-spread-band` pins the
     `**` spread abstention: a dict constant is mutable and its keys are
     not read.
-    A bare `approx(<expected>)` (one non-spread argument) is read the same
+    A bare `approx(<expected>)` (one non-spread argument, positional or
+    passed as `expected=`) is read the same
     way with pytest's default band, `rel=1e-6` and `abs=1e-12` (#17641):
     an edit it absorbs is `weakly_exposed` and an edit it rejects is
     `exposed`. Where the edit is outside the read shape, the bare form
@@ -1831,6 +1846,26 @@ mutant calibrates the rule; ripr reports only the static shape.
     its `__test__` binding is unseen. A space-separated value of a known
     value-taking option (`--junitxml`, `--html`, `--log-file`,
     `--basetemp`, ...) is not treated as a positional path.
+
+    A decorator can use a runner alias imported earlier in the chosen arm of
+    a literal boolean `if`, or in a `try` whose handlers consist solely of a
+    bare `raise`. To establish the alias, the suite must contain only imports.
+    An import in a mixed suite still shadows an earlier binding of the
+    same name. A two-import `try` can also bind `pytest` or `pytest.mark`
+    before an optional import of a different name. A pass-only handler
+    leaves that earlier binding in place when the second import fails.
+    A handler that supplies a fallback, an unreadable condition, or an assignment
+    in the suite cannot establish the alias through this rule (#6344).
+    Later writes can shadow the alias before decorator evaluation. A direct
+    assignment back to an imported runner name or attribute restores its identity.
+    A top-level test whose first executable statement calls an imported
+    `pytest.importorskip` is activation-controlled when module availability
+    is unknown. An import of pytest itself or an always-present standard
+    library module with a literal diagnostic reason leaves the test active.
+    A minimum version can still skip an installed module. An optional
+    import after an assertion or inside a conditional does not establish
+    that all assertions in the test are gated.
+
 25. **A property check pins no value.** A single `==` in an `assert`
     statement is a weak relational check, as a tautology is (rule 1), when
     one side is a call and the other side is either a call that appears in
@@ -3236,7 +3271,7 @@ strong assertions is retained.
   `property_read` relation and its Decision 10 credit, applied by
   `static_limits.rs` (L5) and `classify.rs`, pinned by
   `property_read_tests.rs` and `py-spec0233-ex30-property`.
-- `oracles.rs` (`is_property_compare`: idempotence and loop-variable identity
+- `crates/ripr/src/analysis/language/python/oracles.rs` (`is_property_compare`: idempotence and loop-variable identity
   checks, rule 25), pinned by `property_assertion_tests.rs` and the
   `py-grid-*-property` corpus cases.
 - `crates/ripr/src/analysis/language/python/package_aliases.rs`: rule 33,

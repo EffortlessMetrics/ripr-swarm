@@ -3999,7 +3999,8 @@ code = [
   "crates/ripr/src/output/agent_seam_packets.rs",
   "crates/ripr/src/output/first_pr.rs",
   "crates/ripr/src/output/json/report.rs",
-  "crates/ripr/src/output/perl_preview_card.rs",
+  "crates/ripr/src/output/perl_gap_record_projection.rs",
+  "crates/ripr/src/output/preview_card_projection.rs",
   "crates/ripr/src/analysis/language/typescript/mod.rs",
   "crates/ripr-contract/src/domain/confidence_basis.rs",
   "crates/ripr/src/output/json/formatter.rs",
@@ -7777,9 +7778,9 @@ tests = [
   "crates/ripr/src/analysis/language/perl/tests.rs::tests::perl_repair_card_and_agent_packet_fail_closed_without_strict_actionability",
   "crates/ripr/src/analysis/language/perl/tests.rs::tests::perl_lsp_export_request_renders_deterministic_batch_command",
   "crates/ripr/src/analysis/language/perl/tests.rs::tests::perl_lsp_exporter_unavailable_stays_non_actionable",
-  "crates/ripr/src/output/perl_preview_card/tests.rs::perl_preview_card_projects_public_preview_card",
-  "crates/ripr/src/output/perl_preview_card/tests.rs::perl_preview_card_fails_closed_without_strict_projection_inputs",
-  "crates/ripr/src/output/perl_preview_card/tests.rs::perl_preview_card_rejects_unsafe_or_incomplete_raw_refs",
+  "crates/ripr/src/output/perl_gap_record_projection/tests.rs::preview_projection_json_embeds_redacted_shared_gap_record",
+  "crates/ripr/src/output/perl_gap_record_projection/tests.rs::preview_projection_fails_closed_without_public_contract_inputs",
+  "crates/ripr/src/output/perl_gap_record_projection/tests.rs::preview_projection_rejects_unsafe_or_incomplete_raw_refs",
   "crates/ripr/src/output/json/tests.rs::finding_json_projects_perl_preview_card_public_preview_scope",
   "crates/ripr/src/output/human/tests.rs::render_finding_includes_perl_preview_card_as_advisory_human_surface",
   "crates/ripr/src/output/sarif/tests.rs::sarif_projects_perl_preview_card_properties",
@@ -7823,7 +7824,8 @@ code = [
   "crates/ripr/src/cli/commands_context.rs",
   "crates/ripr/src/analysis/language/perl/mod.rs",
   "crates/ripr/tests/perl_two_binary_harness/command.rs",
-  "crates/ripr/src/output/perl_preview_card.rs",
+  "crates/ripr/src/output/perl_gap_record_projection.rs",
+  "crates/ripr/src/output/preview_card_projection.rs",
   "crates/ripr/src/output/json/report.rs",
   "crates/ripr/src/output/human/sections.rs",
   "crates/ripr/src/output/sarif.rs",
@@ -12677,6 +12679,8 @@ code = [
   "crates/ripr/src/lsp/diagnostics.rs",
   "crates/ripr/src/lsp/backend.rs",
   "crates/ripr/src/lsp/backend/refresh_orchestrator.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator/transaction.rs",
   "crates/ripr/src/lsp/tests.rs",
 ]
 outputs = [
@@ -13116,6 +13120,8 @@ code = [
   "crates/ripr/src/lsp/state.rs",
   "crates/ripr/src/lsp/backend.rs",
   "crates/ripr/src/lsp/backend/refresh_orchestrator.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator/transaction.rs",
   "crates/ripr/src/git.rs",
   "crates/ripr-contract/src/core_error.rs",
   "crates/ripr/src/analysis/diff/load.rs",
@@ -14053,6 +14059,7 @@ tests = [
   "crates/ripr/tests/pub_api_method_entry_reach.rs",
   "crates/ripr/tests/helper_wrapper_reach.rs::qualified_helper_effect_keeps_reach_without_propagation",
   "crates/ripr/tests/helper_wrapper_reach.rs::qualified_hop_above_a_tested_method_keeps_the_lower_forwarder",
+  "crates/ripr/tests/module_qualified_hop_forwarding.rs",
   "crates/ripr/src/analysis/classify/helper_transfer/tests.rs::method_entry_checks_only_the_prefix_the_test_enters",
   "crates/ripr/src/analysis/classify/helper_transfer/qualified_hop.rs::tests",
   "crates/ripr/tests/one_hop_field_projection.rs",
@@ -14244,6 +14251,8 @@ tests = [
 fixtures = [
   "fixtures/rust_qualified_helper_effect_reach",
   "fixtures/module_reach_control_qualified",
+  "fixtures/rust_module_qualified_hop_forwards_result",
+  "fixtures/rust_module_qualified_hop_reshaped_result_not_credited",
   "fixtures/module_reach_bare_import_control",
   "fixtures/module_reach_cfg_comment_hidden",
   "fixtures/module_reach_include_spaced_shadow",
@@ -16242,6 +16251,8 @@ tests = [
   "crates/ripr/src/analysis/facts/member_crates/tests.rs::sibling_library_overlap_reads_the_selected_manifest_epoch",
   "crates/ripr/src/analysis/language/rust/tests.rs::binary_macro_boundaries_preserve_credit_with_withheld_binary",
   "crates/ripr/src/analysis/facts/member_crates/tests.rs::binary_macro_boundaries_read_the_selected_manifest_epoch",
+  "crates/ripr/src/analysis/facts/member_crates/tests.rs::declared_test_bench_and_example_paths_are_macro_boundaries",
+  "crates/ripr/tests/rust_macro_crate_scope.rs::declared_integration_test_wrapper_keeps_library_unit_test_credit",
   "crates/ripr/src/analysis/classify/owner_pin/tests/shared_target_context.rs::binary_macro_boundaries_route_withheld_sources",
   "crates/ripr/tests/matches_eligibility.rs::matches_return_and_error_assertions_require_execution_context",
   "crates/ripr/tests/matches_eligibility.rs::equality_outcomes_are_the_current_source_baseline",
@@ -17321,11 +17332,15 @@ tests = [
   "crates/ripr/src/analysis/language/python/related_tests/dunder_protocol/tests.rs::subscript_kinds_map_to_item_dunders",
   "crates/ripr/src/analysis/language/python/related_tests/dunder_protocol/tests.rs::builtin_and_statement_protocols",
   "crates/ripr/src/analysis/language/python/tests.rs::unbound_dunder_reach_stage_is_unknown_while_ordinary_untested_owner_stays_no",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_class_callees_follow_a_local_bound_to_the_receivers_class",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::staticmethod_reached_through_a_type_self_alias_names_limitation",
 ]
 fixtures = [
   "fixtures/python_transitive_reach_positive",
   "fixtures/python_transitive_reach_negative",
   "fixtures/python_dunder_truthiness_foreign_import",
+  "fixtures/python_staticmethod_type_self_alias_names_limitation",
+  "fixtures/python_staticmethod_type_of_argument_alias_control",
 ]
 code = [
   "crates/ripr-contract/src/domain/language.rs",
@@ -17555,7 +17570,7 @@ fixtures = []
 code = [
   "crates/ripr/src/lsp/progress_stages.rs",
   "crates/ripr/src/lsp/progress.rs",
-  "crates/ripr/src/lsp/backend.rs",
+  "crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs",
   "crates/ripr/src/lsp/diagnostics.rs",
   "crates/ripr/src/app/check.rs",
 ]
@@ -20213,6 +20228,7 @@ tests = [
   "crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_comparison_that_is_not_a_whole_operand_keeps_the_ladder_result",
   "crates/ripr/tests/typescript_operand_comparison_far_input.rs::an_owner_that_runs_again_inside_the_tested_call_keeps_the_ladder_result",
   "crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_comparison_that_opens_a_continuation_line_is_not_read_as_an_operand",
+  "crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_comparison_that_ends_the_line_is_not_read_as_an_operand",
   "fixtures/typescript_field_comparison_far_input",
   "fixtures/typescript_recursive_comparison_reached_boundary",
   "crates/ripr/src/analysis/language/typescript/tests/comparison_edit_tests.rs::an_input_where_the_comparisons_differ_keeps_the_credit",
@@ -21459,7 +21475,7 @@ code = [
   "crates/ripr/src/analysis/language/perl/static_limit.rs",
   "crates/ripr/src/domain/diagnostic_witness.rs",
   "crates/ripr/src/output/perl_gap_record_projection.rs",
-  "crates/ripr/src/output/perl_preview_card.rs",
+  "crates/ripr/src/output/preview_card_projection.rs",
 ]
 outputs = [
   "docs/specs/RIPR-SPEC-0235-perl-fact-packet-classification.md",

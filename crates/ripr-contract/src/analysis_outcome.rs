@@ -37,6 +37,10 @@ pub const RUST_NOT_UTF8_RECOVERY: &str = "Save the file as UTF-8, then re-run th
 /// Recovery text for a Python source file that could not be parsed.
 pub const PYTHON_PARSE_FAILURE_RECOVERY: &str =
     "Fix the file so it parses as Python, then re-run the analysis.";
+/// Recovery attached to the TypeScript workspace-discovery limit. Its wire kind
+/// is shared with oversized diffs, which have a different human explanation.
+pub const TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY: &str =
+    "Raise RIPR_TS_MAX_WORKSPACE_FILES, then re-run the analysis.";
 /// Recovery text for a Python source file whose syntax error sits on a
 /// Python 3.14 `except A, B:` clause without parentheses (PEP 758): valid
 /// Python the preview parser does not read yet, so "fix the file" would be
@@ -203,7 +207,10 @@ impl AnalysisLimitationKind {
     pub const fn is_advisory_disclosure(self) -> bool {
         matches!(
             self,
-            Self::EolOnlyChurn | Self::VerificationOnlyChange | Self::RequestedScopeExcluded
+            Self::EolOnlyChurn
+                | Self::VerificationOnlyChange
+                | Self::EvidenceOnlyChange
+                | Self::RequestedScopeExcluded
         )
     }
 
@@ -230,6 +237,7 @@ impl AnalysisLimitationKind {
             Self::ProducerFailure => "producer_failure",
             Self::EolOnlyChurn => "eol_only_churn",
             Self::VerificationOnlyChange => "verification_only_change",
+            Self::EvidenceOnlyChange => "evidence_only_change",
             Self::UnevaluatedCondition => "unevaluated_condition",
             Self::RequestedScopeExcluded => "requested_scope_excluded",
         }
@@ -250,6 +258,9 @@ impl AnalysisLimitationKind {
             Self::EolOnlyChurn => "some files changed only in line endings",
             Self::VerificationOnlyChange => {
                 "verifier-only contract or proof text changed; ripr does not evaluate it"
+            }
+            Self::EvidenceOnlyChange => {
+                "every changed source file in scope is test code (test, bench or example files, inline test code, or files outside a source layout)"
             }
             Self::UnevaluatedCondition => {
                 "a test or credited assertion sits under a condition static analysis cannot evaluate"
@@ -393,6 +404,13 @@ pub enum AnalysisLimitationKind {
     /// non-configurable skips and unsupported or failed files keep their own
     /// incomplete kinds.
     RequestedScopeExcluded,
+    /// #18038: every changed Rust file that could seed a probe is test, bench
+    /// or example code, or a loose file outside any `src` layout. ripr reads
+    /// those as test evidence for production code, not as behavior to check,
+    /// so the run seeded no candidate line. Like `VerificationOnlyChange` this
+    /// names why nothing was checked; the full changed scope was read, so it
+    /// may ride on a complete outcome.
+    EvidenceOnlyChange,
 }
 
 /// The next action associated with a producer-owned limitation.
@@ -586,6 +604,13 @@ impl AnalysisLimitation {
     pub fn plain_label(&self) -> &'static str {
         if self.is_non_text_only() {
             return NON_TEXT_ONLY_LABEL;
+        }
+        if self.kind == AnalysisLimitationKind::DiffScopeOversized
+            && self.producer_stage == AnalysisStage::LanguageAdapter
+            && self.recovery.kind == AnalysisRecoveryKind::IncreaseConfiguredLimit
+            && self.recovery.detail == TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY
+        {
+            return "TypeScript workspace discovery reached its scan limit";
         }
         self.kind.plain_label()
     }

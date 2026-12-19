@@ -166,9 +166,9 @@ Subsequent bindings are identified from parsed patterns, including typed, raw-id
 
 ## Implementation Mapping
 
-- `analysis/probes/binding_predicate.rs` — the typed relation.
-- `analysis/probes/diff.rs` — retarget in `probes_for_file_with_relations`.
-- `analysis/language/rust/probes.rs` — evidence attach; #3271 stays fallback.
+- `crates/ripr/src/analysis/probes/binding_predicate.rs` — the typed relation.
+- `crates/ripr/src/analysis/probes/diff.rs` — retarget in `probes_for_file_with_relations`.
+- `crates/ripr/src/analysis/language/rust/probes.rs` — evidence attach; #3271 stays fallback.
 
 ## Metrics
 
