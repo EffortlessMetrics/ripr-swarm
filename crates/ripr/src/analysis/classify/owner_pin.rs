@@ -6038,6 +6038,26 @@ impl OwnerReturnPin {
             })
     }
 
+    /// #19785: the literal owner spelling's both-versions fold withholds an
+    /// exact integer pin when neither version returns that integer at the call.
+    /// Module-integer-const comparisons keep [`Self::const_read_call_is_unconfirmed`].
+    fn plain_fold_expected_neither_version_withholds(
+        &self,
+        call_text: Option<&str>,
+        expected: &str,
+    ) -> bool {
+        let Some(change) = self.pointer_return_change.as_ref() else {
+            return false;
+        };
+        if change.reads_module_constants() || !matches!(self.call, PinCall::Bare) {
+            return false;
+        }
+        call_text.is_some_and(|operand| {
+            value_collapse::bare_owner_call(operand, &self.name)
+                .is_some_and(|call| change.expected_matches_neither_version(call, expected))
+        })
+    }
+
     /// #15345: the call text the closed owner subset evaluates. An admitted
     /// associated `T::name(..)` call is read as the bare `name(..)` it
     /// resolves to, so a value neither version computes is refused for an
@@ -8207,6 +8227,13 @@ impl OwnerReturnPin {
                 self.closed_call_text(&call).trim_end_matches(".await"),
                 expected,
             )
+        {
+            return false;
+        }
+        if helper.is_none()
+            && substituted.is_none()
+            && !self.skip_current_literal_check.get()
+            && self.plain_fold_expected_neither_version_withholds(call_text, expected)
         {
             return false;
         }
