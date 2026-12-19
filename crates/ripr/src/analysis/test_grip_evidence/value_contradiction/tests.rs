@@ -1739,6 +1739,7 @@ fn clamp_comparisons(
         .summarize_file(path.as_path(), &source)
         .map_err(|error| format!("source summarizes: {error}"))?;
     let mut index = RustIndex::default();
+    index.extend_functions(facts.functions.iter().cloned());
     index.insert_file_only(path, facts);
     let function = index
         .functions()
