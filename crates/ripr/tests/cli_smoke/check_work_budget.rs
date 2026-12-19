@@ -13,6 +13,8 @@
 //!
 //! Measured 2026-11-18 on Linux x86_64: 8 rows and 996 reads in 44 of 44
 //! one-worker runs; 1002 to 1011 reads in 50 four-worker runs.
+//! Measured 2026-12-19 on Linux x86_64: 8 rows and 1210 reads after #19785
+//! added a literal-fold neither-version withhold on owner pins.
 //!
 //! The ceiling has about 15% headroom on purpose. Analyzer changes add a few
 //! reads for good reasons, and a pin that every such change must bump stops
@@ -33,8 +35,8 @@ const ROW_PREFIX: &str = "ripr_probe_read_trace ";
 /// Classifier calls the five-gap diff produces: one row each.
 const PROBES: usize = 8;
 
-/// Total indexed reads across all rows. Measured: 996.
-const READS_CEILING: u64 = 1_150;
+/// Total indexed reads across all rows. Measured: 1210 (#19785).
+const READS_CEILING: u64 = 1_390;
 
 /// Below this the trace has stopped counting or the subject has shrunk. A
 /// real saving this large lowers both bounds in the same change.
