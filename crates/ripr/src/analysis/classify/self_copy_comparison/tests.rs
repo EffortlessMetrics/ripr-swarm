@@ -105,6 +105,24 @@ fn non_reflexive_push_rejects_owner_call_after_self_copy_assertion() -> Result<(
 }
 
 #[test]
+fn non_reflexive_push_rejects_reflexive_division_literal() -> Result<(), String> {
+    let (_dir, index) = index_for_test_body(
+        "        let mut bag = Vec::new();\n        add(&mut bag, 1.0);\n        assert_eq!(bag, bag.clone());",
+    )?;
+    assert!(!admits_case(&index)?);
+    Ok(())
+}
+
+#[test]
+fn non_reflexive_push_rejects_mut_place_field_prefix_collision() -> Result<(), String> {
+    let (_dir, index) = index_for_test_body(
+        "        struct Bag { field: Vec<f64> }\n        let mut bag = Bag { field: Vec::new() };\n        add(&mut bag.field, 0.0);\n        assert_eq!(bag, bag.clone());",
+    )?;
+    assert!(!admits_case(&index)?);
+    Ok(())
+}
+
+#[test]
 fn non_reflexive_push_rejects_shared_ref_receiver_parameter() -> Result<(), String> {
     let dir = TempDir::new().map_err(|error| error.to_string())?;
     std::fs::write(
