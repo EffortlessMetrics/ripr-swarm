@@ -8481,17 +8481,20 @@ impl OwnerReturnPin {
                     new_line,
                 } = path
                     && !call_text.is_some_and(|text| {
-                        loop_range_bound::pinned_run_discriminates(
-                            test,
-                            loan.as_ref(),
-                            text,
-                            &self.name,
-                            *changed_line,
+                        let pin = loop_range_bound::LoopRangeBoundPin {
+                            changed_line: *changed_line,
                             owner_body,
                             bound,
                             expected,
                             old_line,
                             new_line,
+                        };
+                        loop_range_bound::pinned_run_discriminates(
+                            test,
+                            loan.as_ref(),
+                            text,
+                            &self.name,
+                            &pin,
                         )
                     })
                 {

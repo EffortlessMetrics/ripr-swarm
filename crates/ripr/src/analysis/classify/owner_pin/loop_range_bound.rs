@@ -9,6 +9,16 @@ use crate::analysis::syntax::loop_accumulator::{
     LoopRangeBound, fold_range_line_for_argument, integer_literal_value,
 };
 
+/// Inputs for evaluating whether a pinned call discriminates a changed range.
+pub(in crate::analysis::classify) struct LoopRangeBoundPin<'a> {
+    pub changed_line: usize,
+    pub owner_body: &'a str,
+    pub bound: &'a LoopRangeBound,
+    pub expected: &'a str,
+    pub old_line: &'a str,
+    pub new_line: &'a str,
+}
+
 /// Whether the pinned call supplies a readable literal argument and expected
 /// value such that the removed and added range headers fold differently for
 /// that argument.
@@ -17,12 +27,7 @@ pub(in crate::analysis::classify) fn pinned_run_discriminates(
     loan: Option<&HelperLoan>,
     call_text: &str,
     name: &str,
-    changed_line: usize,
-    owner_body: &str,
-    bound: &LoopRangeBound,
-    expected: &str,
-    old_line: &str,
-    new_line: &str,
+    pin: &LoopRangeBoundPin<'_>,
 ) -> bool {
     if loan.is_some() {
         return false;
@@ -30,23 +35,31 @@ pub(in crate::analysis::classify) fn pinned_run_discriminates(
     let Some(arguments) = call_argument_texts(call_text, name) else {
         return false;
     };
-    let Some(argument) = arguments.get(bound.walked_position) else {
+    let Some(argument) = arguments.get(pin.bound.walked_position) else {
         return false;
     };
     let Some(argument) = integer_literal_value(argument) else {
         return false;
     };
-    if integer_literal_value(expected.trim()).is_none() {
+    if integer_literal_value(pin.expected.trim()).is_none() {
         return false;
     }
-    let Some(old) =
-        fold_range_line_for_argument(owner_body, changed_line, old_line, bound, argument)
-    else {
+    let Some(old) = fold_range_line_for_argument(
+        pin.owner_body,
+        pin.changed_line,
+        pin.old_line,
+        pin.bound,
+        argument,
+    ) else {
         return false;
     };
-    let Some(new) =
-        fold_range_line_for_argument(owner_body, changed_line, new_line, bound, argument)
-    else {
+    let Some(new) = fold_range_line_for_argument(
+        pin.owner_body,
+        pin.changed_line,
+        pin.new_line,
+        pin.bound,
+        argument,
+    ) else {
         return false;
     };
     let _ = test;

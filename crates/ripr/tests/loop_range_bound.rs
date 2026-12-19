@@ -188,7 +188,7 @@ index 1111111..2222222 100644
 -    for i in 1..=n {
 +    for i in 1..n {
 ";
-    let repo = TempRepo::create(&lib, &diff)?;
+    let repo = TempRepo::create(lib, diff)?;
     let output = check_workspace(CheckInput {
         root: repo.root.clone(),
         base: None,

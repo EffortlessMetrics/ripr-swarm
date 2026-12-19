@@ -891,10 +891,7 @@ pub(crate) struct CachedSeamLimitInfo {
 /// `1.253`: an exported assertion wrapper imported inside the inline test
 /// module that calls it names the macro-wrapped limit (#12886); 1.249 to
 /// 1.252 are claimed in flight.
-/// `1.254`: a changed `for` range bound in a returned loop accumulator is a
-/// `return_value` probe credited only by a pin whose argument makes the old
-/// and new ranges iterate differently (RIPR-SPEC-0370, #11972).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.254";
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.253";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1169,8 +1166,7 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.254";
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
 /// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
-/// `0.256`: same loop range-bound credit as full `1.254` (#11972).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
 
 /// Compact-classified seam cache schema. This cache stores the same
 /// `ClassifiedSeam` envelope shape as the full repo exposure cache, but
@@ -1447,8 +1443,7 @@ const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
 /// `0.245`: same variant-arm repair start as full `1.243` (#11111).
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
 /// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
-/// `0.256`: same loop range-bound credit as full `1.254` (#11972).
-pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
+pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.255";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only

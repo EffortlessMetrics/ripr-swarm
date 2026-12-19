@@ -55,7 +55,7 @@ pub(crate) fn loop_accumulator(
     if function.unsafe_token().is_some() {
         return None;
     }
-    let (local, term) = updated_local(&update)?;
+    let (local, term) = updated_local(update)?;
     let statement = ast::ExprStmt::cast(update.syntax().parent()?)?;
     let loop_block = ast::StmtList::cast(statement.syntax().parent()?)?;
     let for_expr = ast::ForExpr::cast(loop_block.syntax().parent()?.parent()?)?;
@@ -86,7 +86,7 @@ pub(crate) fn loop_accumulator(
     if walked == local || walked == loop_variable || loop_variable == local {
         return None;
     }
-    let subtracts = accumulator_update_subtracts(&update)?;
+    let subtracts = accumulator_update_subtracts(update)?;
     let method_chain = builtin_method_chain_term(&term, &loop_variable);
     // A plain term, a whitelisted method chain on the loop variable, or a call
     // of one other function on the loop variable.
@@ -671,9 +671,7 @@ pub(crate) fn loop_range_bound(
         return None;
     }
     let loop_block = for_expr.loop_body()?;
-    let Some(loop_list) = loop_block.stmt_list() else {
-        return None;
-    };
+    let loop_list = loop_block.stmt_list()?;
     if loop_list.statements().count() != 1 || loop_list.tail_expr().is_some() {
         return None;
     }
@@ -931,9 +929,7 @@ fn accumulator_update_subtracts(update: &ast::BinExpr) -> Option<bool> {
     if update.op_token().is_some_and(|op| op.text() == "-=") {
         return Some(true);
     }
-    let Some(rhs) = update.rhs() else {
-        return None;
-    };
+    let rhs = update.rhs()?;
     let inner_subtracts = ast::BinExpr::cast(rhs.syntax().clone())
         .and_then(|inner| inner.op_token())
         .is_some_and(|op| op.text() == "-");

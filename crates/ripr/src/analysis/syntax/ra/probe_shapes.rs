@@ -268,19 +268,18 @@ pub(super) fn extract_parser_probe_shapes(
     for for_expr in nodes.for_exprs {
         if crate::analysis::syntax::loop_accumulator::loop_range_bound(function, &for_expr)
             .is_some()
+            && let Some(ast::Expr::RangeExpr(range)) = for_expr.iterable()
         {
-            if let Some(ast::Expr::RangeExpr(range)) = for_expr.iterable() {
-                let range_span = range.syntax().text_range();
-                push_probe_shape(
-                    &mut shapes,
-                    line_index,
-                    text,
-                    source,
-                    ProbeShapeKind::ReturnValue,
-                    range_span.start(),
-                    range_span.end(),
-                );
-            }
+            let range_span = range.syntax().text_range();
+            push_probe_shape(
+                &mut shapes,
+                line_index,
+                text,
+                source,
+                ProbeShapeKind::ReturnValue,
+                range_span.start(),
+                range_span.end(),
+            );
         }
     }
 
