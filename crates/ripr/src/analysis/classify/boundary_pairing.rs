@@ -1608,14 +1608,14 @@ fn same_file_helper_routes_boundary_pairing(
 /// escape or inner quote, or a decimal integer. Anything else withholds.
 fn pairing_plain_literal(pattern: &str) -> bool {
     let pattern = pattern.trim();
-    let is_string = pattern.len() >= 2
-        && pattern.starts_with('"')
-        && pattern.ends_with('"')
-        && !pattern[1..pattern.len() - 1].contains(['"', '\\']);
-    let is_char = pattern.len() >= 3
-        && pattern.starts_with('\'')
-        && pattern.ends_with('\'')
-        && !pattern[1..pattern.len() - 1].contains(['\'', '\\']);
+    let is_string = pattern
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .is_some_and(|inner| !inner.contains(['"', '\\']));
+    let is_char = pattern
+        .strip_prefix('\'')
+        .and_then(|inner| inner.strip_suffix('\''))
+        .is_some_and(|inner| !inner.is_empty() && !inner.contains(['\'', '\\']));
     let is_integer = {
         let digits = pattern.strip_prefix('-').unwrap_or(pattern);
         !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
