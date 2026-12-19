@@ -1662,29 +1662,30 @@ fn populate_repair_target_spelled_function_names(
     {
         files.insert(proposal.file.clone());
     }
-    for file in files {
-        let names = spelled_function_names_in_file(index, &file);
-        if !names.is_empty() {
+    if files.is_empty() {
+        return;
+    }
+    for function in index.functions() {
+        if files.contains(&function.file) {
             evidence
                 .repair_target_spelled_function_names
-                .insert(file, names);
+                .entry(function.file.clone())
+                .or_default()
+                .insert(function.name.clone());
         }
     }
-}
-
-fn spelled_function_names_in_file(index: &RustIndex, file: &Path) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    for function in index
-        .functions()
-        .iter()
-        .filter(|function| function.file == file)
-    {
-        names.insert(function.name.clone());
+    for test in index.tests() {
+        if files.contains(&test.file) {
+            evidence
+                .repair_target_spelled_function_names
+                .entry(test.file.clone())
+                .or_default()
+                .insert(test.name.clone());
+        }
     }
-    for test in index.tests().iter().filter(|test| test.file == file) {
-        names.insert(test.name.clone());
-    }
-    names
+    evidence
+        .repair_target_spelled_function_names
+        .retain(|_, names| !names.is_empty());
 }
 
 /// The producer-owned `return_value` missing-discriminator fact (#10701): a
