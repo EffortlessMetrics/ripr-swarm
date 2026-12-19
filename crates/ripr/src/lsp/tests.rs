@@ -7116,6 +7116,56 @@ fn collect_evidence_context_packet_with_config(
 }
 
 #[test]
+fn evidence_context_packet_withholds_a_lone_different_arm_pin_as_related_test() -> Result<(), String>
+{
+    let mut seam = sample_classified_seam();
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template;
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin)];
+    let value = collect_evidence_context_packet_for(seam)?;
+    assert!(
+        value
+            .get("related_test")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    assert!(
+        value
+            .get("related_test_location")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    Ok(())
+}
+
+#[test]
+fn evidence_context_packet_prefers_a_followable_related_test_over_a_different_arm_pin()
+-> Result<(), String> {
+    let mut seam = sample_classified_seam();
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template.clone();
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin), std::sync::Arc::new(template)];
+    let value = collect_evidence_context_packet_for(seam)?;
+    assert_eq!(
+        value
+            .get("related_test")
+            .and_then(|related| related.as_str()),
+        Some("tests/pricing.rs::below_threshold_has_no_discount")
+    );
+    Ok(())
+}
+
+#[test]
 fn code_action_response_filters_client_commands_for_unenhanced_client() -> Result<(), String> {
     // Layer 1 (#1776, RIPR-SPEC-0129): a client that advertised no
     // riprEditor block must receive no client-executed command IDs — every
