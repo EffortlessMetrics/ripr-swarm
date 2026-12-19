@@ -901,12 +901,18 @@ fn linux_stat_group_is_quiescent(stat: impl AsRef<[u8]>, group: u32) -> std::io:
     Ok(matches!(field(0)?, "Z" | "X") && threads <= 1)
 }
 
-/// Rounds of the descendant discovery below. Each round stops one more
-/// level of the tree, plus any process a parent forked before it was
-/// stopped; the bound keeps a hostile fork chain from holding termination
-/// open.
+/// Hard cap on rounds of the descendant discovery below. Each round stops
+/// one more level of the tree, plus any process a parent forked before it
+/// was stopped. Discovery normally ends at the first round that finds
+/// nothing new; the cap and [`DESCENDANT_SWEEP_BUDGET`] keep a hostile fork
+/// chain from holding termination open.
 #[cfg(unix)]
-const DESCENDANT_SWEEP_ROUNDS: usize = 16;
+const DESCENDANT_SWEEP_ROUNDS: usize = 1024;
+
+/// How long descendant discovery may run in total before the sweep stops
+/// looking and terminates what it has stopped so far.
+#[cfg(unix)]
+const DESCENDANT_SWEEP_BUDGET: Duration = Duration::from_secs(5);
 
 /// The processes one sweep round may signal, or `None` when the snapshot
 /// cannot be trusted.
@@ -953,8 +959,9 @@ fn sweep_targets(
 /// own kill and reap. `parent_links` supplies one process-table snapshot per
 /// round; an empty or partial snapshot and refused signals are skipped, a
 /// snapshot that [`sweep_targets`] refuses ends discovery, and the caller's
-/// direct kill still runs. A tree deeper than [`DESCENDANT_SWEEP_ROUNDS`]
-/// keeps its deepest levels.
+/// direct kill still runs. A tree that discovery cannot walk to the bottom
+/// within [`DESCENDANT_SWEEP_BUDGET`] or [`DESCENDANT_SWEEP_ROUNDS`] keeps
+/// its deepest levels.
 #[cfg(unix)]
 fn stop_and_kill_descendants(root: u32, mut parent_links: impl FnMut() -> Vec<(u32, u32)>) {
     use rustix::process::{Pid, Signal, kill_process};
@@ -965,7 +972,11 @@ fn stop_and_kill_descendants(root: u32, mut parent_links: impl FnMut() -> Vec<(u
     };
     signal(root, Signal::STOP);
     let mut stopped = std::collections::BTreeSet::new();
+    let deadline = Instant::now() + DESCENDANT_SWEEP_BUDGET;
     for _ in 0..DESCENDANT_SWEEP_ROUNDS {
+        if Instant::now() >= deadline {
+            break;
+        }
         let Some(found) = sweep_targets(root, std::process::id(), &stopped, &parent_links()) else {
             break;
         };

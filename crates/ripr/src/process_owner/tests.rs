@@ -1367,26 +1367,7 @@ fn sweep_refuses_a_snapshot_that_places_its_own_owner_under_the_root() {
 fn ps_route_sweep_reaches_a_grandchild_level_by_level() -> Result<(), String> {
     // sh -> sh -> sleep: the `sleep` is two levels below the owned primary,
     // so it is found only in the round after its parent was stopped.
-    use std::io::BufRead as _;
-    let mut command = Command::new("sh");
-    command
-        .args(["-c", "sh -c 'sleep 60 & echo $!; wait' & wait"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut owned = OwnedProcess::spawn(command).map_err(|error| error.to_string())?;
-    let stdout = owned
-        .stdout_pipe()
-        .take()
-        .ok_or_else(|| "wrapper stdout was not captured".to_string())?;
-    let mut line = String::new();
-    std::io::BufReader::new(stdout)
-        .read_line(&mut line)
-        .map_err(|error| format!("read the grandchild PID: {error}"))?;
-    let grandchild = line
-        .trim()
-        .parse::<u32>()
-        .map_err(|error| format!("invalid grandchild PID `{}`: {error}", line.trim()))?;
+    let (mut owned, grandchild) = wrapper_chain_with_descendant(1)?;
     let mut rounds = 0_usize;
     stop_and_kill_descendants(owned.id(), || {
         rounds += 1;
@@ -1394,7 +1375,9 @@ fn ps_route_sweep_reaches_a_grandchild_level_by_level() -> Result<(), String> {
     });
     let terminated = owned.terminate_tree();
     let stopped = descendant_stops_running(grandchild);
-    end_descendant(grandchild);
+    if !matches!(stopped, Ok(true)) {
+        end_descendant(grandchild);
+    }
     terminated?;
     assert!(
         stopped?,
@@ -1410,10 +1393,21 @@ fn ps_route_sweep_reaches_a_grandchild_level_by_level() -> Result<(), String> {
 /// and that descendant PID.
 #[cfg(unix)]
 fn wrapper_with_descendant() -> Result<(OwnedProcess, u32), String> {
+    wrapper_chain_with_descendant(0)
+}
+
+/// The same wrapper behind `extra_shells` more nested `sh` levels, each
+/// waiting on the next: the `sleep` sits `extra_shells + 1` levels below the
+/// owned primary.
+#[cfg(unix)]
+fn wrapper_chain_with_descendant(extra_shells: u32) -> Result<(OwnedProcess, u32), String> {
     use std::io::BufRead as _;
+    let script = r#"if [ "$D" -gt 0 ]; then D=$((D-1)) sh -c "$S" & wait; else sleep 60 & echo $!; wait; fi"#;
     let mut command = Command::new("sh");
     command
-        .args(["-c", "sleep 60 & echo $!; wait"])
+        .args(["-c", script])
+        .env("S", script)
+        .env("D", extra_shells.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -1431,6 +1425,32 @@ fn wrapper_with_descendant() -> Result<(OwnedProcess, u32), String> {
         .parse::<u32>()
         .map_err(|error| format!("invalid descendant PID `{}`: {error}", line.trim()))?;
     Ok((owned, descendant))
+}
+
+#[cfg(unix)]
+#[test]
+fn sweep_reaches_a_descendant_twenty_levels_down() -> Result<(), String> {
+    // One level per round: a fixed 16-round limit left the deepest levels of
+    // such a chain running. Discovery now continues while a round finds a
+    // new process, inside a time budget.
+    let (mut owned, deepest) = wrapper_chain_with_descendant(19)?;
+    let mut rounds = 0_usize;
+    stop_and_kill_descendants(owned.id(), || {
+        rounds += 1;
+        platform_parent_links()
+    });
+    let terminated = owned.terminate_tree();
+    let stopped = descendant_stops_running(deepest);
+    if !matches!(stopped, Ok(true)) {
+        end_descendant(deepest);
+    }
+    terminated?;
+    assert!(
+        stopped?,
+        "descendant {deepest}, twenty levels down, kept running after {rounds} rounds"
+    );
+    assert!(rounds >= 21, "twenty levels were swept in {rounds} rounds");
+    Ok(())
 }
 
 /// Whether `pid` is still running. Gone and zombie both read `false`: an
@@ -1522,7 +1542,9 @@ fn ps_route_sweep_terminates_a_wrappers_descendant() -> Result<(), String> {
     // only once its stopped parent is gone and init has reaped it.
     let terminated = owned.terminate_tree();
     let stopped = descendant_stops_running(descendant);
-    end_descendant(descendant);
+    if !matches!(stopped, Ok(true)) {
+        end_descendant(descendant);
+    }
     terminated?;
     assert!(
         stopped?,
@@ -1558,7 +1580,9 @@ fn terminate_tree_sweeps_descendants_only_for_an_opted_in_owner() -> Result<(), 
     let mut owned = owned.sweep_descendants_on_terminate();
     let terminated = owned.terminate_tree();
     let stopped = descendant_stops_running(descendant);
-    end_descendant(descendant);
+    if !matches!(stopped, Ok(true)) {
+        end_descendant(descendant);
+    }
     terminated?;
     assert!(
         stopped?,
