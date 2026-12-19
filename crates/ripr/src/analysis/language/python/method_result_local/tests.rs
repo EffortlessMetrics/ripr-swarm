@@ -489,7 +489,7 @@ fn a_changed_line_selects_only_the_re_valued_selectors() {
             "        return Resp(status=200, body=\"x\" * n, kind=\"plain\")",
             &[],
         ),
-        vec!["kind"]
+        vec!["kind", ".kind"]
     );
     assert_eq!(
         super::changed_line_selectors(
