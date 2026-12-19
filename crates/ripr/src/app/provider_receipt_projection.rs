@@ -12,13 +12,6 @@ use crate::provider_contract::{
 
 /// Production analyzer output bound to the identities a provider receipt must
 /// preserve. Analysis producers assemble this; this module does not run analysis.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "staged provider receipt projection; #3310 wires the installed provider adapter to this service"
-    )
-)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProductionRiprAnalysisResult {
     pub(crate) bindings: ProductionProviderBindings,
