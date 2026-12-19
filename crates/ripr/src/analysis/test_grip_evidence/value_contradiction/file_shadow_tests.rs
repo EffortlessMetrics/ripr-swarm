@@ -107,6 +107,24 @@ fn module_level_local_fn_shadows_the_owner_fold() -> Result<(), String> {
 }
 
 #[test]
+fn nested_module_fn_of_the_owner_name_does_not_shadow_the_owner_fold() -> Result<(), String> {
+    let test = "use ranges::*;\n\nmod rival {\n    pub fn sum_to(_n: u32) -> u32 { 6 }\n}\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(4), 10);\n}\n";
+    let index = index_with_test(test)?;
+    let owner = owner_from_index(&index)?;
+    let fact = test_from_index(&index)?;
+    let baseline = owner
+        .body
+        .as_str()
+        .replace("    (0..=n).sum()", "    (0..n).sum()");
+    assert!(matches!(
+        owner_change_visibility(&owner, &baseline, &[&fact], false, Some(&index)),
+        RangeChangeVisibility::ExactInputSeparates(_)
+            | RangeChangeVisibility::InexactInputSeparates(_)
+    ));
+    Ok(())
+}
+
+#[test]
 fn module_level_aliased_rival_import_shadows_the_owner_fold() -> Result<(), String> {
     let test = "use ranges::rival::sum_to as sum_to;\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(3), 6);\n}\n";
     let index = index_with_test(test)?;

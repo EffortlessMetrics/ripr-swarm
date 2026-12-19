@@ -7,7 +7,7 @@ use crate::analysis::classify::{
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::{AstNode, ast, ast::HasName};
+use ra_ap_syntax::{ast, ast::HasModuleItem, ast::HasName};
 use std::path::Path;
 
 use super::count_name_tokens;
@@ -44,16 +44,7 @@ fn module_level_binding_shadows_imports(
     let Some(parse) = parse_clean_source_file_memoized(preamble) else {
         return false;
     };
-    let names_owner = |name: Option<ast::Name>| name.is_some_and(|name| name.text() == owner_name);
-    if parse.tree().syntax().descendants().any(|node| {
-        if let Some(item) = ast::Const::cast(node.clone()) {
-            return names_owner(item.name());
-        }
-        if let Some(item) = ast::Static::cast(node.clone()) {
-            return names_owner(item.name());
-        }
-        ast::IdentPat::cast(node).is_some_and(|pat| names_owner(pat.name()))
-    }) {
+    if module_level_item_binds_owner_name(&parse.tree(), owner_name) {
         return true;
     }
     if file_imports_foreign_callee_name(preamble, owner_name, &index.package_names)
@@ -84,10 +75,23 @@ fn module_level_declares_same_name_fn(preamble: &str, owner_name: &str) -> bool 
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(preamble) else {
         return false;
     };
-    parse.tree().syntax().descendants().any(|node| {
-        ast::Fn::cast(node)
-            .and_then(|function| function.name())
+    parse.tree().items().any(|item| {
+        let ast::Item::Fn(function) = item else {
+            return false;
+        };
+        function
+            .name()
             .is_some_and(|declared| declared.text() == owner_name)
+    })
+}
+
+/// Top-level `const` / `static` items in the test-file root module only.
+fn module_level_item_binds_owner_name(file: &ast::SourceFile, owner_name: &str) -> bool {
+    let names_owner = |name: Option<ast::Name>| name.is_some_and(|name| name.text() == owner_name);
+    file.items().any(|item| match item {
+        ast::Item::Const(item) => names_owner(item.name()),
+        ast::Item::Static(item) => names_owner(item.name()),
+        _ => false,
     })
 }
 

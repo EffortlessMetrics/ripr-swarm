@@ -1029,6 +1029,16 @@ fn a_module_level_local_fn_of_the_owner_name_does_not_supply_a_separating_input(
 }
 
 #[test]
+fn a_nested_module_fn_of_the_owner_name_does_not_count_as_module_level_shadow() -> Result<(), String>
+{
+    let lib = &sum_to("(0..=n).sum()");
+    let test = "use ranges::*;\n\nmod rival {\n    pub fn sum_to(_n: u32) -> u32 { 6 }\n}\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(4), 10);\n}\n";
+    let findings = findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", test)?;
+    assert_eq!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
 fn a_module_level_own_crate_glob_still_credits_a_separating_input() -> Result<(), String> {
     // Control: `test_calling` already puts `use ranges::*` at module scope; the
     // fold must still read `sum_to(4)` as the owner when no rival rebind exists.
