@@ -232,6 +232,144 @@ fn operands_the_versions_tell_apart_stay_a_pin() -> Result<(), String> {
     Ok(())
 }
 
+/// #19592: 3 - 2 = 1 before and 2 + 3 = 5 after, so a pinned integer that is
+/// neither fails on both versions and is not a pin.
+#[test]
+fn a_pinned_integer_neither_version_returns_is_not_a_pin() -> Result<(), String> {
+    let std_add = "use std::ops::Add;\n";
+    for (label, body, expected) in [
+        (
+            "projection",
+            "    assert_eq!(Money(2).add(Money(3)).0, 99);",
+            0,
+        ),
+        (
+            "whole value",
+            "    assert_eq!(Money(2).add(Money(3)), Money(99));",
+            0,
+        ),
+        (
+            "negative",
+            "    assert_eq!(Money(2).add(Money(3)), Money(-5));",
+            0,
+        ),
+        (
+            "the old value",
+            "    assert_eq!(Money(2).add(Money(3)), Money(1));",
+            1,
+        ),
+        (
+            "the new value",
+            "    assert_eq!(Money(2).add(Money(3)).0, 5);",
+            1,
+        ),
+        // A pinned operand the subset does not read keeps the pin.
+        (
+            "computed pin",
+            "    assert_eq!(Money(2).add(Money(3)).0, 90 + 9);",
+            1,
+        ),
+    ] {
+        let tests = test_file(std_add, body);
+        let admitted = admitted_with_before(ADD_LIB, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
+        assert_eq!(admitted, expected, "{label}");
+    }
+    Ok(())
+}
+
+/// #19592 review: a hand-written `PartialEq` may match a value neither version
+/// returns, so the whole-value form keeps its pin there; the `.0` projection
+/// compares integers and is still read.
+#[test]
+fn a_whole_value_pin_under_a_hand_written_equality_keeps_the_pin() -> Result<(), String> {
+    let lib = ADD_LIB.replace(
+        "#[derive(Debug, Clone, Copy, PartialEq)]",
+        "#[derive(Debug, Clone, Copy)]",
+    ) + "\nimpl PartialEq for Money {\n    fn eq(&self, other: &Money) -> bool {\n        self.0 % 10 == other.0 % 10\n    }\n}\n";
+    let std_add = "use std::ops::Add;\n";
+    for (label, body, expected) in [
+        (
+            "whole value",
+            "    assert_eq!(Money(2).add(Money(3)), Money(15));",
+            1,
+        ),
+        (
+            "projection",
+            "    assert_eq!(Money(2).add(Money(3)).0, 15);",
+            0,
+        ),
+    ] {
+        let tests = test_file(std_add, body);
+        let admitted = admitted_with_before(&lib, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
+        assert_eq!(admitted, expected, "{label}");
+    }
+    Ok(())
+}
+
+/// #19592 review: a bare integer compared with the whole struct, not its
+/// `.0`, runs through a `PartialEq<i64>` impl that may match a value neither
+/// version returns, so it keeps its reading.
+#[test]
+fn a_bare_integer_pin_without_the_projection_keeps_the_pin() -> Result<(), String> {
+    let lib = ADD_LIB.to_string()
+        + "\nimpl PartialEq<i64> for Money {\n    fn eq(&self, other: &i64) -> bool {\n        self.0 % 10 == *other % 10\n    }\n}\n";
+    let std_add = "use std::ops::Add;\n";
+    let tests = test_file(std_add, "    assert_eq!(Money(2).add(Money(3)), 15);");
+    let unprojected = admitted_with_before(&lib, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
+    let tests = test_file(std_add, "    assert_eq!(Money(2).add(Money(3)).0, 15);");
+    let projected = admitted_with_before(&lib, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
+    assert_eq!((unprojected, projected), (1, 0));
+    Ok(())
+}
+
+/// #19592 review: the neither-version check reads a let-bound projection and
+/// either operand order; a float literal ending in `.0` is not a projection,
+/// so a hand-written `PartialEq<f64>` keeps its reading, and a projection
+/// compared with `Money(n)` runs through the integer's `PartialEq<Money>`.
+#[test]
+fn a_bound_or_reversed_projection_and_a_float_literal() -> Result<(), String> {
+    let std_add = "use std::ops::Add;\n";
+    for (label, lib, body, expected) in [
+        (
+            "let-bound projection",
+            ADD_LIB.to_string(),
+            "    let r = Money(2).add(Money(3));\n    assert_eq!(r.0, 99);",
+            0,
+        ),
+        (
+            "let-bound projection of the new value",
+            ADD_LIB.to_string(),
+            "    let r = Money(2).add(Money(3));\n    assert_eq!(r.0, 5);",
+            1,
+        ),
+        (
+            "reversed operands",
+            ADD_LIB.to_string(),
+            "    assert_eq!(99, Money(2).add(Money(3)).0);",
+            0,
+        ),
+        (
+            "float literal",
+            ADD_LIB.to_string()
+                + "\nimpl PartialEq<f64> for Money {\n    fn eq(&self, other: &f64) -> bool {\n        (self.0 % 10) as f64 == *other % 10.0\n    }\n}\n",
+            "    assert_eq!(Money(2).add(Money(3)), 15.0);",
+            1,
+        ),
+        (
+            "projection against the constructor",
+            ADD_LIB.to_string()
+                + "\nimpl PartialEq<Money> for i64 {\n    fn eq(&self, other: &Money) -> bool {\n        self % 10 == other.0 % 10\n    }\n}\n",
+            "    assert_eq!(Money(2).add(Money(3)).0, Money(15));",
+            1,
+        ),
+    ] {
+        let tests = test_file(std_add, body);
+        let admitted = admitted_with_before(&lib, "add", ADD_CHANGED, ADD_BEFORE, &tests)?;
+        assert_eq!(admitted, expected, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn operands_the_subset_cannot_read_keep_the_pin() -> Result<(), String> {
     let std_add = "use std::ops::Add;\n";

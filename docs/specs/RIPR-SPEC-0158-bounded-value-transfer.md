@@ -117,11 +117,42 @@ exercised boundary from a missing one.
   weakly asserted call is not read as pinning the guard), and each row is
   readable; one unreadable row keeps the unknown reading. The credit covers
   the guard's negation, `== 1` and constant `true`/`false` mutants; it does
-  not claim neighbours such as `len() < 2`, which need a one-character row. Rows may come from direct calls or from the cells of a constant
+  not claim neighbours such as `len() < 2`, which need a one-character row.
+  The credit is withheld when the empty and non-empty rows are shown to
+  agree (#19477): for every pair of an empty row and a non-empty row, the
+  two `assert_eq!` expected operands are both literals that normalise to one
+  value however spelled (`'?'` and `'\u{3f}'`, `1`, `0x1` and `1u8`, `"a"`
+  and `r"a"` or `r#"a"#`; string contents compare exactly; floats and a
+  raw string holding a quote are not read). Agreement is read from the
+  asserted values only, so it may also withhold rows whose fall-through
+  branch would compute another value; the reading only withholds. The
+  unknown then says the rows on both sides assert one expected value, rather
+  than asking for inputs the tests already pass. A path,
+  a constant, a local or a call is never shown equal, even in one identical
+  spelling, because one spelling can hold two values. A table row's expected
+  value is the cell of its constant column, read the same way. An expected
+  value that is not such a literal or cannot be located (a macro other than
+  `assert_eq!`, operands that do not split, the owner call on both sides or
+  neither, an unreadable table) is not shown equal, so the rows that were
+  credited stay credited unless they are shown to agree. Rows may come
+  from direct calls or from the cells of a constant
   `for` table, where a whole string literal cell is an exact input
   for this guard alone; any other string-valued column stays unread.
   Rows on one side only, a literal other than `0`, a compound condition and
-  a loop that can leave a row early keep the unknown reading. Integer owner
+  a loop that can leave a row early keep the unknown reading. A remainder
+  guard (#12771), the single comparison `text.len() % K == R` or `!= R` with
+  a plain decimal modulus of 2 or more and a plain decimal remainder below
+  it, credits on the same terms: some row's remainder is `R` and some row's
+  is not, and the credit is withheld when the rows with remainder `R` and the
+  rows without are shown to agree, read exactly as for the emptiness guard
+  (#19477). The credit covers the guard's negation and constant
+  `true`/`false` mutants; another modulus or remainder is a neighbour the
+  rows do not
+  separate. A length with arithmetic of its own (`(text.len() + 1) % 2`), a
+  method chain before `.len()` and rows on one side only stay unknown. For
+  both guards, only the owner call's own argument list is checked for a call
+  that would hide the input: text after its closing parenthesis, such as the
+  `Err(1)` an `assert_eq!` expects, is not an argument. Integer owner
   parameters must be 32 bits or wider (`u32`, `i32`, `u64`, `i64`,
   `u128`, `i128`, `usize`, `isize`); `u8`/`i8`/`u16`/`i16` stay unknown.
   A computed or call-result argument, a generic or slice receiver and a
@@ -421,7 +452,7 @@ A changed `return_value` expression made only of plain decimal literals, `+ - * 
 and parentheses (`8 * 100`, `(2 + 2) * 200`) folds, through the same exact integer
 arithmetic, to its value. That value is one more owner-scoped digit token of the
 probe, so an exact-value assertion bound to the owner's result and carrying the
-folded literal confirms observation, as an unrewritten literal of three or more
+folded literal confirms observation, as a bare unrewritten literal of three or more
 digits already does. A one- or two-digit value is no token in either spelling
 (`40 + 2` and `42` both stay unconfirmed), so a short folded value never matches
 an assertion that merely mentions its digits. A wrong expected value (`801`), a result at or above the arithmetic bound, an
@@ -445,6 +476,29 @@ provenance on the assertion's own line. A receiver the reader cannot evaluate (a
 binding, a field, a chained call) refuses the whole line, and an owner with any
 statement besides the comparison reads nothing
 (`analysis/classify/activation/receiver_boundary.rs`).
+
+The comparison may also be relational, and its other operand may be a constant
+(#9637). `self.0 >= KIB` with `pub const KIB: u64 = 1_024;` reads the boundary
+`1024` through the shared named-constant lookup: the owner's own file declares
+the constant exactly once with a plain integer value. A computed or suffixed
+initializer, an offset (`KIB - 1`), a second declaration, and a constant from
+another file give no boundary. A receiver that stores the boundary separates
+two versions of the comparison only when exactly one of them holds at equality
+(`>` against `>=`, `<` against `<=`, `==` against `!=`). So a relational
+comparison is read only when the pre-edit text is the same two operands under
+an operator that answers differently at equality; `>` to `<`, `>=` to `<=`, a
+moved constant and a new line record nothing. An equality whose known old form
+also held at equality (`>=` to `==`) records nothing either. Receivers beside
+the boundary (`b(1023)`, `b(2048)`) never credit it.
+
+The receiver may be written in another file of the workspace, such as an
+integration test under `tests/` (#19131). The receiver-value reader treats any
+`use` of the type's name as a possible second meaning and declines. At a direct
+owner call the owner-pin receiver reader has already established, in that test's
+file, that the receiver's type is the workspace declaration: it refuses a
+foreign import, a rename, an alias and a same-named item in the test's module
+chain. So that one file's own import does not decline the read. An import in any
+other file, and a second declaration of the name anywhere, still do.
 
 ## Required Evidence
 

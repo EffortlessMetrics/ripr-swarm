@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Property tests for the TypeScript preview actionability mapper (#13948).
 //!
 //! These properties characterize current behavior, not a permanent contract.
@@ -61,7 +62,7 @@ fn config() -> Config {
 /// step by the exhaustive match in `static_limit_kind_ordinal`: a new variant
 /// fails to compile there, and a variant added to the match but not to this
 /// array fails `static_limit_kind_list_is_complete_and_ordered`.
-const STATIC_LIMIT_KINDS: [StaticLimitKind; 40] = [
+const STATIC_LIMIT_KINDS: [StaticLimitKind; 41] = [
     StaticLimitKind::DynamicDispatch,
     StaticLimitKind::Metaprogramming,
     StaticLimitKind::MissingImportGraph,
@@ -102,6 +103,7 @@ const STATIC_LIMIT_KINDS: [StaticLimitKind; 40] = [
     StaticLimitKind::ActivationBoundaryInputUnresolved,
     StaticLimitKind::RustGatedDoctestUnread,
     StaticLimitKind::RustUnownedLiteralReaderUnresolved,
+    StaticLimitKind::TestActivationUnresolved,
 ];
 
 fn static_limit_kind_ordinal(kind: StaticLimitKind) -> usize {
@@ -146,12 +148,13 @@ fn static_limit_kind_ordinal(kind: StaticLimitKind) -> usize {
         StaticLimitKind::ActivationBoundaryInputUnresolved => 37,
         StaticLimitKind::RustGatedDoctestUnread => 38,
         StaticLimitKind::RustUnownedLiteralReaderUnresolved => 39,
+        StaticLimitKind::TestActivationUnresolved => 40,
     }
 }
 
 /// The largest ordinal `static_limit_kind_ordinal` assigns. Keep it equal to
 /// the last arm; the test below checks the array reaches it.
-const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 39;
+const MAX_STATIC_LIMIT_KIND_ORDINAL: usize = 40;
 
 #[test]
 fn static_limit_kind_list_is_complete_and_ordered() {
@@ -163,7 +166,7 @@ fn static_limit_kind_list_is_complete_and_ordered() {
     // the match but missing from the array fails here.
     assert_eq!(STATIC_LIMIT_KINDS.len(), MAX_STATIC_LIMIT_KIND_ORDINAL + 1);
     assert_eq!(
-        static_limit_kind_ordinal(StaticLimitKind::RustUnownedLiteralReaderUnresolved),
+        static_limit_kind_ordinal(StaticLimitKind::TestActivationUnresolved),
         MAX_STATIC_LIMIT_KIND_ORDINAL
     );
 }

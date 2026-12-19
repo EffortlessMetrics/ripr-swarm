@@ -871,6 +871,7 @@ fn direct_owner_related_test_with_target(evidence: &TestGripEvidence) -> Option<
         .find(|test| {
             test.relation_reason == crate::domain::RelationReason::DirectOwnerCall
                 && test.test_target.is_some()
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .map(Arc::as_ref)
 }
@@ -917,6 +918,7 @@ fn existing_test_target(
             (!require_direct_owner
                 || test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)
                 && test.test_target.is_some()
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .and_then(|test| test.test_target.clone())
 }
@@ -933,6 +935,7 @@ fn current_oracle(
             (!require_direct_owner
                 || test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)
                 && (!require_test_target || test.test_target.is_some())
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .map(|test| test.oracle_kind.clone())
 }

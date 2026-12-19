@@ -936,6 +936,94 @@ fn fifo_first_pr_and_start_here_inputs_do_not_block() -> Result<(), String> {
     assert_no_panic(&ran, "doctor with a FIFO start-here.json")
 }
 
+/// #17514: a workspace member whose `Cargo.toml` is a FIFO (or a link to one)
+/// must not block `ripr check` forever. Every reader that walks member
+/// manifests (module graph ancestors, package identity, facade and owner-pin
+/// manifests) refuses a non-regular file instead of opening it. The run must
+/// complete within the deadline and still report the root crate's change.
+#[cfg(unix)]
+#[test]
+fn fifo_member_manifest_does_not_hang_check() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-member-manifest")?;
+    let root = scratch.path.join("repo");
+    repo(&root, |root| {
+        change_lib(root)?;
+        fs::create_dir_all(root.join("sub/src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::write(root.join("sub/src/lib.rs"), "pub fn z() -> u32 { 1 }\n")
+            .map_err(|e| format!("write sub failed: {e}"))
+    })?;
+    let fifo = root.join("sub/Cargo.toml");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|e| format!("mkfifo failed: {e}"))?;
+    // Fixture premise: the member manifest really is a FIFO.
+    let kind = fs::symlink_metadata(&fifo)
+        .map_err(|e| format!("stat fifo failed: {e}"))?
+        .file_type();
+    assert!(std::os::unix::fs::FileTypeExt::is_fifo(&kind));
+
+    let ran = ripr(&root, &["check", "--base", "main"], &[])?;
+    assert_sane(&ran, "check with a FIFO member manifest")?;
+    assert!(
+        ran.stdout.contains("src/lib.rs"),
+        "the root crate's change must still be reported:\n{}\n{}",
+        ran.stdout,
+        ran.stderr
+    );
+    Ok(())
+}
+
+/// #17514 review row: a member whose test imports `pretty_assertions::assert_eq`
+/// sends the macro-root check through the drop-in manifest walk
+/// (`facts/drop_in.rs`), which read ancestor manifests and `.cargo/config`
+/// with a plain `read_to_string`. With the committed member `Cargo.toml`
+/// replaced by a FIFO in the work tree, `check --committed` blocked there.
+#[cfg(unix)]
+#[test]
+fn fifo_member_manifest_under_a_drop_in_macro_import_does_not_hang() -> Result<(), String> {
+    let scratch = Scratch::new("fifo-drop-in-manifest")?;
+    let root = scratch.path.join("repo");
+    let w = |rel: &str, body: &str| -> Result<(), String> {
+        let path = root.join(rel);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+        }
+        fs::write(path, body).map_err(|e| format!("write {rel} failed: {e}"))
+    };
+    fs::create_dir_all(&root).map_err(|e| format!("mkdir root failed: {e}"))?;
+    git(&root, &["init", "-q", "-b", "main"])?;
+    w(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"sub\"]\nresolver = \"2\"\n",
+    )?;
+    w(
+        "sub/Cargo.toml",
+        "[package]\nname = \"sub\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dev-dependencies]\npretty_assertions = \"1\"\n",
+    )?;
+    w("sub/src/lib.rs", BASE_LIB)?;
+    w(
+        "sub/tests/t.rs",
+        "use pretty_assertions::assert_eq;\nuse sub::total;\n#[test]\nfn t() { assert_eq!(total(1), 3); }\n",
+    )?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "base"])?;
+    git(&root, &["checkout", "-q", "-b", "feat"])?;
+    w("sub/src/lib.rs", CHANGED_LIB)?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-q", "-m", "change"])?;
+    let fifo = root.join("sub/Cargo.toml");
+    fs::remove_file(&fifo).map_err(|e| format!("remove manifest failed: {e}"))?;
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|e| format!("mkfifo failed: {e}"))?;
+    // Fixture premise: the committed member manifest is a FIFO in the work tree.
+    let kind = fs::symlink_metadata(&fifo)
+        .map_err(|e| format!("stat fifo failed: {e}"))?
+        .file_type();
+    assert!(std::os::unix::fs::FileTypeExt::is_fifo(&kind));
+
+    let ran = ripr(&root, &["check", "--base", "main", "--committed"], &[])?;
+    assert_sane(&ran, "check --committed with a FIFO member manifest")
+}
+
 #[test]
 fn oversized_file_is_left_out_of_a_partial_scope_with_a_repair_route() -> Result<(), String> {
     let scratch = Scratch::new("huge")?;
@@ -2053,6 +2141,310 @@ fn unreadable_config_is_a_loud_error_not_a_default() -> Result<(), String> {
     assert_sane(&ran, "non-utf8 ripr.toml")?;
     if ran.code != Some(2) || !ran.stderr.contains("ripr.toml") {
         return Err(format!("expected config refusal\n{}", ran.stderr));
+    }
+    Ok(())
+}
+
+/// #19227: a user-named input that is not a regular file blocked the read
+/// forever, so the command never answered. `--suppression-policy`,
+/// `annotations --comments` and the file `annotations --check` compares
+/// against are read with a reader that refuses a FIFO, device or socket
+/// before opening it, so each run ends with the refusal named in the
+/// message. The same rule covers a named input that the check artifact
+/// recorded: the replay of an artifact re-reads the recorded `--perl-facts`
+/// path and refuses a FIFO there too.
+#[cfg(unix)]
+#[test]
+fn fifo_user_named_inputs_are_refused_instead_of_blocking() -> Result<(), String> {
+    let scratch = Scratch::new("fifoin")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+
+    let fifo = |name: &str| -> Result<PathBuf, String> {
+        let path = root.join(name);
+        let _ = fs::remove_file(&path);
+        plant_fifo(&path)?;
+        Ok(path)
+    };
+    let as_str = |path: &Path| -> Result<String, String> {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("{} is not UTF-8", path.display()))
+    };
+
+    let policy = fifo("policy.toml")?;
+    let policy_arg = as_str(&policy)?;
+    let ran = ripr(
+        &root,
+        &["check", "--suppression-policy", policy_arg.as_str()],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo suppression policy")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO suppression policy\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let comments = fifo("comments.json")?;
+    let comments_arg = as_str(&comments)?;
+    let ran = ripr(
+        &root,
+        &["annotations", "--comments", comments_arg.as_str()],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo comments packet")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO comments packet\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let out = fifo("annotations.txt")?;
+    let out_arg = as_str(&out)?;
+    let ran = ripr(
+        &root,
+        &["annotations", "--out", out_arg.as_str(), "--check"],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo annotations output")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO annotations output\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    // A named input of the report layer (`outcome --before/--after`) is
+    // refused on the same rule: both paths are FIFOs, so the refusal does
+    // not depend on which one is read first.
+    let before = fifo("before.json")?;
+    let before_arg = as_str(&before)?;
+    let after = fifo("after.json")?;
+    let after_arg = as_str(&after)?;
+    let ran = ripr(
+        &root,
+        &[
+            "outcome",
+            "--before",
+            before_arg.as_str(),
+            "--after",
+            after_arg.as_str(),
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo outcome snapshot")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO outcome snapshot\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    // A recorded named input is refused on the same rule. The check artifact
+    // records the `--perl-facts` path with its content hash, and replaying the
+    // artifact re-reads that path, so a FIFO planted there must be refused
+    // instead of blocking the replay.
+    let facts = root.join("facts.json");
+    fs::write(&facts, "{\"files\":[],\"relationships\":[]}\n")
+        .map_err(|e| format!("write failed: {e}"))?;
+    let facts_arg = as_str(&facts)?;
+    let artifact = root.join("target/ripr/pr/check.json");
+    if let Some(parent) = artifact.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let artifact_arg = as_str(&artifact)?;
+    let wrote = ripr(
+        &root,
+        &[
+            "check",
+            "--base",
+            "main",
+            "--perl-facts",
+            facts_arg.as_str(),
+            "--write-artifact",
+            artifact_arg.as_str(),
+        ],
+        &[],
+    )?;
+    assert_no_panic(&wrote, "check recording a perl facts path")?;
+    if wrote.code != Some(0) {
+        return Err(format!(
+            "expected the recording check run to succeed\n{:?}\n{}",
+            wrote.code, wrote.stderr
+        ));
+    }
+    // The artifact recorded that path, so a FIFO planted there now is what the
+    // replay has to refuse.
+    let _ = fs::remove_file(&facts);
+    plant_fifo(&facts)?;
+    let replay = ripr(
+        &root,
+        &["explain", "--from", artifact_arg.as_str(), "src/lib.rs:1"],
+        &[],
+    )?;
+    assert_no_panic(&replay, "replay of an artifact with a FIFO perl facts path")?;
+    if replay.code != Some(2) || !replay.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO recorded perl facts path\n{:?}\n{}",
+            replay.code, replay.stderr
+        ));
+    }
+
+    // The remaining named inputs of the action and repair commands are
+    // refused on the same rule: the first-action PR guidance, the first-pr
+    // check output and the rerun gap ledger are user-named inputs too, and
+    // each one used to be read through the reader that admits a FIFO.
+    let guidance = fifo("guidance.json")?;
+    let guidance_arg = as_str(&guidance)?;
+    let ran = ripr(
+        &root,
+        &["first-action", "--pr-guidance", guidance_arg.as_str()],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo first-action pr guidance")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO first-action PR guidance\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let check_output = fifo("check-output.json")?;
+    let check_output_arg = as_str(&check_output)?;
+    let ran = ripr(
+        &root,
+        &["first-pr", "--check-output", check_output_arg.as_str()],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo first-pr check output")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO first-pr check output\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    let ledger = fifo("gap-ledger.json")?;
+    let ledger_arg = as_str(&ledger)?;
+    let ran = ripr(
+        &root,
+        &[
+            "rerun",
+            "--gap",
+            "gap-1",
+            "--gap-ledger",
+            ledger_arg.as_str(),
+            "--json",
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo rerun gap ledger")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO rerun gap ledger\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+
+    // The agent receipt reads the verify JSON the user names, and it hashes
+    // the bytes it reads, so it keeps the bytes-once reader. The reader it
+    // used admitted a FIFO, so the receipt blocked forever instead of
+    // answering. The same rule applies: the FIFO is refused before the read.
+    let verify = fifo("agent-verify.json")?;
+    let verify_arg = as_str(&verify)?;
+    let ran = ripr(
+        &root,
+        &[
+            "agent",
+            "receipt",
+            "--root",
+            ".",
+            "--verify-json",
+            verify_arg.as_str(),
+            "--seam-id",
+            "probe:src/lib.rs:1",
+            "--json",
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo agent receipt verify json")?;
+    if ran.code != Some(2) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected an exit-2 refusal naming the FIFO agent receipt verify JSON\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// #19542 / #19239: more user-named reads moved to the refusing readers.
+/// `reports kani --input` reads a path the user names; a FIFO there blocked
+/// the read until a writer appeared. The run now ends with the refusal named.
+#[cfg(unix)]
+#[test]
+fn fifo_kani_input_is_refused() -> Result<(), String> {
+    let scratch = Scratch::new("fifokani")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let input = root.join("kani-native.json");
+    plant_fifo(&input)?;
+    let binding = root.join("kani-binding.json");
+    fs::write(&binding, "{}\n").map_err(|e| format!("write failed: {e}"))?;
+    let input_arg = input
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", input.display()))?;
+    let binding_arg = binding
+        .to_str()
+        .ok_or_else(|| format!("{} is not UTF-8", binding.display()))?;
+    let ran = ripr(
+        &root,
+        &[
+            "reports",
+            "kani",
+            "--input",
+            input_arg,
+            "--binding",
+            binding_arg,
+        ],
+        &[],
+    )?;
+    assert_no_panic(&ran, "fifo kani input")?;
+    if ran.code.is_none() || ran.code == Some(0) || !ran.stderr.contains("not a regular file") {
+        return Err(format!(
+            "expected a refusal naming the FIFO kani input\n{:?}\n{}",
+            ran.code, ran.stderr
+        ));
+    }
+    Ok(())
+}
+
+/// The control for the case above: the same readers take a regular file, so
+/// the refusal above is about the file type and not about the path.
+#[test]
+fn a_regular_comments_packet_is_still_read() -> Result<(), String> {
+    let scratch = Scratch::new("regularin")?;
+    let root = scratch.path.join("r");
+    repo(&root, change_lib)?;
+    let comments = root.join("comments.json");
+    fs::write(&comments, "{\"comments\":[]}\n").map_err(|e| format!("write failed: {e}"))?;
+    let ran = ripr(
+        &root,
+        &[
+            "annotations",
+            "--comments",
+            comments.to_str().unwrap_or_default(),
+        ],
+        &[],
+    )?;
+    assert_sane(&ran, "regular comments packet")?;
+    if ran.code != Some(0) || !ran.stdout.contains("RIPR annotations") {
+        return Err(format!(
+            "expected the annotations command to read the regular packet\n{:?}\n{}\n{}",
+            ran.code, ran.stdout, ran.stderr
+        ));
     }
     Ok(())
 }

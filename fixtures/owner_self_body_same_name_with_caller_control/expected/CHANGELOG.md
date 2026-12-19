@@ -252,7 +252,7 @@ Updated:
 ## Pending — owner_self_body_same_name_with_caller_control (21)
 
 Reason:
-RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless owner_self_body_same_name_with_caller_control --reason "..."`

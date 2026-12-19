@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::indirect_owner"))]
 thread_local! {
     pub(super) static JUDGED_BODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -105,7 +106,7 @@ fn admitted_reads(
         .find(|f| f.name == "inc")
         .ok_or_else(|| "fixture owner missing".to_string())?;
     JUDGED_BODY_READS.with(|reads| reads.set(0));
-    let judged = judged_for_owner(finding, owner, index);
+    let judged = judged_for_owner(finding, owner, index, true);
     let reads = JUDGED_BODY_READS.with(std::cell::Cell::get);
     Ok((judged, reads))
 }

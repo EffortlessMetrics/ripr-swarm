@@ -4,7 +4,9 @@ mod owner;
 mod test_input_generator;
 
 pub(in crate::analysis) use evidence::OwnerCallerNames;
+pub(in crate::analysis) use evidence::assertion_namespace_verified;
 pub(in crate::analysis) use evidence::assertion_text_with_local_initializers;
+pub(in crate::analysis) use evidence::owner_parameter_names;
 pub(in crate::analysis) use finding::oracle_binds_sink_identity;
 
 use self::evidence::ClassifiedProbeEvidence;
@@ -14,9 +16,10 @@ use super::classify::{
     DependencyEdgeContext, HelperChain, NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY,
     NO_REACHABLE_TEST_OBSERVE_SUMMARY, ProbeContext, RelatedTestCandidateIndex,
     TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests_of,
-    associated_const_binding, confidence_score, evaluate_binding_return_flow, evaluate_const_flow,
-    find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
-    same_file_binding_helpers, same_file_const_readers, shares_module_scope,
+    associated_const_binding, binding_return_assertion_runs, confidence_score,
+    evaluate_binding_return_flow, evaluate_const_flow, find_related_tests_with_candidate_index,
+    is_assertion_shaped_owner, relation_establishes_reach, same_file_binding_helpers,
+    same_file_const_readers, shares_module_scope,
 };
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{RustIndex, TestSummary, find_file_facts};
@@ -91,6 +94,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins(
         propagation_origin,
         value_origins,
         None,
+        None,
     )
     .0
 }
@@ -108,6 +112,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     transitive_reach: &TransitiveReachIndex<'_>,
     propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
     value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    whole_function_arm: Option<super::probes::WholeFunctionArm>,
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
 ) -> (Finding, Option<bool>) {
     let read_trace = super::probe_read_trace::Scope::begin(probe);
@@ -311,6 +316,14 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
                 file_source: &facts.source,
                 changed_file,
             }),
+            &|test, oracle| {
+                binding_return_assertion_runs(
+                    candidate_index.owner_pin_syntax(),
+                    test,
+                    oracle,
+                    index,
+                )
+            },
         );
     }
     // RIPR-SPEC-0133: detect assertion-shaped owners (oracles) here, where the
@@ -335,6 +348,7 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     .with_owner_caller_names(candidate_index.owner_caller_names())
     .with_diff_touched(candidate_index.diff_touched());
     context.propagation_origin = propagation_origin;
+    context.whole_function_arm = whole_function_arm;
     context.generic_dispatch_only_reach = generic_dispatch_only_reach;
     context.const_readers = const_readers;
     context.const_flow = const_flow;
@@ -451,6 +465,38 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
+    // #19067: a moved comparison threshold reads its boundary at an input
+    // that separates the old and the new line.
+    context.moved_threshold_probe = owner_fn
+        .zip(changed_file)
+        .zip(context.owner_sole_change.as_deref())
+        .and_then(|((owner, changed), old_line)| {
+            let new_line = changed
+                .added_lines
+                .iter()
+                .find(|added| added.new_side_line == probe.location.line)?;
+            let tests = context.related_test_summaries();
+            super::classify::moved_threshold_boundary_probe(
+                probe,
+                owner,
+                &tests,
+                old_line,
+                &new_line.text,
+            )
+        });
+    context.owner_file_changed_lines = changed_file.map(|changed| {
+        changed
+            .added_lines
+            .iter()
+            .chain(&changed.removed_lines)
+            .map(|line| line.new_side_line)
+            .collect()
+    });
+    // Only a diff that changes the owner beyond the probe's line reads it.
+    context.owner_old_body = changed_file
+        .zip(owner_fn)
+        .filter(|_| context.owner_sole_change.is_none())
+        .and_then(|(changed, owner)| owner_old_body(changed, owner, probe.location.line));
     context.byte_peek_change = changed_file.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
             &context,
@@ -1205,6 +1251,95 @@ fn owner_sole_change(
     // The counterpart must be this very removed line, not one elsewhere in
     // the file with the same text (#14786 review).
     (added.new_side_line == line && std::ptr::eq(paired, removed)).then(|| removed.text.clone())
+}
+
+/// #19190: `owner`'s text before the diff, as far as the closed field reader
+/// reads it: the owner's lines up to and including `line` (the changed field
+/// line), which hold the signature and the earlier `let`s. Every added line in
+/// that prefix must replace one removed line (the diff's positional pairing),
+/// and every removed line placed in it must be one an added line of the owner
+/// replaces; each such added line is put back to its removed text. Lines after
+/// `line` keep their new text: the reader never looks past the field line, so a
+/// change there neither shifts the prefix nor makes the old owner unknown.
+/// `None` when a prefix line was only added or only removed, since the old
+/// owner then has a different shape than the new.
+///
+/// A restored signature line carries its whole removed text (`pub fn ..`),
+/// which can put text before the `fn` token on the body's first line; the
+/// reader finds the item by `fn {name}`, so that prefix is harmless.
+fn owner_old_body(
+    changed: &crate::analysis::diff::ChangedFile,
+    owner: &crate::analysis::rust_index::FunctionSummary,
+    line: usize,
+) -> Option<String> {
+    let inside = |at: usize| (owner.start_line..=owner.end_line).contains(&at);
+    let in_prefix = |at: usize| (owner.start_line..=line).contains(&at);
+    if !inside(line) {
+        return None;
+    }
+    // One pass over the file builds every positional pairing.
+    let counterparts = changed.replacement_counterparts();
+    // #19190 review: a block whose first added line is the field line and
+    // that removes one line (`minor: k + 1,` -> `minor: k,` + `// note`)
+    // pairs nothing positionally, yet its one removed line is the field's
+    // old line and its other added lines come after the field line, which
+    // the reader never reads. Any other uneven block in the prefix stays
+    // unknown.
+    let field_block_old =
+        changed
+            .uneven_replacement_blocks()
+            .into_iter()
+            .find_map(|(added, removed)| match removed.as_slice() {
+                [old] if added.first() == Some(&line) => Some(*old),
+                _ => None,
+            });
+    let mut lines: Vec<String> = owner.body.lines().map(str::to_string).collect();
+    let mut paired: std::collections::BTreeSet<*const crate::analysis::diff::ChangedLine> =
+        std::collections::BTreeSet::new();
+    for added in changed
+        .added_lines
+        .iter()
+        .filter(|added| inside(added.new_side_line))
+    {
+        let positional = counterparts.get(&added.new_side_line).copied();
+        let Some(old) =
+            positional.or_else(|| field_block_old.filter(|_| added.new_side_line == line))
+        else {
+            // An added line after the field line may be an insertion; one in
+            // the prefix leaves the old owner unknown.
+            if in_prefix(added.new_side_line) {
+                return None;
+            }
+            continue;
+        };
+        // The paired old line must itself sit in the owner's span, and no
+        // other added line may claim it.
+        if old.text.contains('\n')
+            || !inside(old.new_side_line)
+            || !paired.insert(std::ptr::from_ref(old))
+        {
+            return None;
+        }
+        if in_prefix(added.new_side_line) {
+            *lines.get_mut(added.new_side_line.checked_sub(owner.start_line)?)? = old.text.clone();
+        }
+    }
+    // Every removed line placed in the prefix was paired with an added line.
+    // A removed line the diff places at the owner's first line and nothing
+    // pairs was deleted above that line (a comment over an unchanged
+    // signature), so it was never part of the owner and is not counted.
+    if !changed
+        .removed_lines
+        .iter()
+        .filter(|removed| in_prefix(removed.new_side_line))
+        .all(|removed| {
+            paired.contains(&std::ptr::from_ref(removed))
+                || removed.new_side_line == owner.start_line
+        })
+    {
+        return None;
+    }
+    Some(lines.join("\n"))
 }
 
 #[cfg(test)]

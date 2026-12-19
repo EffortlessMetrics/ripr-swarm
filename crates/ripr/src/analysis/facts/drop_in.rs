@@ -114,7 +114,11 @@ pub(crate) fn audited_prelude_crates() -> Vec<&'static str> {
 /// and if so whether the lockfile has one. The lockfile is the nearest one
 /// above the importing package's directory, so a nested workspace with its own
 /// `Cargo.lock` is judged by that lock and never by an outer one.
-fn audited_version_locked(directory: &Path, krate: &str) -> bool {
+///
+/// The locked version must also satisfy every manifest `requirements` entry
+/// for the crate (#16334): a lock not yet refreshed after a manifest edit can
+/// still name an audited release the manifest no longer allows.
+fn audited_version_locked(directory: &Path, krate: &str, requirements: &[String]) -> bool {
     AUDITED_PRELUDE_VERSIONS
         .iter()
         .chain(AUDITED_WRAPPER_VERSIONS)
@@ -122,7 +126,12 @@ fn audited_version_locked(directory: &Path, krate: &str) -> bool {
         .chain(AUDITED_VALUE_MACRO_VERSIONS)
         .find(|(name, _, _)| *name == krate)
         .is_none_or(|(_, lock_name, versions)| {
-            crate::analysis::workspace::locked_at_audited_version(directory, lock_name, versions)
+            crate::analysis::workspace::locked_audited_version(directory, lock_name, versions)
+                .is_some_and(|locked| {
+                    requirements
+                        .iter()
+                        .all(|requirement| requirement::satisfies(requirement, &locked))
+                })
         })
 }
 
@@ -322,7 +331,8 @@ impl DropInManifests {
         {
             return verdict;
         }
-        let verdict = verify(root, directory, krate) && audited_version_locked(directory, krate);
+        let verdict = verify(root, directory, krate)
+            .is_some_and(|requirements| audited_version_locked(directory, krate, &requirements));
         if let Ok(mut verdicts) = self.verdicts.lock() {
             verdicts.insert(key, verdict);
         }
@@ -470,15 +480,14 @@ fn manifests(root: &Path, directory: &Path, krate: &str) -> Option<Vec<toml::Tab
     Some(manifests)
 }
 
-fn verify(root: &Path, directory: &Path, requested: &str) -> bool {
+/// The version requirements of every declaration of `krate` when each is a
+/// plain registry requirement; `None` is unverified (undeclared, substituted,
+/// or anything unread or unexpected).
+fn verify(root: &Path, directory: &Path, requested: &str) -> Option<Vec<String>> {
     let doctest_claims = requested == DOCTEST_CLAIMS_ROOT;
     let krate = if doctest_claims { "claims" } else { requested };
-    let Some(manifests) = manifests(root, directory, krate) else {
-        return false;
-    };
-    let Some(own) = manifests.first() else {
-        return false;
-    };
+    let manifests = manifests(root, directory, krate)?;
+    let own = manifests.first()?;
     // `package.workspace` can name a workspace off the ancestor chain, whose
     // dependencies and patches ripr did not read.
     if own
@@ -486,29 +495,28 @@ fn verify(root: &Path, directory: &Path, requested: &str) -> bool {
         .and_then(|package| package.get("workspace"))
         .is_some()
     {
-        return false;
+        return None;
     }
     if manifests.iter().any(|manifest| patches(manifest, krate)) {
-        return false;
+        return None;
     }
     let workspace = manifests
         .iter()
         .find_map(|manifest| manifest.get("workspace").and_then(toml::Value::as_table));
-    let mut declared = false;
+    let mut requirements = Vec::new();
     for table in dependency_tables(own) {
         for (key, spec) in table {
             if normalized(key) != krate {
                 continue;
             }
-            declared = true;
-            if !plain(spec, krate, workspace)
-                || (doctest_claims && !doctest_claims_requirement(spec, workspace))
-            {
-                return false;
+            if doctest_claims && !doctest_claims_requirement(spec, workspace) {
+                return None;
             }
+            requirements.push(plain(spec, krate, workspace)?);
         }
     }
-    declared && (!doctest_claims || doctest_claims_dependency(own, workspace))
+    (!requirements.is_empty() && (!doctest_claims || doctest_claims_dependency(own, workspace)))
+        .then_some(requirements)
 }
 
 /// Cargo prefers the hyphenated dev table when both spellings exist. Legacy
@@ -587,9 +595,12 @@ fn dependency_scopes(manifest: &toml::Table) -> impl Iterator<Item = &toml::Tabl
     std::iter::once(manifest).chain(targets)
 }
 
-fn plain(spec: &toml::Value, krate: &str, workspace: Option<&toml::Table>) -> bool {
+/// A plain registry declaration's version requirement, or `None` when the
+/// declaration is not plain. A table without `version` is Cargo's `*`; a
+/// non-string `version` is not plain.
+fn plain(spec: &toml::Value, krate: &str, workspace: Option<&toml::Table>) -> Option<String> {
     match spec {
-        toml::Value::String(_) => true,
+        toml::Value::String(requirement) => Some(requirement.clone()),
         toml::Value::Table(table) => {
             if table.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
                 let inherited = workspace
@@ -601,14 +612,23 @@ fn plain(spec: &toml::Value, krate: &str, workspace: Option<&toml::Table>) -> bo
                             .find(|(key, _)| normalized(key) == krate)
                             .map(|(_, spec)| spec)
                     });
-                return table
+                if !table
                     .keys()
                     .all(|key| key == "workspace" || PLAIN_KEYS.contains(&key.as_str()))
-                    && inherited.is_some_and(|inherited| plain(inherited, krate, None));
+                {
+                    return None;
+                }
+                return plain(inherited?, krate, None);
             }
-            table.keys().all(|key| PLAIN_KEYS.contains(&key.as_str()))
+            if !table.keys().all(|key| PLAIN_KEYS.contains(&key.as_str())) {
+                return None;
+            }
+            match table.get("version") {
+                None => Some("*".to_string()),
+                Some(version) => version.as_str().map(str::to_string),
+            }
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -697,5 +717,6 @@ pub(crate) fn temp_workspace(label: &str, files: &[(&str, &str)]) -> Result<Path
     Ok(root)
 }
 
+mod requirement;
 #[cfg(test)]
 mod tests;

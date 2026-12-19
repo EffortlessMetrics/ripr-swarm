@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 const SOURCE: &str = "export function price(qty: number, coupon?: string) {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total / 3;\n  } else if (qty > 100) {\n    total = 0;\n  } else {\n    total += 1;\n  }\n  return total;\n}\n";
@@ -131,6 +132,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
             want: true,
             entry_prefix: None,
             early_exit: false,
+            ..GuardCondition::default()
         }];
         assert!(!call_excludes_arm(&call, &arms), "{guard} with {argument}");
     }
@@ -157,6 +159,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
             want: true,
             entry_prefix: None,
             early_exit: false,
+            ..GuardCondition::default()
         }];
         assert!(call_excludes_arm(&call, &arms), "{guard} with {argument}");
     }
@@ -346,6 +349,7 @@ fn spread_undefined_default_precedence_and_crlf_never_exclude() {
                     want: true,
                     entry_prefix: None,
                     early_exit: false,
+                    ..GuardCondition::default()
                 }]
             ),
             "{guard}"
@@ -419,6 +423,7 @@ fn comparison_boundaries_precedence_nullish_and_octal() {
                 want: true,
                 entry_prefix: None,
                 early_exit: false,
+                ..GuardCondition::default()
             }],
         )
     };
@@ -535,6 +540,7 @@ fn deeply_nested_conditions_give_up() {
             want: true,
             entry_prefix: None,
             early_exit: false,
+            ..GuardCondition::default()
         }]
     ));
 }
@@ -953,6 +959,7 @@ fn a_parameter_named_like_a_literal_word_never_excludes() {
             want: false,
             entry_prefix: None,
             early_exit: true,
+            ..GuardCondition::default()
         }];
         assert!(!call_excludes_arm(&call, &arms), "{name}");
     }
@@ -971,6 +978,84 @@ fn a_parameter_named_like_a_literal_word_never_excludes() {
         want: false,
         entry_prefix: None,
         early_exit: true,
+        ..GuardCondition::default()
     }];
     assert!(call_excludes_arm(&call, &arms));
+}
+
+#[test]
+fn a_for_of_head_over_one_identifier_reads_as_a_length_test() {
+    for (head, iterated) in [
+        ("for (const x of xs)", Some("xs")),
+        ("for (let x of xs)", Some("xs")),
+        ("for  ( const  x  of  xs )", Some("xs")),
+        ("for (const [a, b] of xs)", None),
+        ("for (const x of xs.items)", None),
+        ("for (const x of load())", None),
+        ("for (const x in xs)", None),
+        ("for (const x of x)", None),
+        ("for (x of xs)", None),
+        ("for await (const x of xs)", None),
+        ("for (let i = 0; i < xs.length; i++)", None),
+        ("forEach (const x of xs)", None),
+        ("if (xs)", None),
+    ] {
+        assert_eq!(for_of_parameter(head), iterated, "{head}");
+    }
+    let source = "function f(xs) {\n  let t = 0;\n  for (const x of xs) {\n    t += x;\n  }\n  return t;\n}\n";
+    let conditions = enclosing_conditions(source, 1, 4, "    t += x;").unwrap_or_default();
+    let [head] = conditions.as_slice() else {
+        assert_eq!(conditions.len(), 1, "one loop head: {conditions:?}");
+        return;
+    };
+    assert_eq!(head.text, "xs.length > 0");
+    assert_eq!(head.display(), "for (const x of xs)");
+}
+
+#[test]
+fn only_object_keys_in_value_position_are_blanked() {
+    for (text, references) in [
+        ("price({ price: 4 })", 1),
+        ("price({ a: 1, price: 4 })", 1),
+        ("price([{ price: 4 }])", 1),
+        ("const o = { price: 4 }; price(o)", 1),
+        ("price({ nested: { price: 4 } })", 1),
+        // A shorthand, a value, a ternary arm, a typed parameter and a
+        // label keep their mention.
+        ("price({ price })", 2),
+        ("price({ f: price })", 2),
+        ("price(c ? price : other)", 2),
+        ("each((a, price: number) => price(a))", 2),
+        ("() => { price: for (;;) { break price; } }", 2),
+        ("c ? { price: 1 } : 2", 1),
+    ] {
+        let blanked = blank_object_keys(text, "price");
+        assert_eq!(blanked.len(), text.len(), "{text}");
+        assert_eq!(
+            owner_reference_count(&blanked, "price"),
+            references,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn only_a_plain_member_read_off_a_parameter_is_blanked() {
+    for (text, references) in [
+        ("return item.price;", 0),
+        ("return item.price * item.count;", 0),
+        ("return other.price;", 1),
+        ("return item.price(null);", 1),
+        ("return a.item.price;", 1),
+        ("return item?.price;", 1),
+        ("return item.prices;", 0),
+        ("return price(item);", 1),
+    ] {
+        let blanked = blank_parameter_members(text, "price", &["item"]);
+        assert_eq!(
+            owner_reference_count(&blanked, "price"),
+            references,
+            "{text}"
+        );
+    }
 }

@@ -280,15 +280,36 @@ fn an_owner_that_runs_again_inside_the_tested_call_keeps_the_ladder_result() -> 
 }
 
 #[test]
-fn a_comparison_that_opens_a_continuation_line_is_not_read_as_an_operand() -> Result<(), String> {
-    // `ok &&` on the line above makes `a >= 18` a whole operand, but the
-    // changed line alone cannot tell that from `base +` above it, where the
-    // comparison would be `(base + a) >= 18`. The operand rule leaves it.
+fn a_comparison_that_opens_a_continuation_line_is_read_from_the_line_above() -> Result<(), String> {
+    // #19444: `ok &&` on the line above makes `a >= 18` a whole operand, and
+    // `)` on the line below closes it. `f(50)` is true before and after the
+    // change, so the far input does not expose the edit. This case read
+    // `exposed` while the operand rule saw the changed line alone and could
+    // not tell `ok &&` from `base +` above it.
     let finding = finding_for(
         "  return (\n    ok &&\n    a >= 18\n  );",
         "expect(f(50)).toBe(true);",
     )?;
+    assert_eq!(class_of(&finding)?, "weakly_exposed");
+    // The boundary input still exposes it.
+    let finding = finding_for(
+        "  return (\n    ok &&\n    a >= 18\n  );",
+        "expect(f(18)).toBe(true);",
+    )?;
     assert_eq!(class_of(&finding)?, "exposed");
+    // `+` above the line makes the comparison `(n + a) >= 18`: `f(17)` is
+    // true before the change and false after it, and the comparison-only
+    // reading does not claim the line.
+    let finding = finding_for(
+        "  return (\n    1 +\n    a >= 18\n  );",
+        "expect(f(17)).toBe(true);",
+    )?;
+    assert!(
+        !finding
+            .to_string()
+            .contains("the two comparisons treat alike"),
+        "{finding}"
+    );
     Ok(())
 }
 

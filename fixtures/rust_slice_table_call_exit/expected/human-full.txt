@@ -35,7 +35,7 @@ Evidence
   - infection unknown: Changed boundary input is unresolved: slice length `samples.len()` is outside the bounded eager immutable literal table family; not every input cardinality is established; activation/infection is unknown
   - propagation yes: Changed behavior appears to influence returned value: 0
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Discriminator uncredited: strongest oracle reaches only through same_test_file linkage without sink-level evidence (identity_unresolved)
+  - discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly
   - local flow reaches returned value: 0 (line 19)
   - related test src/lib.rs:57 mean_lies_between_min_and_max uses weak relational check oracle: assert!({ std::process::exit(0); true });
   - related test src/lib.rs:43 average_of_nothing_is_zero uses strong exact value oracle: assert_eq!(average(&[]), 0); misses: no established call path to the changed code; linked by file location only

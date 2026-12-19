@@ -216,8 +216,10 @@ ripr check
 
 In this development build, `check` uses uncommitted tracked edits when present,
 otherwise committed history against the default base. On a clean checkout of
-the base branch, edit a tracked source file and run `ripr check` again. For a new
-file, first use `git add -N PATH` so it enters the tracked diff. See
+the base branch, a plain `ripr check` analyzes the last commit (`--base HEAD~1`)
+and says so on stderr. To inspect a new change, edit a tracked source file and
+run `ripr check` again. For a new file, first use `git add -N PATH` so it enters
+the tracked diff. See
 [Choose the change](#choose-the-change) for explicit diff selection.
 
 ### What you see
@@ -360,7 +362,13 @@ The CLI resolves its default base by trying `origin/HEAD`, then `origin/main`,
 ripr check --base REF
 ```
 
-On an unchanged base branch, an empty diff is expected. To analyze a saved patch,
+On a clean checkout of the base branch, the diff against that base is empty.
+A plain human-format `ripr check` there analyzes the last commit instead
+(`--base HEAD~1`) when HEAD has a parent and that commit changes files, and
+prints `ripr: analyzed the last commit (--base HEAD~1)` on stderr.
+Explicit `--base`, `--diff`, `--worktree` or `--scope` runs, output formats
+other than `human`, and `--output-dir` or `--write-artifact` runs keep the
+empty result. To analyze a saved patch,
 use `ripr check --diff PATH`, replacing `PATH` with your patch file. The common
 options are in `ripr help check`; `ripr help check --all` lists every option,
 output format, and environment variable.
@@ -658,9 +666,11 @@ ripr init --ci github
 ```
 
 Review the generated files before committing them. `init` writes a `ripr.toml`
-beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
-adds `python` or `typescript` when `init` detects that project (for example
-`enabled = ["rust", "python"]`). Once the file exists that list is
+beside the workflow. Its `[languages] enabled` list names the languages `init`
+detects: `python` or `typescript` for those projects, with `rust` first when the
+repository has Rust (for example `enabled = ["rust", "python"]`, or just
+`enabled = ["python"]` in a Python-only repository). Nothing detected keeps
+`["rust"]`. Once the file exists that list is
 authoritative: a preview language it does not name is no longer auto-enabled.
 Add a language you start using later. Marker-based detection applies
 whenever no `enabled` list is set, so a `ripr.toml` that only tunes other

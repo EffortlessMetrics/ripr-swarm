@@ -1,8 +1,9 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::{
     ActivationEvidence, Unconfirmed, annotate_related_test_misses,
-    bound_identifiers_from_owner_calls, exact_oracle_aligns_with_sink,
-    mark_ok_only_pins_not_observing, oracle_binds_sink_identity, oracle_text_aligns_with_sink,
-    sink_kind_corresponds, strong_assertion_observes_owner_result,
+    bound_identifiers_from_owner_calls, closure_parameter_at, exact_oracle_aligns_with_sink,
+    mark_ok_only_pins_not_observing, occurrence_in_arm_body, oracle_binds_sink_identity,
+    oracle_text_aligns_with_sink, sink_kind_corresponds, strong_assertion_observes_owner_result,
     swaps_one_error_variant_for_another,
 };
 use crate::analysis::classifier::evidence::ClassifiedProbeEvidence;
@@ -876,6 +877,7 @@ fn alignment(
     exact_oracle_aligns_with_sink(
         &probe(family, expression),
         Some("calculate"),
+        false,
         &paired,
         &evidence(sinks, related_tests),
     )
@@ -956,7 +958,7 @@ fn name_only_relation_cannot_align_an_exact_oracle_beside_a_reaching_test() {
         if with_reaching {
             paired.push((&reaching, RelationReason::DirectOwnerCall));
         }
-        exact_oracle_aligns_with_sink(&probe, Some("calculate"), &paired, &evidence)
+        exact_oracle_aligns_with_sink(&probe, Some("calculate"), false, &paired, &evidence)
     };
     assert!(aligns(RelationReason::DirectOwnerCall, true), "setup");
     assert!(
@@ -1170,7 +1172,8 @@ fn alignment_fails_closed_without_test_body_or_owner() {
         "amount",
         "assert_eq!(amount, 3)",
         None,
-        "let amount = calculate(5);"
+        "let amount = calculate(5);",
+        false
     ));
 }
 
@@ -1179,20 +1182,23 @@ fn owner_binding_scan_handles_mut_and_fails_closed_on_patterns() {
     assert_eq!(
         bound_identifiers_from_owner_calls(
             "let mut result = calculate(5); let other = helper();",
-            "calculate"
+            "calculate",
+            false
         ),
         vec!["result".to_string()]
     );
     // `let Some(x) = calculate()` is a pattern: the bound name is not
     // textually derivable, so nothing is credited.
     assert!(
-        bound_identifiers_from_owner_calls("let Some(x) = calculate();", "calculate").is_empty()
+        bound_identifiers_from_owner_calls("let Some(x) = calculate();", "calculate", false)
+            .is_empty()
     );
     // A longer identifier ending in the owner name is not an owner call.
     assert!(!oracle_binds_sink_identity(
         "assert_eq!(other, Ok(amount))",
         "let other = recalculate(5);",
-        Some("calculate")
+        Some("calculate"),
+        false
     ));
 }
 
@@ -1231,7 +1237,8 @@ fn owner_result_observation_requires_bound_strong_assertion() {
     );
     assert!(strong_assertion_observes_owner_result(
         &paired(&bound),
-        Some("calculate")
+        Some("calculate"),
+        false
     ));
     // A strong assertion on an unrelated value does not, even
     // when the test calls the owner.
@@ -1241,7 +1248,8 @@ fn owner_result_observation_requires_bound_strong_assertion() {
     );
     assert!(!strong_assertion_observes_owner_result(
         &paired(&unbound),
-        Some("calculate")
+        Some("calculate"),
+        false
     ));
     // A weak assertion on the bound result does not qualify.
     let mut weak_assertion = strong("assert_eq!(err, cancelled_error());");
@@ -1252,47 +1260,56 @@ fn owner_result_observation_requires_bound_strong_assertion() {
     );
     assert!(!strong_assertion_observes_owner_result(
         &paired(&weak),
-        Some("calculate")
+        Some("calculate"),
+        false
     ));
     // No owner means no binding to observe through.
     assert!(!strong_assertion_observes_owner_result(
         &paired(&bound),
-        None
+        None,
+        false
     ));
 }
 
 #[test]
 fn owner_binding_scan_never_treats_a_wildcard_as_a_bound_name() {
     for body in ["let _ = tax(100);", "let _: i64 = tax(100);"] {
-        assert!(bound_identifiers_from_owner_calls(body, "tax").is_empty());
+        assert!(bound_identifiers_from_owner_calls(body, "tax", false).is_empty());
         assert!(!oracle_binds_sink_identity(
             "assert!(matches!(Some(100), Some(_)))",
             body,
-            Some("tax")
+            Some("tax"),
+            false
         ));
     }
     // Leading underscores are legal bindings, not wildcard patterns.
     for name in ["_amount", "__"] {
         let body = format!("let {name} = tax(100);");
         assert_eq!(
-            bound_identifiers_from_owner_calls(&body, "tax"),
+            bound_identifiers_from_owner_calls(&body, "tax", false),
             vec![name.to_string()]
         );
         assert!(oracle_binds_sink_identity(
             &format!("assert_eq!({name}, 8)"),
             &body,
-            Some("tax")
+            Some("tax"),
+            false
         ));
     }
     // Discarding a separate call must not invalidate a real binding.
     assert_eq!(
-        bound_identifiers_from_owner_calls("let amount = tax(100); let _ = tax(200);", "tax"),
+        bound_identifiers_from_owner_calls(
+            "let amount = tax(100); let _ = tax(200);",
+            "tax",
+            false
+        ),
         vec!["amount".to_string()]
     );
     assert!(oracle_binds_sink_identity(
         "assert_eq!(tax(100), 8)",
         "let _ = tax(200);",
-        Some("tax")
+        Some("tax"),
+        false
     ));
     // An outer-scope type alias can share the local's name. Its use in a
     // wildcard annotation must not create a false shadowing event.
@@ -1308,14 +1325,15 @@ fn owner_binding_scan_never_treats_a_wildcard_as_a_bound_name() {
     ] {
         let body = format!("let amount = tax(100); {discarded}");
         assert_eq!(
-            bound_identifiers_from_owner_calls(&body, "tax"),
+            bound_identifiers_from_owner_calls(&body, "tax", false),
             vec!["amount".to_string()],
             "{discarded}"
         );
         assert!(oracle_binds_sink_identity(
             "assert_eq!(amount, 8)",
             &body,
-            Some("tax")
+            Some("tax"),
+            false
         ));
     }
     // A real binding or an initializer-side write still changes the value.
@@ -1324,7 +1342,27 @@ fn owner_binding_scan_never_treats_a_wildcard_as_a_bound_name() {
         "let mut amount = tax(100); let _: amount = { amount = 0; tax(200) };",
         "let mut amount = tax(100); let _: Option<Box<dyn Iterator<Item = &mut amount>>> = { amount = 0; None };",
     ] {
-        assert!(bound_identifiers_from_owner_calls(body, "tax").is_empty());
+        assert!(bound_identifiers_from_owner_calls(body, "tax", false).is_empty());
+    }
+}
+
+#[test]
+fn owner_binding_scan_drops_a_name_rewritten_through_an_index() {
+    // #17998: an index write rewrites the owner-bound value. Plain `=` is also
+    // covered by the destructuring-assignment guard; the compound and
+    // computed-index forms reach only the `name[..] <op>=` rule.
+    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax", false);
+    assert_eq!(
+        bound("let mut amount = tax(100); assert_eq!(amount[0], 90);"),
+        vec!["amount".to_string()]
+    );
+    for body in [
+        "let mut amount = tax(100); amount[0] += 1; assert_eq!(amount[0], 90);",
+        "let mut amount = tax(100); amount[0] = 5; assert_eq!(amount[0], 5);",
+        "let mut amount = tax(100); amount[1 - 1] = 5; assert_eq!(amount[0], 5);",
+        "let mut amount = tax(100); amount[0] <<= 1; assert_eq!(amount[0], 90);",
+    ] {
+        assert!(bound(body).is_empty(), "{body}");
     }
 }
 
@@ -1332,7 +1370,7 @@ fn owner_binding_scan_never_treats_a_wildcard_as_a_bound_name() {
 fn owner_binding_scan_drops_a_name_the_body_rebinds() {
     // #6973: the covered rebinding forms fail closed; controls keep the
     // owner binding when no covered form rebinds it.
-    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax");
+    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax", false);
     assert_eq!(
         bound("let amount = tax(100); assert_eq!(amount, 90);"),
         vec!["amount".to_string()]
@@ -1414,6 +1452,13 @@ fn owner_binding_scan_drops_a_name_the_body_rebinds() {
             "block initializer discarding the owner call",
             "let mut amount = tax(1); amount = { let x = 0; tax(2); 0 }; assert_eq!(amount, 0);",
         ),
+        (
+            // #17998: a block initializer is no longer read as the owner's
+            // result, even when its tail is the owner call; the missed credit
+            // is deliberate (see `value_from_owner`).
+            "block tail is the owner call",
+            "let amount = { tax(100) }; assert_eq!(amount, 90);",
+        ),
     ] {
         assert!(bound(body).is_empty(), "{label}: {body}");
     }
@@ -1449,10 +1494,6 @@ fn owner_binding_scan_drops_a_name_the_body_rebinds() {
         (
             "compound write on another receiver",
             "let amount = tax(100); other.amount += 1; assert_eq!(amount, 90);",
-        ),
-        (
-            "block tail is the owner call",
-            "let amount = { tax(100) }; assert_eq!(amount, 90);",
         ),
         (
             "quoted loop",
@@ -1491,18 +1532,20 @@ fn owner_binding_scan_drops_a_name_the_body_rebinds() {
     assert!(!oracle_binds_sink_identity(
         "assert_eq!(amount, 0)",
         "let amount = tax(100); let amount = 0;",
-        Some("tax")
+        Some("tax"),
+        false
     ));
     assert!(oracle_binds_sink_identity(
         "assert_eq!(amount, 90)",
         "let amount = tax(100);",
-        Some("tax")
+        Some("tax"),
+        false
     ));
 }
 
 #[test]
 fn owner_binding_scan_distinguishes_for_loop_field_labels_from_bindings() {
-    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax");
+    let bound = |body: &str| bound_identifiers_from_owner_calls(body, "tax", false);
     assert!(
         bound("let amount = tax(100); for Record { amount: amount } in records { assert_eq!(amount, 0); }")
             .is_empty(),
@@ -1526,6 +1569,7 @@ fn error_alignment_rejects_near_name_variant_tokens() {
         "assert_eq!(err, CalcError::TooLarge)",
         Some("calculate"),
         "let err = calculate(5).unwrap_err();",
+        false
     ));
     assert!(!oracle_text_aligns_with_sink(
         "return Err(CalcError::TooLarge);",
@@ -1534,6 +1578,7 @@ fn error_alignment_rejects_near_name_variant_tokens() {
         "assert_eq!(err, CalcError::TooLarger)",
         Some("calculate"),
         "let err = calculate(5).unwrap_err();",
+        false
     ));
     // A sibling variant of the same enum does not align an error sink.
     assert!(!oracle_text_aligns_with_sink(
@@ -1543,6 +1588,7 @@ fn error_alignment_rejects_near_name_variant_tokens() {
         "assert_eq!(err, CalcError::Negative)",
         Some("calculate"),
         "let err = calculate(5).unwrap_err();",
+        false
     ));
 }
 
@@ -1555,6 +1601,7 @@ fn refused_assertion_next_step_offers_a_static_limit_only_for_a_limit_refusal() 
         reason: "reason".to_string(),
         calls_owner,
         is_analyzer_limit,
+        is_always_failing: false,
     };
     let limit = refused_assertion_next_step(
         Some(&note(true, true)),
@@ -1595,5 +1642,69 @@ fn refused_assertion_next_step_offers_a_static_limit_only_for_a_limit_refusal() 
             refused_assertion_next_step(unrelated.as_ref(), "assert_eq", "changed returned value")
                 .starts_with("Establish that the test is collected")
         );
+    }
+}
+
+#[test]
+fn refused_assertion_next_step_names_an_always_failing_statement_as_a_test_defect() {
+    use super::{AssertionRefusalNote, refused_assertion_next_step};
+    let note = AssertionRefusalNote {
+        macro_name: "assert_eq".to_string(),
+        location: "`assert_eq!` in t at tests/t.rs:3".to_string(),
+        reason: "reason".to_string(),
+        calls_owner: true,
+        is_analyzer_limit: false,
+        is_always_failing: true,
+    };
+    let step = refused_assertion_next_step(Some(&note), "assert_eq", "changed returned value");
+    assert!(step.contains("Remove or fix the statement that fails on every run"));
+    assert!(!step.contains("make the check run on every default test run"));
+}
+
+/// `|amount|` opens a closure parameter list only after an opener; `a | amount
+/// | b` is a bitwise or and rebinds nothing (#17998).
+#[test]
+fn closure_parameter_at_rejects_bitwise_or_operands() {
+    let locate = |text: &str| {
+        text.find("amount")
+            .is_some_and(|at| closure_parameter_at(text, at, at + "amount".len()))
+    };
+    assert!(locate("|amount| amount + 1"));
+    assert!(locate("let f = |amount: i32| amount;"));
+    assert!(locate("run(1, move |amount| amount)"));
+    assert!(!locate("a | amount | b"));
+    assert!(!locate("let x = a | amount | b;"));
+    assert!(!locate("a || amount || b"));
+}
+
+#[test]
+fn name_in_an_earlier_arm_body_is_not_a_match_arm_pattern() {
+    let body_text = "match x {\n Some(_) => assert_eq!(amount, 90),\n None => {}\n}";
+    let at = body_text.find("amount").unwrap_or(0);
+    assert!(occurrence_in_arm_body(body_text, at));
+
+    let block = "match x {\n Some(_) => {\n assert_eq!(amount, 90);\n }\n None => {}\n}";
+    assert!(occurrence_in_arm_body(
+        block,
+        block.find("amount").unwrap_or(0)
+    ));
+
+    // Arm heads, including a name in a tuple after a comma, are not bodies.
+    for head in [
+        "match x {\n A => 1,\n Some(amount) => 2,\n}",
+        "match x {\n A => 1,\n (Some(amount), other) => 2,\n}",
+        "match x {\n A => 1,\n (other, Some(amount)) => 2,\n}",
+        "match x {\n A => {}\n Some(amount) if amount > 1 => 2,\n}",
+        "match x {\n Some(amount) => 2,\n}",
+        // First arm head of a nested match inside an outer arm body.
+        "match a { X => match b { Some(amount) => 1, _ => {} }, _ => {} }",
+        "match a { X => {} Y => match b { (amount, y) => 1, _ => {} }, _ => {} }",
+        "match a { X => f(|v| match v { Some(amount) => 1, _ => 2 }), _ => {} }",
+        // A comment `=>` or a string bracket must not fake an arm boundary.
+        "match x {\n A => 1, // x => y\n Some(amount) => 2,\n}",
+        "match x {\n A => f(\"(\"),\n Some(amount) => 2,\n}",
+    ] {
+        let at = head.find("amount").unwrap_or(0);
+        assert!(!occurrence_in_arm_body(head, at), "{head}");
     }
 }

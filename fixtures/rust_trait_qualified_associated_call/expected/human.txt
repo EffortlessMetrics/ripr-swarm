@@ -25,7 +25,7 @@ Start here:
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach make: makes
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
+    - 6 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

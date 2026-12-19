@@ -8,6 +8,8 @@ use super::text::{
 };
 use crate::domain::*;
 
+mod deferred_body;
+
 pub(in crate::analysis) fn propagation_evidence(
     probe: &Probe,
     flow_sinks: &[FlowSinkFact],
@@ -135,6 +137,23 @@ fn integrated_direct_family(family: &ProbeFamily) -> bool {
     )
 }
 
+/// A paired whole-function arm already carries the parser's return location.
+pub(in crate::analysis) fn diff_flow_sinks(
+    probe: &Probe,
+    owner: Option<&FunctionSummary>,
+    paired_whole_function_arm: bool,
+) -> Vec<FlowSinkFact> {
+    if paired_whole_function_arm && !constructs_result_error(&probe.expression) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&probe.expression),
+            probe.location.line,
+            owner.map(|function| function.id.clone()),
+        )];
+    }
+    local_flow_sinks(probe, owner)
+}
+
 pub(in crate::analysis) fn local_flow_sinks(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
@@ -147,6 +166,19 @@ pub(in crate::analysis) fn local_flow_sinks(
             probe.location.line,
             owner.clone(),
         )],
+        // #18694: an error built inside a closure or `async` block is that
+        // body's value; the owner may never run it, so the owner's exit pins
+        // cannot witness it.
+        ProbeFamily::ErrorPath
+            if deferred_body::error_built_in_closure_or_async_block(probe, owner_fn) =>
+        {
+            vec![flow_sink(
+                FlowSinkKind::Unknown,
+                "error value is built in a closure or async block, not returned by the owner; propagation unknown",
+                probe.location.line,
+                owner.clone(),
+            )]
+        }
         ProbeFamily::ErrorPath => vec![flow_sink(
             FlowSinkKind::ErrorVariant,
             error_path_sink_text(probe, owner_fn),
@@ -595,7 +627,13 @@ fn return_value_reading(
         // #15274: an arm value of a one-line tail `if` (`if c { None } else
         // { None }`) is itself the returned value, as it is when rustfmt puts
         // the arm on a line of its own; the whole `if` on the line is not.
+        // A whole function on the line is read here only as a standalone
+        // `if`: its paired arm edit already carries the arm's sink
+        // (`diff_flow_sinks`), and an unpaired probe spelled like an arm (a
+        // guard operand `Some(3)` beside a `{ Some(3) }` arm) must not borrow
+        // that arm's sink (#15529).
         if return_fact.line == probe.location.line
+            && return_fact.text.trim_start().starts_with("if ")
             && inline_tail_if_has_arm(&return_fact.text, &probe.expression)
         {
             return (

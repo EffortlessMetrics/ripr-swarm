@@ -187,7 +187,7 @@ fn runner_setup_mocks(
     config_dirs.insert(String::new());
     for config_dir in config_dirs {
         for (name, key) in [("package.json", Some("jest")), ("jest.config.json", None)] {
-            let Ok(text) = read_config_capped(&root.join(&config_dir).join(name)) else {
+            let Ok(text) = read_config_capped(root, &root.join(&config_dir).join(name)) else {
                 continue;
             };
             if !SETUP_KEYS.iter().any(|key| text.contains(key)) {
@@ -338,7 +338,7 @@ fn setup_file_facts(
     let source: &str = match sources.get(file) {
         Some(source) => source,
         None => {
-            owned = read_config_capped(&root.join(file)).ok()?;
+            owned = read_config_capped(root, &root.join(file)).ok()?;
             &owned
         }
     };
@@ -537,13 +537,21 @@ fn json_strings(value: &serde_json::Value, out: &mut Vec<String>) {
 /// The workspace file a module path names: itself, with a module extension,
 /// or its `index` module. A source the run already read wins; otherwise the
 /// file must exist on disk.
-fn resolve_module_file(
+pub(super) fn resolve_module_file(
     root: &Path,
     sources: &HashMap<String, &String>,
     path: &str,
 ) -> Option<String> {
+    module_file_candidates(path)
+        .into_iter()
+        .find(|candidate| sources.contains_key(candidate) || root.join(candidate).is_file())
+}
+
+/// The workspace paths a module path can name, in resolution order: itself,
+/// with a module extension, or its `index` module. Empty for an empty path.
+pub(super) fn module_file_candidates(path: &str) -> Vec<String> {
     if path.is_empty() {
-        return None;
+        return Vec::new();
     }
     let mut candidates = vec![path.to_string()];
     // `./setup.js` in a TypeScript project names `setup.ts`.
@@ -562,8 +570,6 @@ fn resolve_module_file(
         candidates.push(format!("{path}/index.{extension}"));
     }
     candidates
-        .into_iter()
-        .find(|candidate| sources.contains_key(candidate) || root.join(candidate).is_file())
 }
 
 /// The directory part of a normalized workspace-relative path (`""` at the

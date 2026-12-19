@@ -8,13 +8,14 @@
   "hard_case": false,
   "truth": "partially_discriminated",
   "ideal_verdict": "gap",
-  "observed_verdict": "limited",
+  "observed_verdict": "gap",
   "followed_retarget": false,
   "changed_since_labeling": true,
   "observed_classifications": [
-    "infection_unknown"
+    "infection_unknown",
+    "reachable_unrevealed"
   ],
-  "outcome": "abstained",
+  "outcome": "ideal",
   "contradictions": [],
   "findings_scored": 2,
   "findings_contradicted": 0,

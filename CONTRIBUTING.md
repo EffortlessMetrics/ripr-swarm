@@ -269,6 +269,16 @@ The preflight output identifies its evidence reset; ordinary `setup:check` and
 the standalone report remain read-only and preserve existing receipts. Failure
 to start Node or to invalidate the named files is not a completed setup attempt.
 
+If setup stops at `Resolving version` with `AggregateError`, check
+`editor_host_acquisition` in `npm run setup:check`. The report distinguishes
+general proxy settings (`proxy_configured`) from the npm variables the locked
+VS Code downloader reads (`npm_proxy_configured`). If your network requires
+a proxy, confirm that the npm script receives the approved `npm_config_https_proxy`
+or `npm_config_proxy` setting for the update and download hosts. Check your
+network's bypass rules and certificate requirements before changing settings.
+Keep proxy URLs and credentials out of logs. Rerun `setup:verify-editor`
+to check the connection and host. Setup does not change proxy settings.
+
 ### Explicit full-development validation
 
 On a prepared Linux source checkout, the opt-in coordinator invokes the existing

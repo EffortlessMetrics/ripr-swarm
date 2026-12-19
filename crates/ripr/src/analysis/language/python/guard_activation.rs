@@ -25,7 +25,7 @@ use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
     CallRow, canonical_decimal, literals_equal, resolve_operand, simple_comparison_operands,
-    strong_owner_call_rows_with_gaps, unrebound_constants,
+    strong_owner_call_rows_expanding_loops, unrebound_constants,
 };
 use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
@@ -46,6 +46,9 @@ pub(super) struct GuardedArmGap {
     /// The gap is not an untaken arm: every strong assertion reads the owner
     /// only through a further method call (`arm_activation.rs`, #9429).
     pub(super) chained_receiver: bool,
+    /// The changed line sits in a clause no input can run (an `else` behind
+    /// a `try` body that always returns), so no test input is missing.
+    pub(super) no_input_runs: bool,
 }
 
 /// Evidence that a changed line sits inside guarding arm(s) no strong
@@ -169,11 +172,28 @@ fn guarded_arm_gap(
             .cloned()
             .collect()
     };
-    let readable_exits = readable_whole(&early_exits);
-    let readable_chains = readable_whole(&else_chains);
+    // `p in COLORS` on a module tuple constant reads as the display it
+    // names (`membership_constant.rs`); any other condition is unchanged.
+    let spelled = |list: Vec<(usize, String)>| -> Vec<(usize, String)> {
+        list.into_iter()
+            .map(|(line, condition)| {
+                let condition = super::membership_constant::spell_module_tuples(
+                    &condition,
+                    line,
+                    owner,
+                    owner_source,
+                    related_candidates,
+                );
+                (line, condition)
+            })
+            .collect()
+    };
+    let readable_guards = spelled(readable_guards);
+    let readable_exits = spelled(readable_whole(&early_exits));
+    let readable_chains = spelled(readable_whole(&else_chains));
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
-        strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
+        strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
     if rows.is_empty() {
         // No strong related test binds a readable literal input, so static
         // evidence cannot see reachability either way; the existing oracle
@@ -334,6 +354,7 @@ fn guarded_arm_gap(
         observed_values,
         reason,
         chained_receiver: false,
+        no_input_runs: false,
     })
 }
 
@@ -360,8 +381,14 @@ pub(super) fn python_guard_entered_by_every_call(
         return false;
     }
     let constants = unrebound_constants(owner, related_candidates);
-    let (rows, gaps) =
-        strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
+    // A credit on rows that enter the guard: a second run of the owner
+    // takes none of those rows away (#19548).
+    let (rows, gaps) = super::boundary::strong_owner_call_rows_as_written(
+        owner,
+        &constants,
+        related_candidates,
+        focus,
+    );
     if rows.is_empty() || gaps {
         return false;
     }
@@ -806,8 +833,9 @@ pub(super) fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
     mask
 }
 
-/// Conditions of simple `if X:` statements in the changed line's own block
-/// that precede it and always leave the owner (`return`/`raise` as the last
+/// Conditions of simple `if X:` statements that precede the changed line in
+/// its own block, or precede the header of a block that encloses it, and
+/// always leave the owner (`return`/`raise` as the last
 /// body statement, no `elif`/`else` chain). The changed line runs only for
 /// inputs that fail every such condition. Anything the reader cannot place
 /// honestly yields no entry, which keeps the existing verdict.
@@ -821,7 +849,7 @@ fn early_exit_conditions(
     let Some(changed_index) = changed_line.checked_sub(1) else {
         return Vec::new();
     };
-    let (Some(changed), Some(block_indent)) =
+    let (Some(changed), Some(mut block_indent)) =
         (lines.line(changed_index), lines.indent(changed_index))
     else {
         return Vec::new();
@@ -848,13 +876,26 @@ fn early_exit_conditions(
             continue;
         }
         if indent < block_indent {
-            // Left the changed line's block; enclosing levels are not read.
-            break;
+            // The header of the enclosing block (#17965). An exit that
+            // precedes it in its own block leaves the owner before the
+            // header runs, so the walk continues one level out. A line that
+            // is not a block header (a wrapped statement's first line) cannot
+            // be placed, and the read stops there.
+            if !super::arm_activation::strip_comment(trimmed)
+                .trim_end()
+                .ends_with(':')
+            {
+                break;
+            }
+            block_indent = indent;
+            continue;
         }
         if indent > block_indent {
             continue;
         }
-        let Some(condition) = trimmed
+        // A trailing comment on the header (`if n >= 90:  # top grade`) is
+        // not part of the condition.
+        let Some(condition) = super::arm_activation::strip_comment(trimmed)
             .strip_prefix("if ")
             .and_then(|rest| rest.trim_end().strip_suffix(':'))
         else {
@@ -1274,11 +1315,116 @@ pub(super) fn parameter_rebound_before(
         if line_rebinds_parameter(trimmed, name) {
             return true;
         }
-        if for_target_rebinds(trimmed, name) {
+        if for_target_rebinds(trimmed, name)
+            || header_target_rebinds(trimmed, name)
+            || import_binds(trimmed, name)
+            || inline_suite(trimmed).is_some_and(|suite| import_binds(suite, name))
+        {
             return true;
         }
     }
     false
+}
+
+/// True when a statement header on `trimmed` may bind `name` in a way the
+/// assignment reading misses (#19502): an `as name` target that is not the
+/// last thing before the colon (`with a() as name, b():`, a parenthesized
+/// `with` item on its own line, `case [_, _] as name if ..:`), a capture in
+/// a `case` pattern (`case (name,):`, `case {"k": name}:`, `case [*name]:`),
+/// and an `async for` target. Only for a reader whose every use of a
+/// rebinding is a refusal: any bare mention of the name on a line that
+/// starts with `case` counts (a value the pattern's guard reads, a call
+/// statement `case(name)`, `case = name`), as does ` as name` in a string.
+fn header_target_rebinds(trimmed: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix("async ")
+        && for_target_rebinds(rest.trim_start(), name)
+    {
+        return true;
+    }
+    // `case` as a whole word: `case [x]:`, `case[x]:`, `case{"k": x}:`.
+    let case_line = trimmed.strip_prefix("case").is_some_and(|rest| {
+        rest.bytes()
+            .next()
+            .is_some_and(|byte| !is_identifier_byte(byte))
+    });
+    let bytes = trimmed.as_bytes();
+    let mut search = 0;
+    while let Some(offset) = trimmed[search..].find(name) {
+        let start = search + offset;
+        let end = start + name.len();
+        search = end;
+        if start > 0 && (is_identifier_byte(bytes[start - 1]) || bytes[start - 1] == b'.') {
+            continue;
+        }
+        if bytes.get(end).is_some_and(|byte| is_identifier_byte(*byte)) {
+            continue;
+        }
+        if case_line {
+            return true;
+        }
+        // `as name`, and a name inside a bracketed target list
+        // (`as (name, other)`, `as[name]`, `as ((a, b), name)`).
+        let before = trimmed[..start].trim_end();
+        let direct = before.len() != trimmed[..start].len() && ends_with_word_as(before);
+        if direct || inside_as_target_list(&trimmed[..start]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the end of `before` lies inside a bracket opened right after a
+/// keyword `as` (optional whitespace between) and not closed since: the
+/// next name is then one of that `as` clause's targets. Brackets are
+/// balanced, so a nested target list (`as ((a, b), name)`) still counts and
+/// a later item (`as (a, b), other(name)`) does not.
+fn inside_as_target_list(before: &str) -> bool {
+    let bytes = before.as_bytes();
+    let mut at = 0;
+    while let Some(offset) = before[at..].find("as") {
+        let keyword = at + offset;
+        at = keyword + 2;
+        if keyword > 0 && is_identifier_byte(bytes[keyword - 1]) {
+            continue;
+        }
+        let opener = before[at..]
+            .find(|ch: char| !ch.is_whitespace())
+            .map(|skip| at + skip);
+        let Some(opener) = opener.filter(|&opener| matches!(bytes[opener], b'(' | b'[')) else {
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut open = true;
+        for &byte in &bytes[opener..] {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        open = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if open {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `text` ends in the keyword `as` (not `has`, `alias`).
+fn ends_with_word_as(text: &str) -> bool {
+    text.strip_suffix("as").is_some_and(|head| {
+        head.as_bytes()
+            .last()
+            .is_none_or(|byte| !is_identifier_byte(*byte))
+    })
 }
 
 /// True when a `for` header's targets bind `name`: `for name in ..`,
@@ -1377,17 +1523,26 @@ pub(super) fn owner_binding_lines<'a>(
     // Rescanning the whole owner per line made such diffs quadratic (#16443),
     // so the last owner's answers are kept by name as byte ranges of its own
     // source text, and rebuilt as slices of the caller's identical text.
+    // The scan reads only lines before `owner.end_line`, so the text through
+    // the end of that line is its whole input: the cache keys on it, and a
+    // module's unrelated tail is neither copied nor compared.
+    let prefix_end = owner
+        .end_line
+        .checked_sub(1)
+        .and_then(|last| owner_source.match_indices('\n').nth(last))
+        .map_or(owner_source.len(), |(offset, _)| offset + 1);
+    let prefix = owner_source.get(..prefix_end).unwrap_or(owner_source);
     LAST_OWNER_BINDINGS.with_borrow_mut(|last| {
         let entry = match last {
             Some(entry)
                 if entry.start_line == owner.start_line
                     && entry.end_line == owner.end_line
-                    && entry.source == owner_source =>
+                    && entry.source == prefix =>
             {
                 entry
             }
             _ => last.insert(OwnerBindings {
-                source: owner_source.to_owned(),
+                source: prefix.to_owned(),
                 start_line: owner.start_line,
                 end_line: owner.end_line,
                 by_name: HashMap::new(),
@@ -1396,7 +1551,7 @@ pub(super) fn owner_binding_lines<'a>(
         let ranges = entry
             .by_name
             .entry(name.to_owned())
-            .or_insert_with(|| scan_owner_binding_lines(owner_source, owner, name));
+            .or_insert_with(|| scan_owner_binding_lines(prefix, owner, name));
         ranges
             .iter()
             .filter_map(|(index, range)| Some((*index, owner_source.get(range.clone())?)))
@@ -1415,6 +1570,13 @@ thread_local! {
     static LAST_OWNER_BINDINGS: std::cell::RefCell<Option<OwnerBindings>> = const { std::cell::RefCell::new(None) };
     #[cfg(test)]
     pub(super) static OWNER_BINDING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Length of the text the owner-binding cache holds, for tests that pin
+/// that a module's tail is not kept.
+#[cfg(test)]
+fn cached_owner_binding_source_len() -> Option<usize> {
+    LAST_OWNER_BINDINGS.with_borrow(|last| last.as_ref().map(|entry| entry.source.len()))
 }
 
 fn scan_owner_binding_lines(
@@ -1559,6 +1721,13 @@ fn eval_comparison(
     owner_start: usize,
 ) -> Option<bool> {
     let (start, len) = comparison_operator(text)?;
+    // `size < 1024**3` reads as `size < 1073741824` (`integer_expression.rs`);
+    // any other comparison is unchanged.
+    let folded = super::integer_expression::fold_comparison_operands(text, start, len);
+    let (text, start) = match &folded {
+        Some((folded, start)) => (folded.as_str(), *start),
+        None => (text, start),
+    };
     let (left, right) = simple_comparison_operands(text, start, len)?;
     for operand in [&left, &right] {
         // A bare name the owner rebinds before the guard reads a different

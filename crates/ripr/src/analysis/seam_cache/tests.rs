@@ -420,7 +420,8 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.69 -> 1.70: property macro binding-only identifiers (#10864).
     // 1.70 -> 1.71: expect-test fallback assertions require their receiver (#7878).
     // 1.71 -> 1.72: `Err(..)` payload error-path shape for any type name (#18664).
-    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.72");
+    // 1.72 -> 1.73: method `.expect` in macro args not an `expect!` binding (#7901).
+    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.73");
     // 1.4 -> 1.5: metadata-sourced harness validation (#3634) flips
     // verdicts for workspaces the manifest emulation approximated.
     // 1.5 -> 1.6: the #3636 reachability authority excludes
@@ -3939,10 +3940,10 @@ fn package_led_javascript_root_changes_cache_identity() -> Result<(), String> {
     std::fs::write(&manifest, "{}").map_err(|err| format!("write package.json: {err}"))?;
     assert_eq!(identity(), cargo_only);
 
-    // #11419: each package-led source directory (`src/`, `test/`,
-    // `tests/`) participates in the identity, mirroring the detector's
+    // #11419/#17738: each package-led source directory (`src/`, `lib/`, `test/`,
+    // `tests/`, `__tests__/`) participates in the identity, mirroring the detector's
     // own per-directory coverage — not just the root source.
-    for dir in ["src", "test", "tests"] {
+    for dir in ["src", "lib", "test", "tests", "__tests__"] {
         let source = root.join(dir).join("present.js");
         std::fs::create_dir_all(root.join(dir)).map_err(|err| format!("create {dir}: {err}"))?;
         std::fs::write(&source, "x").map_err(|err| format!("write {dir}: {err}"))?;

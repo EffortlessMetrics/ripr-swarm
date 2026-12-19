@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::activation"))]
 /// #14726: `x == A` to `x == A || x == B` reads the added `x == B`; every
 /// other two-comparison shape keeps no boundary reading (RIPR-SPEC-0158).
 #[test]
@@ -3534,6 +3535,19 @@ fn explicit_return_normalises_only_a_top_level_comparison() {
     assert_eq!(view("f(x > 100)", "f(x > 101)"), None);
     assert_eq!(view("v[x > 1]", "v[x > 2]"), None);
     assert_eq!(view("x.parse::<i32>() > 5", "x.parse::<i32>() > 6"), None);
+    // #16114: a macro's `!` is no `!=`, so a `<` inside its string literal
+    // never makes `write!(..)` a returned comparison.
+    assert_eq!(
+        view(
+            r#"write!(f, "{:{<3}C", self.0)"#,
+            r#"write!(f, "{:{<3}F", self.0)"#
+        ),
+        None
+    );
+    assert_eq!(
+        view("x != 100", "x != 101").map(|v| v.0),
+        Some("x != 101".to_string())
+    );
 }
 
 /// #9145 keyword boundary: `return` is stripped before any whitespace, never

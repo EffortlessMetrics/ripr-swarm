@@ -49,7 +49,7 @@ fn no_arg_command(
 pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
     match command {
         XtaskCommand::Shape => workspace_gate::from_root(super::shape),
-        XtaskCommand::FixPr => super::fix_pr(),
+        XtaskCommand::FixPr => workspace_gate::from_root(super::fix_pr),
         XtaskCommand::InstallHooks(args) => super::install_hooks(&args),
         XtaskCommand::Commands(args) => no_arg_command(&args, "commands", super::commands_report),
         XtaskCommand::PrSummary => super::reports::pr_summary(),
@@ -89,7 +89,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::Precommit => workspace_gate::from_root(precommit_v2::run),
         XtaskCommand::CiPolicy => precommit_v2::run_policy(),
         XtaskCommand::CheckFast => workspace_gate::from_root(check_fast_strict::run),
-        XtaskCommand::CheckPr => super::check_pr(),
+        XtaskCommand::CheckPr => workspace_gate::from_root(super::check_pr),
         XtaskCommand::Fixtures(args) => super::reports::fixtures_with_args(&args),
         XtaskCommand::Goldens(args) => super::reports::goldens(&args),
         XtaskCommand::Metrics => super::reports::metrics_report(),
@@ -300,7 +300,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::Generations(args) => super::generations(&args),
         XtaskCommand::GoldenDrift => super::reports::golden_drift(),
         XtaskCommand::CiFast => workspace_gate::from_root(super::ci_fast),
-        XtaskCommand::CiFull => super::ci_full(),
+        XtaskCommand::CiFull => workspace_gate::from_root(super::ci_full),
         XtaskCommand::CheckPolicyAll => super::policy::check_policy_all(),
         XtaskCommand::CheckStaticLanguage => super::check_static_language(),
         XtaskCommand::CheckAgentSkills => super::agent_skills::check(),
@@ -325,6 +325,7 @@ pub(crate) fn execute(command: XtaskCommand) -> Result<(), String> {
         XtaskCommand::CheckEvidencePromotionHonesty(args) => {
             super::check_evidence_promotion_honesty(&args)
         }
+        XtaskCommand::HonestyReportRecapture(args) => super::recapture_honesty_report(&args),
         XtaskCommand::CheckTraceability => super::check_traceability(),
         XtaskCommand::CheckCapabilities => super::check_capabilities(),
         XtaskCommand::CheckWorkspaceShape => super::check_workspace_shape(),

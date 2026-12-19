@@ -286,7 +286,8 @@ pub(crate) use evidence_promotion::{
     validate_evidence_promotion_honesty_corpus_at, write_evidence_promotion_external_report,
 };
 pub(crate) use evidence_promotion::{
-    check_evidence_promotion_honesty, validate_evidence_promotion_honesty_corpus,
+    check_evidence_promotion_honesty, recapture_honesty_report,
+    validate_evidence_promotion_honesty_corpus,
 };
 pub(crate) use evidence_quality::{
     EVIDENCE_QUALITY_TREND_PREVIOUS_ARTIFACT_UNAVAILABLE, audit_evidence_class_work_queue,
@@ -23669,6 +23670,15 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
         );
     }
 
+    if matches!(
+        path,
+        "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts"
+            | "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts"
+    ) {
+        return Some(
+            "The #10760 CLI and MCP test analyzes the same TypeScript owner and test.for rows that Vitest executes. The Rust mcp_stdio target owns the replay.",
+        );
+    }
     if path.starts_with("fixtures/")
         && (path.ends_with(".ts")
             || path.ends_with(".tsx")

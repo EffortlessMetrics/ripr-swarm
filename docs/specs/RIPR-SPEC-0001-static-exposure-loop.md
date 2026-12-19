@@ -732,6 +732,39 @@ invalidated direct field assignment must stop as
 `field_assignment_value_unresolved` instead of receiving a repair
 recommendation that the analyzer cannot credit.
 
+Parameter-field assignment against a named constant (#6671):
+
+```rust
+pub const CURRENT: u32 = 7;
+pub fn is_stale(manifest: &Manifest) -> bool {
+    CURRENT > manifest.version
+}
+
+// related test
+let mut manifest = Manifest::default();
+manifest.version = 7;
+is_stale(&manifest);
+```
+
+When the changed comparison reads a parameter field against a same-file
+boundary, RIPR credits a direct field assignment in a related test only
+under these conditions:
+
+- **Admission:** the assignment is on the same local object expression
+  passed in the parameter slot of a resolved owner call, so
+  `is_stale(&manifest)` may read `manifest.version` assigned on that
+  `manifest`.
+- **Invalidation:** the owner writes to that field, or shadows or
+  reassigns the base parameter, on or before the predicate line; the
+  caller's field value no longer reaches the comparison.
+- **Identity:** a right-hand side that names the boundary constant counts
+  only when the constant is declared once in the owner file and the test
+  file does not declare a same-named constant; a spelled literal is
+  judged on its own value, without naming the constant.
+- **Operand order:** reversed comparisons (`CURRENT > manifest.version`
+  and `manifest.version < CURRENT`) orient the owner-bound field as the
+  tested input and credit the same assignments.
+
 Boundary-literal infection example:
 
 ```rust
@@ -772,6 +805,15 @@ boundary input. An independently observed direct boundary call retains credit.
 A whole primitive-boolean negation retains that association only under the
 existing unshadowed primitive type authority; a nominal result or unresolved
 operator binding cannot borrow it.
+
+A record literal passed to an owner that reads its parameter only as
+`param.field` feeds the owner only the fields it reads (#17961). In
+`adult(&P { age: 40, score: 18 })` with owner `p.age > 18`, the `18` sits on
+`score`, which `adult` never reads, so it is no boundary input and the value
+finding reads at most `weakly_exposed`. A boundary literal on the read field
+(`P { age: 18, .. }`) keeps its credit. An owner that uses the parameter any
+other way (passes it on, or names it inside a macro) keeps the whole literal as
+its input, the existing reading.
 
 An edit that adds or removes a `&&` or `||` operand (`other > 0 && 100 <=
 points` to `100 < points`, in an `if` or a match guard) changes more than the

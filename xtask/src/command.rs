@@ -196,6 +196,7 @@ pub(crate) enum XtaskCommand {
     CheckGenerated,
     CheckCommandCatalog,
     CheckEvidencePromotionHonesty(Vec<String>),
+    HonestyReportRecapture(Vec<String>),
     CheckBadgeDiffPolicy,
     CheckGeneratedClean,
     CheckVerificationContracts(Vec<String>),
@@ -452,6 +453,7 @@ impl XtaskCommand {
             "check-generation-pins" => Self::CheckGenerationPins,
             "check-fixture-contracts" => Self::CheckFixtureContracts,
             "check-evidence-promotion-honesty" => Self::CheckEvidencePromotionHonesty(rest),
+            "honesty-report-recapture" => Self::HonestyReportRecapture(rest),
             "check-traceability" | "check-spec-ids" | "check-behavior-manifest" => {
                 Self::CheckTraceability
             }
@@ -1044,7 +1046,8 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "perl-migration-refresh --producer-bin <path> [--case <id>]",
         "first-run [--ripr <path>] [--out <dir>] [--install-published | --install-archive <version>]",
         "public-proof [--check] [--refresh-receipts]",
-        "check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>",
+        "check-evidence-promotion-honesty [--producer-schemas | --pinned-external [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>]",
+        "honesty-report-recapture <case-id>",
         "check-traceability",
         "check-spec-ids",
         "check-behavior-manifest",
@@ -1142,7 +1145,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "source files and target/ripr/reports",
             false,
             false,
-            "Runs safe PR shaping and refreshes the reviewer packet.",
+            "Run from the RIPR workspace root. Formats source files, sorts allowlists and refreshes the reviewer packet.",
         ),
         command_entry(
             "install-hooks",
@@ -1478,7 +1481,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports and target/ripr/receipts",
             false,
             false,
-            "Review-ready gate; must not mutate tracked files.",
+            "Run from the RIPR workspace root. Checks review readiness without changing tracked files.",
         ),
         command_entry(
             "fixtures [name]",
@@ -2834,7 +2837,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports and target/ripr/receipts",
             false,
             false,
-            "Runs the full CI lane and writes local receipts.",
+            "Run from the RIPR workspace root. Runs the full CI lane and writes local receipts.",
         ),
         command_entry(
             "check-policy-all",
@@ -3013,12 +3016,20 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Renders the public proof page from the committed receipts under metrics/public-proof/; --check fails when the page differs from its receipts or a receipt has drifted from its canonical in-repo source. The xtask unit test checks only the page against its receipts, so source drift is advisory: it fails only the Public Proof Drift workflow, a non-required lane that runs --check nightly and on source changes, and a drifted --check lists the page lines a refresh would change.",
         ),
         command_entry(
-            "check-evidence-promotion-honesty [--pinned-external] [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>",
+            "check-evidence-promotion-honesty [--producer-schemas | --pinned-external [--clone] [--case <id>] [--checkout-root <path>] [--timeout-secs <n>] | --pre-label <PR> <target-branch>]",
             "non_mutating_check",
             "target/ripr/reports/evidence-promotion-honesty.md, target/ripr/reports/corpus-summary.{json,md}, and optional target/ripr/reports/evidence-promotion-pinned-external.{json,md}",
             false,
             true,
-            "Reads byte-pinned golden check.json files for pure charter members, writes a typed corpus summary envelope, and asserts semantic promotion honesty; with --pinned-external, runs exact external repo+commit+patch cases through the current ripr binary using an opt-in clone/cache path. The standalone --pre-label form checks committed report generations on the published target/PR composition.",
+            "Reads byte-pinned golden check.json files for pure charter members, writes a typed corpus summary envelope, and asserts semantic promotion honesty; with --pinned-external, runs exact external repo+commit+patch cases through the current ripr binary using an opt-in clone/cache path. Standalone --producer-schemas checks report digests and cache schemas against local producer commits. The standalone --pre-label form checks committed report generations on the published target/PR composition.",
+        ),
+        command_entry(
+            "honesty-report-recapture <case-id>",
+            "mutating",
+            "fixtures/evidence-promotion-honesty-corpus/reports/<case report>.json",
+            false,
+            false,
+            "Regenerates one repo-seam honesty case's committed report from a scratch copy of its in-tree report_subject, with Git discovery stopped at the copy, and writes it with a repo-relative artifact.repository.root and a re-sealed content_sha256; it refuses a capture that recorded a checkout head or worktree state. The root and repository identity then do not depend on the host or checkout; producer version, input hashes and timestamps still differ per build and run (#16118, #16148).",
         ),
         command_entry(
             "check-traceability",

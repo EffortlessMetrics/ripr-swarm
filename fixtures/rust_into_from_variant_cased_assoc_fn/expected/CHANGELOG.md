@@ -62,7 +62,7 @@ Updated:
 ## Pending — rust_into_from_variant_cased_assoc_fn (6)
 
 Reason:
-RIPR-SPEC-0001: history-sync join of public ripr 17006048 with swarm main cbf02183 (#17103)
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
 
 Command:
 `cargo xtask goldens bless rust_into_from_variant_cased_assoc_fn --reason "..."`

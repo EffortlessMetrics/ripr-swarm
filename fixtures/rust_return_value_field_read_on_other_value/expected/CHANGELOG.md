@@ -37,7 +37,7 @@ Updated:
 ## Pending — rust_return_value_field_read_on_other_value (4)
 
 Reason:
-RIPR-SPEC-0411: history-sync join with main (#16016); the joined tree reproduces main's expected output or keeps the import's classification with main's refusal wording
+RIPR-SPEC-0094: #18807 the owner-value connection rule now withdraws this field_construction token match first, so the weak reason names observation_unverified (class unchanged)
 
 Command:
 `cargo xtask goldens bless rust_return_value_field_read_on_other_value --reason "..."`

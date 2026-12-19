@@ -26,7 +26,7 @@ Updated:
 ## Pending — return_value_proximity_constant_token (3)
 
 Reason:
-RIPR-SPEC-0094: history-sync join keeps the delta-token confirmation gate; classes unchanged, stage text differs from main (#17712)
+RIPR-SPEC-0094: a same-file test that calls only std names lends no oracle to an inherent owner (#17469 over #18943)
 
 Command:
 `cargo xtask goldens bless return_value_proximity_constant_token --reason "..."`
@@ -35,3 +35,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — return_value_proximity_constant_token (4)
+
+Reason:
+RIPR-SPEC-0094: after merging main the repair view no longer reads the surrounding code as exposed, so the repair note names the missing return-value assertion (#17469)
+
+Command:
+`cargo xtask goldens bless return_value_proximity_constant_token --reason "..."`
+
+Updated:
+- `expected/human.txt`

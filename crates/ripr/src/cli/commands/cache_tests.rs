@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
