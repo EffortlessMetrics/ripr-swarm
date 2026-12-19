@@ -23,9 +23,10 @@ inputs:
   base:
     description: >-
       Base ref for the diff. Empty (default) uses the pull request base branch
-      on pull_request events; the commit before the push on a push to the
+      on pull_request events; the commit a merge queue group was built on
+      for a merge_group event; the commit before the push on a push to the
       default branch; the default branch for a run on any other ref (a push,
-      a manual or scheduled run, a merge queue group); and ripr's own
+      a manual or scheduled run); and ripr's own
       default-branch detection elsewhere. A shallow checkout is
       fetched and deepened until it meets a branch or full-SHA base. A value
       starting with '-' is refused.
@@ -165,6 +166,7 @@ runs:
         RIPR_INPUT_BASE: ${{ inputs.base }}
         RIPR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         RIPR_EVENT_BEFORE: ${{ github.event.before }}
+        RIPR_MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
       run: |
         base="$RIPR_INPUT_BASE"; refspec=""; what="base '$base'"
         safe='^[A-Za-z0-9_][A-Za-z0-9._/-]*$'
@@ -184,12 +186,18 @@ runs:
         elif [ -n "${GITHUB_BASE_REF:-}" ]; then
           base="origin/$GITHUB_BASE_REF"; what="pull request base branch '$GITHUB_BASE_REF'"
           refspec="+refs/heads/$GITHUB_BASE_REF:refs/remotes/$base"
+        elif [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && [[ "${RIPR_MERGE_GROUP_BASE:-}" =~ ^[0-9a-f]{40}$ && ! "$RIPR_MERGE_GROUP_BASE" =~ ^0+$ ]]; then
+          # A merge queue group names the commit it was built on. The queue
+          # may target a branch other than the default one, and comparing
+          # with the default branch would then report every commit the
+          # target already had.
+          base="$RIPR_MERGE_GROUP_BASE"; refspec="$base"; what="commit this merge queue group was built on"
         elif [ -n "${GITHUB_REF:-}" ] && [[ "${RIPR_DEFAULT_BRANCH:-}" =~ $safe ]]; then
           # No base branch. A push to the default branch compares with the
           # commit before the push (comparing the branch with itself finds
           # nothing). A run on any other ref (a push to another branch, a
-          # manual or scheduled run there, a merge queue group) compares with
-          # the default branch, which a default checkout has not fetched.
+          # manual or scheduled run there) compares with the default branch,
+          # which a default checkout has not fetched.
           if [ "$GITHUB_REF" = "refs/heads/$RIPR_DEFAULT_BRANCH" ]; then
             if [ "${GITHUB_EVENT_NAME:-}" = push ] && [[ "${RIPR_EVENT_BEFORE:-}" =~ ^[0-9a-f]{40}$ && ! "$RIPR_EVENT_BEFORE" =~ ^0+$ ]]; then
               base="$RIPR_EVENT_BEFORE"; refspec="$base"; what="commit before this push"

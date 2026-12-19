@@ -583,7 +583,11 @@ pub(super) fn finding_diagnostics_by_uri_with_profile(
 ) -> Result<BTreeMap<Uri, Vec<Diagnostic>>, String> {
     let mut grouped = BTreeMap::<Uri, Vec<Diagnostic>>::new();
     for (primary, raw_findings) in canonical_finding_groups(findings) {
-        if !finding_is_visible_in_profile(projection.profile, &primary)
+        // A class configured `off` (only `exposed` can be, #17602) has no
+        // diagnostic: one without a severity reads as an error in clients.
+        if severity.for_exposure_in(&primary.class, &primary.probe.location.file)
+            == crate::config::ConfigSeverity::Off
+            || !finding_is_visible_in_profile(projection.profile, &primary)
             || file_has_parse_failure(
                 root,
                 &primary.probe.location.file,
@@ -2311,6 +2315,7 @@ fn append_withheld_preview_diagnostics(
             classes.dedup();
             withheld_static_gap_diagnostic(anchor.range, count, &classes, recovery, &path)
         };
+        let marker = marker_with_anchor_line_level(marker, &anchor);
         let marker_range = marker.range;
         let entry = grouped.entry(uri).or_default();
         let marker_index = entry.len();
@@ -2416,6 +2421,16 @@ pub(super) fn withheld_preview_row_diagnostic(
         .collect::<Vec<_>>();
     classes.sort_unstable();
     classes.dedup();
+    // #19689: the message names each class in plain words (the vocabulary of
+    // the Rust withheld marker); `data.class`/`data.classes` keep the tokens.
+    let mut phrases = Vec::<&str>::new();
+    for member in line_findings {
+        let phrase = withheld_preview_wording::class_phrase(&member.class);
+        if !phrases.contains(&phrase) {
+            phrases.push(phrase);
+        }
+    }
+    let phrase_list = phrases.join(" or ");
     let count = line_findings.len();
     let language = finding.language.map_or("preview-language", |l| l.as_str());
     // Distinct subjects on the line, in finding order, bounded (#13442).
@@ -2438,7 +2453,7 @@ pub(super) fn withheld_preview_row_diagnostic(
                     format!("`{clipped}`")
                 }
             },
-            |owner| format!("`{owner}`"),
+            |owner| format!("`{}`", withheld_preview_wording::owner_name(&owner.0)),
         );
         if !subjects.contains(&subject) {
             subjects.push(subject);
@@ -2458,14 +2473,10 @@ pub(super) fn withheld_preview_row_diagnostic(
         )),
         source: Some("ripr".to_string()),
         message: if count == 1 {
-            format!(
-                "preview {language}: {} for {subject}, not an actionable gap",
-                finding.class.as_str()
-            )
+            format!("preview {language}: {phrase_list} for {subject}, not an actionable gap")
         } else {
             format!(
-                "preview {language}: {} for {subject} ({count} changes on this line), not an actionable gap",
-                classes.join(", ")
+                "preview {language}: {phrase_list} for {subject} ({count} changes on this line), not an actionable gap"
             )
         },
         data: Some(serde_json::json!({
@@ -2479,6 +2490,36 @@ pub(super) fn withheld_preview_row_diagnostic(
         })),
         ..Default::default()
     }
+}
+
+/// #6799: a withheld-findings marker borrows its anchor finding's range, so
+/// it also borrows the producer's word on whether that range is line-level.
+/// A coarse anchor's 0..120 span must not read as a column-precise marker,
+/// and a capped precise anchor keeps its hover end on the marker too.
+pub(super) fn marker_with_anchor_line_level(
+    mut marker: Diagnostic,
+    anchor: &Diagnostic,
+) -> Diagnostic {
+    let line_level = super::hover::is_line_level_diagnostic(anchor);
+    let hover_end = anchor
+        .data
+        .as_ref()
+        .and_then(|data| data.get("hover_end_character"))
+        .cloned();
+    if let Some(data) = marker
+        .data
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        data.insert(
+            "line_level".to_string(),
+            serde_json::Value::Bool(line_level),
+        );
+        if let Some(end) = hover_end {
+            data.insert("hover_end_character".to_string(), end);
+        }
+    }
+    marker
 }
 
 /// The marker for a non-preview file whose gap findings the actionable
@@ -4247,6 +4288,7 @@ fn gap_record_diagnostic_data_with_causal(
     );
     let mut data = serde_json::json!({
         "schema_version": "0.1",
+        "line_level": true,
         "source": "gap_decision_ledger",
         "gap_ledger": display_repo_path(root, ledger_path),
         "diagnostic_id": diagnostic_id,
@@ -4324,6 +4366,12 @@ fn gap_record_diagnostic_data_with_causal(
                 serde_json::Value::String(clipboard),
             );
         }
+    }
+    if let Some(project) =
+        crate::output::python_repair_card::ProjectPytestRoute::from_record(record)
+            .and_then(|route| route.bound(root))
+    {
+        data["project_verify"] = project;
     }
     if let Some(error) = regeneration_command_specs_error
         && let Some(object) = data.as_object_mut()
@@ -4447,6 +4495,7 @@ fn diagnostic_for_classified_seam_with_causal(
     let mut data = serde_json::json!({
         "schema_version": "0.1",
         "diagnostic_id": diagnostic_id,
+        "line_level": true,
         "seam_id": seam.id().as_str(),
         "seam_kind": seam.kind().as_str(),
         "grip_class": entry.class.as_str(),
@@ -4603,9 +4652,22 @@ fn diagnostic_for_finding_with_causal(
                 ],
             )
         });
+    let (range, expression_located) =
+        diagnostic_range_for_finding(root, finding, position_encoding, origins);
+    let line_level = origins
+        .for_finding(finding)
+        .is_some_and(|origin| {
+            origin.kind == crate::analysis::diagnostic_origin::OriginKind::CoarseZeroWidth
+        })
+        // An empty range has no column to hover, whatever the origin kind.
+        || range.start == range.end;
+    let hover_end = expression_located
+        .then(|| precise_hover_end(&range, line_level, finding, position_encoding))
+        .flatten();
     let mut data = serde_json::json!({
         "schema_version": "0.1",
         "diagnostic_id": diagnostic_id,
+        "line_level": line_level,
         "finding_id": finding.id.as_str(),
         "probe_id": finding.probe.id.to_string(),
         "classification": finding.class.as_str(),
@@ -4618,6 +4680,12 @@ fn diagnostic_for_finding_with_causal(
         },
     });
     if let Some(obj) = data.as_object_mut() {
+        if let Some(end) = hover_end {
+            obj.insert(
+                "hover_end_character".to_string(),
+                serde_json::Value::from(end),
+            );
+        }
         if let Some(language) = &finding.language {
             obj.insert(
                 "language".to_string(),
@@ -4696,10 +4764,14 @@ fn diagnostic_for_finding_with_causal(
         }
     }
     Diagnostic {
-        range: diagnostic_range_for_finding(root, finding, position_encoding, origins),
-        severity: lsp_severity(
+        range,
+        // The editor shows the same effective level as the human report,
+        // GitHub and SARIF: an unconfirmed-reach or base-side `warning` is
+        // Information, not a Warning-level test gap (#17756).
+        severity: lsp_severity(crate::output::finding_severity::lower_unsupported_warning(
             config.for_exposure_in(&finding.class, &finding.probe.location.file),
-        ),
+            finding,
+        )),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::finding_code(&finding.class),
         )),
@@ -4712,16 +4784,48 @@ fn diagnostic_for_finding_with_causal(
     }
 }
 
+/// #6799: a precise range is capped at the display width, so an expression
+/// longer than the cap keeps its true end for hover only. Without it, the
+/// tail of a long expression starting at column 0 would lose its hover once
+/// the capped `0..120` range stopped reading as whole-line. The end is the
+/// expression's own width from the range start, so text after the
+/// expression stays uncovered. `None` when nothing was cut off, for a
+/// line-level range, and for a multi-line expression. The caller only asks
+/// when the range starts at the expression itself (an exact origin, or the
+/// expression found verbatim on the saved line), never for a guessed start.
+fn precise_hover_end(
+    range: &Range,
+    line_level: bool,
+    finding: &Finding,
+    position_encoding: &PositionEncodingKind,
+) -> Option<u32> {
+    let expression = finding.probe.expression.as_str();
+    if line_level || range.start.line != range.end.line || expression.contains(['\n', '\r']) {
+        return None;
+    }
+    let end = range
+        .start
+        .character
+        .saturating_add(crate::lsp::position::character_width(
+            expression,
+            position_encoding,
+        ));
+    (end > range.end.character).then_some(end)
+}
+
 fn diagnostic_range_for_finding(
     root: &Path,
     finding: &Finding,
     position_encoding: &PositionEncodingKind,
     origins: &crate::analysis::diagnostic_origin::RustDiagnosticOrigins,
-) -> Range {
+) -> (Range, bool) {
     if let Some(origin) = origins.for_finding(finding) {
         // Numeric-only: a stored record, including coarse refusals, is not
         // replaced by a saved-line search. Absent maps keep the heuristic.
-        return crate::lsp::position::range_from_encoded_origin(origin, position_encoding);
+        return (
+            crate::lsp::position::range_from_encoded_origin(origin, position_encoding),
+            origin.kind == crate::analysis::diagnostic_origin::OriginKind::Exact,
+        );
     }
     let analyzer_line = finding.probe.location.line.saturating_sub(1) as u32;
     let column = finding.probe.location.column;
@@ -4729,13 +4833,20 @@ fn diagnostic_range_for_finding(
         Some((line, text)) => (line, Some(text)),
         None => (analyzer_line, None),
     };
-    crate::lsp::position::expression_span_range_on_saved_line(
+    // The range starts at the expression only when the saved line holds it
+    // verbatim; otherwise the start is a guess (#6799 hover end).
+    let located = !finding.probe.expression.is_empty()
+        && saved_line
+            .as_deref()
+            .is_some_and(|text| text.contains(finding.probe.expression.as_str()));
+    let range = crate::lsp::position::expression_span_range_on_saved_line(
         line,
         column,
         &finding.probe.expression,
         position_encoding,
         saved_line.as_deref(),
-    )
+    );
+    (range, located)
 }
 
 /// The saved line an editor shows for a finding, with its editor line index.
@@ -5319,6 +5430,8 @@ fn absolute_related_test_path(root: &Path, test: &RelatedTest) -> PathBuf {
     absolute_join(root, &test.file)
 }
 
+mod withheld_preview_wording;
+
 #[cfg(test)]
 mod seam_diagnostic_tests;
 
@@ -5356,5 +5469,5 @@ mod camel_case_words_tests;
 #[cfg(test)]
 mod editor_root_remedy_tests;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod saved_line_tests;

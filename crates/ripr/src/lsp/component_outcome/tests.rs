@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::{
     AnalysisComponent, ComponentOutcome, ComponentState, EDITOR_REFRESH_COMMAND,
     degradation_signature,

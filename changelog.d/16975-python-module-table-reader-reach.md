@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit to a row of a module-level data table (`RULES = [("quiz", "quizzes"), ...]`) is now reached through the same-file functions that read the table by name, so a test that calls the reader (or a caller of it) relates to the change as weak reach instead of `no_static_path` with the false reason that no related test reaches it; a table nobody reads, a shadowing reader and a rebound table keep their earlier result, and the edit is never credited as exposed from reach alone (#16975).

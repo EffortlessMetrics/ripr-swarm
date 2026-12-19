@@ -50,12 +50,13 @@ the base and the head commit must match; without one the gate can bind only the
 checkout's `HEAD`, so a delta for the same head computed against another base is
 not detected. Pass the guidance from the same run to bind the base too.
 
-The smallest local run needs only `--pr-guidance` (or `--gap-ledger`):
-`--mode` defaults to `visible-only`, `--out` to
+The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
+either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 `target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
 `--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
-`--baseline`) to evaluate this policy. Other inputs refine the decision when
-available:
+`--baseline`) to evaluate this policy. `ripr gate check --base REV` runs
+`review-comments` and `gate evaluate` in one command and defaults to
+`acknowledgeable`. Other inputs refine the decision when available:
 
 | Input | Effect |
 | --- | --- |

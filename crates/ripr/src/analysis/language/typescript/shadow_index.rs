@@ -216,51 +216,9 @@ fn extract_binding_regions(masked: &str) -> BindingRegions {
             regions.catch_clauses.push(content.to_string());
         }
     }
-    // Bare single-parameter arrow `name =>`: the identifier run directly
-    // before ` =>` binds unless it is a type-space use.
-    let mut from = 0usize;
-    while let Some(rel) = masked[from..].find(" =>") {
-        let space = from + rel;
-        from = space + " =>".len();
-        let head = &masked[..space];
-        let name_len: usize = head
-            .chars()
-            .rev()
-            .take_while(|ch| is_javascript_identifier_char(*ch))
-            .map(char::len_utf8)
-            .sum();
-        if name_len == 0 {
-            continue;
-        }
-        let start = space - name_len;
-        let before = &masked[..start];
-        if before
-            .chars()
-            .next_back()
-            .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
-        {
-            continue;
-        }
-        // `: typeof price => x` spells a type-space use, not a parameter.
-        let word: String = before
-            .chars()
-            .rev()
-            .skip_while(|ch: &char| ch.is_whitespace())
-            .take_while(|ch: &char| is_javascript_identifier_char(*ch))
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        if matches!(word.as_str(), "typeof" | "keyof") {
-            continue;
-        }
-        if before.chars().rev().find(|ch: &char| !ch.is_whitespace()) == Some(':') {
-            continue;
-        }
-        regions
-            .bare_arrow_params
-            .insert(masked[start..space].to_string());
-    }
+    regions
+        .bare_arrow_params
+        .extend(super::related_tests::bare_arrow_parameters(masked).map(str::to_owned));
     // Parenthesized parameter list directly feeding `=>`.
     let mut from = 0usize;
     while let Some(rel) = masked[from..].find("=>") {
