@@ -1062,7 +1062,7 @@ comments, strings, and docstrings:
   name that is rebound or imported from another module is no reference at all
   (#17859). A
   non-dunder helper that only a same-class dunder reaches through `self.` /
-  `cls.` (at most five hops, keyed by file and class so name-mangled helpers
+  `cls.` (at most eight hops, keyed by file and class so name-mangled helpers
   never cross classes) reads `static_unknown` (`dynamic_dispatch`) only when a
   test both references the helper's class through an import of its module and
   uses the protocol syntax of one of the reaching dunders somewhere in its body

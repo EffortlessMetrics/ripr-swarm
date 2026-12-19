@@ -15,6 +15,8 @@ Linked issues:
   reached function is a silent `no_static_path`.
 - [#18332](https://github.com/EffortlessMetrics/ripr-swarm/issues/18332) —
   slice 2: relate the tests that call a same-class caller as `helper_owner_call`.
+- [#18366](https://github.com/EffortlessMetrics/ripr-swarm/issues/18366) —
+  raise the same-class caller relation depth from five to eight `self.` hops.
 
 Linked PRs:
 
@@ -157,7 +159,7 @@ relates through that dunder (#13776, example 7):
    defines a method of that name (a subclass there may override the method the
    `self.` call dispatches to).
 2. A caller is a method of the same file and class whose `same_class_callees`
-   path reaches the owner within five hops (the edges of the trigger
+   path reaches the owner within eight hops (the edges of the trigger
    condition: `self.` / `cls.` calls and bound-method aliases; no `getattr`,
    `super()`, nested function, lambda or `@staticmethod` edges).
    `__init_subclass__` and `__del__` are never callers; `__init__` is. A
@@ -233,7 +235,8 @@ move with them, so the reading stays weak.
 - Unit tests in `crates/ripr/src/analysis/language/python/transitive_reach.rs`
   covering construction, alias/module import, bound-method alias, classmethod
   `cls.` edges, import-without-construct, other-module class, missing self-path,
-  getattr/foreign receiver, nested function, lambda, depth 5 vs 6, direct
+  getattr/foreign receiver, nested function, lambda, same-class depth 8 vs 9,
+  transitive-reach depth 5 vs 6, direct
   `.owner(` remaining related, and a `requests.post`-style façade staying silent.
 
 ## Non-Goals
@@ -307,7 +310,7 @@ read as written below.
    (#18332). A helper `__init__` reaches relates a test that constructs the
    class through `Parser.__init__`. A same-file subclass overriding the helper,
    a same-named class from another module, a `getattr` dispatch, a call only
-   inside a nested function, and a six-hop chain relate nothing.
+   inside a nested function, and a nine-hop chain relate nothing.
 
 ## Test Mapping
 
@@ -351,7 +354,8 @@ read as written below.
 - Unit tests in `crates/ripr/src/analysis/language/python/transitive_reach.rs` cover
   construction, alias/module import, bound-method alias, classmethod, import-without-use,
   other-module class, missing self-path, getattr/foreign receiver, nested function, lambda,
-  depth 5 vs 6, direct owner call, and a cross-module façade staying silent.
+  transitive-reach depth 5 vs 6, same-class caller depth 8 vs 9, direct owner
+  call, and a cross-module façade staying silent.
 
 ## Follow-up Boundary
 
