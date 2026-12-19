@@ -1,0 +1,539 @@
+name: RIPR qualification
+
+# No Git branch can contain a colon. Ordinary PRs and groups never allocate this
+# root. Organization-required workflows ignore the branch filters on these events.
+on:
+  pull_request:
+    branches: ['ripr:ruleset-only']
+  merge_group:
+    branches: ['ripr:ruleset-only']
+
+permissions: {}
+
+jobs:
+  origin:
+    name: Verify RIPR qualification origin
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    outputs:
+      generation: ${{ steps.authority.outputs.generation }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - &verify-origin
+        id: authority
+        name: Verify the installed control origin
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=EffortlessMetrics/ripr-swarm
+          root=.github/workflows/ripr-qualification.yml
+          [ "$GITHUB_REPOSITORY" = "$repo" ]
+          [ "$GITHUB_REPOSITORY_ID" = 1243918801 ]
+          case "$GITHUB_WORKFLOW_REF" in "$repo/$root@"?*) ;; *) exit 1 ;; esac
+          generation=$GITHUB_WORKFLOW_SHA
+          [[ "$generation" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          case "$GITHUB_EVENT_NAME" in
+            pull_request)
+              base=$(jq -er 'select((.action | IN("opened","synchronize","reopened","ready_for_review")) or (.action == "labeled" and .label.name == "merge-ready"))
+                | .pull_request.base | select(.ref == "main" and .repo.id == 1243918801) | .sha' "$GITHUB_EVENT_PATH") ;;
+            merge_group)
+              base=$(jq -er --arg subject "$GITHUB_SHA" 'select(.action == "checks_requested")
+                | .merge_group | select(.base_ref == "refs/heads/main" and .head_sha == $subject) | .base_sha' "$GITHUB_EVENT_PATH") ;;
+            *) exit 1 ;;
+          esac
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          api="repos/$repo"
+          gh api --paginate "$api/rules/branches/main?per_page=100" |
+            jq -se --arg root "$root" --arg generation "$generation" '
+              select(length > 0 and all(.[]; type == "array" and all(.[]; type == "object"))) |
+              [.[][] | select(.type == "workflows" and .ruleset_source_type == "Organization"
+                        and .ruleset_source == "EffortlessMetrics") | .parameters.workflows
+               | if type == "array" and all(.[]; type == "object") then .[] else error("malformed workflow list") end
+               | select(.repository_id == 1243918801 and .path == $root)]
+              | length == 1 and .[0].sha == $generation' >/dev/null
+          main=$(gh api "$api/git/ref/heads/main" --jq '.object.sha')
+          [[ "$main" =~ ^[0-9a-f]{40}$ ]]
+          for tip in "$main" "$base"; do
+            gh api "$api/compare/$generation...$tip?per_page=1" |
+              jq -se --arg origin "$generation" '
+                length == 1 and (.[0] | (.status == "ahead" or .status == "identical") and .merge_base_commit.sha == $origin)' >/dev/null
+          done
+          printf 'generation=%s\n' "$generation" >> "$GITHUB_OUTPUT"
+
+  admission:
+    name: Verify current singleton admission
+    needs: origin
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: &read-admission
+      contents: read
+      actions: read
+      pull-requests: read
+      issues: read
+      checks: read
+    outputs:
+      member: ${{ steps.member.outputs.member }}
+      pr: ${{ steps.member.outputs.pr }}
+      node: ${{ steps.member.outputs.node }}
+      head: ${{ steps.member.outputs.head }}
+      base: ${{ steps.member.outputs.base }}
+      tree: ${{ steps.member.outputs.tree }}
+      members: ${{ steps.member.outputs.members }}
+      subject_json: ${{ steps.member.outputs.subject-json }}
+      subject_identity: ${{ steps.member.outputs.subject-identity }}
+      docs_only: ${{ steps.member.outputs.docs-only }}
+      embedded_contract: ${{ steps.member.outputs.embedded-contract }}
+      labels: ${{ steps.member.outputs.labels }}
+    steps:
+      - &subject-checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - &empty-control
+        name: Require fresh control destination
+        shell: bash
+        run: test ! -e control && test ! -L control
+      - &control-checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ needs.origin.outputs.generation }}
+          path: control
+          persist-credentials: false
+      - &fence
+        name: Verify subject and accepted policy inputs
+        env:
+          GENERATION: ${{ needs.origin.outputs.generation }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C control rev-parse HEAD)" = "$GENERATION"
+          git diff --exit-code --no-ext-diff --no-textconv "$GENERATION" "$GITHUB_SHA" -- \
+            .github .cargo .config .gitattributes .gitmodules policy xtask tools/ci tools/repo-policy \
+            Cargo.toml Cargo.lock rust-toolchain.toml
+      - name: Read and seal current admission
+        id: member
+        uses: ./control/.github/actions/qualification-member
+        with:
+          token: ${{ github.token }}
+          generation: ${{ needs.origin.outputs.generation }}
+
+  head-policy:
+    name: Source policy for the admitted preview
+    needs: [origin, admission]
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          path: subject
+          persist-credentials: false
+      - *control-checkout
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.0
+      - name: Run accepted repository policy over the current preview
+        working-directory: control
+        env:
+          HEAD: ${{ needs.admission.outputs.head }}
+          GENERATION: ${{ needs.origin.outputs.generation }}
+          CARGO_BUILD_JOBS: '1'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GENERATION"
+          test "$(git -C ../subject rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C ../subject rev-parse HEAD^2)" = "$HEAD"
+          cargo build --locked -p repo-policy --target-dir "$RUNNER_TEMP/policy-build"
+          cd ../subject
+          "$RUNNER_TEMP/policy-build/debug/repo-policy" preflight
+
+  rust:
+    name: Rust qualification
+    needs: [origin, admission]
+    if: github.event_name == 'merge_group' && (needs.admission.outputs.docs_only == 'false' || needs.admission.outputs.embedded_contract == 'true')
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    uses: ./.github/workflows/rust-gates-dag.yml
+    with:
+      head-sha: ${{ needs.admission.outputs.head }}
+      base-sha: ${{ needs.admission.outputs.base }}
+      subject-sha: ${{ github.sha }}
+      subject-tree: ${{ needs.admission.outputs.tree }}
+      subject-json: ${{ needs.admission.outputs.subject_json }}
+      subject-identity: ${{ needs.admission.outputs.subject_identity }}
+      group-members: ${{ needs.admission.outputs.members }}
+      workflow-generation: ${{ needs.origin.outputs.generation }}
+      request-id: ${{ github.run_id }}-${{ github.run_attempt }}
+      constituent-pr-number: ${{ needs.admission.outputs.pr }}
+      constituent-pr-node-id: ${{ needs.admission.outputs.node }}
+
+  vscode-select:
+    name: vscode surface
+    needs: [admission]
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      selected: ${{ steps.surface.outputs.selected }}
+    steps:
+      - name: Fetch exact extension comparison history without blobs
+        id: extension_history
+        env:
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha || needs.admission.outputs.head }}
+        run: |
+          set -euo pipefail
+          # Selection needs commits and trees, not a working copy. Preserve the
+          # original checkout on any miss and its current destination read below.
+          [ "$SERVER_URL" = https://github.com ] && [ "$REPOSITORY" = EffortlessMetrics/ripr-swarm ] || exit 0
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 0
+          history="$(mktemp -d "$RUNNER_TEMP/ripr-extension-history.XXXXXX")" || exit 0
+          if git init --bare --quiet "$history" &&
+             git -C "$history" remote add origin "$SERVER_URL/$REPOSITORY.git" &&
+             timeout --kill-after=5s 120s git -C "$history" -c protocol.version=2 fetch --quiet --no-tags --filter=blob:none origin "$BASE_SHA" "$HEAD_SHA" &&
+             [ "$(git -C "$history" rev-parse --is-shallow-repository)" = false ] &&
+             [ "$(git -C "$history" cat-file -t "$BASE_SHA" 2>/dev/null)" = commit ] &&
+             [ "$(git -C "$history" cat-file -t "$HEAD_SHA" 2>/dev/null)" = commit ] &&
+             git -C "$history" diff --no-renames --name-only -z "$BASE_SHA"..."$HEAD_SHA" >/dev/null; then
+            printf 'git_dir=%s\n' "$history" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Exact extension history unavailable; using the full checkout"
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: '!steps.extension_history.outputs.git_dir'
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Detect extension surface change
+        id: surface
+        env:
+          EXTENSION_GIT_DIR: ${{ steps.extension_history.outputs.git_dir }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ needs.admission.outputs.head }}
+          LABELS: ${{ needs.admission.outputs.labels }}
+          EVENT_NAME: ${{ github.event_name }}
+          GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          GROUP_BASE_REF: ${{ github.event.merge_group.base_ref }}
+          GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          if [ "$EVENT_NAME" = merge_group ]; then
+            # Never fall back to the tip PR: its diff can omit earlier queued
+            # constituents. Missing group identities conservatively select.
+            BASE_SHA="$GROUP_BASE_SHA" HEAD_SHA="$GROUP_HEAD_SHA"
+          fi
+          selected=true reason=unclassified
+          classify() {
+            reason=label
+            case ",$LABELS," in *,full-ci,*|*,vscode,*) return 0 ;; esac
+            reason=missing_identity
+            [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] || return 0
+            reason=invalid_identity
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || return 0
+            reason=unavailable_history
+            if [ -n "${EXTENSION_GIT_DIR:-}" ]; then cd "$EXTENSION_GIT_DIR" || return 0; fi
+            if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null || ! git cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "$BASE_SHA" "$HEAD_SHA" 2>/dev/null || return 0
+            fi
+            if [ "$EVENT_NAME" = merge_group ]; then
+              # The event base may be an unlanded prefix G. Freeze the actual
+              # destination tip; its unique merge base with G includes that
+              # prefix until it settles into the destination with the same SHA.
+              reason=invalid_destination_ref
+              [[ "$GROUP_BASE_REF" == refs/heads/* ]] && git check-ref-format "$GROUP_BASE_REF" >/dev/null 2>&1 || return 0
+              reason=unavailable_destination
+              git fetch --no-tags --filter=blob:none origin "$GROUP_BASE_REF" 2>/dev/null || return 0
+              destination_sha="$(git rev-parse --verify 'FETCH_HEAD^{commit}' 2>/dev/null)" || return 0
+              [[ "$destination_sha" =~ ^[0-9a-f]{40}$ ]] || return 0
+              [ "$(git rev-parse --is-shallow-repository)" = false ] || return 0
+              BASE_SHA="$destination_sha"
+            fi
+            # A three-dot diff picks one merge base. With several (criss-cross
+            # history) it can miss an extension change, so select instead.
+            reason=unavailable_merge_base
+            merge_bases="$(git merge-base --all "$BASE_SHA" "$HEAD_SHA" 2>/dev/null)" || return 0
+            [ -n "$merge_bases" ] || return 0
+            reason=ambiguous_merge_base
+            [[ "$merge_bases" != *$'\n'* ]] || return 0
+            reason=diff_failed
+            changed="$(mktemp)" || return 0
+            trap 'rm -f "$changed"' EXIT
+            # NUL records keep odd filenames intact; no rename collapsing hides a removed extension path.
+            git diff --no-renames --name-only -z "$BASE_SHA"..."$HEAD_SHA" > "$changed" 2>/dev/null || return 0
+            reason=empty_diff
+            [ -s "$changed" ] || return 0
+            reason=extension_surface
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                editors/vscode/*|.github/workflows/ci.yml|.github/workflows/vscode-e2e.yml|.github/workflows/routed-rust.yml) return 0 ;;
+              esac
+            done < "$changed"
+            selected=false reason=no_extension_surface
+          }
+          classify
+          echo "selected=$selected" >> "$GITHUB_OUTPUT"
+          { echo "### VS Code Surface Detection"; echo ""; echo "- selected: \`$selected\`"; echo "- reason: \`$reason\`"; } >> "$GITHUB_STEP_SUMMARY"
+
+  vscode-e2e:
+    name: vscode extension e2e
+    permissions:
+      contents: read
+    needs: [vscode-select]
+    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}
+    uses: ./.github/workflows/vscode-e2e.yml
+    with:
+      # On merge_group this is G, the composition already bound by admission.
+      # Preserve the existing synthetic merge checkout for PR qualification.
+      ref: ${{ github.sha }}
+
+  docs-gate:
+    name: Ripr Docs Gate
+    needs: admission
+    permissions:
+      contents: read
+      actions: read
+    if: github.event_name == 'merge_group' && needs.admission.outputs.docs_only == 'true'
+    runs-on: ubuntu-latest
+    # 45min: the full precommit table on a cold merge_group cache builds the
+    # covered_by test binaries and runs workspace Clippy, which does not fit the
+    # old 20min cap. Runs 43635293436, 43635494995, 43636266395 and 43638224810
+    # were all cancelled at ~20m17s with step 6 still running. Advances #14644.
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+      - name: Freeze docs qualification identities
+        id: docs-scope
+        timeout-minutes: 2
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          EXPECTED_G: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$EXPECTED_G" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Docs qualification requires exact event identities"; exit 1; }
+          [ "$(git rev-parse --verify HEAD^{commit})" = "$EXPECTED_G" ] || { echo "::error::Docs checkout differs from the event integration"; exit 1; }
+          [ "$(git rev-parse --verify "$EXPECTED_G^1")" = "$BASE_SHA" ] || { echo "::error::Docs event base differs from the integration's first parent"; exit 1; }
+          # The event base may be provisional. Fetch the protected branch into
+          # FETCH_HEAD only; never rebind origin/main to that speculative base.
+          git fetch --no-tags --refmap= origin refs/heads/main
+          protected_main="$(git rev-parse --verify FETCH_HEAD^{commit})"
+          accepted="$(git merge-base --all "$protected_main" "$BASE_SHA")"
+          [[ "$protected_main" =~ ^[0-9a-f]{40}$ && "$accepted" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Docs protected ancestry is incomplete or ambiguous"; exit 1; }
+          printf 'protected_main=%s\nbase=%s\nhead=%s\n' "$protected_main" "$BASE_SHA" "$EXPECTED_G" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ripr-swarm-rust-small-${{ runner.os }}
+          # A queue ref's cache cannot warm the next merge group.
+          save-if: ${{ github.event_name != 'merge_group' }}
+      - name: Prepare locked workspace and fixture dependencies
+        run: |
+          cargo fetch --locked --manifest-path Cargo.toml
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
+      - name: Docs policy preflight
+        env:
+          RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
+        run: cargo policy preflight
+      - name: Capture authenticated docs qualification inventory
+        env:
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
+        run: cargo policy qualification-scope capture
+      # #14986: a docs-only PR edits markdown that Rust tests pin to exact
+      # prose, and this is the only lane such a PR runs. #14992 routes the
+      # agent-contract skills and docs/agent-context through the Rust lanes, so
+      # what remains here is the markdown the classifier still calls docs-only:
+      # AGENTS.md, CLAUDE.md, .factory/skills/**, docs/AGENT_WORKFLOWS.md,
+      # docs/PR_AUTOMATION.md, the public guides and READMEs, the spec template
+      # and the repo-policy executable-file fixtures. Run after policy preflight
+      # and before the full precommit table so a separate precommit failure does
+      # not hide the direct markdown-contract execution receipt. Both remain
+      # required; precommit can reuse the test binaries built here.
+      - name: Markdown contract tests (prose pinned by Rust tests)
+        run: |
+          cargo test -p xtask \
+            --test gh_pr_status_no_settings \
+            --test ripr_public_guide_contract \
+            --test spec_template_contract \
+            --test pr_readiness_workflow_contract \
+            --test executable_frontdoor
+      - name: Check native queue group before docs precommit
+        uses: ./.github/actions/queue-group-current
+      - name: Doc/spec gates (full precommit table)
+        env:
+          RIPR_POLICY_PREFLIGHT_RECEIPT: target/ripr/reports/policy-preflight.json
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
+        run: |
+          cargo xtask precommit
+      # #14998: the markdown above this step is pinned by xtask tests; these
+      # files are pinned by tests in `crates/ripr` and `tools/repo-policy`:
+      # docs/CLI_REFERENCE.md (cli_reference_doc, exact equality with the
+      # binary's help), docs/TROUBLESHOOTING.md (troubleshooting_guide),
+      # docs/how-to/first-rust-test.md (user_journeys), README.md plus
+      # docs/*.md, docs/interop/*.md and docs/status/*.md
+      # (documented_commands), docs/CI.md's `Run RIPR` step
+      # (generated_review_workflow) and docs/ci/coverage.md (future_clippy). They
+      # need a `ripr` build, so they run only when one of those paths changed;
+      # other docs-only PRs build nothing extra. Same runner, token and trust
+      # boundary as the precommit step above.
+      - name: Markdown contract tests (ripr and repo-policy asserted docs)
+        env:
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
+        run: |
+          changed="$(mktemp)"
+          trap 'rm -f "$changed"' EXIT
+          # The same per-entry inventory drives precommit and both selectors.
+          cargo policy qualification-scope paths > "$changed"
+          unset RIPR_DOCS_QUALIFICATION_SCOPE
+          selected=false
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              docs/interop/*.md|docs/status/*.md|docs/how-to/first-rust-test.md|docs/ci/coverage.md) selected=true; break ;;
+              docs/*/*) ;;
+              README.md|docs/*.md) selected=true; break ;;
+            esac
+          done < "$changed"
+          if [ "$selected" = true ]; then
+            cargo test -p ripr \
+              --test cli_reference_doc \
+              --test troubleshooting_guide \
+              --test user_journeys \
+              --test documented_commands \
+              --test generated_review_workflow
+            cargo test -p repo-policy --test future_clippy
+          else
+            echo "No README.md, docs/*.md, docs/interop, docs/status, first-rust-test.md or coverage.md change; ripr and repo-policy markdown contract tests not needed."
+          fi
+      # #5531: a Markdown-only PR can hand-edit the generated registry block in
+      # docs/status/SUPPORT_TIERS.md or docs/LANGUAGE_ADAPTER_PREVIEW.md, or rename a spec a registry cell cites. Both
+      # checks need a `ripr` build, so they run only when such a file changed;
+      # other docs-only PRs build nothing extra. Same runner, token and trust
+      # boundary as the precommit step above.
+      - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)
+        env:
+          RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul
+          RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}
+          RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
+          RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
+        run: |
+          changed="$(mktemp)"
+          trap 'rm -f "$changed"' EXIT
+          # The same per-entry inventory drives precommit and both selectors.
+          cargo policy qualification-scope paths > "$changed"
+          unset RIPR_DOCS_QUALIFICATION_SCOPE
+          selected=false
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              docs/status/SUPPORT_TIERS.md|docs/LANGUAGE_ADAPTER_PREVIEW.md|docs/specs/*) selected=true; break ;;
+            esac
+          done < "$changed"
+          if [ "$selected" = true ]; then
+            cargo xtask capability-docs --check
+            cargo xtask check-capability-producers
+          else
+            echo "No SUPPORT_TIERS.md, LANGUAGE_ADAPTER_PREVIEW.md or docs/specs change; capability registry checks not needed."
+          fi
+      - name: Upload docs-gate reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ripr-docs-gate
+          path: target/ripr/reports/
+          if-no-files-found: ignore
+          retention-days: 5
+
+  result:
+    name: Reconcile current singleton qualification
+    if: always()
+    needs: [origin, admission, head-policy, rust, docs-gate, vscode-select, vscode-e2e]
+    permissions: *read-admission
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - *verify-origin
+      - name: Require the same accepted origin and originating attempt
+        env:
+          INITIAL: ${{ needs.origin.outputs.generation }}
+          FINAL: ${{ steps.authority.outputs.generation }}
+          START_ATTEMPT: ${{ needs.origin.outputs.attempt }}
+        run: |
+          set -eu
+          test "$GITHUB_WORKFLOW_SHA" = "$FINAL"
+          test "$INITIAL" = "$FINAL"
+          test "$START_ATTEMPT" = "$GITHUB_RUN_ATTEMPT"
+      - *subject-checkout
+      - *empty-control
+      - *control-checkout
+      - *fence
+      - name: Reread exact source consent and native queue entry
+        id: revalidated
+        uses: ./control/.github/actions/qualification-member
+        with:
+          token: ${{ github.token }}
+          generation: ${{ steps.authority.outputs.generation }}
+          phase: final
+          expected-member: ${{ needs.admission.outputs.member }}
+      - name: Reconcile every selected obligation
+        shell: bash
+        env:
+          ORIGIN: ${{ needs.origin.result }}
+          ADMISSION: ${{ needs.admission.result }}
+          ORIGINAL: ${{ needs.admission.outputs.member }}
+          CURRENT: ${{ steps.revalidated.outputs.member }}
+          HEAD_POLICY: ${{ needs.head-policy.result }}
+          RUST: ${{ needs.rust.result }}
+          DOCS: ${{ needs.docs-gate.result }}
+          DOCS_ONLY: ${{ needs.admission.outputs.docs_only }}
+          EMBEDDED: ${{ needs.admission.outputs.embedded_contract }}
+          SELECT: ${{ needs.vscode-select.result }}
+          SELECTED: ${{ needs.vscode-select.outputs.selected }}
+          EXTENSION: ${{ needs.vscode-e2e.result }}
+        run: |
+          set -euo pipefail
+          test "$ORIGIN,$ADMISSION" = success,success
+          test -n "$ORIGINAL" && test "$ORIGINAL" = "$CURRENT" || exit 1
+          case "$DOCS_ONLY,$EMBEDDED" in true,true|true,false|false,true|false,false) ;; *) exit 1 ;; esac
+          case "$GITHUB_EVENT_NAME" in
+            pull_request) test "$HEAD_POLICY,$RUST,$DOCS,$SELECT,$EXTENSION" = success,skipped,skipped,skipped,skipped ;;
+            merge_group)
+              test "$HEAD_POLICY,$SELECT" = skipped,success
+              case "$DOCS_ONLY,$EMBEDDED" in
+                true,true) test "$DOCS,$RUST" = success,success ;;
+                true,false) test "$DOCS,$RUST" = success,skipped ;;
+                false,*) test "$DOCS,$RUST" = skipped,success ;;
+              esac
+              case "$SELECTED,$EXTENSION" in true,success|false,skipped) ;; *) exit 1 ;; esac ;;
+            *) exit 1 ;;
+          esac

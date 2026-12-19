@@ -190,7 +190,7 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
         Ok(allowlist) => allowlist,
         Err(error) => return report_input_error("policy declarations", &error),
     };
-    let violations = match file_policy_path_violations(&allowlist) {
+    let mut violations = match file_policy_path_violations(&allowlist) {
         Ok(violations) => violations,
         Err(error) => return report_input_error("file enumeration", &error),
     };
@@ -230,6 +230,14 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
             );
         }
     };
+    // Native coverage enumeration executes builds that may create files.
+    // Judge their final state before issuing a passing sidecar.
+    if coverage.is_some() {
+        violations = match file_policy_path_violations(&allowlist) {
+            Ok(rows) => rows,
+            Err(error) => return report_input_error("file enumeration after coverage", &error),
+        };
+    }
     let result = finish_policy_report_with_disclosures(
         PolicyReportSpec {
             report_file: "file-policy.md",
@@ -250,7 +258,7 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
         &[PolicyDisclosure {
             heading: "Test-valued coverage applicability".to_string(),
             intro: "Applicable selectors must enumerate nonzero tests. Enumeration is not test execution. Host-inapplicable selectors are not enumerated and confer no coverage on this host.".to_string(),
-            items: if violations.is_empty() {
+            items: if violations.is_empty() || coverage.is_some() {
                 coverage_disclosure_items(coverage.as_deref(), enumeration)
             } else {
                 vec!["not_enumerated; source paths violate file policy. No covered_by build or listing ran.".to_string()]

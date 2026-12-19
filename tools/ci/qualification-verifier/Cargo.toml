@@ -1,0 +1,20 @@
+[package]
+name = "qualification-shards"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Compile just the verifier from the accepted control tree.
+[workspace]
+
+[[bin]]
+name = "qualification-shards"
+path = "main.rs"
+test = false
+bench = false
+
+[dependencies]
+roxmltree = "=0.21.2"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+sha2 = "=0.10.9"

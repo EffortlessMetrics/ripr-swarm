@@ -14,6 +14,9 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod admission;
+pub mod dag;
+
 /// The selected #3825 runner contract. Nextest owns compiled lib, bin,
 /// integration, and example test binaries; Cargo and rustdoc own doctests,
 /// which nextest cannot execute. Both rows are required, both run with default
@@ -37,11 +40,24 @@ pub enum ProductGateId {
     NetworkPolicy,
     Goldens,
     Fixtures,
+    BasePreparation,
+    BaseCompilerRecovery,
+    BaseFormatRecovery,
+    BaseUserText,
+    CapabilityProducers,
+    CapabilityDocs,
+    VerdictCorpora,
+    PrEvidence,
+    SchemaSweep,
+    WildcardRetention,
+    WorkspacePreparation,
+    RustOnlyClippy,
 }
 
 impl ProductGateId {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::RustOnlyClippy => "product.rust.rust_only_clippy",
             Self::Formatting => "product.rust.formatting",
             Self::AllFeaturesCheck => "product.rust.all_features_check",
             Self::Clippy => "product.rust.clippy",
@@ -55,6 +71,17 @@ impl ProductGateId {
             Self::NetworkPolicy => "product.repository.network_policy",
             Self::Goldens => "product.evidence.goldens",
             Self::Fixtures => "product.evidence.fixtures",
+            Self::BasePreparation => "product.policy.base_preparation",
+            Self::BaseCompilerRecovery => "product.policy.base_compiler_recovery",
+            Self::BaseFormatRecovery => "product.policy.base_format_recovery",
+            Self::BaseUserText => "product.policy.base_user_text",
+            Self::CapabilityProducers => "product.contract.capability_producers",
+            Self::CapabilityDocs => "product.contract.capability_docs",
+            Self::VerdictCorpora => "product.evidence.verdict_corpora",
+            Self::PrEvidence => "product.evidence.pr",
+            Self::SchemaSweep => "product.contract.schema_sweep",
+            Self::WildcardRetention => "product.evidence.wildcard_retention",
+            Self::WorkspacePreparation => "product.rust.workspace_preparation",
         }
     }
 }
