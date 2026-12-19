@@ -23,7 +23,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::Command;
+use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[path = "common/mod.rs"]
@@ -147,7 +148,7 @@ fn write_text(path: &Path, text: &str) -> Result<(), String> {
     write(path, text.as_bytes())
 }
 
-/// Single `Command::new` site for this integration target (process allowlist).
+/// Single ripr binary spawn site for this integration target (process allowlist).
 fn ripr_output(cwd: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> Result<Output, String> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
     if let Some(cwd) = cwd {
