@@ -461,6 +461,30 @@ fn indexed(source: &str) -> Result<RustIndex, String> {
     build_index(&root.0, &[PathBuf::from(LIB)]).map_err(|err| err.to_string())
 }
 
+/// `files` as the sources of one `demo` package with a manifest, indexed
+/// through the production path. The scratch root is returned because the
+/// manifest proof for a `std`-rooted macro is read at admission time.
+fn indexed_package(files: &[(&str, &str)]) -> Result<(TempRoot, RustIndex), String> {
+    let root = TempRoot(std::env::temp_dir().join(format!(
+        "ripr-owner-pin-helper-{}-{}",
+        std::process::id(),
+        NEXT_ROOT.fetch_add(1, Ordering::Relaxed)
+    )));
+    fs::create_dir_all(root.0.join("src")).map_err(|err| err.to_string())?;
+    fs::write(
+        root.0.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\nlang-python = []\n",
+    )
+    .map_err(|err| err.to_string())?;
+    let mut paths = Vec::new();
+    for &(path, source) in files {
+        fs::write(root.0.join(path), source).map_err(|err| err.to_string())?;
+        paths.push(PathBuf::from(path));
+    }
+    let index = build_index(&root.0, &paths).map_err(|err| err.to_string())?;
+    Ok((root, index))
+}
+
 /// Removes the scratch workspace on every exit, including a failed write
 /// or a panicking index build.
 struct TempRoot(PathBuf);
@@ -861,11 +885,16 @@ fn a_predicate_assert_eq_is_admitted_like_the_bare_assert() -> Result<(), String
 
 /// #14613: the root-qualified spelling reaches targeted source provenance, which
 /// must apply the same #14537 gated-`mod` skip the bare `assert_eq!` uses.
+///
+/// A `std`-rooted call is admitted only with the manifest proof that no
+/// dependency takes the `std` name, so this premise needs a package on disk:
+/// the in-memory [`index`] has no manifest and refuses the root before the
+/// gated-`mod` skip is ever consulted.
 #[test]
 fn a_qualified_predicate_assert_eq_is_admitted_like_the_bare_assert() -> Result<(), String> {
     let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n";
     let python = "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        std::assert_eq!(gate(10), true);\n    }\n}\n";
-    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let (_root, index) = indexed_package(&[(LIB, lib), ("src/python.rs", python)])?;
     let test = index
         .tests()
         .iter()
