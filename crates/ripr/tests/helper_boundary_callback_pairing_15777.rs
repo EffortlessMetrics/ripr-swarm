@@ -140,6 +140,28 @@ fn ignored_closure_helpers_are_not_strongly_gripped_and_check_agrees() -> Result
 }
 
 #[test]
+fn helper_with_shadowed_parameter_and_trailing_statement_withholds_credit() -> Result<(), String> {
+    // Regression: when strip_suffix(equality) fails, compared_helper_arguments must
+    // not treat prefix as empty and credit a shadowed parameter directly.
+    let repo = TempRepo::create(
+        "    fn run_test(want: u32, f: impl FnOnce() -> u32) {\n        let want = 0;\n        let got = f();\n        assert_eq!(got, want);\n        let _trail = ();\n    }\n",
+        "        run_test(5, || discount(10));\n",
+        "shadowed_trailing",
+    )?;
+    assert_ne!(
+        repo_grip(&repo)?,
+        "strongly_gripped",
+        "trailing statement must fail-closed strip_suffix and withhold pairing"
+    );
+    let state = check_discriminate(&repo)?;
+    assert!(
+        state.contains("Weak") || state.contains("No"),
+        "check must withhold: {state}"
+    );
+    Ok(())
+}
+
+#[test]
 fn observing_callback_helper_is_strongly_gripped_and_check_exposed() -> Result<(), String> {
     let repo = TempRepo::create(
         "    fn run_test(want: u32, f: impl FnOnce() -> u32) {\n        let got = f();\n        assert_eq!(got, want);\n    }\n",

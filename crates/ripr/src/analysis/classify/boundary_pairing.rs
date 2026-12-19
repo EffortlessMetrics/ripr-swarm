@@ -1645,7 +1645,7 @@ fn compared_helper_arguments<'arg>(
     if !equality.starts_with("assert_eq!") {
         return Vec::new();
     }
-    let prefix = helper
+    let Some(prefix) = helper
         .body
         .split_once('{')
         .and_then(|(_, body)| body.trim_end().strip_suffix('}'))
@@ -1656,7 +1656,9 @@ fn compared_helper_arguments<'arg>(
                 .strip_suffix(equality)
         })
         .map(str::trim)
-        .unwrap_or("");
+    else {
+        return Vec::new();
+    };
     let mut routed = Vec::new();
     for side in [0, 1] {
         let position = |name: &str| parameters.iter().position(|param| param == name);
@@ -1688,7 +1690,9 @@ fn compared_helper_arguments<'arg>(
         if binding.trim() != subject {
             continue;
         }
-        let callback = value.trim().strip_suffix("()").unwrap_or(value).trim();
+        let Some(callback) = value.trim().strip_suffix("()").map(str::trim) else {
+            continue;
+        };
         let Some(at) = position(callback) else {
             continue;
         };
