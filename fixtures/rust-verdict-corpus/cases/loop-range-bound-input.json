@@ -39,7 +39,7 @@
       "limited"
     ]
   },
-  "reasoning": "Without a literal argument, the pinned-shape gate must withhold exposed or gap credit for the header edit even though mutants of the body are not killed by this pin.",
+  "reasoning": "Without a literal argument, the pinned-shape gate must withhold exposed or gap credit for the header edit even though this pin does not separate body mutants.",
   "labeling_observation": {
     "ripr_commit": "pending",
     "full_checkout_verdict": "limited",

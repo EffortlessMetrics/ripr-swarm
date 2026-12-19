@@ -605,8 +605,12 @@ pub(crate) struct RangeFold {
     pub(crate) fold: i128,
 }
 
+const BUILTIN_INTEGER_SUFFIXES: [&str; 12] = [
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
+];
+
 /// A decimal integer literal with an optional sign, digit separators and a
-/// built-in integer suffix. Rejects non-decimal bases.
+/// built-in integer suffix. Rejects non-decimal bases and trailing tokens.
 pub(crate) fn integer_literal_value(text: &str) -> Option<i128> {
     let text = text.trim();
     let (negative, text) = match text.strip_prefix('-') {
@@ -614,13 +618,29 @@ pub(crate) fn integer_literal_value(text: &str) -> Option<i128> {
         None => (false, text),
     };
     let compact: String = text.chars().filter(|ch| *ch != '_').collect();
-    if compact.starts_with("0x") || compact.starts_with("0b") || compact.starts_with("0o") {
+    if compact.starts_with("0x")
+        || compact.starts_with("0b")
+        || compact.starts_with("0o")
+        || compact.starts_with("0X")
+        || compact.starts_with("0B")
+        || compact.starts_with("0O")
+    {
         return None;
     }
     let end = compact
         .find(|ch: char| !ch.is_ascii_digit())
         .unwrap_or(compact.len());
+    if end == 0 {
+        return None;
+    }
     let digits = &compact[..end];
+    let rest = &compact[end..];
+    if !rest.is_empty() && !BUILTIN_INTEGER_SUFFIXES.contains(&rest) {
+        return None;
+    }
+    if negative && rest.starts_with('u') {
+        return None;
+    }
     let value = digits.parse::<i128>().ok()?;
     Some(if negative { -value } else { value })
 }
@@ -789,30 +809,50 @@ fn fold_range_expr(
     let inclusive = matches!(range.op_kind()?, ast::RangeOp::Inclusive);
     let start = bound_endpoint(range.start(), &bound.parameter, argument)?;
     let end = bound_endpoint(range.end(), &bound.parameter, argument)?;
-    let values: Vec<i128> = if inclusive {
-        if start > end {
-            Vec::new()
-        } else {
-            (start..=end).collect()
-        }
-    } else if start >= end {
-        Vec::new()
+    let (trip_count, sum) = arithmetic_range_sum(start, end, inclusive)?;
+    let fold = if bound.subtracts {
+        sum.checked_neg()?
     } else {
-        (start..end).collect()
+        sum
     };
-    let operator = if bound.subtracts { '-' } else { '+' };
-    let mut fold = 0i128;
-    for value in &values {
-        fold = match operator {
-            '+' => fold.checked_add(*value)?,
-            '-' => fold.checked_sub(*value)?,
-            _ => return None,
-        };
+    Some(RangeFold { trip_count, fold })
+}
+
+/// Trip count and arithmetic-series sum for `start..end` or `start..=end` without
+/// materializing the walk.
+fn arithmetic_range_sum(start: i128, end: i128, inclusive: bool) -> Option<(usize, i128)> {
+    if inclusive {
+        if start > end {
+            return Some((0, 0));
+        }
+        let last = end;
+        let trip = last.checked_sub(start)?.checked_add(1)?;
+        let trip_count = usize::try_from(trip).ok()?;
+        let sum = arithmetic_series_sum(start, last, trip)?;
+        return Some((trip_count, sum));
     }
-    Some(RangeFold {
-        trip_count: values.len(),
-        fold,
-    })
+    if start >= end {
+        return Some((0, 0));
+    }
+    let last = end.checked_sub(1)?;
+    let trip = end.checked_sub(start)?;
+    let trip_count = usize::try_from(trip).ok()?;
+    let sum = arithmetic_series_sum(start, last, trip)?;
+    Some((trip_count, sum))
+}
+
+fn arithmetic_series_sum(start: i128, last: i128, trip: i128) -> Option<i128> {
+    if trip == 0 {
+        return Some(0);
+    }
+    let sum_terms = start.checked_add(last)?;
+    if sum_terms % 2 == 0 {
+        sum_terms.checked_div(2)?.checked_mul(trip)
+    } else if trip % 2 == 0 {
+        sum_terms.checked_mul(trip.checked_div(2)?)
+    } else {
+        sum_terms.checked_mul(trip)?.checked_div(2)
+    }
 }
 
 fn bound_endpoint(expr: Option<ast::Expr>, parameter: &str, argument: i128) -> Option<i128> {
