@@ -123,6 +123,18 @@ jobs:
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
 
+      # #19809: on runner image 20261214 shard 1 ran out of disk. Its test
+      # build, guide help, xtask copy and the separate lang-perl library build
+      # left 51 MB free, and the linker died with SIGBUS or the runner agent
+      # could not write its own log. Remove preinstalled SDKs no step here
+      # uses (Android, .NET, Haskell, Swift, CodeQL). It only adds disk; every
+      # build and test stays as it is, and a failed removal only warns.
+      - name: Free runner disk for the test build
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#19809)"
+          df -h /
+
       # Hosted shard losses ("runner received a shutdown signal", exit 143, or "lost
       # communication") happened inside the test-profile compile of
       # `cargo nextest run --workspace`, which builds the `ripr` lib test and the

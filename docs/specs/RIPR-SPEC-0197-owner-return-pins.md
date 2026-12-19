@@ -3474,6 +3474,15 @@ The gate is the one `admits` reads, in the same feature and provenance
 context, and it reads every credited assertion, including one through a local
 bound from the owner. The rest are asked only when the cached gate already
 refuses the test's first credited assertion.
+The same view also drops a credited assertion that the gate refuses because
+the test's outcome is settled on both versions (#19756): an attribute that
+settles it (bare `#[should_panic]`, `#[ignore]`, a `cfg` no test build enables)
+or a panic-family macro the gate reads as opaque (`std::panic!`).
+`#[should_panic(expected = ..)]` keeps its reading, because the expected
+message can still tell the versions apart. Any other opaque macro keeps its
+reading too, because a snapshot or third-party assertion is the oracle the
+grip reads. A macro name a workspace file may rebind stays a fail-closed limit
+of `check` that the repo grip does not yet read.
 
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 

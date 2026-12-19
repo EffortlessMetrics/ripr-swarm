@@ -989,7 +989,12 @@ fn field_collection_wrapped_side_owner_dependent(
     getter_reads_field: &dyn Fn(&str, &str, &str) -> bool,
     callee_bodies: &dyn Fn(&str) -> Vec<String>,
 ) -> bool {
-    let Some(text) = unwrap_identically_wrapped_equality(&assertion.text) else {
+    // #19658: an expected value bound to a local first
+    // (`let exp = format!("{:?}", make_bag(20).items);`) is read in place.
+    let Some(text) = unwrap_identically_wrapped_equality(&assertion.text).or_else(|| {
+        bound_wrapped_operand::inline_bound_operand(&assertion.text, &test.body)
+            .and_then(|inlined| unwrap_identically_wrapped_equality(&inlined))
+    }) else {
         return false;
     };
     // The wrapped operands sit between the owner call and any later
@@ -6137,6 +6142,8 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 
 #[cfg(any(test, kani))]
 mod cap_contract;
+
+mod bound_wrapped_operand;
 
 mod owner_selected_expected;
 

@@ -13,6 +13,9 @@ tests = [
   "crates/ripr/tests/python_guarded_arm_caller_rows.rs::caller_that_replaces_its_input_keeps_the_unentered_reading",
   "crates/ripr/tests/python_guarded_arm_caller_rows.rs::caller_with_its_own_guard_keeps_the_unentered_reading",
   "crates/ripr/tests/python_guarded_arm_caller_rows.rs::aliased_forwarder_entering_the_arm_refuses_the_unentered_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::strong_forwarder_test_on_the_boundary_refuses_the_boundary_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::strong_forwarder_test_off_the_boundary_keeps_the_boundary_reading",
+  "crates/ripr/tests/python_guarded_arm_caller_rows.rs::caller_that_shifts_its_input_keeps_the_boundary_reading",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/caller_rows.rs",

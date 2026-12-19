@@ -123,10 +123,17 @@ const HELP_RETRY_BUDGET: Duration = Duration::from_mins(2);
 /// ~15 groups, ejecting the entry and every group behind it. A real hang still
 /// fails after both budgets. Every other outcome, including a non-zero exit,
 /// an observation error or a cleanup failure, returns at once.
+///
+/// When the retry answers, one recovery record goes into `record_dir` if that
+/// directory exists (#19761): Nextest hides a passing test's output, so
+/// without it a recovered stall looks like a first-attempt pass. CI uploads
+/// `target/nextest/ci/build-metrics/` with every shard ([`recovery_record_dir`]).
+/// A failed write is reported on stderr and never fails the proof.
 pub(super) fn capture_retrying_a_stall(
     mut make: impl FnMut() -> Result<Command, String>,
     budget: Duration,
     retry_budget: Duration,
+    record_dir: Option<&Path>,
 ) -> Result<Output, String> {
     let started = Instant::now();
     let first = match capture(make()?, budget, true) {
@@ -135,14 +142,66 @@ pub(super) fn capture_retrying_a_stall(
     };
     let first_elapsed = started.elapsed();
     let retried = Instant::now();
-    capture(make()?, retry_budget, true).map_err(|error| {
+    let output = capture(make()?, retry_budget, true).map_err(|error| {
         format!(
             "{error}; this was the one retry, after a first attempt that \
              stopped at {first_elapsed:.1?} ({first}); retry ran {:.1?}. \
              Time the command on an idle machine: a repeat there is a real hang",
             retried.elapsed()
         )
-    })
+    })?;
+    if let Some(dir) = record_dir.filter(|dir| dir.is_dir())
+        && let Err(error) =
+            write_recovery_record(dir, &first, first_elapsed, retried.elapsed(), &output)
+    {
+        eprintln!(
+            "help proof retry recovered, but its record could not be written under {}: {error}",
+            dir.display()
+        );
+    }
+    Ok(output)
+}
+
+/// Where CI keeps per-shard metrics it uploads even when every test passes.
+pub(super) fn recovery_record_dir() -> PathBuf {
+    workspace().join("target/nextest/ci/build-metrics")
+}
+
+/// One bounded JSON record of a stall the retry recovered from: both
+/// attempts' elapsed times, the first attempt's stall outcome and the retry's
+/// exit status.
+fn write_recovery_record(
+    dir: &Path,
+    first: &str,
+    first_elapsed: Duration,
+    retry_elapsed: Duration,
+    output: &Output,
+) -> Result<(), String> {
+    let value = serde_json::json!({
+        "route": "help_retry_recovered",
+        "test": std::env::var("NEXTEST_TEST_NAME").ok(),
+        "first_attempt_elapsed_seconds": first_elapsed.as_secs_f64(),
+        "first_attempt_outcome": first,
+        "retry_elapsed_seconds": retry_elapsed.as_secs_f64(),
+        "retry_exit_status": output.status.to_string(),
+        "scope": "one help-proof command; elapsed includes waiting; records are not runner-minutes"
+    });
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let path = dir.join(format!(
+        "guide-help-retry-{}-{nonce}.json",
+        std::process::id()
+    ));
+    let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    std::io::Write::write_all(&mut file, &bytes)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// The exact error `capture` returns for an attempt that never exited and
@@ -438,7 +497,12 @@ fn prepared_help_binary() -> Result<Option<PathBuf>, String> {
                 Ok(command)
             };
             let output = require_success(
-                capture_retrying_a_stall(custody, HELP_BUDGET, HELP_RETRY_BUDGET)?,
+                capture_retrying_a_stall(
+                    custody,
+                    HELP_BUDGET,
+                    HELP_RETRY_BUDGET,
+                    Some(&recovery_record_dir()),
+                )?,
                 "prepared guide help custody",
             )?;
             let selected = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
@@ -475,7 +539,12 @@ pub fn run_ripr(args: &[&str]) -> Result<Output, String> {
         command.args(args).current_dir(workspace());
         Ok(command)
     };
-    capture_retrying_a_stall(help, HELP_BUDGET, HELP_RETRY_BUDGET)
+    capture_retrying_a_stall(
+        help,
+        HELP_BUDGET,
+        HELP_RETRY_BUDGET,
+        Some(&recovery_record_dir()),
+    )
 }
 
 pub fn rendered_help(args: &[&str]) -> Result<String, String> {

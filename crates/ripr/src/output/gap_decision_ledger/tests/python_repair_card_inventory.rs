@@ -147,6 +147,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_else_arm_no_exposed_credit", Direct, 1),
     ("python_empty_sink_unrelated_short_function", Orthogonal, 1),
     (
+        "python_error_message_repair_targets_exception_test",
+        FamilySelection,
+        1,
+    ),
+    (
         "python_exception_dotted_module_no_credit",
         NoStrongOracle,
         1,
@@ -194,6 +199,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ),
     ("python_get_fallback_no_exposed_credit", Direct, 1),
     ("python_guard_body_loop_input", Direct, 1),
+    (
+        "python_guard_integer_expression_below_weakly_exposed",
+        Direct,
+        1,
+    ),
     ("python_guarded_field_value_untaken", Direct, 1),
     (
         "python_guarded_statement_unreached_arm_no_exposed_credit",

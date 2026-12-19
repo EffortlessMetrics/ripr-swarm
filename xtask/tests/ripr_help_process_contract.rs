@@ -324,11 +324,13 @@ fn counted_fixture(
 #[test]
 fn a_stalled_help_command_is_retried_once_with_the_longer_budget() -> Result<(), String> {
     let scratch = ripr_help::Scratch::new("help-stall-retry")?;
+    let records = ripr_help::Scratch::new("help-stall-retry-records")?;
     let spawns = std::cell::Cell::new(0);
     let output = ripr_help::capture_retrying_a_stall(
         counted_fixture(&scratch.0, "stall_once", &spawns),
         Duration::from_secs(2),
         BUDGET,
+        Some(&records.0),
     )?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     if spawns.get() != 2 || !output.status.success() || !stdout.contains("answered after a stall") {
@@ -337,6 +339,24 @@ fn a_stalled_help_command_is_retried_once_with_the_longer_budget() -> Result<(),
             spawns.get()
         ));
     }
+    // #19761: the recovery leaves exactly one record a passing run keeps.
+    let written = recovery_records(&records.0)?;
+    let [record] = written.as_slice() else {
+        return Err(format!("expected one recovery record, got {written:?}"));
+    };
+    if record["route"] != "help_retry_recovered"
+        || record["first_attempt_outcome"]
+            != "help proof command exceeded 2s or could not be observed: Ok(None)"
+        || !record["first_attempt_elapsed_seconds"]
+            .as_f64()
+            .is_some_and(|seconds| seconds >= 2.0)
+        || !record["retry_elapsed_seconds"].is_f64()
+        || !record["retry_exit_status"]
+            .as_str()
+            .is_some_and(|status| status.ends_with(": 0"))
+    {
+        return Err(format!("unexpected recovery record: {record}"));
+    }
     Ok(())
 }
 
@@ -344,11 +364,19 @@ fn a_stalled_help_command_is_retried_once_with_the_longer_budget() -> Result<(),
 fn a_help_command_that_stalls_twice_fails_naming_both_attempts() -> Result<(), String> {
     let scratch = ripr_help::Scratch::new("help-stall-twice")?;
     let spawns = std::cell::Cell::new(0);
+    let records = ripr_help::Scratch::new("help-stall-twice-records")?;
     let result = ripr_help::capture_retrying_a_stall(
         counted_fixture(&scratch.0, "stall_always", &spawns),
         Duration::from_secs(1),
         Duration::from_secs(2),
+        Some(&records.0),
     );
+    // A retry that also stalls fails with both attempts named; it is no
+    // recovery, so it leaves no record.
+    let written = recovery_records(&records.0)?;
+    if !written.is_empty() {
+        return Err(format!("a failed retry left recovery records: {written:?}"));
+    }
     let error = match result {
         Err(error) => error,
         Ok(output) => return Err(format!("a twice-stalled command answered: {output:?}")),
@@ -368,10 +396,12 @@ fn a_help_command_that_exits_is_not_retried() -> Result<(), String> {
     let scratch = ripr_help::Scratch::new("help-no-retry")?;
     let spawns = std::cell::Cell::new(0);
     // An unknown role makes the fixture test fail at once with a non-zero exit.
+    let records = ripr_help::Scratch::new("help-no-retry-records")?;
     let output = ripr_help::capture_retrying_a_stall(
         counted_fixture(&scratch.0, "unknown-role", &spawns),
         BUDGET,
         BUDGET,
+        Some(&records.0),
     )?;
     if spawns.get() != 1 || output.status.success() {
         return Err(format!(
@@ -379,7 +409,27 @@ fn a_help_command_that_exits_is_not_retried() -> Result<(), String> {
             spawns.get()
         ));
     }
+    let written = recovery_records(&records.0)?;
+    if !written.is_empty() {
+        return Err(format!(
+            "a first-attempt exit left recovery records: {written:?}"
+        ));
+    }
     Ok(())
+}
+
+/// The JSON recovery records under `dir` (#19761).
+fn recovery_records(dir: &Path) -> Result<Vec<serde_json::Value>, String> {
+    let mut records = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))? {
+        let path = entry.map_err(|error| error.to_string())?.path();
+        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        records.push(
+            serde_json::from_slice(&bytes)
+                .map_err(|error| format!("{}: {error}", path.display()))?,
+        );
+    }
+    Ok(records)
 }
 
 #[test]

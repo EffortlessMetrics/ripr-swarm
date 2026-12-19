@@ -3,8 +3,8 @@
 //! other module's type through its full path (`demo::b::C::check(..)`) never
 //! runs the changed `a::C::check`, so it is related by name only. Calls that
 //! do reach the owner keep the direct relation: the owner's own path, a path
-//! through a module that re-exports the owner's type, and a change to the
-//! other type itself.
+//! through a module that re-exports the owner's type (which also supplies
+//! the boundary input, #19763), and a change to the other type itself.
 
 use ripr::domain::RelationReason;
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
@@ -171,14 +171,20 @@ fn calls_that_reach_the_owner_keep_the_direct_relation() -> Result<(), String> {
             Some("assert_eq!(demo::a::C::check(10), false);"),
             ExposureClass::Exposed,
         ),
-        // A module that re-exports the owner's type. The relation stays
-        // direct; the class is one lower because #19648 reads the call as a
-        // possible rival's boundary input (under-credit, #19763).
+        // A module that re-exports the owner's type supplies the boundary
+        // input as the owner's own path does (#19763), from the crate or
+        // from an integration test.
         (
             5,
             Some("assert_eq!(crate::r::C::check(10), false);"),
             None,
-            REEXPORT_CLASS,
+            ExposureClass::Exposed,
+        ),
+        (
+            5,
+            None,
+            Some("assert_eq!(demo::r::C::check(10), false);"),
+            ExposureClass::Exposed,
         ),
         // The other type is the changed owner.
         (
@@ -208,10 +214,23 @@ fn calls_that_reach_the_owner_keep_the_direct_relation() -> Result<(), String> {
     Ok(())
 }
 
-/// The class a strong pin through the re-exporting `r` reads today: the
-/// relation is direct, but #19648 withholds the boundary input it supplies
-/// because a same-named rival exists. Pinned under-credit, #19763.
-const REEXPORT_CLASS: ExposureClass = ExposureClass::WeaklyExposed;
+/// #19763: a module that re-exports the rival's type (`pub use
+/// super::b::C;`) does not supply the owner's boundary input, so the #19648
+/// refusal still holds for a call through it.
+#[test]
+fn a_module_reexporting_the_rivals_type_supplies_no_boundary_input() -> Result<(), String> {
+    let (class, _) = predicate_with(
+        5,
+        Some("assert_eq!(crate::s::C::check(10), false);"),
+        None,
+        &[(
+            "src/lib.rs+",
+            "\npub mod s {\n    pub use super::b::C;\n}\n",
+        )],
+    )?;
+    assert_ne!(class, ExposureClass::Exposed);
+    Ok(())
+}
 
 const OTHER_C: &str = "pub struct C;
 
@@ -255,7 +274,14 @@ fn a_rival_outside_the_owners_crate_or_behind_a_path_remap_does_not_count() -> R
             vec![Some(RelationReason::DirectOwnerCall)],
             "{extra:?}"
         );
-        assert_eq!(class, REEXPORT_CLASS, "{extra:?}");
+        // A `#[path]` remap leaves the re-exporting module's file unsettled,
+        // so the boundary input stays withheld there (#19763).
+        let expected = if extra == &remapped[..] {
+            ExposureClass::WeaklyExposed
+        } else {
+            ExposureClass::Exposed
+        };
+        assert_eq!(class, expected, "{extra:?}");
     }
     Ok(())
 }
