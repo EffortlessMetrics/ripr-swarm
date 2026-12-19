@@ -1071,7 +1071,25 @@ RangeError("x")`), only the class check can separate the versions: a
 `name` or instance class credits when it names exactly one side's built-in
 class, an AVA `instanceOf` credits only for a built-in sibling swap that
 names one side (AVA tests `instanceof`), and a payload with no class check
-does not credit (#17576). An
+does not credit (#17576). No other `throw` statement or `reject(...)` call in
+the owner may throw the message an object or instance pins: one that holds it as a literal, builds a
+message from a template or a `+` concatenation that could form it, or holds
+no literal at all (a forwarded error, a message read from a name) lets the
+test pass on both versions without reaching the changed line, so it reads
+`broad_error` / weak, as does an owner ripr cannot read (amended
+2026-12-10, #18868). Another site is ruled out only when it throws a
+primitive or a built-in error class and ripr reads every
+argument as a literal, a number or a flat `+` chain: a user class or
+factory may build any message from a literal argument, and an
+argument that picks between alternatives or calls something
+(`cond ? supplied : 'fallback'`, `supplied || 'fallback'`,
+`format('fallback', supplied)`) may throw the pinned message whatever
+unrelated literal it holds (amended 2026-12-12, #18868). A number is
+compared only when it is plain decimal digits (`0x10` is the message
+`16`), a following line that can only continue the expression belongs to
+the site, and an owner that rebinds a built-in error class name (a
+parameter or declaration named `Error`) is unread (amended 2026-12-13,
+#18868). An
 anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
