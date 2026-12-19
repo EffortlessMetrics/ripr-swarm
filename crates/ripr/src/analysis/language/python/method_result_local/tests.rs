@@ -149,10 +149,9 @@ fn a_wide_integer_dict_key_is_not_a_string_selector() -> Result<(), String> {
         line,
         Some("        return {9223372036854775808: 10, \"9223372036854775808\": 7}"),
     );
-    // The dict-literal reader reads only quoted keys, so the changed integer
-    // key selects nothing and the unchanged string key is not a change: no
-    // selector at all, which withholds credit.
-    assert_eq!(selectors, None);
+    // #19558: the changed integer key is the integer selector, never the
+    // unchanged string key that spells the same digits.
+    assert_eq!(selectors, Some(vec!["#9223372036854775808".to_string()]));
     Ok(())
 }
 
@@ -174,10 +173,58 @@ fn a_hex_integer_dict_key_is_not_a_string_selector() -> Result<(), String> {
         line,
         Some("        return {0x10: 10, \"0x10\": 7}"),
     );
-    // The dict-literal reader reads only quoted keys, so the changed integer
-    // key selects nothing and the unchanged string key is not a change: no
-    // selector at all, which withholds credit.
+    // The dict-literal reader reads quoted and decimal keys only, so the
+    // changed hex key selects nothing and the unchanged string key is not a
+    // change: no selector at all, which withholds credit.
     assert_eq!(selectors, None);
+    Ok(())
+}
+
+/// #19558: a decimal integer key of a returned display is the integer
+/// selector `response[16]` reads; hex, underscored, float and computed keys
+/// read as none.
+#[test]
+fn a_decimal_dict_key_is_an_integer_selector() -> Result<(), String> {
+    for (new, old, expected) in [
+        (
+            "{16: [7, 8], \"a\": 1}",
+            "{16: [8, 7], \"a\": 1}",
+            Some(vec!["#16"]),
+        ),
+        ("{\"a\": 1, -2: 9}", "{\"a\": 1, -2: 8}", Some(vec!["#-2"])),
+        ("{0x10: 20}", "{0x10: 10}", None),
+        ("{1_0: 20}", "{1_0: 10}", None),
+        ("{1.5: 20}", "{1.5: 10}", None),
+        ("{f(1, 2): 20}", "{f(1, 2): 10}", None),
+    ] {
+        let owner_source = format!("class View:\n    def build(self):\n        return {new}\n");
+        let owners = extract_owners(Path::new("src/view.py"), &owner_source);
+        let owner = owners
+            .iter()
+            .find(|owner| owner.qualified_name == "View.build")
+            .ok_or("expected the build owner")?;
+        let line = owner_source.lines().nth(2).ok_or("expected the line")?;
+        let selectors = changed_result_selectors(
+            Some(&owner_source),
+            owner,
+            3,
+            line,
+            Some(&format!("        return {old}")),
+        );
+        let expected =
+            expected.map(|keys| keys.into_iter().map(str::to_string).collect::<Vec<_>>());
+        assert_eq!(selectors, expected, "{new}");
+    }
+    assert!(oracle_reads_result_local(
+        "assert response[16] == [7, 8]",
+        "response",
+        Some(&["#16".to_string()])
+    ));
+    assert!(!oracle_reads_result_local(
+        "assert response[\"16\"] == [7, 8]",
+        "response",
+        Some(&["#16".to_string()])
+    ));
     Ok(())
 }
 
@@ -489,5 +536,121 @@ fn a_nested_key_selects_only_the_key_that_holds_it() -> Result<(), String> {
         ),
         Some(vec!["stable".to_string()])
     );
+    Ok(())
+}
+
+/// #19685: a read below a selected key observes the change only through a
+/// member the changed line re-values.
+#[test]
+fn a_read_below_a_selected_key_needs_a_re_valued_member() -> Result<(), String> {
+    let source = "class View:\n    def payload_for(self, n):\n        return {\"outer\": {\"a\": 2, \"b\": 5}, \"s\": [7]}\n";
+    let owners = extract_owners(Path::new("src/lib.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.payload_for")
+        .ok_or("expected the payload_for owner")?;
+    let line_text = source.lines().nth(2).ok_or("expected the line")?;
+    let old = "        return {\"outer\": {\"a\": 1, \"b\": 5}, \"s\": [7]}";
+    let selectors = changed_result_selectors(Some(source), owner, 3, line_text, Some(old))
+        .ok_or("expected selectors")?;
+    let keys = Some(&selectors[..]);
+    for read in [
+        "assert response[\"outer\"] == {\"a\": 2, \"b\": 5}",
+        "assert response[\"outer\"][\"a\"] == 2",
+        "assert response.get(\"outer\").get(\"a\") == 2",
+        "assert response[\"outer\"].get(\"a\", 0) == 2",
+        "assert response[\"outer\"].items() == []",
+        "assert response == {}",
+    ] {
+        assert!(oracle_reads_result_local(read, "response", keys), "{read}");
+    }
+    for other in [
+        "assert response[\"outer\"][\"b\"] == 5",
+        "assert response.get(\"outer\")[\"b\"] == 5",
+        "assert response[\"outer\"][key] == 5",
+        "assert response[\"outer\"][\"a\"][\"x\"] == 5",
+        "assert response[\"s\"] == [7]",
+    ] {
+        assert!(
+            !oracle_reads_result_local(other, "response", keys),
+            "{other}"
+        );
+    }
+    Ok(())
+}
+
+/// #19685: members are listed only where both versions read as a dict
+/// literal or keyword call; anything else lists no member, so a deeper read
+/// is not credited.
+#[test]
+fn changed_member_paths_follow_dicts_and_keyword_calls() {
+    let mut paths = Vec::new();
+    super::nested::push_changed_member_paths(
+        "status",
+        "Status(code=2, text=\"ok\")",
+        "Status(code=1, text=\"ok\")",
+        &mut paths,
+    );
+    assert_eq!(paths, vec![super::nested::member_path("status", "code")]);
+    let mut paths = Vec::new();
+    super::nested::push_changed_member_paths(
+        "outer",
+        "{\"a\": {\"x\": 2}, \"b\": 5}",
+        "{\"a\": {\"x\": 1}, \"b\": 5, \"c\": 0}",
+        &mut paths,
+    );
+    let a = super::nested::member_path("outer", "a");
+    assert_eq!(
+        paths,
+        vec![
+            a.clone(),
+            super::nested::member_path(&a, "x"),
+            super::nested::member_path("outer", "c"),
+        ]
+    );
+    for (new, old) in [
+        ("{**base, \"a\": 2}", "{**base, \"a\": 1}"),
+        ("{k: 2 for k in ks}", "{k: 1 for k in ks}"),
+        ("make(2)", "make(1)"),
+        ("[2, 5]", "[1, 5]"),
+    ] {
+        let mut paths = Vec::new();
+        super::nested::push_changed_member_paths("outer", new, old, &mut paths);
+        assert!(paths.is_empty(), "{new}: {paths:?}");
+    }
+}
+
+/// #19685: an attribute store of a keyword call lists the call's re-valued
+/// keywords below the attribute; a store with no old line lists none.
+#[test]
+fn an_attribute_store_lists_its_re_valued_keywords() -> Result<(), String> {
+    let source = "class View:\n    def build(self):\n        self.status = Status(code=2, text=\"ok\")\n        return self\n";
+    let owners = extract_owners(Path::new("src/lib.py"), source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let line_text = source.lines().nth(2).ok_or("expected the line")?;
+    let old = "        self.status = Status(code=1, text=\"ok\")";
+    let selectors = changed_result_selectors(Some(source), owner, 3, line_text, Some(old))
+        .ok_or("expected selectors")?;
+    let keys = Some(&selectors[..]);
+    assert!(oracle_reads_result_local(
+        "assert result.status.code == 2",
+        "result",
+        keys
+    ));
+    assert!(!oracle_reads_result_local(
+        "assert result.status.text == \"ok\"",
+        "result",
+        keys
+    ));
+    let added = changed_result_selectors(Some(source), owner, 3, line_text, None)
+        .ok_or("expected selectors")?;
+    assert!(!oracle_reads_result_local(
+        "assert result.status.code == 2",
+        "result",
+        Some(&added[..])
+    ));
     Ok(())
 }

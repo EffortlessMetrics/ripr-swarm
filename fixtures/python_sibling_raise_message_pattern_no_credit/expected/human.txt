@@ -27,8 +27,8 @@ Start here:
     so it observes a different raise. Add a `match=` pattern that the old message does not satisfy
   Related test (1 of 3 matched rows): tests/test_picks.py:13 test_too_long_message (no assertion pins `message "too few items (expected 2)"`)
   Suggested test file: tests/test_picks.py
-  Suggested test: test_basic
-  Suggested command (unverified; inspect and run from the selected root): python -m unittest tests.test_picks.OneTests.test_basic
+  Suggested test: test_too_short
+  Suggested command (unverified; inspect and run from the selected root): python -m unittest tests.test_picks.OneTests.test_too_short
   Next step — Python preview: strengthen the existing related test with an exception assertion for the missing check `message "too few items (expected 2)"`
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

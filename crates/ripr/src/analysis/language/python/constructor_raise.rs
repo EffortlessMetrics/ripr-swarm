@@ -53,6 +53,10 @@ pub(super) fn constructor_raise_credit<'a>(
             owner,
             Some(owner_source),
             line,
+            // No old line text reaches this reader, so it keeps the guard
+            // reading: the changed raise's old message is not counted, which
+            // withholds more, never less (#19721).
+            super::message_pin::argument_raise::ChangedLine::Guard,
             candidates,
             focus,
         )

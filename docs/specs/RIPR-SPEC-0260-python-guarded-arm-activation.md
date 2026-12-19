@@ -179,6 +179,15 @@ an `and` chain (split outside quotes and brackets) may be:
   `def`, `class` or `lambda`), and no related test or fixture it requests may
   name the constant or assign it as an attribute. A list, set or dict
   constant can be changed in place and is not read, so it keeps the credit;
+- a comparison whose operand is closed integer arithmetic
+  (`integer_expression.rs`, #17965): `size < 1024**3` reads as
+  `size < 1073741824`, and a call argument or parametrize row `1024 * 1024`
+  binds `1048576`. The expression holds only decimal integer literals, unary
+  `+`/`-`, binary `+`, `-`, `*`, `**` and parentheses, a `**` exponent is
+  non-negative, and every intermediate value fits the reader's integer range.
+  A name, call, float, division, floor division, modulo, shift or bit
+  operator is not modelled: the operand stays unread and the row keeps its
+  credit;
 - `isinstance(NAME, C)` where `C` is `int`, `float`, `str`, `bool` or a tuple
   of them and none of those builtins is rebound (`isinstance(True, int)`
   holds). A rebinding includes a module-level shadow and a patch through the
@@ -351,6 +360,13 @@ exact assertion about another function in the same test (`assert len("abc") ==
 3` beside `assert parse("x") is not None`) says nothing about the forwarder's
 inputs. A chained receiver reading is about what the assertion reads, not
 which inputs run, and is unaffected.
+
+The predicate boundary reading (`boundary.rs`, "no strong related call places
+`x` equal to N") reads forwarded rows the same way (#19441). When the owner
+rows alone place no input on the boundary, it is read again with the pure
+forwarder tests added: a forwarded call on the boundary (`check(10)` for a
+changed `x > 10` in `big`, where `check(x)` returns `big(x)`) withdraws the
+reading, and a forwarded call off the boundary leaves it in place.
 
 ## Literal match alternative edits (#15691)
 

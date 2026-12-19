@@ -198,7 +198,12 @@ Test discovery:
   module identity unresolved: omit that test's verify command while retaining
   related-test evidence. Repair placement uses the first oracle-eligible test
   in candidate order with a known verify command, or stays absent when none
-  exists; repair-card and context/diagnostic-witness evidence describe that
+  exists. For an error-path change the target is, in order: the first such
+  test with an exception assertion but no strong one (a broad check that can
+  be strengthened); else the first such test with any exception assertion;
+  else the first such test. A test that never expects the error is the least
+  likely to reach the changed raise, but this preference does not establish
+  that the selected test reaches it (#17436). Repair-card and context/diagnostic-witness evidence describe that
   same selected file and test through one shared row resolver.
   When related rows share a file and bare method name, placement carries the
   selected source line as evidence so the card can distinguish them. Older
@@ -586,7 +591,11 @@ project-relative name of an installable project (`pyproject.toml`, `setup.py`
 or `setup.cfg`; a `pytest.ini` or `tox.ini` only configures a test run) that no
 other workspace file yields under any import root is the name the project is
 installed under (`liba.mathx` for `libs/a/liba/mathx.py`), so it identifies
-the owner from a test of any project, as a src-layout name does (#17534). A
+the owner from a test of any project, as a src-layout name does (#17534).
+Another workspace file whose path ends with the name
+(`libs/b/lib/liba/mathx.py`) withholds this: a test run can put any directory
+on `sys.path` ahead of the install (a pytest `pythonpath` entry, a
+`conftest.py` path insert), so that file may be the one loaded (#17879). A
 bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
 test in a rival project that imports the owner's name from that project's own
 module of a shared name (`from common.util import norm` in `libs/b`, where
@@ -2095,7 +2104,10 @@ read-out: the boolean the classifier uses is derived from the surfaced
   `self`-only `__post_init__` of a plain `@dataclass` (neither class defines
   `__new__`; the dataclass defines no `__init__`), when the related row's own
   strong exception assertion builds that class inside its body through a name
-  bound to the owner's module (#17856).
+  bound to the owner's module (#17856). The `__post_init__` must be a plain
+  `def` with no `yield` or `yield from` (an `async def` or a generator returns
+  unrun), and the decorator must be the standard library's `dataclass`, not a
+  module-level function of that name, which may pass `init=False` (#19746).
   `strong_oracle_observes_removed_type_guard` (`direct`) credits an `__eq__`
   edit that deletes the leading `isinstance(other, <own class>) and` from the
   method's only `return`, when the remaining expression is exactly

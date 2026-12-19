@@ -538,7 +538,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
         let (top_level, imported): (BTreeSet<&str>, BTreeSet<&str>) =
             node_callees(&node, &nodes, &names, &values, &reassigned, &built_names)
                 .into_iter()
-                .filter(|callee| !declares_member_named(member.text, callee))
+                .filter(|callee| !declares_member_named(member.shadow_scope.as_ref(), callee))
                 .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
         let mut edges = top_level;
         edges.extend(constructed_method_calls(

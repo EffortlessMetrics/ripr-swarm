@@ -1704,7 +1704,9 @@ pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.73";
 /// remaining audit budget on full-evidence JSON serialization.
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 20_000;
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str = "RIPR_REPO_SEAM_CACHE_LIMIT";
+#[cfg(test)]
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 100_000;
+#[cfg(test)]
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str =
     "RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS";
 /// Ordinary encoded single-entry or shard ceiling. Named store-path bound for
@@ -1937,12 +1939,14 @@ fn classified_seam_cache_store_limit_from_env(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn compact_classified_seam_cache_store_limit() -> Result<usize, String> {
     compact_classified_seam_cache_store_limit_from_env(std::env::var(
         COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV,
     ))
 }
 
+#[cfg(test)]
 fn compact_classified_seam_cache_store_limit_from_env(
     value: Result<String, std::env::VarError>,
 ) -> Result<usize, String> {
@@ -3206,6 +3210,7 @@ impl RepoSeamFactCache {
         self.store_compact_classified_seams_with_limit_and_fallback(key, seams, &[], store_limit)
     }
 
+    #[cfg(test)]
     pub(crate) fn store_compact_classified_seams_with_limit_and_fallback(
         &self,
         key: &RepoSeamCacheKey,
