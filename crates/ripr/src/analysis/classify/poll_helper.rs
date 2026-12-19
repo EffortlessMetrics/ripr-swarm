@@ -36,10 +36,29 @@ const MATCH: &str = "fn PH_name < PH_f : Future > ( PH_p : PH_f ) -> PH_f :: Out
     loop { match PH_fut . as_mut ( ) . poll ( & mut PH_cx ) { \
     Poll :: Ready ( PH_v ) => return PH_v , Poll :: Pending => { } } } }";
 
+#[cfg(test)]
+thread_local! {
+    static DISCOVERY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_polling_helper_discovery_scans() -> usize {
+    DISCOVERY_SCANS.with(|count| count.replace(0))
+}
+
+/// The verified poll-to-completion helpers for this index revision (#10633).
+pub(in crate::analysis) fn verified_polling_helpers(index: &RustIndex) -> &BTreeSet<String> {
+    index
+        .verified_polling_helpers_memo
+        .get_or_init(|| compute_verified_polling_helpers(index))
+}
+
 /// Names every definition of which is a poll-to-completion helper. A name
 /// with any other definition in the workspace is left out, since the call's
 /// callee could be that one.
-pub(super) fn verified_helpers(index: &RustIndex) -> BTreeSet<String> {
+fn compute_verified_polling_helpers(index: &RustIndex) -> BTreeSet<String> {
+    #[cfg(test)]
+    DISCOVERY_SCANS.with(|count| count.set(count.get() + 1));
     let mut by_name: BTreeMap<&str, bool> = BTreeMap::new();
     for function in index.functions() {
         let verdict = polls_to_completion(function, index);
