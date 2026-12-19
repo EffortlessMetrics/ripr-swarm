@@ -1,5 +1,8 @@
 //! Probe-shape classification for the TypeScript preview adapter.
 
+mod return_grouping;
+pub(crate) use return_grouping::ungrouped_return_expression;
+
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -254,8 +257,19 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
             // declaration would be, so a changed default parameter or
             // signature keeps the conservative fallback instead of crediting
             // an exact-value oracle as a field write (#17743).
-            let assigned = leading[eq_idx + 3..].trim_start();
+            let mut assigned = leading[eq_idx + 3..].trim();
+            while let Some((target, value)) = assigned.split_once('=')
+                && !value.starts_with(['=', '>'])
+                && is_safe_javascript_member_path(target)
+            {
+                assigned = value.trim_start();
+            }
             if assigned_function_header(assigned) {
+                // An Allman function signature ends in `)` and would
+                // otherwise be read as a call statement.
+                if assigned.ends_with(')') {
+                    return TypeScriptProbeShape::ambiguous_fallback();
+                }
                 return classify_probe_shape_detail(assigned);
             }
             return TypeScriptProbeShape::new(ProbeFamily::FieldConstruction, DeltaKind::Value);
@@ -296,22 +310,39 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
 
 /// Whether the right side of an assignment opens a function value: a
 /// `function` expression (optionally `async`, a generator, named or not) or
-/// an arrow whose body is a block opened on this line (`(a, b = 1) => {`).
-/// An arrow with an expression body (`(xs) => xs.length`) is not matched, so
-/// its value reading is unchanged.
+/// an arrow ending at `=>` or `=> {`. The parameters must start the assigned
+/// value, so `register(x => {` still reads as an assignment of a call result.
 fn assigned_function_header(assigned: &str) -> bool {
-    let assigned = assigned
+    let value = assigned
         .strip_prefix("async ")
         .map_or(assigned, str::trim_start);
-    if let Some(rest) = assigned.strip_prefix("function") {
-        return rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(');
+    if let Some(rest) = value.strip_prefix("function")
+        && rest.starts_with(|ch: char| ch.is_whitespace() || ch == '*' || ch == '(')
+    {
+        return true;
     }
-    if !assigned.starts_with(|ch: char| ch == '(' || ch == '_' || ch == '$' || ch.is_alphabetic()) {
+    let head = assigned.strip_suffix('{').unwrap_or(assigned).trim_end();
+    if !head.ends_with("=>") {
         return false;
     }
-    assigned
-        .rsplit_once("=>")
-        .is_some_and(|(_, body)| body.trim() == "{")
+    // Complete just the block for the line-text fallback. Parsing the whole
+    // right side distinguishes a curried arrow from a callback return type,
+    // and handles delimiters inside regexes, comments and generic arguments.
+    let expression = format!("{head} {{}}");
+    // The fragment has no source path. Use the JSX nesting budget as a
+    // default value can itself be JSX, then try the two dialects.
+    parse_on_worker(Path::new("header.tsx"), &expression, |_, text, allocator| {
+        let parsed = Parser::new(allocator, text, SourceType::ts())
+            .parse_expression()
+            .or_else(|_| Parser::new(allocator, text, SourceType::tsx()).parse_expression());
+        matches!(
+            parsed,
+            Ok(Expression::ArrowFunctionExpression(arrow))
+                if !arrow.expression && arrow.span.start == 0 && arrow.span.end as usize == text.len()
+        )
+    })
+    // A worker refusal cannot justify field credit for a possible header.
+    .unwrap_or(true)
 }
 
 /// The shape a finding presents (#14381). Analysis keeps the conservative
@@ -652,6 +683,34 @@ pub(crate) fn typescript_boundary_discriminator(line_text: &str) -> Option<Strin
 pub(crate) fn typescript_boundary_discriminator_with_shape(
     line_text: &str,
 ) -> Option<(String, bool)> {
+    match typescript_boundary_comparison_parts(line_text)? {
+        TsBoundaryComparison::Kind(kind_test) => kind_test.map(|boundary| (boundary, false)),
+        TsBoundaryComparison::Operands {
+            left,
+            right,
+            nullish,
+            ..
+        } => Some((format!("{left} == {right}"), nullish)),
+    }
+}
+
+/// The changed comparison read by [`typescript_boundary_discriminator_with_shape`]:
+/// a `typeof` kind test, or its two simple operands with the operator between
+/// them.
+pub(crate) enum TsBoundaryComparison {
+    Kind(Option<String>),
+    Operands {
+        left: String,
+        operator: &'static str,
+        right: String,
+        nullish: bool,
+    },
+}
+
+/// The comparison a changed predicate line names, with its operator (#18978).
+pub(crate) fn typescript_boundary_comparison_parts(
+    line_text: &str,
+) -> Option<TsBoundaryComparison> {
     // Only the condition of `return cond ? a : b` is the boundary; a
     // comparison inside an arm is not what selects the branch.
     let line_text = one_line_function_first_statement(line_text);
@@ -673,7 +732,7 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
         operators
             .iter()
             .find(|(_, found)| found == operator)
-            .copied()
+            .map(|(idx, _)| (*idx, *operator))
     })?;
     let left_raw = expression.get(..idx)?.trim();
     let right_raw = expression.get(idx + operator.len()..)?.trim();
@@ -684,14 +743,19 @@ pub(crate) fn typescript_boundary_discriminator_with_shape(
     // `input == "function"` would name a value the guard never
     // compares (#11196). Name the kind test or name nothing.
     if let Some(kind_test) = typeof_kind_test(&expression, idx, operator) {
-        return kind_test.map(|boundary| (boundary, false));
+        return Some(TsBoundaryComparison::Kind(kind_test));
     }
     let left = comparison_operand_before(&expression, idx)?;
     let right = comparison_operand_after(&expression, idx + operator.len())?;
     if is_simple_typescript_discriminator_operand(unsigned_operand(&left))
         && is_simple_typescript_discriminator_operand(unsigned_operand(&right))
     {
-        return Some((format!("{left} == {right}"), nullish));
+        return Some(TsBoundaryComparison::Operands {
+            left,
+            operator,
+            right,
+            nullish,
+        });
     }
     None
 }
@@ -1078,6 +1142,7 @@ pub(crate) fn typescript_return_value_discriminator(line_text: &str) -> Option<S
     if expression.is_empty() || expression == "{" || expression == "({" {
         None
     } else {
+        let expression = return_grouping::grouped_return_expression(expression);
         Some(format!("return value == {expression}"))
     }
 }
@@ -1666,7 +1731,7 @@ fn operand_looks_like_call(value: &str) -> bool {
     value.contains('(') || value.contains(')')
 }
 
-fn typescript_call_parts(line_text: &str) -> Option<(String, String)> {
+pub(super) fn typescript_call_parts(line_text: &str) -> Option<(String, String)> {
     let mut text = line_text
         .trim()
         .strip_prefix("await ")

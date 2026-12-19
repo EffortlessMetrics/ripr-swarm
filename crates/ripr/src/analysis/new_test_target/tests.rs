@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::new_test_target"))]
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::new_test_target::{
     NewTestKind, NewTestProposalBlocker, NewTestProposalProvenance, NewTestTargetAdmission,

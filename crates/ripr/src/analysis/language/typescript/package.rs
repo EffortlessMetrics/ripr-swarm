@@ -283,7 +283,7 @@ pub(crate) fn resolve_package_discovery(
     // Read the package.json at that root (capped: an over-limit manifest is
     // disclosed as its own named limitation, not conflated with "not found").
     let pkg_json_path = pkg_root.join("package.json");
-    let pkg_json_text = match read_config_capped(&pkg_json_path) {
+    let pkg_json_text = match read_config_capped(workspace_root, &pkg_json_path) {
         Ok(text) => text,
         Err(err) => {
             let limitation = if err.is_size_limit() {
@@ -596,11 +596,11 @@ fn is_node_test_js(path: &Path) -> bool {
 
 /// Readiness has no individual related-test line. Count the file when one of
 /// its parsed test declarations has the same runtime registration evidence.
-pub(crate) fn file_has_node_test_registration(path: &Path) -> bool {
+pub(crate) fn file_has_node_test_registration(workspace_root: &Path, path: &Path) -> bool {
     if !is_node_test_js(path) {
         return false;
     }
-    let Ok(source) = read_config_capped(path) else {
+    let Ok(source) = read_config_capped(workspace_root, path) else {
         return false;
     };
     source.contains("node:test")
@@ -743,7 +743,7 @@ fn find_workspace_root(pkg_root: &Path, stop_at: &Path) -> Option<PathBuf> {
         if current.join("pnpm-workspace.yaml").is_file() {
             return Some(current.clone());
         }
-        if let Ok(text) = read_config_capped(&current.join("package.json"))
+        if let Ok(text) = read_config_capped(stop_at, &current.join("package.json"))
             && json_declares_workspace(&text)
         {
             return Some(current.clone());
@@ -765,7 +765,7 @@ fn find_workspace_root(pkg_root: &Path, stop_at: &Path) -> Option<PathBuf> {
 /// then config-file markers, then the bun lockfile. Fail-closed: `None` when
 /// no signal matches — callers must report "not detected", never guess.
 pub(crate) fn detect_framework_for_root(root: &Path) -> Option<TsFramework> {
-    if let Ok(pkg_json) = read_config_capped(&root.join("package.json"))
+    if let Ok(pkg_json) = read_config_capped(root, &root.join("package.json"))
         && let Some(framework) = detect_framework(&pkg_json)
     {
         return Some(framework);

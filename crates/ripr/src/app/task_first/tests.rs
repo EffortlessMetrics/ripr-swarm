@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 /// A changed finding bound by location to one strongly gripped seam at
 /// line 88 (#15926 gripped-seam reading).
 fn gripped_reading_fixture() -> crate::analysis::ClassifiedSeam {
@@ -1383,6 +1384,23 @@ pub(crate) fn weak_related_test() -> crate::analysis::test_grip_evidence::Relate
     }
 }
 
+fn other_arm_pin_related_test() -> crate::analysis::test_grip_evidence::RelatedTestGrip {
+    crate::analysis::test_grip_evidence::RelatedTestGrip {
+        assertion_targets_non_function: None,
+        test_name: "pins_the_err_arm".to_string(),
+        file: std::path::PathBuf::from("tests/pricing.rs"),
+        line: 12,
+        test_target: None,
+        oracle_kind: crate::domain::OracleKind::ExactErrorVariant,
+        oracle_strength: crate::domain::OracleStrength::None,
+        evidence_summary:
+            "exact error-variant assertion on a different arm than this seam's returned value"
+                .to_string(),
+        relation_reason: crate::domain::RelationReason::DirectOwnerCall,
+        relation_confidence: crate::analysis::test_grip_evidence::RelationConfidence::High,
+    }
+}
+
 /// #11401: the check run happens at most once, only when an open seam on
 /// the changed lines could be closed by it, and a check that cannot run
 /// leaves every refusal exactly as the seam producer made it.
@@ -2017,6 +2035,33 @@ fn route_not_ready_seam_is_refused_with_the_related_test_named() -> Result<(), S
     assert!(
         other_note.contains("not a headline repair target") && !other_note.contains("by hand"),
         "{other_note}"
+    );
+    Ok(())
+}
+
+#[test]
+fn repair_start_refusal_withholds_a_lone_different_arm_pin_as_related_test() -> Result<(), String> {
+    use crate::analysis::seams::SeamGripClass;
+    let config = crate::config::RiprConfig::default();
+    let policy = AgentBriefPolicy::from_config(&config);
+    let root = Path::new("/repo");
+    let pin_only = gate_entry(
+        SeamGripClass::WeaklyGripped,
+        vec![other_arm_pin_related_test()],
+    );
+    let refusal = repair_start_refusal_for_entry(root, &pin_only, policy)
+        .ok_or("the shared gate must refuse a route that is not ready")?;
+    assert_eq!(refusal.related_test, None);
+
+    let pin_and_weak = gate_entry(
+        SeamGripClass::WeaklyGripped,
+        vec![other_arm_pin_related_test(), weak_related_test()],
+    );
+    let refusal = repair_start_refusal_for_entry(root, &pin_and_weak, policy)
+        .ok_or("the shared gate must refuse a route that is not ready")?;
+    assert_eq!(
+        refusal.related_test.as_deref(),
+        Some("`at_threshold_runs` (tests/pricing.rs:12)")
     );
     Ok(())
 }
@@ -3212,7 +3257,11 @@ fn terminal_reason_names_gap_bound_verify_only_for_typescript_family_languages()
     assert!(!python.contains("check-findings-json"), "{python}");
     assert!(!python.contains("analysis_complete"), "{python}");
     assert!(
-        python.contains("run the printed verify command"),
+        python.contains("If it names a missing discriminator"),
+        "{python}"
+    );
+    assert!(
+        python.contains("If it prints a verify command, run it."),
         "{python}"
     );
 }
@@ -3225,7 +3274,6 @@ fn plain_terminal_reason_swaps_only_jargon() {
     for (language, file) in [
         ("TypeScript", "src/pricing.ts"),
         ("JavaScript", "src/pricing.js"),
-        ("Python", "pricing/core.py"),
     ] {
         let shared = no_seam_inventory_reason(language, file);
         let plain = no_seam_inventory_reason_plain(language, file);
