@@ -1280,7 +1280,23 @@ owner's parameter names: a test local or a pass-through field such as `e.doc`
 for `self.doc = doc` matches a parameter name without observing which branch
 ran (#17434). An exact error-variant assertion still reads the parameter
 names, because it observes whether the guarded raise fired; the argument-raise
-gate (#18850) then checks the message it expects. A free-function owner's identity, delta-token and
+gate (#18850) then checks the message it expects. A changed plain local store
+that the owner rebinds before any read (`code = 20` to `code = 21`, then
+`code = 7` and `return {"stable": code}`) reaches no result, so no branch
+that reads the call's result credits it (#18742). The proof is narrow and
+fails open to the existing credit: the old and new lines store inert values
+(one parameter name, one plain string, or literals where only numbers are
+joined by `+ - *` and comparisons, never a keyword such as `yield` or
+`await`) into the same name as
+a statement of the owner's own body; the owner declares the name neither
+`global` nor `nonlocal` and holds no `del`, no nested `def`, `class` or
+`lambda`, no mention of `locals`, `vars`, `eval` or `exec`, and no multi-line
+string; no bracket is open across lines at the changed line or the rebinding
+(a keyword argument is not a store); and the
+first later line that mentions the name (a `#` inside a string is not a
+comment) rebinds it at the same depth, on one line, without reading it. Its
+missing-check text says the changed value is replaced before it is read,
+instead of asking for another assertion on the same output. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
