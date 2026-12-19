@@ -94,6 +94,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_boundary_float_coercion", Direct, 1),
     ("python_boundary_gap", NoStrongOracle, 1),
     ("python_boundary_setup_side_unrelated_control", Direct, 1),
+    (
+        "python_callee_and_other_class_raise_no_credit",
+        FamilySelection,
+        1,
+    ),
     ("python_caplog_alias_in_literal", FamilySelection, 1),
     (
         "python_class_attr_foreign_reader_no_credit",
