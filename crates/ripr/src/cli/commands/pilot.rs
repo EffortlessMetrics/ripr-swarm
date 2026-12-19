@@ -570,6 +570,10 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // not rank so an empty ranking is never read as a clean result for them;
     // when an enabled supported language is present, the headline names its
     // `ripr check` route instead of "none".
+    let python_changed_for_route = crate::output::nested_python_preview::pilot_route_python_paths(
+        &input.root,
+        &current_change.changed_files(),
+    );
     let language_routes = output::pilot::PilotLanguageRoutes::from_discovered(
         &input.root,
         !classified.is_empty(),
@@ -577,6 +581,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         config.source_text().is_none(),
         &analysis::workspace_preview_language_files(&input.root),
     )
+    .with_python_check_routes_from_change(&input.root, &python_changed_for_route)
     .with_unanalyzed(
         analysis::workspace_unanalyzed_source_languages(&input.root),
         !rust_files.is_empty(),

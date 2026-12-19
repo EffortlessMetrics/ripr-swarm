@@ -16259,6 +16259,7 @@ fn not_analyzed_marker_names_typescript_and_javascript_labels() -> Result<(), St
             language,
             path,
             &super::config::LspAnalysisConfig::default(),
+            None,
         );
         let name = language.as_str();
         if !marker
