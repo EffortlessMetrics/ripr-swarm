@@ -292,9 +292,10 @@ mod tests {
         let source = "fn make_bag(x: i32) -> Bag { /* hide */ raw_bag(x) }";
         let masked = mask_comments_and_strings(source);
         assert_eq!(masked.len(), source.len());
-        let body = twin_local_fn_body(source, "make_bag").expect("nested fn body should be found");
-        assert!(body.contains("raw_bag"));
-        assert!(!body.contains("/*"));
+        let body = twin_local_fn_body(source, "make_bag");
+        assert!(body.as_ref().is_some_and(|extracted| {
+            extracted.contains("raw_bag") && !extracted.contains("/*")
+        }));
     }
 
     #[test]
