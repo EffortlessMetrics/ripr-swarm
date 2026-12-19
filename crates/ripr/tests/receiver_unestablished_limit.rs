@@ -877,11 +877,11 @@ impl Workspace {
         std::fs::write(file, text).map_err(|error| error.to_string())
     }
 
-    fn clear_cache(&self) {
+    fn clear_cache(&self) -> Result<(), String> {
         match std::fs::remove_dir_all(self.root.join("cache")) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => panic!("failed to clear cache directory: {err}"),
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("failed to clear cache directory: {err}")),
         }
     }
 
@@ -895,29 +895,16 @@ impl Workspace {
         const REL: &str = "fakestd/src/lib.rs";
         let saved = read_workspace_file(self, REL)?;
         self.write_file(REL, FAKESTD_STUB)?;
-        self.clear_cache();
-        struct FakestdStubGuard<'a> {
-            workspace: &'a Workspace,
-            saved: String,
-        }
-        impl Drop for FakestdStubGuard<'_> {
-            fn drop(&mut self) {
-                if let Err(err) = self.workspace.write_file("fakestd/src/lib.rs", &self.saved) {
-                    panic!("failed to restore fakestd stub: {err}");
-                }
-                self.workspace.clear_cache();
-            }
-        }
-        let _guard = FakestdStubGuard {
-            workspace: self,
-            saved,
-        };
-        self.finding().and_then(|finding| {
+        self.clear_cache()?;
+        let outcome = self.finding().and_then(|finding| {
             assert_owner_resolves_for_gap_control(&finding, label)?;
             assertion_not_credited_note(&finding).and_then(|note| {
                 assert_indexed_macro_premise_note(note, macro_path, label, named_import_at_a_lib)
             })
-        })
+        });
+        self.write_file(REL, &saved)?;
+        self.clear_cache()?;
+        outcome
     }
 }
 
