@@ -357,7 +357,7 @@ class Table:
 }
 
 #[test]
-fn depth_five_relates_and_depth_six_stays_silent() -> Result<(), String> {
+fn depth_eight_relates_and_depth_nine_stays_silent() -> Result<(), String> {
     let chain = |hops: usize| {
         let mut body = String::from(
             "class Box:\n    @classmethod\n    def m0(cls):\n        return cls.m1()\n",
@@ -376,36 +376,36 @@ fn depth_five_relates_and_depth_six_stays_silent() -> Result<(), String> {
     // Call the classmethod entry without constructing `Box(`, so the depth
     // bound is measured from `m0` rather than from a shorter suffix.
     let tests = "from src.box import Box\n\ndef test_box():\n    assert Box.m0() == 1\n";
-    let depth_five = classify_owner(
-        &chain(5),
+    let depth_eight = classify_owner(
+        &chain(8),
         tests,
         "src/box.py",
         "tests/test_box.py",
         "        if True:",
     )?;
-    // Five `cls.` hops relate the test through `Box.m0` (#18332).
+    // Eight `cls.` hops relate the test through `Box.m0` (#18332, bound #18366).
     assert_eq!(
-        depth_five.class,
+        depth_eight.class,
         ExposureClass::WeaklyExposed,
-        "{depth_five:?}"
+        "{depth_eight:?}"
     );
     assert!(
-        depth_five
+        depth_eight
             .evidence
             .iter()
             .any(|line| line.starts_with("helper_owner_call: Box.m0 calls")),
         "{:?}",
-        depth_five.evidence
+        depth_eight.evidence
     );
 
-    let depth_six = classify_owner(
-        &chain(6),
+    let depth_nine = classify_owner(
+        &chain(9),
         tests,
         "src/box.py",
         "tests/test_box.py",
         "        if True:",
     )?;
-    assert_silent(&depth_six);
+    assert_silent(&depth_nine);
     Ok(())
 }
 

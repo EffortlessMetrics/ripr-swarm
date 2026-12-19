@@ -3,4 +3,5 @@ id = "RIPR-SPEC-0201"
 tests = [
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_six_seven_and_eight_self_hops_when_owner_changes_then_weakly_exposed",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_mutual_same_class_calls_when_leaf_changes_then_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::depth_eight_relates_and_depth_nine_stays_silent",
 ]
