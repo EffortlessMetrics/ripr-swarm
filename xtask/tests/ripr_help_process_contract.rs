@@ -839,7 +839,12 @@ fn a_step_deadline_names_the_stalled_step_and_the_steps_before_it() -> Result<()
     )?;
     let started = Instant::now();
     let error = match deadline.run("slow step", fixture_command(&scratch.0, "stall_always")?) {
-        Ok(_) => return Err("the stalled step finished inside the 4s total budget".into()),
+        Ok(_) => {
+            return Err(format!(
+                "the stalled step finished instead of timing out after {:?}",
+                started.elapsed()
+            ));
+        }
         Err(error) => error,
     };
     if started.elapsed() >= Duration::from_secs(20) {
