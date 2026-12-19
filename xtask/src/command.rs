@@ -920,7 +920,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "readiness-snapshot --sha <rev>",
         "freeze-readiness --candidate <full-sha> [--public-head <full-sha>] [--control-tip <full-sha>] [--hosted-checks <check-runs.json>]... [--repo <dir>]",
         "release-readiness --version <version>",
-        "release-negative-corpus --version <version>",
+        "release-negative-corpus --version <version> [--controller-root <path> --candidate-source-root <path> --candidate-artifact <controller-relative-path> [--candidate-manifest-sha256 <accepted-raw-sha256>]]",
         "release-manifest-proposal --controller-root <path> --version <version> --input <relative-json> --out <new-relative-directory>",
         "bump-version <version>",
         "release-control --input <captured-snapshot.json>",
@@ -935,7 +935,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "release-ledger derive --facts <facts.json> --packet <release-selection.json> [--overrides <overrides.json>] [--audit <file>] [--stage <dry_run|final>] --output <ledger.json>",
         "release-ledger finalize --cut <full-sha> --packet <release-selection.json> --audit <file> [--overrides <overrides.json>] [--base <sha>] [--manifest <manifest.json>] [--repo <dir>] [--repository <owner/name>] [--outdir <dir>]",
         PLANNED_SPEC_COMPARISON,
-        "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
+        "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--source-main <rev>] [--swarm-main <rev>] [--source-remote <owner/repo>] [--swarm-remote <owner/repo>] [--out <dir>]",
         "back-sync verify --swarm-before <sha> --source-release-head <sha> --source-release-tag <tag> --join <sha> --tree <tree-sha> --swarm-repo <path> --source-repo <path> --version <version> --release-receipt <path> --policy-before <path> --policy-exception <path> --policy-after <path> [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
         "release-scope --input <scope.json>",
         "release-server-archive --version <version> --target <triple> --executable <name> --archive <zip|tar.gz>",
@@ -1051,11 +1051,11 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "check-positioning-language",
         "check-doc-roles",
         "check-release-targets [--fixture <path> | --live | --retention-pr <snapshot> [--accepted-amendment <sha>]]",
-        "package-qualification-gate --receipt <path>",
+        "package-qualification-gate --receipt <path> [--expected-version <version>] [--expected-target <target>] [--expected-package-name <name>] [--expected-commit <sha>] [--expected-tree <sha>] [--expected-package-hash <digest>] [--expected-payload-hash <digest>] [--out <dir>]",
         "size-scaling --binary <path>",
         "warm-ab --baseline <path> --candidate <path> --tree <dir> --diff <file> [--control-slowdown <ratio>]",
-        "termination-qualification --binary <path>",
-        "termination-removal-builds",
+        "termination-qualification --binary <path> [--expected-sha256 <hex>] [--expected-version <text>] [--expected-commit <sha> | --candidate-manifest <path> --candidate-manifest-sha256 <accepted-raw-sha256>] [--family <name>]... [--removal-control <family>=<binary>]... [--removal-manifest <manifest.json>] [--no-repeat] [--deadline-seconds <n>] [--allow-incomplete] [--work-dir <dir>] [--out <dir>]",
+        "termination-removal-builds [--source <repo>] [--out <dir>] [--profile release|dev]",
         "qualify-python-wheelhouse --receipts <file-or-dir>",
         "vscode-compile",
         "vscode-package",
@@ -2183,7 +2183,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Writes release-readiness evidence; does not publish.",
         ),
         command_entry(
-            "release-negative-corpus --version <version>",
+            "release-negative-corpus --version <version> [--controller-root <path> --candidate-source-root <path> --candidate-artifact <controller-relative-path> [--candidate-manifest-sha256 <accepted-raw-sha256>]]",
             "report_only",
             "target/ripr/reports/release-negative-corpus.{json,md}",
             false,
@@ -2303,7 +2303,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Compare the planned ecosystem spec families at two local commits for the integration resolution manifest.",
         ),
         command_entry(
-            "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--swarm-main <rev>] [--source-main <rev>] [--out <dir>]",
+            "source-promotion preflight --source-parent <sha> --swarm-parent <sha> --swarm-ref <protected-tag-ref> --source-repo <path> --swarm-repo <path> --version <version> --controller-root <path> --candidate-manifest <relative-path> --selection-decision <native-1609-comment> --qualification-bundle <relative-path> --qualification-decision <native-2769-comment> [--resolved-tree <full-tree-sha>] [--source-main <rev>] [--swarm-main <rev>] [--source-remote <owner/repo>] [--swarm-remote <owner/repo>] [--out <dir>]",
             "external_state_read",
             "<out>/source-promotion-preflight.{json,md}",
             false,
@@ -3239,7 +3239,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Checks release graph integrity offline by default. --fixture compares a local snapshot offline. --live reads GitHub milestones, issues, and open pull requests. --retention-pr compares one checklist row with a captured PR and prints its finding. All modes write local reports and leave GitHub unchanged.",
         ),
         command_entry(
-            "package-qualification-gate --receipt <path>",
+            "package-qualification-gate --receipt <path> [--expected-version <version>] [--expected-target <target>] [--expected-package-name <name>] [--expected-commit <sha>] [--expected-tree <sha>] [--expected-package-hash <digest>] [--expected-payload-hash <digest>] [--out <dir>]",
             "non_mutating_check",
             "target/ripr/reports/package-qualification-{receipt,gate}.{json,md}",
             false,
@@ -3263,7 +3263,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Times a warm ripr check of one pinned diff of this repository with a baseline and a candidate binary on the same runner, alternating sides with a separate cache each, and fails when the candidate's median exceeds the baseline's by more than the ratio limit (and the noise floor), exceeds an absolute ceiling, or analyzes nothing. Reports whether the two findings reports are byte-identical. Wall time only. Does not change product behavior or qualify a release.",
         ),
         command_entry(
-            "termination-qualification --binary <path>",
+            "termination-qualification --binary <path> [--expected-sha256 <hex>] [--expected-version <text>] [--expected-commit <sha> | --candidate-manifest <path> --candidate-manifest-sha256 <accepted-raw-sha256>] [--family <name>]... [--removal-control <family>=<binary>]... [--removal-manifest <manifest.json>] [--no-repeat] [--deadline-seconds <n>] [--allow-incomplete] [--work-dir <dir>] [--out <dir>]",
             "non_mutating_check",
             "target/ripr/reports/termination-qualification.{json,md}",
             false,
@@ -3271,7 +3271,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Runs a deterministic adversarial corpus (Rust nesting, Python deep syntax, many-star path globs) against one exact ripr binary in owned disposable workspaces with per-row deadlines, and emits one JSON/Markdown packet with the binary SHA-256, per-case input digests, subject counts, cleanup state and negative controls. Does not change product behavior, build or install a candidate, or qualify a release.",
         ),
         command_entry(
-            "termination-removal-builds",
+            "termination-removal-builds [--source <repo>] [--out <dir>] [--profile release|dev]",
             "non_mutating_check",
             "target/ripr/termination-qualification/removal-builds/manifest.json",
             false,
@@ -3978,6 +3978,111 @@ mod tests {
             note("ripr-plus [--gap-ledger <path>] [--repo-exposure-summary <path>]")
                 .contains("downstream-consumable bounded summary artifact")
         );
+    }
+
+    fn flag_tokens(text: &str) -> std::collections::BTreeSet<String> {
+        let chars = text.chars().collect::<Vec<_>>();
+        let mut flags = std::collections::BTreeSet::new();
+        let mut index = 0;
+        while index + 2 <= chars.len() {
+            if chars[index] == '-' && chars[index + 1] == '-' {
+                let start = index;
+                index += 2;
+                while index < chars.len()
+                    && (chars[index].is_ascii_lowercase()
+                        || chars[index].is_ascii_digit()
+                        || chars[index] == '-')
+                {
+                    index += 1;
+                }
+                if index > start + 2 {
+                    flags.insert(chars[start..index].iter().collect());
+                }
+            } else {
+                index += 1;
+            }
+        }
+        flags
+    }
+
+    #[test]
+    fn release_qualification_help_lists_accepted_flags() -> Result<(), String> {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "release-negative-corpus",
+                &[
+                    "--controller-root",
+                    "--candidate-source-root",
+                    "--candidate-artifact",
+                    "--candidate-manifest-sha256",
+                ],
+            ),
+            ("source-promotion", &["--source-remote", "--swarm-remote"]),
+            (
+                "package-qualification-gate",
+                &[
+                    "--expected-version",
+                    "--expected-target",
+                    "--expected-package-name",
+                    "--expected-commit",
+                    "--expected-tree",
+                    "--expected-package-hash",
+                    "--expected-payload-hash",
+                    "--out",
+                ],
+            ),
+            (
+                "termination-qualification",
+                &[
+                    "--expected-sha256",
+                    "--expected-version",
+                    "--expected-commit",
+                    "--candidate-manifest",
+                    "--candidate-manifest-sha256",
+                    "--family",
+                    "--removal-control",
+                    "--removal-manifest",
+                    "--no-repeat",
+                    "--deadline-seconds",
+                    "--allow-incomplete",
+                    "--work-dir",
+                    "--out",
+                ],
+            ),
+            (
+                "termination-removal-builds",
+                &["--source", "--out", "--profile"],
+            ),
+        ];
+        for (command, flags) in cases {
+            let known = known_commands()
+                .into_iter()
+                .filter(|entry| known_command_root(entry) == *command)
+                .any(|entry| {
+                    let tokens = flag_tokens(entry);
+                    flags.iter().all(|flag| tokens.contains(*flag))
+                });
+            if !known {
+                return Err(format!(
+                    "known_commands entry for `{command}` omits an accepted flag: expected {flags:?}"
+                ));
+            }
+            let help = help_message(&[(*command).to_string()])?;
+            let usage = help
+                .lines()
+                .filter(|line| line.trim_start().starts_with("Usage:"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let help_flags = flag_tokens(&usage);
+            for flag in *flags {
+                if !help_flags.contains(*flag) {
+                    return Err(format!(
+                        "`cargo xtask help {command}` omits accepted flag `{flag}`"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]
