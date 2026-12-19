@@ -153,6 +153,7 @@ use crate::analysis::syntax::{
     invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
     opaque_callable_param_names, param_never_mentioned, parser_oracles_for_function,
     parser_oracles_for_functions_many, passes_call_making_closure, passes_call_making_closure_many,
+    visible_module_static_names,
 };
 use crate::analysis::workspace::{CargoHarnessVerdict, ManifestInventory};
 use rayon::prelude::*;
@@ -455,10 +456,18 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                     .filter(|call| !callback_names.contains(&call.name))
                     .map(|call| call.name.clone())
                     .collect();
+                let module_statics = index
+                    .files()
+                    .get(&test.file)
+                    .and_then(|facts| {
+                        visible_module_static_names(&facts.source, helper.start_line, &helper.name)
+                    })
+                    .unwrap_or_default();
                 assertions
                     .into_iter()
                     .filter(|assertion| {
                         reads_only_lendable(&assertion.text, &names)
+                            && !reads_visible_module_static(&assertion.text, &module_statics)
                             && calls_any(&assertion.text, &named)
                     })
                     .collect::<Vec<_>>()
@@ -1445,6 +1454,16 @@ fn reads_only_lendable(text: &str, names: &LendableNames) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     identifier_spans(&masked)
         .all(|(_, ident)| !names.bound.contains(ident) || names.readable.contains(ident))
+}
+
+/// Whether `text` names a module-visible `static` the helper did not bind
+/// (#18658).
+fn reads_visible_module_static(text: &str, statics: &BTreeSet<String>) -> bool {
+    if statics.is_empty() {
+        return false;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    identifier_spans(&masked).any(|(_, ident)| statics.contains(ident))
 }
 
 /// Whole identifiers of `text` with their byte offsets.

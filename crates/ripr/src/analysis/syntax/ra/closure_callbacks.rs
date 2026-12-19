@@ -199,9 +199,8 @@ pub(crate) struct LendableNames {
 /// local through any store (`s.push(f(v))`, `*slot = f(v)` through a `&mut`
 /// alias, a block inside a macro argument), and no forward walk names them
 /// all. An immutable parameter of a read-only type cannot be rebound or
-/// written through except by interior mutability behind a shared borrow,
-/// which is the documented residual. `None` for a method (`self`) or an
-/// unparsable text.
+/// written through except by interior mutability behind a shared borrow
+/// (#18658). `None` for a method (`self`) or an unparsable text.
 pub(crate) fn lendable_names(function_text: &str, called: &[String]) -> Option<LendableNames> {
     let parse = parse_clean_source_file(function_text)?;
     let function = parse
@@ -298,8 +297,8 @@ pub(crate) fn lendable_names(function_text: &str, called: &[String]) -> Option<L
 /// function's own type parameters (no `*t = ..` or `&mut self` call typechecks
 /// on a bare `T`), and tuples, arrays and slices of those. Behind a shared
 /// reference any path is readable, since `&&mut T` cannot be written through,
-/// unless its text names `mut`, `impl` or `dyn`. Interior mutability behind a
-/// shared reference remains the documented residual (#18658).
+/// unless its text names `mut`, `impl`, `dyn`, or a known interior-mutable
+/// type (#18658).
 fn read_only_type(ty: &ast::Type, generics: &BTreeSet<String>, behind_shared: bool) -> bool {
     const OWNED_READ_ONLY: [&str; 18] = [
         "bool", "char", "str", "String", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16",
@@ -312,11 +311,7 @@ fn read_only_type(ty: &ast::Type, generics: &BTreeSet<String>, behind_shared: bo
                     .ty()
                     .is_some_and(|inner| read_only_type(&inner, generics, true))
         }
-        ast::Type::PathType(path) if behind_shared => !path
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .any(|token| matches!(token.text(), "mut" | "impl" | "dyn")),
+        ast::Type::PathType(path) if behind_shared => !shared_borrow_type_forbidden(path),
         ast::Type::PathType(path) => {
             let text = path.syntax().text().to_string();
             OWNED_READ_ONLY.contains(&text.as_str()) || generics.contains(&text)
@@ -335,6 +330,76 @@ fn read_only_type(ty: &ast::Type, generics: &BTreeSet<String>, behind_shared: bo
             .is_some_and(|inner| read_only_type(&inner, generics, behind_shared)),
         _ => false,
     }
+}
+
+const INTERIOR_MUTABILITY_IDENTS: &[&str] = &[
+    "Cell",
+    "RefCell",
+    "UnsafeCell",
+    "OnceCell",
+    "OnceLock",
+    "LazyCell",
+    "LazyLock",
+    "Mutex",
+    "RwLock",
+];
+
+/// Whether a path type behind a shared borrow may be mutated through (#18658).
+fn shared_borrow_type_forbidden(path: &ast::PathType) -> bool {
+    path.syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| match token.text() {
+            "mut" | "impl" | "dyn" => true,
+            text if token.kind() == ra_ap_syntax::SyntaxKind::IDENT => {
+                INTERIOR_MUTABILITY_IDENTS.contains(&text) || text.starts_with("Atomic")
+            }
+            _ => false,
+        })
+}
+
+/// `static` item names visible to the free function on `fn_line` named
+/// `fn_name`. `None` when the source does not parse or holds no such function.
+pub(crate) fn visible_module_static_names(
+    source: &str,
+    fn_line: usize,
+    fn_name: &str,
+) -> Option<std::collections::BTreeSet<String>> {
+    let parse = parse_clean_source_file(source)?;
+    let tree = parse.tree();
+    let line_index = LineIndex::new(source);
+    let mut functions = tree.syntax().descendants().filter_map(|node| {
+        let function = ast::Fn::cast(node)?;
+        let token = function.fn_token()?;
+        let named = function.name().is_some_and(|ident| ident.text() == fn_name);
+        (named && line_index.line(token.text_range().start()) == fn_line).then_some(function)
+    });
+    let function = functions.next()?;
+    if functions.next().is_some() {
+        return None;
+    }
+    let mut statics = std::collections::BTreeSet::new();
+    let mut record_static = |item: ast::Item| {
+        if let ast::Item::Static(item) = item
+            && let Some(name) = item.name()
+        {
+            statics.insert(name.text().trim_start_matches("r#").to_string());
+        }
+    };
+    for ancestor in function.syntax().ancestors() {
+        if let Some(module) = ast::Module::cast(ancestor.clone())
+            && let Some(list) = module.item_list()
+        {
+            for item in list.items() {
+                record_static(item);
+            }
+        } else if let Some(file) = ast::SourceFile::cast(ancestor) {
+            for item in file.items() {
+                record_static(item);
+            }
+        }
+    }
+    Some(statics)
 }
 
 /// Whether the free function in `function_text` never names its parameter at
