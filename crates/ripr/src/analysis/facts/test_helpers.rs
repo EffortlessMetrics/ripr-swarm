@@ -456,18 +456,17 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                     .filter(|call| !callback_names.contains(&call.name))
                     .map(|call| call.name.clone())
                     .collect();
-                let module_statics = index
-                    .files()
-                    .get(&test.file)
-                    .and_then(|facts| {
-                        visible_module_static_names(&facts.source, helper.start_line, &helper.name)
-                    })
-                    .unwrap_or_default();
+                let module_statics = index.files().get(&test.file).and_then(|facts| {
+                    visible_module_static_names(&facts.source, helper.start_line, &helper.name)
+                });
                 assertions
                     .into_iter()
                     .filter(|assertion| {
+                        let Some(statics) = module_statics.as_ref() else {
+                            return false;
+                        };
                         reads_only_lendable(&assertion.text, &names)
-                            && !reads_visible_module_static(&assertion.text, &module_statics)
+                            && !reads_visible_module_static(&assertion.text, statics)
                             && calls_any(&assertion.text, &named)
                     })
                     .collect::<Vec<_>>()

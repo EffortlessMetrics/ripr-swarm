@@ -370,9 +370,14 @@ pub(crate) fn visible_module_static_names(
     let line_index = LineIndex::new(source);
     let mut functions = tree.syntax().descendants().filter_map(|node| {
         let function = ast::Fn::cast(node)?;
-        let token = function.fn_token()?;
         let named = function.name().is_some_and(|ident| ident.text() == fn_name);
-        (named && line_index.line(token.text_range().start()) == fn_line).then_some(function)
+        if !named {
+            return None;
+        }
+        let range = function.syntax().text_range();
+        let start_line = line_index.line(range.start());
+        let end_line = line_index.line(range.end());
+        (start_line <= fn_line && fn_line <= end_line).then_some(function)
     });
     let function = functions.next()?;
     if functions.next().is_some() {
