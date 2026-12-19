@@ -655,6 +655,23 @@ fn return_value_reading(
             false,
         );
     }
+    // RIPR-SPEC-0370: a changed `for` range bound reaches the returned
+    // accumulator local.
+    if let Some(function) = owner_fn
+        && let Some(offset) = probe.location.line.checked_sub(function.start_line)
+        && let Some(bound) =
+            crate::analysis::syntax::loop_accumulator::loop_range_bound_at(&function.body, offset)
+    {
+        return (
+            flow_sink(
+                FlowSinkKind::ReturnValue,
+                return_sink_text(&bound.local),
+                probe.location.line,
+                owner,
+            ),
+            false,
+        );
+    }
     // RIPR-SPEC-0360: a zero-initialized accumulator the owner returns as its
     // tail carries the update's change to the return.
     if let Some(function) = owner_fn
