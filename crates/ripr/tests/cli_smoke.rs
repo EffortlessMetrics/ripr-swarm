@@ -39599,25 +39599,18 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
         }
         let trace = String::from_utf8(output.stderr)?;
         let mut windows = 0;
-        for line in trace
-            .lines()
-            .filter(|line| line.contains("phase=review_evidence_window"))
-        {
+        let width_limit = width.parse::<usize>()?;
+        for line in trace.lines() {
+            let Some(counts) =
+                ripr::analysis::latency_phase_status::try_parse_review_evidence_window_evaluated_from_line(
+                    line,
+                )?
+            else {
+                continue;
+            };
             windows += 1;
-            let counts = line
-                .split("_window_")
-                .nth(1)
-                .ok_or("missing window trace")?;
-            let (actual, rest) = counts
-                .split_once("_retained_")
-                .ok_or("missing retained trace")?;
-            assert!(actual.parse::<usize>()? <= width.parse::<usize>()?);
-            let retained = rest
-                .split_whitespace()
-                .next()
-                .ok_or("missing retained count")?
-                .parse::<usize>()?;
-            assert!(retained <= 10);
+            assert!(counts.window_len <= width_limit);
+            assert!(counts.retained <= 10);
         }
         assert!(windows > 1, "fixture must span windows: {trace}");
         // Live payloads (evidence the pass issued that the consumer has not
