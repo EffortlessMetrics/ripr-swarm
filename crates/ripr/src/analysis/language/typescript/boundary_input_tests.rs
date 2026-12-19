@@ -442,6 +442,15 @@ fn comparisons_with_arithmetic_or_signed_sides_stay_unresolved() {
         input_for(&source, "discountedTotal", CHANGED_LINE),
         Some(resolved(10000))
     );
+    assert_eq!(
+        input_for(&source, "discountedTotal", "  if (amount >= -5) {",),
+        Some(Some(TypeScriptBoundaryInput {
+            parameter: "amount".to_string(),
+            index: 0,
+            operand: "-5".to_string(),
+            value: -5,
+        }))
+    );
     for changed in [
         "  if (OFFSET + amount >= DISCOUNT_THRESHOLD) {",
         "  if (amount >= DISCOUNT_THRESHOLD + 1) {",
@@ -449,7 +458,6 @@ fn comparisons_with_arithmetic_or_signed_sides_stay_unresolved() {
         "  if (2 * amount >= DISCOUNT_THRESHOLD) {",
         "  if (amount - OFFSET >= DISCOUNT_THRESHOLD) {",
         "  if (DISCOUNT_THRESHOLD <= amount < OFFSET) {",
-        "  if (amount >= -5) {",
         "  if (order.amount >= DISCOUNT_THRESHOLD) {",
         "  if (amount >= DISCOUNT_THRESHOLD",
         "  amount >= DISCOUNT_THRESHOLD ? 1 : 0;",
@@ -981,5 +989,89 @@ fn parameter_pairs_the_module_rules_reject_stay_unresolved() {
             Some(None),
             "{label}: {source}"
         );
+    }
+}
+
+#[test]
+fn whole_sides_merge_unary_minus_with_the_following_digits() {
+    assert!(super::boundary_input::comparison_has_whole_sides(
+        "  if (n < -1) {",
+        "n",
+        "-1",
+    ));
+    assert!(!super::boundary_input::comparison_has_whole_sides(
+        "  if (n < b - 1) {",
+        "n",
+        "-1",
+    ));
+}
+
+#[test]
+fn signed_integer_operands_resolve_and_credit_boundary_calls() {
+    let below_source = |guard: &str| {
+        format!(
+            "export function below(n: number): boolean {{\n{guard}\n    return true;\n  }}\n  return false;\n}}\n"
+        )
+    };
+    let source = below_source("  if (n < -1) {");
+    let owners = extract_owners(Path::new("src/below.ts"), &source);
+    let minus_one = owners
+        .iter()
+        .find(|owner| owner.name == "below")
+        .and_then(|owner| {
+            ts_boundary_input_in_source(source.as_str(), 2, "  if (n < -1) {", owner)
+        });
+    assert_eq!(
+        minus_one,
+        Some(TypeScriptBoundaryInput {
+            parameter: "n".to_string(),
+            index: 0,
+            operand: "-1".to_string(),
+            value: -1,
+        })
+    );
+    let fact = TypeScriptBoundaryFact::Input(TypeScriptBoundaryInput {
+        parameter: "n".to_string(),
+        index: 0,
+        operand: "-1".to_string(),
+        value: -1,
+    });
+    assert_eq!(fact.call_hits_boundary(&["-1".to_string()]), Some(true));
+    assert_eq!(fact.call_hits_boundary(&["-2".to_string()]), Some(false));
+    assert_eq!(fact.call_hits_boundary(&["0".to_string()]), Some(false));
+
+    let zero_source = below_source("  if (n < -0) {");
+    let owners = extract_owners(Path::new("src/below.ts"), &zero_source);
+    let zero_input = owners
+        .iter()
+        .find(|owner| owner.name == "below")
+        .and_then(|owner| {
+            ts_boundary_input_in_source(zero_source.as_str(), 2, "  if (n < -0) {", owner)
+        });
+    assert_eq!(
+        zero_input,
+        Some(TypeScriptBoundaryInput {
+            parameter: "n".to_string(),
+            index: 0,
+            operand: "-0".to_string(),
+            value: 0,
+        })
+    );
+    let zero_fact = TypeScriptBoundaryFact::Input(TypeScriptBoundaryInput {
+        parameter: "n".to_string(),
+        index: 0,
+        operand: "-0".to_string(),
+        value: 0,
+    });
+    assert_eq!(zero_fact.call_hits_boundary(&["0".to_string()]), Some(true));
+}
+
+#[test]
+fn integer_literal_reads_signed_decimal_operands() {
+    for (literal, value) in [("100", 100), ("-1", -1), ("-0", 0), ("10_000", 10_000)] {
+        assert_eq!(integer_literal(literal), Some(value), "{literal}");
+    }
+    for malformed in ["", "-", "- 1", "+1", "1.5", "-01", "5__000"] {
+        assert_eq!(integer_literal(malformed), None, "{malformed}");
     }
 }
