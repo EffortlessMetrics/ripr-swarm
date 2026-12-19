@@ -752,6 +752,50 @@ impl MemberCrates {
             .is_none_or(|roots| roots.contains(&file))
     }
 
+    /// #16197: whether `crate_root` (root-relative) is its package's library
+    /// root and plain `cargo test` builds that library's unit tests as a
+    /// libtest binary: the committed manifest is a real (non-virtual,
+    /// non-`workspace`-redirected) package whose `[lib]` spells neither
+    /// `test = false` nor `harness = false`. A missing, unreadable or
+    /// virtual manifest, or absent manifest authority, answers no. Cargo
+    /// metadata is not consulted, so this is a sufficient witness only; a
+    /// `false` answer claims nothing.
+    pub(crate) fn library_root_runs_unit_tests(&self, crate_root: &Path) -> bool {
+        let Some(read_root) = &self.root else {
+            return false;
+        };
+        let root = lexical(read_root);
+        let file = lexical(&root.join(crate_root.strip_prefix("./").unwrap_or(crate_root)));
+        let Some((directory, manifest)) = file
+            .parent()
+            .and_then(|parent| committed_package(read_root, &root, parent))
+        else {
+            return false;
+        };
+        if manifest
+            .get("package")
+            .and_then(toml::Value::as_table)
+            .is_none_or(|package| package.contains_key("workspace"))
+        {
+            return false;
+        }
+        let lib = manifest.get("lib");
+        let switched_off = |key: &str| {
+            lib.and_then(|lib| lib.get(key))
+                .is_some_and(|value| value.as_bool() != Some(true))
+        };
+        if switched_off("test") || switched_off("harness") {
+            return false;
+        }
+        is_library_root(
+            &Package {
+                directory,
+                manifest,
+            },
+            &file,
+        )
+    }
+
     /// An established binary root cannot export macros to another crate,
     /// even when an opaque invocation emits `#[macro_export]`. Read the
     /// selected source epoch, and refuse unknown or overlapping library
