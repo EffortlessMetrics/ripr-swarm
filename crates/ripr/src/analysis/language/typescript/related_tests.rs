@@ -576,6 +576,8 @@ impl ReExportIndex {
         for entry in owner.module_entries.iter().filter(|entry| {
             entry.class_member.is_none()
                 && entry.decorated.is_none()
+                // A class member is no importable binding (#17560).
+                && entry.exported_class.is_none()
                 && !entry.instance_factory
                 && entry.cross_module.is_none()
                 && (!module_value || entry.closure)
@@ -622,7 +624,10 @@ impl ReExportIndex {
                 };
                 for exported in &call.entries {
                     let total = frame.hops + 1 + usize::from(exported.hops);
-                    let key = (normalized_module_path(file), exported.name.clone());
+                    // A member of an exported class keys under its class, so
+                    // it never collides with another class's member or a
+                    // function export of the same name (#17560).
+                    let key = (normalized_module_path(file), exported.display_name());
                     let bound = if frame.closure {
                         MODULE_CLOSURE_MAX_HOPS
                     } else {
@@ -664,6 +669,7 @@ impl ReExportIndex {
                         }),
                         closure: frame.closure,
                         commonjs_whole: false,
+                        exported_class: exported.exported_class.clone(),
                     };
                     best.insert(key, entry.clone());
                     if best.len() > MAX_CROSS_MODULE_ENTRIES {
@@ -671,6 +677,11 @@ impl ReExportIndex {
                             entries: Vec::new(),
                             over_fan_in_limit: true,
                         };
+                    }
+                    // A class member is no binding another module imports,
+                    // so the chain ends at it (#17560).
+                    if entry.exported_class.is_some() {
+                        continue;
                     }
                     frontier.push_back(Frame {
                         stand_in: module_entry_owner(&skeleton, &entry),
@@ -822,6 +833,7 @@ impl ReExportIndex {
                         }),
                         closure: false,
                         commonjs_whole: false,
+                        exported_class: None,
                     });
                 }
                 frontier.push_back(SubclassFrame {
@@ -3986,6 +3998,27 @@ fn reaching_module_entry_positions(
     }
     eligible
         .filter_map(|(position, entry, stand_in)| {
+            // A test that fabricates the exported class or the member
+            // (`vi.spyOn(mod, "Queue").mockImplementation(...)`) runs the
+            // fabrication, not the member's code (#17560).
+            if let Some(member) = entry.exported_class.as_ref() {
+                let class_file = entry
+                    .cross_module
+                    .as_ref()
+                    .map(|link| link.file.as_path())
+                    .unwrap_or(owner.file.as_path());
+                if test_fabricated_spy_targets_exported_class_module(
+                    test,
+                    &member.class_name,
+                    member.default_export,
+                    class_file,
+                    alias_map,
+                    workspace_root,
+                ) || test_spies_owner_with_fabrication_for_owner(test, &entry.name, false)
+                {
+                    return None;
+                }
+            }
             // A test that mocks or fabricates a module or binding on the
             // cross-module chain runs the replacement, not the changed code.
             if let Some(link) = entry.cross_module.as_ref()
@@ -4025,6 +4058,35 @@ pub(crate) fn module_entry_owner(
             default_object_keys: Vec::new(),
             default_object_unsafe_siblings: Vec::new(),
             method_kind: TypeScriptMethodKind::Ordinary,
+            module_entries: Vec::new(),
+            params: Vec::new(),
+            arity: None,
+            source_text: None,
+            ..owner.clone()
+        };
+    }
+    if let Some(member) = entry.exported_class.as_ref() {
+        // A member of an exported class (#17560): a test reaches it by
+        // constructing the class, calling the method or reading the getter on
+        // a receiver it built, in the importing module for a cross-module
+        // entry.
+        return TypeScriptOwner {
+            name: entry.name.clone(),
+            file: entry
+                .cross_module
+                .as_ref()
+                .map_or_else(|| owner.file.clone(), |link| link.file.clone()),
+            owner_kind: OwnerKind::Method,
+            class_name: Some(member.class_name.clone()),
+            decorated: false,
+            class_default_export: member.default_export,
+            exported_as_default: false,
+            default_object_keys: Vec::new(),
+            default_object_unsafe_siblings: Vec::new(),
+            commonjs_default_export: false,
+            commonjs_whole_function: false,
+            constructor_callback: false,
+            method_kind: member.method_kind,
             module_entries: Vec::new(),
             params: Vec::new(),
             arity: None,
@@ -5994,6 +6056,129 @@ const SPY_FABRICATION_SHAPES: [&str; 15] = [
 /// changed sink) is what assertions observe, so any owner-call credit
 /// through this test is mock-fabricated evidence. Kept conservative: any
 /// fabricated `"default"` spy blocks only default-export owners.
+/// Whether the test fabricates a spy on the exported class's module object
+/// (`vi.spyOn(ns, 'Class')` or, when `default_export`, `vi.spyOn(ns,
+/// 'default')`), where `ns` is a namespace import of the class module or the
+/// default import binding of that module (#19507). A spy on another module's
+/// `default` must not refuse reach through the class.
+pub(crate) fn test_fabricated_spy_targets_exported_class_module(
+    test: &TypeScriptTest,
+    class_name: &str,
+    default_export: bool,
+    owner_file: &std::path::Path,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let body = &test.body_text;
+    if !body.contains("spyOn(") {
+        return false;
+    }
+    let owner_module = normalized_module_path(owner_file);
+    ["vi.spyOn(", "jest.spyOn(", "spyOn("].iter().any(|needle| {
+        body.match_indices(needle).any(|(idx, _)| {
+            let after_open = &body[idx + needle.len()..];
+            let property_ok = spy_call_targets_name(after_open, class_name)
+                || (default_export && spy_call_targets_name(after_open, "default"));
+            if !property_ok || !owner_spy_call_fabricated(body, idx, after_open) {
+                return false;
+            }
+            fabricated_spy_targets_class_owner_module(
+                test,
+                spy_call_first_argument_local(after_open).as_deref(),
+                &owner_module,
+                alias_map,
+                workspace_root,
+            )
+        })
+    })
+}
+
+fn spy_call_first_argument_local(after_open: &str) -> Option<String> {
+    let close = spy_call_close_offset(after_open)?;
+    let masked = super::tests_extract::mask_comments_and_strings_text(&after_open[..close]);
+    super::function_replacement::root_identifier(
+        super::function_replacement::top_level_arguments(&masked)
+            .first()
+            .copied()?,
+    )
+    .map(str::to_string)
+}
+
+/// When a fabricated spy names the class or its default export, withhold unless
+/// the spy target is provably a static import of another module.
+fn fabricated_spy_targets_class_owner_module(
+    test: &TypeScriptTest,
+    local: Option<&str>,
+    owner_module: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(local) = local else {
+        return true;
+    };
+    if let Some(module) = spy_target_static_import_module(test, local, alias_map, workspace_root) {
+        return module == owner_module;
+    }
+    if dynamic_import_binding_targets_module(test, local, owner_module, alias_map, workspace_root) {
+        return true;
+    }
+    true
+}
+
+fn spy_target_static_import_module(
+    test: &TypeScriptTest,
+    local: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    test.imports_in_file.iter().find_map(|import| {
+        if import.local != local {
+            return None;
+        }
+        normalized_relative_import_module(&test.file, &import.source, alias_map, workspace_root)
+    })
+}
+
+fn dynamic_import_binding_targets_module(
+    test: &TypeScriptTest,
+    local: &str,
+    owner_module: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let body = &test.body_text;
+    let mut from = 0usize;
+    while let Some(rel) = body[from..].find("import(") {
+        let at = from + rel;
+        from = at + "import(".len();
+        if body[..at]
+            .chars()
+            .next_back()
+            .is_some_and(is_javascript_identifier_char)
+        {
+            continue;
+        }
+        if line_prefix_looks_like_comment_or_string(body, at) || inside_block_comment(body, at) {
+            continue;
+        }
+        let Some(specifier) = quoted_literal_after(body, from) else {
+            continue;
+        };
+        let Some(binding) = awaited_import_binding_before(body, at) else {
+            continue;
+        };
+        if binding != local {
+            continue;
+        }
+        if normalized_relative_import_module(&test.file, &specifier, alias_map, workspace_root)
+            .is_some_and(|resolved| resolved == owner_module)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn test_spies_owner_with_fabrication_for_owner(
     test: &TypeScriptTest,
     owner_name: &str,
@@ -8977,15 +9162,10 @@ fn resolve_directory_module_uncached(root: &Path, module: &str) -> Option<String
         return None;
     }
     let manifest = directory.join("package.json");
-    match std::fs::symlink_metadata(&manifest) {
-        // No package.json at all: plain directory index lookup.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return index_module(root, module);
-        }
-        Err(_) => return None,
-        Ok(_) => {}
+    if !super::bounded_read::config_regular_file_present(root, &manifest) {
+        return index_module(root, module);
     }
-    let text = read_config_capped(&manifest).ok()?;
+    let text = read_config_capped(root, &manifest).ok()?;
     let value: serde_json::Value = serde_json::from_str(&text).ok()?;
     match value.get("main") {
         Some(serde_json::Value::String(main)) => package_main_module(root, module, main),

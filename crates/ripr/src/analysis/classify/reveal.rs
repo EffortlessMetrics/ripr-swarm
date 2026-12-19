@@ -831,6 +831,23 @@ fn collection_observer_confirms(
     ) && binding_reaches(test, assertion, receiver)
 }
 
+/// #19658 / #19093: whether `assertion` is the test's last oracle row.
+/// Matched by `(line, text)` so callers may pass a clone not borrowed from
+/// `test.assertions`. On the maximum line, only the last vector entry counts;
+/// earlier same-line rows are not last.
+fn oracle_fact_is_test_last_assertion(test: &TestSummary, assertion: &OracleFact) -> bool {
+    let Some(max_line) = test.assertions.iter().map(|row| row.line).max() else {
+        return false;
+    };
+    if assertion.line < max_line {
+        return false;
+    }
+    test.assertions
+        .iter()
+        .rfind(|row| row.line == max_line)
+        .is_some_and(|tail| tail.line == assertion.line && tail.text == assertion.text)
+}
+
 /// #19097: whether a side of a whole-collection comparison may have been
 /// written by the owner out of sight, so the comparison cannot tell the
 /// changed write apart: two equivalent owner-fed histories, a side built by
@@ -931,6 +948,12 @@ fn field_collection_compared_side_owner_dependent(
                             owner_fed.get(read.binding.as_str()) == Some(&read.getter.as_deref())
                         },
                     )
+                    || (super::propagation_witness::reads_only_count(side)
+                        && super::propagation_witness::subject_field_collection_read(side, path)
+                            .is_some_and(|read| {
+                                owner_fed.get(read.binding.as_str())
+                                    == Some(&read.getter.as_deref())
+                            }))
             };
             // A plain field read of another binding (`d.items`) is judged
             // below by that binding's own history, which sees a rewrite after
@@ -940,14 +963,25 @@ fn field_collection_compared_side_owner_dependent(
                 super::propagation_witness::whole_collection_read(side, path)
                     .is_some_and(|read| reads.iter().any(|seen| seen.binding == read.binding))
             };
-            let other = match (owner_side(left), owner_side(right)) {
-                (true, false) => Some(right),
-                (false, true) => Some(left),
+            let owner_other = match (owner_side(left), owner_side(right)) {
+                (true, false) => Some((left, right)),
+                (false, true) => Some((right, left)),
                 _ => None,
             }
-            .filter(|operand| !binding_read(operand));
-            if other.is_some_and(|operand| !independence.compared_operand_independent(operand)) {
-                return true;
+            .filter(|(_, other)| !binding_read(other));
+            let is_last_assertion = oracle_fact_is_test_last_assertion(test, assertion);
+            if let Some((owner_operand, other)) = owner_other
+                && !independence.compared_operand_independent(other)
+            {
+                // #19093 / #19658: a `.len()` compare whose expected side
+                // reaches the owner through a helper, block or `if` is refused
+                // only on the test's last assertion; a later pin may still earn
+                // credit when it tells the versions apart.
+                let count_owner =
+                    super::propagation_witness::reads_only_count(owner_operand.trim());
+                if !count_owner || is_last_assertion {
+                    return true;
+                }
             }
         }
         if reads
@@ -998,7 +1032,12 @@ fn field_collection_wrapped_side_owner_dependent(
     getter_reads_field: &dyn Fn(&str, &str, &str) -> bool,
     callee_bodies: &dyn Fn(&str) -> Vec<String>,
 ) -> bool {
-    let Some(text) = unwrap_identically_wrapped_equality(&assertion.text) else {
+    // #19658: an expected value bound to a local first
+    // (`let exp = format!("{:?}", make_bag(20).items);`) is read in place.
+    let Some(text) = unwrap_identically_wrapped_equality(&assertion.text).or_else(|| {
+        bound_wrapped_operand::inline_bound_operand(&assertion.text, &test.body)
+            .and_then(|inlined| unwrap_identically_wrapped_equality(&inlined))
+    }) else {
         return false;
     };
     // The wrapped operands sit between the owner call and any later
@@ -1007,11 +1046,7 @@ fn field_collection_wrapped_side_owner_dependent(
     // versions apart then earns nothing on its own, so withholding this
     // assertion would lower a test that notices the change. Only the test's
     // last assertion is withheld.
-    if test
-        .assertions
-        .iter()
-        .any(|other| other.line >= assertion.line && !std::ptr::eq(other, assertion))
-    {
+    if !oracle_fact_is_test_last_assertion(test, assertion) {
         return false;
     }
     // A module-qualified call (`other::make_bag(20)`) may name another
@@ -6152,6 +6187,8 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 
 #[cfg(any(test, kani))]
 mod cap_contract;
+
+mod bound_wrapped_operand;
 
 mod owner_selected_expected;
 

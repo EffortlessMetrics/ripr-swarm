@@ -950,6 +950,47 @@ pub(super) fn builtin_new_outside_local_old(source: &str, new: &str, old: &str) 
         })
 }
 
+/// The builtin class a changed one-line `raise` constructs, then its
+/// ancestors, when the owner module leaves that builtin untouched (#19813).
+/// `None` when the line is not such a raise, the name is not a builtin
+/// exception, the module binds or spells it anywhere other than after
+/// `raise` / `except`, or its constructor may build another class.
+pub(super) fn raised_builtin_chain(line_text: &str, owner_source: &str) -> Option<Vec<String>> {
+    let name = raised_type_name(line_text)?;
+    let chain = builtin_chain(&name)?;
+    if chain
+        .iter()
+        .any(|ancestor| CONSTRUCTOR_CHECKED_EXCEPTIONS.contains(ancestor))
+    {
+        return None;
+    }
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), owner_source) else {
+        return None;
+    };
+    let facts = ModuleBindingFacts::of(owner_source, &module.body);
+    (facts.unbound(&name) && only_raised_or_declared(owner_source, &name, 0))
+        .then(|| chain.into_iter().map(str::to_string).collect())
+}
+
+/// The classes an exception assertion expects, read exactly by
+/// [`expected_classes`], when every one is a builtin exception outside
+/// `raised_chain` (#19813). Such an assertion cannot catch that raise, as
+/// long as the test module leaves the names untouched; the caller checks
+/// that against the test's bindings.
+pub(super) fn expected_builtins_outside(
+    assertion_text: &str,
+    raised_chain: &[String],
+) -> Option<Vec<String>> {
+    let classes = expected_classes(assertion_text)?;
+    classes
+        .iter()
+        .all(|class| {
+            (class == "BaseException" || builtin_exception_parent(class).is_some())
+                && !raised_chain.contains(class)
+        })
+        .then_some(classes)
+}
+
 /// Builtin exceptions whose constructor maps or validates its arguments, so a
 /// raise of one (or of a class derived from one) may raise another class.
 const CONSTRUCTOR_CHECKED_EXCEPTIONS: [&str; 6] = [

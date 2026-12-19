@@ -20,6 +20,8 @@ use super::related_tests::{is_python_identifier_char, python_text_hides_code};
 use super::sink_alignment::blank_quoted_strings;
 use super::{PythonOwner, PythonTest};
 
+mod nested;
+
 /// Calls that change a container or object in place.
 const MUTATING_METHODS: [&str; 17] = [
     "append",
@@ -72,6 +74,42 @@ pub(super) fn changed_result_selectors(
         Some(old) => changed_line_selectors(line_text, old, &start_nesting),
         None => line_selectors_in(line_text, &start_nesting),
     };
+    // #19801: a key the changed line writes and a later write replaces (a
+    // duplicate key later in the same display, or a later plain store into
+    // the same name before any exit) never reaches the result. When every
+    // key is replaced, the empty list says the change writes nothing an
+    // assertion can read.
+    let replaced = match owner_source {
+        Some(source) if !selectors.is_empty() => replaced_later(
+            source,
+            owner,
+            line,
+            line_text,
+            old_line_text,
+            &start_nesting,
+        ),
+        _ => Vec::new(),
+    };
+    selectors.retain(|selector| !replaced.contains(selector));
+    // Members the changed line re-values inside a selected dict or keyword
+    // call, so a read below a selector names which member it is (#19685).
+    if let Some(old) = old_line_text {
+        let new_values = stored_values(line_text, &start_nesting);
+        let old_values = stored_values(old, &start_nesting);
+        let mut paths = Vec::new();
+        for selector in &selectors {
+            if let (Some(new_value), Some(old_value)) = (
+                first_value(&new_values, selector),
+                first_value(&old_values, selector),
+            ) {
+                nested::push_changed_member_paths(selector, new_value, old_value, &mut paths);
+            }
+        }
+        push_unique(&mut selectors, paths);
+    }
+    if !replaced.is_empty() {
+        return Some(selectors);
+    }
     // A changed line that stores nothing writes through later stores only
     // when they depend on it (#18730 review): a changed condition through the
     // stores its own branches hold, and a changed `name = ...` through a later
@@ -96,7 +134,20 @@ pub(super) fn changed_result_selectors(
         if is_condition_line(line_text) {
             push_unique(&mut selectors, branch_selectors(line_text, &later));
         } else if let Some(name) = assigned_name(line_text) {
+            let depth = indentation(line_text);
             for (offset, (text, at_start)) in later.iter().enumerate() {
+                // #18742: a later plain rebinding at the same or an outer
+                // depth replaces the changed value; nothing after it reads it.
+                // A rebinding that reads the name (`code = int(code)`)
+                // carries the changed value forward, so the scan goes on.
+                if assigned_name(text) == Some(name)
+                    && indentation(text) <= depth
+                    && !text.split_once('=').is_some_and(|(_, value)| {
+                        super::module_constants::mentions_identifier(value, name)
+                    })
+                {
+                    break;
+                }
                 if is_condition_line(text)
                     && super::module_constants::mentions_identifier(text, name)
                 {
@@ -113,6 +164,226 @@ pub(super) fn changed_result_selectors(
         }
     }
     (!selectors.is_empty()).then_some(selectors)
+}
+
+/// The keys the changed line writes that a later write replaces before the
+/// owner can return them (#19801):
+///
+/// - a key the changed line writes more than once, when its last value is
+///   the same in the old and new line (`{'k': [7, 8], 'k': [1]}`);
+/// - a later key of the same display, when the changed line starts inside a
+///   display that stays open;
+/// - a later plain `name[KEY] = value` or `name.attr = value` store into the
+///   name the changed statement builds or stores into, at a depth that runs
+///   on every path after it, whose value does not read that name.
+///
+/// The scan stops at the first `return`, `raise`, `yield`, `break` or
+/// `continue`, and at any other use of the name (an alias or a call could
+/// keep the earlier value), so a store that some path skips never replaces.
+fn replaced_later(
+    source: &str,
+    owner: &PythonOwner,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    start_nesting: &Nesting,
+) -> Vec<String> {
+    let mut replaced = Vec::new();
+    // An assignment expression on the changed line can carry the changed
+    // value into a later entry whose text is the same in both versions
+    // (`{'k': (v := [7, 8]), 'k': v}`), so its later entries replace
+    // nothing (#19808 review).
+    let walrus = line_text.contains(":=");
+    if let Some(old) = old_line_text.filter(|_| !walrus) {
+        let new = scan_line(line_text, start_nesting).0;
+        let old = scan_line(old, start_nesting).0;
+        let last = |writes: &[(String, String)], key: &str| {
+            writes
+                .iter()
+                .rev()
+                .find(|(selector, _)| selector == key)
+                .map(|(_, value)| value.clone())
+        };
+        for (selector, _) in &new {
+            if new.iter().filter(|(key, _)| key == selector).count() > 1
+                && last(&new, selector).is_some()
+                && last(&new, selector) == last(&old, selector)
+            {
+                push_unique(&mut replaced, vec![selector.clone()]);
+            }
+        }
+    }
+    // The statement the changed line belongs to: the last line at or before
+    // it that starts outside every bracket.
+    let mut nesting = Nesting::new();
+    let mut statement = line_text;
+    for text in source
+        .lines()
+        .take(line.saturating_sub(1))
+        .skip(owner.start_line.saturating_sub(1))
+    {
+        if nesting.is_empty() {
+            statement = text;
+        }
+        nesting = scan_line(text, &nesting).1;
+    }
+    if start_nesting.is_empty() {
+        statement = line_text;
+    }
+    // A `try` or `with` around the changed statement can catch an exception
+    // raised before a later store and still return the earlier value, so no
+    // later store replaces it (#19808 review).
+    // A later store also replaces nothing when the changed line binds a
+    // name with `:=` (the store may write that name back), or when a
+    // multi-line string in the owner makes physical lines unreliable as
+    // statements (#19808 review). Later entries of the same display still
+    // replace.
+    let stores_replace = !walrus
+        && !enclosed_by_try_or_with(source, owner, line, indentation(statement))
+        && !spans_multiline_string(source, owner);
+    let base = statement_base(statement).filter(|_| stores_replace);
+    let mut min_depth = indentation(statement);
+    let mut in_display = !start_nesting.is_empty() && !walrus;
+    let mut at_start = scan_line(line_text, start_nesting).1;
+    for text in source.lines().take(owner.end_line).skip(line) {
+        let starts = at_start.clone();
+        at_start = scan_line(text, &starts).1;
+        if starts.len() < start_nesting.len() {
+            in_display = false;
+        }
+        if in_display && starts == *start_nesting {
+            push_unique(&mut replaced, line_selectors_in(text, &starts));
+            continue;
+        }
+        let code = text.trim_start();
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        if !starts.is_empty() {
+            // A continuation line of a later statement may use the name
+            // (`out = dict(\n    r,\n)`), which can keep the earlier value
+            // (#19808 review).
+            if base.is_some_and(|base| super::module_constants::mentions_identifier(text, base)) {
+                break;
+            }
+            continue;
+        }
+        in_display = false;
+        // An exit anywhere on the line, including an inline suite such as
+        // `if stop: break`, ends the scan (#19808 review).
+        let (_, blank) = code_and_blank(text);
+        if ["return", "raise", "yield", "break", "continue"]
+            .iter()
+            .any(|word| super::module_constants::mentions_identifier(&blank, word))
+        {
+            break;
+        }
+        min_depth = min_depth.min(indentation(text));
+        let Some(base) = base else {
+            continue;
+        };
+        match plain_store(text, base) {
+            Some(selector) if indentation(text) <= min_depth => {
+                push_unique(&mut replaced, vec![selector]);
+            }
+            Some(_) => {}
+            None if super::module_constants::mentions_identifier(text, base) => break,
+            None => {}
+        }
+    }
+    replaced
+}
+
+/// Whether a triple-quoted string in the owner spans lines: a line holding
+/// an odd number of triple quotes opens or closes one.
+fn spans_multiline_string(source: &str, owner: &PythonOwner) -> bool {
+    source
+        .lines()
+        .take(owner.end_line)
+        .skip(owner.start_line.saturating_sub(1))
+        .any(|text| (text.matches("\"\"\"").count() + text.matches("'''").count()) % 2 == 1)
+}
+
+/// Whether a `try:` or `with` block encloses the statement at `line` with
+/// indentation `depth`, walking up the owner's enclosing headers.
+fn enclosed_by_try_or_with(source: &str, owner: &PythonOwner, line: usize, depth: usize) -> bool {
+    let mut current = depth;
+    let before: Vec<&str> = source
+        .lines()
+        .take(line.saturating_sub(1))
+        .skip(owner.start_line)
+        .collect();
+    for text in before.iter().rev() {
+        let code = text.trim_start();
+        if code.is_empty() || code.starts_with('#') || indentation(text) >= current {
+            continue;
+        }
+        current = indentation(text);
+        let header = code.strip_prefix("async ").map_or(code, str::trim_start);
+        if ["try", "with"].iter().any(|word| {
+            header
+                .strip_prefix(word)
+                .is_some_and(|rest| !rest.starts_with(is_python_identifier_char))
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The name a statement builds (`name = ...`) or stores into (`name[K] =
+/// ...`, `name.attr = ...`).
+fn statement_base(statement: &str) -> Option<&str> {
+    if let Some(name) = assigned_name(statement) {
+        return Some(name);
+    }
+    let code = statement.trim_start();
+    let len = code
+        .chars()
+        .take_while(|ch| is_python_identifier_char(*ch))
+        .map(char::len_utf8)
+        .sum::<usize>();
+    let name = &code[..len];
+    (is_plain_name(name) && code[len..].starts_with(['[', '.'])).then_some(name)
+}
+
+/// The key of a whole-line `base[KEY] = value` or `base.attr = value` store
+/// whose value does not read `base`. Augmented stores read the old value.
+fn plain_store(line: &str, base: &str) -> Option<String> {
+    let (code, blank) = code_and_blank(line);
+    let start = blank.len() - blank.trim_start().len();
+    let rest = blank[start..].strip_prefix(base)?;
+    let after = start + base.len();
+    let (selector, value_at) = if rest.starts_with('[') {
+        let close = closing_bracket(&blank, after)?;
+        (literal_key(&code[after + 1..close])?, close + 1)
+    } else {
+        let name = rest.strip_prefix('.')?;
+        let len = name
+            .chars()
+            .take_while(|ch| is_python_identifier_char(*ch))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        (name[..len].to_string(), after + 1 + len)
+    };
+    let value = blank[value_at..].trim_start().strip_prefix('=')?;
+    // The whole value must sit on this line: a value that continues (an open
+    // bracket or a trailing backslash) may read `base` further down. The
+    // read check uses the unblanked text, since an f-string interpolation
+    // (`f"{r['k']}"`) reads `base` inside quotes (#19808 review).
+    // A triple-quoted string may also continue past the line.
+    let continues = !scan_line(code, &Nesting::new()).1.is_empty()
+        || code.trim_end().ends_with('\\')
+        || line.contains("\"\"\"")
+        || line.contains("'''");
+    if selector.is_empty()
+        || value.starts_with('=')
+        || continues
+        || super::module_constants::mentions_identifier(&code[value_at..], base)
+    {
+        return None;
+    }
+    Some(selector)
 }
 
 /// The selectors stored inside the branches of the condition `header`
@@ -134,6 +405,29 @@ fn branch_selectors(header: &str, after: &[(&str, Nesting)]) -> Vec<String> {
             break;
         }
         push_unique(&mut selectors, line_selectors_in(text, at_start));
+    }
+    // #18742: a store at the header's own depth after the branches runs on
+    // every path, so it overwrites whatever the branches stored there.
+    for (text, at_start) in after {
+        let code = text.trim_start();
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        let depth = indentation(text);
+        if depth < indent {
+            break;
+        }
+        if depth > indent {
+            continue;
+        }
+        if code.starts_with("elif ") || code.starts_with("else:") || code.starts_with("else ") {
+            continue;
+        }
+        if is_condition_line(text) || code.ends_with(':') {
+            continue;
+        }
+        let overwritten = line_selectors_in(text, at_start);
+        selectors.retain(|selector| !overwritten.contains(selector));
     }
     selectors
 }
@@ -160,6 +454,30 @@ fn is_condition_line(line: &str) -> bool {
 
 fn indentation(line: &str) -> usize {
     line.len() - line.trim_start().len()
+}
+
+/// The selectors one line writes with the value text each one stores. A
+/// store's value text starts at its `=`; an augmented store's value is not
+/// the stored value, so it lists no member below the selector.
+fn stored_values(line: &str, open: &[Opener]) -> Vec<(String, String)> {
+    scan_line(line, open)
+        .0
+        .into_iter()
+        .map(|(selector, value)| {
+            let stored = match value.strip_prefix('=') {
+                Some(rest) if !rest.starts_with('=') => rest.trim().to_string(),
+                _ => value,
+            };
+            (selector, stored)
+        })
+        .collect()
+}
+
+fn first_value<'v>(values: &'v [(String, String)], selector: &str) -> Option<&'v str> {
+    values
+        .iter()
+        .find(|(name, _)| name == selector)
+        .map(|(_, value)| value.as_str())
 }
 
 fn push_unique(selectors: &mut Vec<String>, more: Vec<String>) {
@@ -354,6 +672,12 @@ fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
                     && let Some(key) = literal_key(&before[open..])
                 {
                     push(key, value_until(code, &blank, index + 1));
+                } else if top_level_key(&nesting)
+                    && let Some(key) = decimal_key_before(before)
+                {
+                    // #19558: `{16: [8, 7]}` keys the result by the integer
+                    // `16`, which `response[16]` reads as `#16`.
+                    push(key, value_until(code, &blank, index + 1));
                 }
             }
             // `Call(kind=...)`
@@ -464,6 +788,25 @@ fn literal_key(text: &str) -> Option<String> {
     (!inner.contains(quote) && !inner.contains('\\')).then(|| string_selector(inner))
 }
 
+/// The integer key a display spells right before a `:` (`{16: ..`,
+/// `, -1: ..`): a decimal literal that is the whole key, opened by the
+/// display's `{` or a `,`. A hex, underscored, computed or other key reads as
+/// none.
+fn decimal_key_before(before: &str) -> Option<String> {
+    let digits = before.bytes().rev().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let mut start = before.len() - digits;
+    if before[..start].ends_with('-') {
+        start -= 1;
+    }
+    let opener = before[..start].trim_end();
+    (opener.ends_with('{') || opener.ends_with(','))
+        .then(|| literal_key(&before[start..]))
+        .flatten()
+}
+
 /// Whether `text` is an integer literal (optional `-`, then digits), with
 /// no width limit: `9223372036854775808` is an integer too (#18730 review).
 fn is_integer_text(text: &str) -> bool {
@@ -495,6 +838,11 @@ pub(super) fn oracle_reads_result_local(
     if local.is_empty() {
         return false;
     }
+    // #19801: every key the changed line writes is replaced before the
+    // owner returns, so no read of the result observes the change.
+    if selectors.is_some_and(<[String]>::is_empty) {
+        return false;
+    }
     let blank = blank_quoted_strings(text);
     let selected = |key: &str| selectors.is_some_and(|keys| keys.iter().any(|k| k == key));
     blank.match_indices(local).any(|(idx, _)| {
@@ -511,30 +859,108 @@ pub(super) fn oracle_reads_result_local(
         {
             return false;
         }
-        let rest = &blank[end..];
-        if rest.starts_with('[') {
-            return closing_bracket(&blank, end)
-                .and_then(|close| literal_key(&text[end + 1..close]))
-                .is_some_and(|key| selected(&key));
+        let (first, mut at) = member_step(text, &blank, end);
+        let mut path = match first {
+            MemberStep::Member(key) if selected(&key) => key,
+            MemberStep::Member(_) | MemberStep::Opaque | MemberStep::Call => return false,
+            MemberStep::End => return whole_operand(&blank, idx, end),
+        };
+        // A read that goes on below the selected member observes the change
+        // only through a member the changed line re-values (#19685).
+        loop {
+            let (step, next) = member_step(text, &blank, at);
+            match step {
+                // A method called on the member reads all of it.
+                MemberStep::End | MemberStep::Call => return true,
+                MemberStep::Opaque => return false,
+                MemberStep::Member(key) => {
+                    path = nested::member_path(&path, &key);
+                    if !selected(&path) {
+                        return false;
+                    }
+                    at = next;
+                }
+            }
         }
-        if let Some(args) = rest.strip_prefix(".get(") {
-            let start = end + ".get(".len();
-            let arg_end = args
-                .find([',', ')'])
-                .map_or(text.len(), |offset| start + offset);
-            return literal_key(&text[start..arg_end]).is_some_and(|key| selected(&key));
-        }
-        if let Some(after_dot) = rest.strip_prefix('.') {
-            let name_len = after_dot
-                .chars()
-                .take_while(|ch| is_python_identifier_char(*ch))
-                .map(char::len_utf8)
-                .sum::<usize>();
-            let called = after_dot[name_len..].trim_start().starts_with('(');
-            return name_len > 0 && !called && selected(&after_dot[..name_len]);
-        }
-        whole_operand(&blank, idx, end)
     })
+}
+
+/// One member access after a value in an assertion.
+enum MemberStep {
+    /// `["K"]`, `[0]`, `.get("K")` or `.attr` (not called).
+    Member(String),
+    /// A subscript or `.get` whose key is not a literal, or one the reader
+    /// cannot close.
+    Opaque,
+    /// A method call (`.lower()`, `.items()`) on the value.
+    Call,
+    /// Anything else: the value is read as it is.
+    End,
+}
+
+/// The member access starting at byte `at` of the assertion, and the byte
+/// after it.
+fn member_step(text: &str, blank: &str, at: usize) -> (MemberStep, usize) {
+    let rest = &blank[at..];
+    if rest.starts_with('[') {
+        return match closing_bracket(blank, at) {
+            Some(close) => match literal_key(&text[at + 1..close]) {
+                Some(key) => (MemberStep::Member(key), close + 1),
+                None => (MemberStep::Opaque, close + 1),
+            },
+            None => (MemberStep::Opaque, blank.len()),
+        };
+    }
+    if let Some(args) = rest.strip_prefix(".get(") {
+        let start = at + ".get(".len();
+        let arg_end = args
+            .find([',', ')'])
+            .map_or(text.len(), |offset| start + offset);
+        let Some(close) = closing_paren(blank, start - 1) else {
+            return (MemberStep::Opaque, blank.len());
+        };
+        return match literal_key(&text[start..arg_end]) {
+            Some(key) => (MemberStep::Member(key), close + 1),
+            None => (MemberStep::Opaque, close + 1),
+        };
+    }
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let name_len = after_dot
+            .chars()
+            .take_while(|ch| is_python_identifier_char(*ch))
+            .map(char::len_utf8)
+            .sum::<usize>();
+        let called = after_dot[name_len..].trim_start().starts_with('(');
+        if name_len > 0 && !called {
+            return (
+                MemberStep::Member(after_dot[..name_len].to_string()),
+                at + 1 + name_len,
+            );
+        }
+        if name_len > 0 {
+            return (MemberStep::Call, at);
+        }
+        return (MemberStep::Opaque, blank.len());
+    }
+    (MemberStep::End, at)
+}
+
+/// The byte index of the `)` closing the `(` at `open`, in quote-blanked text.
+fn closing_paren(blank: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, byte) in blank.bytes().enumerate().skip(open) {
+        match byte {
+            b'[' | b'(' | b'{' => depth += 1,
+            b']' | b')' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return (byte == b')').then_some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The local at `idx..end` is a whole comparison operand or a whole argument
@@ -708,18 +1134,30 @@ fn call_argument_may_change(
     local: &str,
     builtin_shadowed: &dyn Fn(&str) -> bool,
 ) -> Option<bool> {
+    local_may_change(body, local, builtin_shadowed, 0)
+}
+
+/// How many names bound from a read of the local ([`call_argument_may_change`])
+/// are followed before the reader gives up and counts the local as changed.
+const READ_ALIAS_DEPTH: usize = 3;
+
+fn local_may_change(
+    body: &str,
+    local: &str,
+    builtin_shadowed: &dyn Fn(&str) -> bool,
+    depth: usize,
+) -> Option<bool> {
     use rustpython_parser::ast::{Expr, ExprContext, Mod, Ranged, Stmt, UnaryOp};
     use rustpython_parser::text_size::TextRange;
     use rustpython_parser::{Mode, parse};
-    let module = parse(body, Mode::Module, "<python-test-body>")
-        .or_else(|_| {
-            parse(
-                &format!("if True:\n{body}"),
-                Mode::Module,
-                "<python-test-body>",
-            )
-        })
-        .ok()?;
+    let wrapped = format!("if True:\n{body}");
+    let (module, parsed_text) = match parse(body, Mode::Module, "<python-test-body>") {
+        Ok(module) => (module, body),
+        Err(_) => (
+            parse(&wrapped, Mode::Module, "<python-test-body>").ok()?,
+            wrapped.as_str(),
+        ),
+    };
     let Mod::Module(module) = module else {
         return None;
     };
@@ -734,6 +1172,9 @@ fn call_argument_may_change(
     let mut uses: Vec<TextRange> = Vec::new();
     let mut bindings = 0usize;
     let mut changes = false;
+    // Names bound to a value read out of the local (`inner = r["a"]`); each
+    // must itself be only read, or the nested value may change (#18742).
+    let mut read_aliases: Vec<String> = Vec::new();
 
     fn truth_test(expr: &Expr, is_local: &dyn Fn(&Expr) -> bool, safe: &mut Vec<TextRange>) {
         match expr {
@@ -749,11 +1190,37 @@ fn call_argument_may_change(
             _ => {}
         }
     }
+    // A subscript, attribute or call chain that starts at the local:
+    // `r["a"]`, `r.items`, and `r.get("a")` (through the called method, so
+    // `r.get("a").clear()` changes `r`, #18742).
     fn roots_at_local(expr: &Expr, is_local: &dyn Fn(&Expr) -> bool) -> bool {
         match expr {
             Expr::Subscript(subscript) => roots_at_local(&subscript.value, is_local),
             Expr::Attribute(attribute) => roots_at_local(&attribute.value, is_local),
+            Expr::Call(call) => roots_at_local(&call.func, is_local),
+            Expr::NamedExpr(named) => roots_at_local(&named.value, is_local),
             other => is_local(other),
+        }
+    }
+    // A value read out of the local, not the local itself.
+    fn read_of_local(expr: &Expr, is_local: &dyn Fn(&Expr) -> bool) -> bool {
+        !is_local(expr) && roots_at_local(expr, is_local)
+    }
+    // Record `name = <read of local>`; any other target shape counts as a
+    // change, since this reader does not follow it.
+    fn bind_read(
+        target: &Expr,
+        value: &Expr,
+        is_local: &dyn Fn(&Expr) -> bool,
+        aliases: &mut Vec<String>,
+        changes: &mut bool,
+    ) {
+        if !read_of_local(value, is_local) {
+            return;
+        }
+        match target {
+            Expr::Name(name) => aliases.push(name.id.to_string()),
+            _ => *changes = true,
         }
     }
 
@@ -765,8 +1232,37 @@ fn call_argument_may_change(
         Stmt::If(stmt) => truth_test(&stmt.test, &is_local, &mut safe),
         Stmt::While(stmt) => truth_test(&stmt.test, &is_local, &mut safe),
         Stmt::AugAssign(assign) if is_local(&assign.target) => changes = true,
+        Stmt::Assign(assign) => {
+            if let [target] = assign.targets.as_slice() {
+                bind_read(
+                    target,
+                    &assign.value,
+                    &is_local,
+                    &mut read_aliases,
+                    &mut changes,
+                );
+            } else if read_of_local(&assign.value, &is_local) {
+                changes = true;
+            }
+        }
+        Stmt::AnnAssign(assign) => {
+            if let Some(value) = &assign.value {
+                bind_read(
+                    &assign.target,
+                    value,
+                    &is_local,
+                    &mut read_aliases,
+                    &mut changes,
+                );
+            }
+        }
         Stmt::For(stmt) if is_local(&stmt.iter) => safe.push(stmt.iter.range()),
         Stmt::Expr(stmt) if is_local(&stmt.value) => safe.push(stmt.value.range()),
+        // #18742: the expression visitor does not walk `case ... if guard`,
+        // so a guard could pass the local anywhere unseen.
+        Stmt::Match(stmt) if stmt.cases.iter().any(|case| case.guard.is_some()) => {
+            changes = true;
+        }
         _ => {}
     });
     super::module_constants::visit_exprs_in_statements(statements, &mut |expr| match expr {
@@ -781,6 +1277,15 @@ fn call_argument_may_change(
         | Expr::DictComp(_)
         | Expr::GeneratorExp(_) => scopes.push(expr.range()),
         Expr::IfExp(if_exp) => truth_test(&if_exp.test, &is_local, &mut safe),
+        Expr::NamedExpr(named) => {
+            bind_read(
+                &named.target,
+                &named.value,
+                &is_local,
+                &mut read_aliases,
+                &mut changes,
+            );
+        }
         Expr::Compare(compare) => {
             for operand in std::iter::once(compare.left.as_ref()).chain(&compare.comparators) {
                 if is_local(operand) {
@@ -833,13 +1338,48 @@ fn call_argument_may_change(
     let inside = |ranges: &[TextRange], range: TextRange| {
         ranges.iter().any(|outer| outer.contains_range(range))
     };
-    Some(
-        changes
-            || bindings > 1
-            || uses
-                .iter()
-                .any(|&range| inside(&scopes, range) || !safe.contains(&range)),
-    )
+    // A load the AST walk never reached (a lambda default, an `except` type
+    // or a `match` pattern) could hide any use, so every identifier token of
+    // the local in the body text must be a visited name (#18730 review).
+    let token_count = local_name_tokens(parsed_text, local)?;
+    if changes
+        || bindings > 1
+        || token_count > uses.len() + bindings
+        || uses
+            .iter()
+            .any(|&range| inside(&scopes, range) || !safe.contains(&range))
+    {
+        return Some(true);
+    }
+    for alias in read_aliases {
+        if alias == local
+            || depth >= READ_ALIAS_DEPTH
+            || local_may_change(body, &alias, builtin_shadowed, depth + 1) != Some(false)
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// How many name tokens of `body` spell `local`, not counting attribute
+/// names after a `.`. Strings and comments are separate tokens, so text in
+/// them does not count. `None` when the body does not lex.
+fn local_name_tokens(body: &str, local: &str) -> Option<usize> {
+    use rustpython_parser::{Mode, Tok, lexer::lex};
+    let mut count = 0usize;
+    let mut after_dot = false;
+    for token in lex(body, Mode::Module) {
+        let (tok, _) = token.ok()?;
+        if let Tok::Name { name } = &tok
+            && name.as_str() == local
+            && !after_dot
+        {
+            count += 1;
+        }
+        after_dot = matches!(tok, Tok::Dot);
+    }
+    Some(count)
 }
 
 /// A bare read-only builtin or a unittest `self.assertX` method.

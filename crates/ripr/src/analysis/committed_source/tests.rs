@@ -991,7 +991,15 @@ fn probe_records_snapshot_inputs_without_routed_dirty_paths() -> Result<(), Stri
     )?;
     let config_overlay = probe(&repo.0, DEADLINE)?
         .ok_or("a dirty runner `package.json` alone must install an overlay")?;
-    assert!(config_overlay.dirty_paths().next().is_none());
+    assert_eq!(
+        config_overlay.dirty_paths().collect::<Vec<_>>(),
+        vec!["test/package.json"],
+        "committed config inputs load HEAD bytes into the overlay for #19515"
+    );
+    assert!(
+        config_overlay.dirty_source_paths().is_empty(),
+        "package.json is not adapter-routed"
+    );
     with_overlay(Some(Arc::new(config_overlay)), || {
         assert!(snapshot_inputs_differ_in(&repo.0, Path::new("test")));
     });

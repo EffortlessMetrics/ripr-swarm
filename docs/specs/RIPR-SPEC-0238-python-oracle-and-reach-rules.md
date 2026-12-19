@@ -388,7 +388,19 @@ one changed raise only (#12952); the general class-only table row stays weak.
    conditions above, with no cause, and the owner holds no `try` or `with`
    block; an f-string or computed message, a pattern with regex syntax, the
    callable form, a comparison joined after the body and a body with only
-   literal arguments keep the existing verdict.
+   literal arguments keep the existing verdict. A changed `raise` line
+   (#19721) reads the same way, except that the old line must itself be a
+   single-line `raise Exc("literal")` and its message counts as one of the
+   owner's: a pattern that matches the old message fails after the edit, so
+   it keeps its credit. Any other old line keeps the existing verdict.
+   The class-build credit (`strong_oracle_observes_constructor_call`,
+   RIPR-SPEC-0028) also requires the exception body to be that one
+   construction, bare or bound to a plain name. Any other statement or
+   expression around it (`check_retries(-1); Config(retries=-1)`,
+   `[int("x"), Config(retries=-1)]`) can raise the expected error before
+   the class is built, or after a constructor that no longer raises, so the
+   assertion passes with either version and the credit is withheld
+   (#19746).
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
@@ -450,7 +462,12 @@ one changed raise only (#12952); the general class-only table row stays weak.
    non-string value, the change is `exposed` only if a related oracle test
    reads `name` or calls a method of the class that reads it, directly or
    through a same-class call (an attribute read `.method` of the test
-   body). Any test that mentions `name`, related to the class or not, also
+   body on an instance of the class: the class under a name the test
+   imports from the owner's module, an inline construction of it, a local
+   bound once by plain assignment to such a construction, or a setup or
+   fixture receiver the relation reader binds to the class; `.method` on
+   another object, such as a different class's same-named method, does not
+   count, #18854). Any test that mentions `name`, related to the class or not, also
    keeps the existing verdict. Otherwise the change is `weakly_exposed` with
    missing discriminator `class attribute <name> value <new value>`, and the
    reason lists the reading methods. The rule keeps the existing verdict
@@ -1253,7 +1270,12 @@ else `orthogonal`. When the token delta is empty and the changed line is
 control flow, the delta falls back to the line's tokens without the plain name
 a function or method owner's line assigns (`code = 200 if ok else 503`): that
 name is the owner's local, which no test reads, so `response.code` in an
-assertion is another object's field (#17644). The fallback also leaves out the
+assertion is another object's field (#17644). A name the owner's own
+scope declares `global` is module state: an assertion credits it only through
+a module spelling the test's own imports give (`app.status.code` after
+`import app.status`). Another object's `response.code`, a test local rebinding
+the module's name, and a `from app.status import code` copy do not observe
+it, and `nonlocal` state, which no test can name, is not credited. The fallback also leaves out the
 owner's parameter names: a test local or a pass-through field such as `e.doc`
 for `self.doc = doc` matches a parameter name without observing which branch
 ran (#17434). An exact error-variant assertion still reads the parameter
@@ -1319,13 +1341,29 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line
    writes (a quoted key is a string, a decimal integer key is an integer,
-   and no other key spelling is read), or, for a changed condition, one
-   its own branches store, or, for a changed `name = ...`, one whose
-   stored value reads `name` or that the branches of a later condition
-   naming `name` store, #18730; a key or keyword counts only at the top
-   level of the result, so a change inside a nested display or a nested
-   call's arguments selects the key that holds it, never a same-named key
-   of the result, #18920;
+   in a subscript store or a display alike, #19558, and no other key
+   spelling is read), or, for a changed condition, one
+   its own branches store and no unconditional later store at the
+   condition's depth overwrites, or, for a changed `name = ...`, one whose
+   stored value reads `name` before a later rebinding of `name` that does
+   not read `name` itself, or that the branches of a later condition naming
+   `name` store, #18730, #18742; a key the changed line writes does not
+   count when a later write replaces it before the owner can return: a
+   later duplicate key in the same display, or a later plain
+   `name[KEY] = ...` or `name.attr = ...` store into the name the changed
+   statement builds or stores into, at a depth that runs on every path
+   after it, whose value does not read that name, with no `return`,
+   `raise`, `yield`, `break`, `continue` or other use of the name between
+   them; when every key is replaced, no read of `r` counts, #19801; a key
+   or keyword counts only at the top level of the result, so a change
+   inside a nested display or a nested call's arguments selects the key
+   that holds it, never a same-named key of the result, #18920;
+   a read that goes on below that key, index or attribute
+   (`r["outer"]["b"]`, `r.get("outer").get("b")`, `r.status.code`) must
+   name, at every level, a member the changed line re-values inside a dict
+   literal or keyword call that both versions of the line spell out, so a
+   sibling member, a computed key or a value the line does not spell out
+   withholds, while a method called on the member reads all of it, #19685;
    the test must not change `r` in place or pass it, positionally, starred
    or by keyword, to any call other than a bare read-only builtin such as
    `len` that neither the test nor its module rebinds, or a unittest
@@ -1334,11 +1372,16 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    test body and must be a comparison operand, a truth test, a read-only
    key or attribute read, such an argument, a loop iterable, an f-string
    value or a bare expression, so `assert normalize((r))`,
-   `normalize(payload=r)`, `alias = [r][0]`, a rebinding of `r` and a use
-   inside a lambda, comprehension or nested scope withhold, and a body that
-   does not parse withholds, #18730 (a value read out of `r` and then
-   changed, such as `r.get("a").clear()` or `inner = r["a"]` followed by
-   `inner.append(1)`, is not yet traced, #18742); and the assertion must follow the bind at the same
+   `normalize(payload=r)`, `alias = [r][0]`, a rebinding of `r`, a use
+   inside a lambda, comprehension or nested scope, and any `match` with a
+   case guard withhold, and a body that does not parse withholds, #18730,
+   #18742; a value read out of `r` is part of `r`, so a mutating method or
+   store through a read chain (`r.get("a").clear()`) withholds, and a name
+   bound to such a read (`inner = r["a"]`) must itself only be read under
+   these rules, followed three bindings deep; any other target for such a
+   read, and a use of `r` the expression walk does not reach (a lambda
+   default), withholds, #18742 (a read value passed to another call is
+   not traced); and the assertion must follow the bind at the same
    indentation, inside nothing but `with` blocks that cannot skip their
    body, #17865; the assertion must read such a local exactly once and
    must not call the method itself, since `first == second`,
@@ -1977,7 +2020,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     read for a class another class of the file subclasses or a mixin member,
     where a subclass may rebind it; a write from another file is not seen
     (`python_class_flag_early_return_weak`,
-    `python_class_flag_early_return_exposed`).
+    `python_class_flag_early_return_exposed`). When such an exit hides an
+    assertion of the test the repair card suggests, the card's current test
+    evidence, its recommended test shape and the next step name the exit
+    (`path:line` and its `if` condition) and say the assertions after it
+    never run, instead of asking to strengthen an assertion that already
+    exists (#19498). The class is unchanged.
 24. **A test the collector skips is activation-controlled.** A parametrize
     decorator over an empty literal table (`[]` or `()`) and an
     unconditional module-level `pytest.importorskip(...)`,
@@ -2448,7 +2496,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     A value-collapsing wrapper is coarse only for the edit it provably hides
     (#17968): `sorted(f(x))` (no `key=` or `reverse=`) when the edit permutes
     the top-level elements of one list, tuple or set display and changes
-    nothing else on the line, `set(f(x))`/`frozenset(f(x))` when it also
+    nothing else on the line, and no element's value is a set or dict
+    display, alone or inside a tuple or list display (sets order by subset,
+    so `sorted([{2}, {1}])` keeps the input order, #19496; a display that
+    is an operand, as in `1 in {1}`, yields a bool and still sorts),
+    `set(f(x))`/`frozenset(f(x))` when it also
     repeats or drops elements of that display, a case folder (`.lower()`,
     `.upper()`, `.title()`) when the edit changes only the ASCII case of
     string-literal text (swapping one case method for another, such as
@@ -2466,6 +2518,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     `sorted(f(x)[:1])`, where a reorder changes which elements are kept). A
     case edit counts only when every literal on the line is returned text,
     not a key, call argument or f-string field (`d['Key']` to `d['key']`),
+    and no `%` operator sits on the line (`'%s-a' % x` to `'%S-A' % x`
+    changes a format spec, #19496),
     and a literal holding an escaped backslash is never a whitespace edit.
     A bare tuple return (`return a, b` to `return b, a`) is read as the
     tuple display it evaluates to.
@@ -2484,7 +2538,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     opaque-wrapper rule for every edit, not because of this one. Known
     gaps, unchanged from before and still read `exposed` for an edit the
     wrapper hides: a character reorder inside one string under `set(..)`, and a
-    conditional permutation (`return [a, b] if c else [b, a]`); and, for
+    conditional permutation (`return [a, b] if c else [b, a]`). Known
+    lost credit under `sorted` (#19496), since the order depends on runtime
+    values: elements that are names bound to sets or frozensets, a float
+    `nan` among the elements, and equal elements of different identity read
+    with `is` (`sorted([1, True])[0] is True`); and, for
     whitespace, an edge literal that is parenthesised, followed by a
     comment, repeated, inside an f-string, `%` format, implicit
     concatenation or conditional, or under `.strip(..)` with an argument. Wrappers whose effect depends on

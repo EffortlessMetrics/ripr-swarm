@@ -4470,7 +4470,12 @@ fn site_calls_owner(
                     !rival
                         || (!module.is_empty()
                             && module_path_of(owner, true).is_some_and(|path| {
-                                anchored_rest(index, owner, test, module) == Some(&path[..])
+                                anchored_rest(index, owner, test, module).is_some_and(|rest| {
+                                    rest == &path[..]
+                                        || module_reexports_self_type(
+                                            index, owner, &path, rest, self_type,
+                                        )
+                                })
                             }))
                 }
                 _ => false,
@@ -4478,6 +4483,72 @@ fn site_calls_owner(
         }
         Some(segments) => qualified_call_names_owner(index, owner, test, &segments),
     }
+}
+
+/// #19641: whether every call of the owner's name in `test` is spelled
+/// `path::Type::name(..)` with a module path that settles on another impl of
+/// the same type name and method (`demo::b::C::check` beside an owner
+/// `a::C::check`). Such a test never runs the owner. Only a path that
+/// resolves to the module of a rival in the owner's own crate counts, so a
+/// re-export, an unreadable or unanchored path, a package with a `#[path]`
+/// remap, a bare `C::check`, a method call or any other spelling keeps the
+/// relation.
+pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
+        return false;
+    };
+    let Some(owner_path) = module_path_of(owner, true) else {
+        return false;
+    };
+    // A `#[path]` may mount a file away from the module path its layout
+    // spells, so a rival's path is not established (#19760 review).
+    if package_remaps_owner_module_paths(index, owner) {
+        return false;
+    }
+    let owner_package = package_key_in(index, &owner.file);
+    let layout = CrateLayout::new(index, owner_package.as_deref());
+    let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
+        return false;
+    };
+    // Only an impl in the owner's own crate shares its module paths; a
+    // same-named module in another package or crate is no rival (#19760
+    // review).
+    let rival_paths: Vec<Vec<String>> = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.name == owner.name
+                && other.id != owner.id
+                && matches!(&other.impl_context,
+                    FunctionImplContext::Impl { self_type: own } if own == self_type)
+                && package_key_in(index, &other.file) == owner_package
+                && matches!(layout.classify(index, &other.file),
+                    CrateClass::Crate(other_crate) if other_crate == owner_crate)
+        })
+        .filter_map(|other| module_path_of(other, true))
+        .filter(|path| *path != owner_path)
+        .collect();
+    if rival_paths.is_empty() {
+        return false;
+    }
+    let sites = call_sites(&test.body, &owner.name, true);
+    !sites.is_empty()
+        && sites.iter().all(|(qualifier, is_method)| {
+            !is_method
+                && qualifier.as_ref().is_some_and(|segments| {
+                    let Some((last, module)) = segments.split_last() else {
+                        return false;
+                    };
+                    last == self_type
+                        && !module.is_empty()
+                        && anchored_rest(index, owner, test, module)
+                            .is_some_and(|rest| rival_paths.iter().any(|path| path[..] == *rest))
+                })
+        })
 }
 
 /// Like [`text_calls_owner`], but resolves bare production calls through
@@ -6148,6 +6219,69 @@ fn module_reexports_owner(
     module: &[String],
     allow_inline: bool,
 ) -> bool {
+    let kind = if allow_inline {
+        ExportKind::Function
+    } else {
+        ExportKind::Qualified
+    };
+    module_exports_item(
+        index,
+        owner,
+        owner_path,
+        owner_crate,
+        module,
+        allow_inline,
+        (&owner.name, kind),
+    )
+}
+
+/// #19763: whether `module` (anchored in the owner's crate, inline modules
+/// included) re-exports the owner's self type `self_type` from the module
+/// `owner_path` that holds the owner's `impl`, so `module::C::name(..)`
+/// names the owner's own type (`pub mod r { pub use super::a::C; }`). The
+/// rules are [`module_reexports_owner`]'s: a top-level `pub use` leaf, not
+/// renamed, resolving to `owner_path::C`. A package with a `#[path]` remap
+/// reads `false`.
+fn module_reexports_self_type(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    owner_path: &[String],
+    module: &[String],
+    self_type: &str,
+) -> bool {
+    // A `#[path]` may mount a file away from the module path its layout
+    // spells, so the file read as `module` may not be it (#19760 review).
+    if package_remaps_owner_module_paths(index, owner) {
+        return false;
+    }
+    let owner_package = package_key_in(index, &owner.file);
+    let layout = CrateLayout::new(index, owner_package.as_deref());
+    let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
+        return false;
+    };
+    module_exports_item(
+        index,
+        owner,
+        owner_path,
+        &owner_crate,
+        module,
+        true,
+        (self_type, ExportKind::Qualified),
+    )
+}
+
+/// Shared reader of [`module_reexports_owner`] and
+/// [`module_reexports_self_type`]: whether `module` re-exports
+/// `owner_path::name` under `name`, read with `kind`'s binding rules.
+fn module_exports_item(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    owner_path: &[String],
+    owner_crate: &str,
+    module: &[String],
+    allow_inline: bool,
+    (name, kind): (&str, ExportKind),
+) -> bool {
     use ra_ap_syntax::ast::{self, HasModuleItem, HasName};
     let owner_package = package_key_in(index, &owner.file);
     let layout = CrateLayout::new(index, owner_package.as_deref());
@@ -6224,13 +6358,8 @@ fn module_reexports_owner(
             };
             items = body.items().collect();
         }
-        let target = join(owner_path, std::slice::from_ref(&owner.name));
-        let kind = if allow_inline {
-            ExportKind::Function
-        } else {
-            ExportKind::Qualified
-        };
-        exports_binding(&items, module, &owner.name, &target, kind)
+        let target = join(owner_path, &[name.to_string()]);
+        exports_binding(&items, module, name, &target, kind)
     })
 }
 

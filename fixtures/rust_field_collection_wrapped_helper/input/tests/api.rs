@@ -61,3 +61,51 @@ fn compares_a_qualified_ok_around_a_helper_result() {
     c.add(20);
     assert_eq!(c.items, Result::<_, ()>::Ok(make_bag(20)).unwrap().items);
 }
+
+#[test]
+fn compares_formatted_fields_with_a_bound_formatted_helper_field() {
+    let mut c = Bag::new();
+    c.add(20);
+    let exp = format!("{:?}", make_bag(20).items);
+    assert_eq!(format!("{:?}", c.items), exp);
+}
+
+#[test]
+fn compares_lengths_with_a_block_wrapped_helper_length() {
+    let mut c = Bag::new();
+    c.add(20);
+    assert_eq!(c.items.len(), { make_bag(20).items.len() });
+}
+
+#[test]
+fn compares_lengths_with_an_if_wrapped_helper_length() {
+    let mut c = Bag::new();
+    c.add(20);
+    assert_eq!(
+        c.items.len(),
+        (if true {
+            make_bag(20).items.len()
+        } else {
+            0
+        })
+    );
+}
+
+#[test]
+fn compares_lengths_with_a_match_wrapped_helper_length() {
+    let mut c = Bag::new();
+    c.add(20);
+    assert_eq!(
+        c.items.len(),
+        (match 1 {
+            _ => make_bag(20).items.len(),
+        })
+    );
+}
+
+#[test]
+fn compares_lengths_against_a_literal_stays_credited() {
+    let mut c = Bag::new();
+    c.add(20);
+    assert_eq!(c.items.len(), 1);
+}

@@ -198,7 +198,12 @@ Test discovery:
   module identity unresolved: omit that test's verify command while retaining
   related-test evidence. Repair placement uses the first oracle-eligible test
   in candidate order with a known verify command, or stays absent when none
-  exists; repair-card and context/diagnostic-witness evidence describe that
+  exists. For an error-path change the target is, in order: the first such
+  test with an exception assertion but no strong one (a broad check that can
+  be strengthened); else the first such test with any exception assertion;
+  else the first such test. A test that never expects the error is the least
+  likely to reach the changed raise, but this preference does not establish
+  that the selected test reaches it (#17436). Repair-card and context/diagnostic-witness evidence describe that
   same selected file and test through one shared row resolver.
   When related rows share a file and bare method name, placement carries the
   selected source line as evidence so the card can distinguish them. Older
@@ -586,7 +591,11 @@ project-relative name of an installable project (`pyproject.toml`, `setup.py`
 or `setup.cfg`; a `pytest.ini` or `tox.ini` only configures a test run) that no
 other workspace file yields under any import root is the name the project is
 installed under (`liba.mathx` for `libs/a/liba/mathx.py`), so it identifies
-the owner from a test of any project, as a src-layout name does (#17534). A
+the owner from a test of any project, as a src-layout name does (#17534).
+Another workspace file whose path ends with the name
+(`libs/b/lib/liba/mathx.py`) withholds this: a test run can put any directory
+on `sys.path` ahead of the install (a pytest `pythonpath` entry, a
+`conftest.py` path insert), so that file may be the one loaded (#17879). A
 bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
 test in a rival project that imports the owner's name from that project's own
 module of a shared name (`from common.util import norm` in `libs/b`, where
@@ -705,7 +714,11 @@ it (`Version.__init__` reaching `_validate_epoch`), following bare-name calls
 for at most twelve hops in the helper's file and at most 64 callers over
 every hop, nearest first; each caller is followed once, so mutually recursive
 callers end the walk (#18927: tomli's tests call `loads`, four calls above
-`parse_inline_table`). The relation is uncertain,
+`parse_inline_table`). A call through a local alias the caller's own scope
+binds to the helper's name (`parse_escapes = parse_basic_str_escape`, then
+`parse_escapes(src, pos)`) is followed like a bare call; branches are not
+read, so each name bound to the alias counts, and a parameter or a name the
+scope binds itself is no helper (#19035). The relation is uncertain,
 carries no graded oracle, and never reaches `exposed`, however exact the test's
 assertion on the entry point is. In a `weakly_exposed`
 finding the row still shows its test's family-selected assertion and kind,
@@ -716,7 +729,10 @@ When either bound stops the walk with a
 caller left unfollowed and no test relates to the helper or to a followed
 caller, the finding is `static_unknown` with the limit
 `python_transitive_reach_unresolved` rather than `no_static_path`: a test may
-call the unfollowed caller. A chain followed to its end with no test on it
+call the unfollowed caller. Its reach stage reads `unknown`, with a summary
+that says test reach is not established, rather than `no` with "0 related
+Python test(s)"; the same holds when the unfollowed caller is a method
+(#19639). A chain followed to its end with no test on it
 stays `no_static_path`. A test the deeper walk relates also counts as a
 path to the owner for the call-variant and constant-arithmetic rules, which
 then leave an `exposed` reading earned by a direct test's oracle in place
@@ -2087,6 +2103,15 @@ read-out: the boolean the classifier uses is derived from the surfaced
   `assert <binding>.<field> == <literal>` (either side, no message), so a
   repair the fact starts can close. A relational or computed comparison, or an
   owner that returns another object, takes no such credit.
+  `strong_oracle_observes_constructor_call` (`direct`) credits a changed raise
+  or guard in `__init__` of a plain top-level class with no bases, or in the
+  `self`-only `__post_init__` of a plain `@dataclass` (neither class defines
+  `__new__`; the dataclass defines no `__init__`), when the related row's own
+  strong exception assertion builds that class inside its body through a name
+  bound to the owner's module (#17856). The `__post_init__` must be a plain
+  `def` with no `yield` or `yield from` (an `async def` or a generator returns
+  unrun), and the decorator must be the standard library's `dataclass`, not a
+  module-level function of that name, which may pass `init=False` (#19746).
   `strong_oracle_observes_removed_type_guard` (`direct`) credits an `__eq__`
   edit that deletes the leading `isinstance(other, <own class>) and` from the
   method's only `return`, when the remaining expression is exactly

@@ -3583,6 +3583,214 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     Ok(())
 }
 
+/// #17856: a `pytest.raises` body that builds the owner's class runs its
+/// `__init__` or dataclass `__post_init__`, as a body that calls a free
+/// function runs that function.
+#[test]
+fn an_exception_assertion_that_builds_the_class_observes_its_constructor_raise()
+-> Result<(), String> {
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    // Without `@dataclass` nothing calls `__post_init__` on construction.
+    let not_dataclass = "class Config:\n    retries = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    // A base may replace construction.
+    let with_base = "class Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let test = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n";
+    let test = test_module(imports, test);
+    // Both positives must come from this credit, not from another path.
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        let finding = classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+        assert_eq!(finding.class, ExposureClass::Exposed);
+        assert_eq!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call")
+        );
+    }
+    assert_eq!(
+        classify_with_owner_source(not_dataclass, 6, old, &test)?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        classify_with_owner_source(with_base, 5, old, &test)?,
+        ExposureClass::WeaklyExposed
+    );
+    // #18123 review: a decorator above a comment line may replace
+    // construction; the line scan alone sees only `@dataclass`.
+    let hidden_decorator = "from dataclasses import dataclass\n\n\ndef force_zero(cls):\n    return cls\n\n\n@force_zero\n# note\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let finding = classify_finding_with_source(
+        hidden_decorator,
+        16,
+        old,
+        &test,
+        false,
+        Some(hidden_decorator),
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    assert_ne!(
+        finding.alignment_reason.as_deref(),
+        Some("strong_oracle_observes_constructor_call")
+    );
+    // A class built only outside the body does not raise there.
+    let outside = "def test_negative():\n    config = Config(retries=-1)\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        config.check()\n";
+    assert_eq!(
+        classify_with_owner_source(dataclass, 10, old, &test_module(imports, outside))?,
+        ExposureClass::WeaklyExposed
+    );
+    // #18220 review: `int("x")` raises the expected `invalid literal` error
+    // before the class is built, so the constructor raise is not observed.
+    // A pattern that matches the owner's own message keeps the credit with
+    // the same call argument.
+    let foreign = "def test_invalid():\n    with pytest.raises(ValueError, match=\"invalid literal\"):\n        Config(retries=int(\"x\"))\n";
+    let own = "def test_negative():\n    with pytest.raises(ValueError, match=\"must be positive\"):\n        Config(retries=int(\"-1\"))\n";
+    let sibling = "def test_other():\n    Config(retries=2)\n    with pytest.raises(ValueError, match=\"invalid literal\"):\n        int(\"x\")\n";
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, foreign),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{owner}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, own),
+            false,
+            Some(owner),
+        )?;
+        // The pattern names the changed message's own token, so the
+        // changed-sink reading credits it before the constructor credit.
+        assert_eq!(finding.class, ExposureClass::Exposed, "{owner}");
+        // A sibling assertion with no argument call must not cancel the
+        // exclusion for the assertion that would be credited.
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, &format!("{foreign}\n\n{sibling}")),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{owner}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+    }
+    Ok(())
+}
+
+/// #19746 item 3: another statement in the `pytest.raises` body can raise
+/// the expected error before the class is built, or after a constructor
+/// that no longer raises, so the assertion passes with either message and
+/// building the class there earns no constructor raise credit. A body that
+/// is the one construction, bare or bound to a name, keeps it.
+#[test]
+fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -> Result<(), String>
+{
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let header = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n";
+    let withheld = [
+        "        check_retries(-1); Config(retries=-1)\n",
+        "        Config(retries=-1); check_retries(-1)\n",
+        "        [check_retries(-1), Config(retries=-1)]\n",
+        "        check_retries(-1) or Config(retries=-1)\n",
+        "        config = Config(retries=-1); config.check()\n",
+        "        Config(retries=-1)()\n",
+        "        config = Config(retries=-1)()\n",
+    ];
+    let credited = [
+        "        Config(retries=-1)\n",
+        "        config = Config(retries=-1)\n",
+        "        Config(\n            retries=-1,\n        )\n",
+    ];
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        for body in withheld {
+            let test = test_module(imports, &format!("{header}{body}"));
+            let finding =
+                classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+            assert_ne!(
+                finding.alignment_reason.as_deref(),
+                Some("strong_oracle_observes_constructor_call"),
+                "{body}"
+            );
+        }
+        for body in credited {
+            let test = test_module(imports, &format!("{header}{body}"));
+            let finding =
+                classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+            assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
+            assert_eq!(
+                finding.alignment_reason.as_deref(),
+                Some("strong_oracle_observes_constructor_call"),
+                "{body}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #19746: the generated `__init__` calls `__post_init__`, but an `async def`
+/// or a generator returns unrun, and a module-level `dataclass` wrapper may
+/// pass `init=False`, so no raise runs on construction and none is credited.
+#[test]
+fn a_post_init_that_does_not_run_on_construction_gets_no_raise_credit() -> Result<(), String> {
+    let body = "    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let header = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n";
+    let plain = format!("{header}{body}");
+    let asynchronous = format!(
+        "{header}{}",
+        body.replace("    def __post_init__", "    async def __post_init__")
+    );
+    let generator = format!("{header}{body}        yield self.retries\n");
+    let delegating = format!("{header}{body}        yield from ()\n");
+    let wrapper = format!(
+        "import dataclasses\n\n\ndef dataclass(cls):\n    return dataclasses.dataclass(init=False)(cls)\n\n\n@dataclass\nclass Config:\n{body}"
+    );
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let test = test_module(
+        "import pytest\n\nfrom src.shop import Config",
+        "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n",
+    );
+    // Control: the plain synchronous form keeps the constructor credit.
+    let finding = classify_finding_with_source(&plain, 10, old, &test, false, Some(&plain))?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(
+        finding.alignment_reason.as_deref(),
+        Some("strong_oracle_observes_constructor_call")
+    );
+    for (owner, line) in [
+        (&asynchronous, 10),
+        (&generator, 10),
+        (&delegating, 10),
+        (&wrapper, 14),
+    ] {
+        let finding = classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{owner}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+    }
+    Ok(())
+}
+
 /// #17853: the related call already places `now == deadline`; the finding is
 /// weak only because the `self.cache(...)` receiver is not tied to the owner
 /// class, so the next step must not ask for that boundary case again.
@@ -3605,5 +3813,61 @@ fn a_placed_boundary_is_not_prescribed_again() -> Result<(), String> {
         next.contains("already calls `expire` with `now == deadline`"),
         "{next}"
     );
+    Ok(())
+}
+
+/// #19745 (final review of #19807, reading 1): a marker-module alias the
+/// file never spells again binds nothing the class reads, so the constructor
+/// rows stay and report the missing boundary input. An alias the class
+/// does use still abstains.
+#[test]
+fn an_unused_marker_alias_keeps_the_constructor_rows() -> Result<(), String> {
+    let raise = "            raise ValueError(\"retries must be non-negative\")\n";
+    let owner = |imports: &str| {
+        format!(
+            "{imports}\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+        )
+    };
+    let old = "        if self.retries < 0:";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let off_boundary = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n\n\ndef test_kept():\n    assert Config(retries=2).retries == 2\n";
+    let on_boundary =
+        format!("{off_boundary}\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n");
+    for unused in [
+        "from dataclasses import dataclass, field as f",
+        "from dataclasses import dataclass\nfrom typing import ClassVar as CV",
+        "from dataclasses import dataclass\nimport typing as t",
+    ] {
+        let source = owner(unused);
+        let line = 8 + unused.lines().count();
+        assert_eq!(
+            classify_with_owner_source(&source, line, old, &test_module(imports, off_boundary))?,
+            ExposureClass::WeaklyExposed,
+            "{source}"
+        );
+        assert_eq!(
+            classify_with_owner_source(&source, line, old, &test_module(imports, &on_boundary))?,
+            ExposureClass::Exposed,
+            "{source}"
+        );
+    }
+    // Controls: the alias is spelled again, so the rows abstain and the
+    // reading falls back to the abstaining one.
+    for used in [
+        "from dataclasses import dataclass, field as f\n\nDEFAULT = f(default=3)",
+        "from dataclasses import dataclass\nfrom typing import ClassVar as CV\n\nLIMIT: \"CV[int]\" = 1",
+    ] {
+        let source = owner(used);
+        assert_eq!(
+            classify_with_owner_source(
+                &source,
+                8 + used.lines().count(),
+                old,
+                &test_module(imports, off_boundary)
+            )?,
+            ExposureClass::Exposed,
+            "{source}"
+        );
+    }
     Ok(())
 }

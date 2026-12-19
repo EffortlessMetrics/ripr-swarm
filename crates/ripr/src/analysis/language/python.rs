@@ -331,6 +331,7 @@ mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
+mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
 mod line_index;
@@ -364,6 +365,7 @@ mod call_variant;
 mod closure_argument;
 mod connective_swap;
 mod constant_arithmetic;
+mod constructor_raise;
 mod default_equal_keyword;
 mod discriminators;
 mod effect_alignment;
@@ -726,6 +728,20 @@ struct PythonOwner {
     /// `async def` helper only through an awaited one (#15882 review). Empty
     /// for other owners.
     route_scope_awaited_callees: Vec<String>,
+    /// Names this function/method body loads as values rather than calls (a
+    /// dispatch-dict entry, a `functools.partial` argument, a callback), minus
+    /// parameters and names it binds. A module-level table the body loads adds
+    /// the names that table holds. Used only to name an untraced reach limit on
+    /// a function no test calls (#18171).
+    #[serde(default)]
+    value_refs: Vec<String>,
+    /// Names this function/method body calls through a local alias it binds
+    /// in its own scope (`parse = parse_basic` then `parse(...)`, #19035).
+    /// Read only by the caller walk, which follows such a call as it follows
+    /// a bare call: a reach edge, never an oracle. Empty where
+    /// `module_callees` is.
+    #[serde(default)]
+    alias_callees: Vec<String>,
     /// `receiver.name` spellings this function/method body calls as
     /// `receiver.name(`, where `receiver` is one bare name that is not a
     /// parameter and that the body does not rebind. Read only to follow a
@@ -945,6 +961,10 @@ struct PythonTest {
     /// How the test and its module can rebind names and attributes; guards
     /// module-constant boundary resolution (`boundary.rs`, #4227).
     constant_rebinding: module_constants::PythonTestRebinding,
+    /// The early exit the body always takes, when assertions sit after it
+    /// and so never run (#19498). Named by the repair card and next step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    taken_exit: Option<oracles::taken_exit::TakenExit>,
 }
 
 impl PythonTest {
@@ -2919,6 +2939,8 @@ mod arm_activation_tests;
 mod enclosing_exit_tests;
 #[cfg(test)]
 mod handler_entry_tests;
+#[cfg(test)]
+mod integer_expression_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;

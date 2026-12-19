@@ -574,7 +574,7 @@ impl ClassifiedProbeEvidence {
             .unwrap_or_else(|| test_summaries.to_vec());
         let withheld_activation_tests = test_summaries.len() - activation_credited.len();
         let mut gathered = activation_and_boundary_input(
-            context.probe,
+            context.boundary_probe(),
             context.owner_fn,
             &activation_credited,
             &flow_sinks,
@@ -719,6 +719,23 @@ impl ClassifiedProbeEvidence {
                     owner,
                 )
             });
+        // #18865: an owner that reads a tuple-struct receiver's field is
+        // folded at a receiver one of the type's own constructors builds.
+        let receiver_constructors = context
+            .owner_fn
+            .filter(|owner| {
+                // The index read is left alone unless the owner reads a
+                // receiver field at all.
+                context.probe.family == ProbeFamily::ReturnValue
+                    && owner.body.as_str().contains("self.")
+            })
+            .and_then(|owner| {
+                let file = context.index.files().get(&owner.file)?;
+                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
+                    &file.source,
+                    owner,
+                )
+            });
         let infect = infection_evidence_for_owner(
             context.probe,
             &test_summaries,
@@ -748,6 +765,7 @@ impl ClassifiedProbeEvidence {
                         },
                     ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
+                receiver_constructors: receiver_constructors.as_ref(),
             },
             owner_has_other_callers,
             assertion_rebinding,
@@ -1284,8 +1302,13 @@ impl ClassifiedProbeEvidence {
                     }
                     Some(WholeFunctionArm::RepeatedValue) | None => None,
                 };
-                let pin =
-                    OwnerReturnPin::establish_for_diff(context.probe, owner, context.index, old)?;
+                let pin = OwnerReturnPin::establish_for_diff(
+                    context.probe,
+                    owner,
+                    context.index,
+                    old,
+                    context.owner_file_changed_lines.as_deref(),
+                )?;
                 // #14387: a closed guard-return pin needs the actual old owner.
                 // A single paired replacement reconstructs it from the diff.
                 pin.with_closed_guard_old_owner(
@@ -1363,6 +1386,9 @@ impl ClassifiedProbeEvidence {
                     )
                     // RIPR-SPEC-0229 decision 7: a constant-row table's cells (#5328).
                     .with_table_rows(context.related_tests.iter().map(|(test, _)| *test))
+                    // #17419: `let`-bound tuple arguments of a projected
+                    // tuple scrutinee, the shape `ripr agent stub` prints.
+                    .with_let_bound_inputs(context.related_tests.iter().map(|(test, _)| *test))
             });
         let field_oracle_needs_admission = arm_selector
             .as_ref()
@@ -2412,7 +2438,7 @@ impl ClassifiedProbeEvidence {
         // asserting test (#6780 review): a run-wide row names no test.
         let one_test_activation = |test: &TestSummary| {
             activation_and_boundary_input(
-                context.probe,
+                context.boundary_probe(),
                 context.owner_fn,
                 &[test],
                 &flow_sinks,
@@ -4086,6 +4112,7 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
         test_summaries,
+        !crate::analysis::classify::owner_uses_rebound_integer_name(owner, index),
     )? {
         crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput => {
             Some(StageEvidence::new(

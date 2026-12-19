@@ -3157,11 +3157,15 @@ because type text cannot show what a path names: `type Slot<'a> = &'a mut
 bool` or a struct holding `&'a mut bool` lets `*slot = f(v)` write through an
 immutable binding. Read-only by value are primitives, `String`, the helper's
 own type parameters, and tuples, arrays and slices of those; behind a shared
-reference any path is read-only unless its text names `mut`, `impl` or `dyn`.
-A by-value parameter of a workspace type therefore reads as unlendable. A
-write through interior mutability
-behind a shared borrow of an allowlisted parameter (`f(&value)`) is the
-documented residual. A local `let check = Flags::contains;` called in the helper is not a
+reference any path is read-only unless its text names `mut`, `impl`, `dyn`,
+or a known interior-mutable type (`Cell`, `RefCell`, `Mutex`, `RwLock`,
+`Atomic*`, `OnceCell`, `OnceLock`, `UnsafeCell`, and nested or generic
+combinations such as `&(Cell<bool>, u32)` or `&Arc<Mutex<bool>>`). A
+by-value parameter of a workspace type therefore reads as unlendable. An
+assertion that reads a free identifier resolving to a module-visible `static`
+item is not copied either (`static STORE: Mutex<bool>` written by the opaque
+parameter call, #18658). A `const` of immutable type remains free to read. A
+local `let check = Flags::contains;` called in the helper is not a
 parameter and keeps the helper closed.
 
 This adds reach and observation facts only. The function value is not read
@@ -3465,6 +3469,24 @@ assert_eq!(1, 2); // the test fails before and after the change
 Controls that keep reading `exposed`: the pin alone, a pin plus a passing
 literal assertion (`assert_eq!(2, 2)`), a pin plus `if cond { panic!() }`, and
 a `Vec` the test mutates before indexing.
+
+The full-repo audit reads the same tests (#19208). Its seam grip drops every
+assertion of such a test that the shared gate refuses for the statement,
+keeping smoke oracles as `check` does, so the seam reads `reachable_unrevealed`
+(or `weakly_gripped` beside `None.unwrap()`) where it read `strongly_gripped`.
+The gate is the one `admits` reads, in the same feature and provenance
+context, and it reads every credited assertion, including one through a local
+bound from the owner. The rest are asked only when the cached gate already
+refuses the test's first credited assertion.
+The same view also drops a credited assertion that the gate refuses because
+the test's outcome is settled on both versions (#19756): an attribute that
+settles it (bare `#[should_panic]`, `#[ignore]`, a `cfg` no test build enables)
+or a panic-family macro the gate reads as opaque (`std::panic!`).
+`#[should_panic(expected = ..)]` keeps its reading, because the expected
+message can still tell the versions apart. Any other opaque macro keeps its
+reading too, because a snapshot or third-party assertion is the oracle the
+grip reads. A macro name a workspace file may rebind stays a fail-closed limit
+of `check` that the repo grip does not yet read.
 
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
@@ -4999,6 +5021,52 @@ keeps today's reading. The callee is matched by name: an owner that reads
 test scope that rebinds the name calls something other than the owner. Like
 the record-literal reading, this one only downgrades: a receiver at which the
 versions differ is left unread and grants nothing.
+
+#### A receiver built by the type's own constructor fn (#18865)
+
+`self.0 / 2` changed to `self.0 / 4` under
+`assert_eq!(ByteSize::b(0).part(), 0)` read `exposed`, although `b` stores
+`n + 1`, the receiver holds `1`, and both versions return `0` there. The
+#19009 reading left a constructor call unread: the stored value is not in the
+assertion. The issue's own case, a returned comparison (`self.0 == 0` changed
+to `self.0 == 2` under `ByteSize::b(0).is_zero()`), has read `weakly_exposed`
+since #16114 withheld a returned comparison pinned away from its boundary;
+with this reading its infection stage also says that both versions agree at
+the asserted receiver.
+
+A receiver spelled `Type::name(literal, ..)` is now read when the owner's own
+file establishes `name` as a constructor of the owner's self type, and the
+receiver's fields are that constructor's tail folded at the call's arguments.
+Established means all of:
+
+- the self type is one tuple `struct` in the file, without generics, with no
+  attribute on a field, and no enum, union, type alias or second struct of
+  the name anywhere in the file;
+- every inherent `impl` block of the type sits in the struct's own scope,
+  without generics or attributes, and the owner is among their fns;
+- `name` is an associated fn of those blocks with no receiver, generics,
+  attributes or `async`, plainly named parameters, and no other fn of the
+  blocks shares its name;
+- its tail is `Self(..)` or `Type(..)` with one argument per field, and every
+  statement ahead of the tail is a plain `let name = value;` (no pattern,
+  `mut`, `ref` or `else`), with a declared type only when it is a primitive
+  integer type;
+- the file rebinds no primitive integer type name.
+
+Each binding is folded in order and its name then stands for that value. A
+binding the fold does not read removes its name, so a later expression that
+uses it is unread rather than read at an outer value. A binding without a
+declared type is held to the narrowest width any parameter or field declares,
+since its inferred type is not read. Each field is folded at its declared
+integer type; a field of another type is left out, and an owner that reads it
+stays unread.
+
+A helper call, an early `return`, any other statement, a `cfg`-gated
+constructor, a generic constructor, a qualified call (`crate::Type::name(..)`),
+a generic call (`Type::name::<u8>(..)`), a non-literal argument or a free fn
+returning the type keeps today's reading. Like the literal-receiver readings,
+this one only downgrades: a constructed receiver at which the versions differ
+is left unread and grants nothing.
 
 ### A partly changed struct literal confirms only through its changed fields (#10916)
 

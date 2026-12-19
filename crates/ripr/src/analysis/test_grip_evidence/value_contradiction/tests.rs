@@ -959,7 +959,7 @@ fn invisible_reason(
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_to_every_assertion(
-        owner, before, after, &tests,
+        owner, before, after, &tests, true,
     ))
 }
 
@@ -1673,6 +1673,7 @@ fn invisible_with_constants_changing(
         &tests,
         || Some(source.as_str()),
         changed_new_lines,
+        true,
     ))
 }
 
@@ -1703,7 +1704,7 @@ fn a_module_const_clamp_no_asserted_input_reaches_reads_invisible() -> Result<()
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
     assert_eq!(
-        change_is_invisible_to_every_assertion(function, CLAMP_BEFORE, CLAMP_AFTER, &tests),
+        change_is_invisible_to_every_assertion(function, CLAMP_BEFORE, CLAMP_AFTER, &tests, true),
         None
     );
     Ok(())
@@ -1718,6 +1719,130 @@ fn a_module_const_clamp_an_asserted_input_reaches_keeps_the_credit() -> Result<(
         invisible_with_constants(BASE_CONST, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
         None
     );
+    Ok(())
+}
+
+/// #19662: the owner pin's both-versions comparison for [`CLAMPED_BACKOFF`],
+/// plain and with its module const read, for a diff touching
+/// `changed_new_lines`.
+fn clamp_comparisons(
+    changed_new_lines: &[usize],
+) -> Result<(Option<PointerReturnChange>, Option<PointerReturnChange>), String> {
+    let adapter = RaRustSyntaxAdapter;
+    let source = format!(
+        "{BASE_CONST}
+{CLAMPED_BACKOFF}
+"
+    );
+    let path = std::path::PathBuf::from("src/lib.rs");
+    let facts = adapter
+        .summarize_file(path.as_path(), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let mut index = RustIndex::default();
+    index.extend_functions(facts.functions.iter().cloned());
+    index.insert_file_only(path, facts);
+    let function = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    Ok((
+        PointerReturnChange::new(function, Some(CLAMP_BEFORE), CLAMP_AFTER, true),
+        PointerReturnChange::with_module_constants(
+            function,
+            Some(CLAMP_BEFORE),
+            CLAMP_AFTER,
+            &index,
+            || Some(source.as_str()),
+            changed_new_lines,
+        ),
+    ))
+}
+
+#[test]
+fn a_module_const_clamp_folds_on_both_versions_once_the_const_is_read() -> Result<(), String> {
+    // The changed owner line is line 3; the const is declared on line 1.
+    let (plain, read) = clamp_comparisons(&[3])?;
+    // The owner text alone names `BASE_MS`, which the fold cannot evaluate.
+    assert!(!plain.ok_or("the change is recorded")?.folds_both_versions());
+    let read = read.ok_or("the module const is read")?;
+    assert!(read.folds_both_versions());
+    // 100 on both versions at 0 and 400 at 2; 6400 against 5000 at 6.
+    assert_eq!(read.versions_agree_at_call("owner(0)", None), Some(true));
+    assert_eq!(read.versions_agree_at_call("owner(2)", None), Some(true));
+    assert_eq!(read.versions_agree_at_call("owner(6)", None), Some(false));
+    Ok(())
+}
+
+#[test]
+fn a_const_reading_comparison_credits_only_a_call_it_evaluates_as_separating() -> Result<(), String>
+{
+    let (_, read) = clamp_comparisons(&[3])?;
+    let read = read.ok_or("the module const is read")?;
+    assert!(read.reads_module_constants());
+    // 6400 against 5000: evaluated on both versions and different.
+    assert!(!read.refuses_call("owner(6)"));
+    // Both versions return 100: the same refusal a plain comparison makes.
+    assert!(read.refuses_call("owner(0)"));
+    // An argument the fold does not read, and a value that overflows on
+    // both versions: nothing shows the call separates them, and the const
+    // reading is all that admits this pin, so it is refused. Neither is a
+    // proof of agreement.
+    for call in ["owner(n)", "owner(70)"] {
+        assert!(read.refuses_call(call), "{call}");
+        assert_eq!(read.versions_agree_at_call(call, None), None, "{call}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expected_integer_neither_version_returns_is_recognized() -> Result<(), String> {
+    let (_, read) = clamp_comparisons(&[3])?;
+    let read = read.ok_or("the module const is read")?;
+    // 6400 before the change and 5000 after it at attempt 6.
+    assert!(read.expected_matches_neither_version("owner(6)", "999"));
+    assert!(!read.expected_matches_neither_version("owner(6)", "5_000"));
+    assert!(!read.expected_matches_neither_version("owner(6)", "6_400"));
+    // An expected operand or a call the fold does not read says nothing.
+    assert!(!read.expected_matches_neither_version("owner(6)", "CAP"));
+    assert!(!read.expected_matches_neither_version("owner(n)", "999"));
+    Ok(())
+}
+
+#[test]
+fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
+    // The literal spelling keeps its reading: only an established agreement is
+    // refused, an unread argument is not.
+    let source =
+        "pub fn owner(attempt: u32) -> u64 {\n    (100 * 2u64.pow(attempt)).min(5_000)\n}\n";
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let plain = PointerReturnChange::new(
+        owner,
+        Some("100 * 2u64.pow(attempt)"),
+        "(100 * 2u64.pow(attempt)).min(5_000)",
+        true,
+    )
+    .ok_or("the change is recorded")?;
+    assert!(!plain.reads_module_constants());
+    assert!(plain.refuses_call("owner(0)"));
+    assert!(!plain.refuses_call("owner(6)"));
+    assert!(!plain.refuses_call("owner(n)"));
+    Ok(())
+}
+
+#[test]
+fn a_module_const_the_diff_also_changes_gives_no_both_versions_comparison() -> Result<(), String> {
+    // A diff that touches the declaration may hold another literal on the
+    // base side, so the comparison is refused and the collapse gate stands.
+    let (_, read) = clamp_comparisons(&[1, 3])?;
+    assert!(read.is_none());
     Ok(())
 }
 

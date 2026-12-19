@@ -24,9 +24,9 @@ Start here:
   Missing check: Related Python test reaches `parse` but the strongest extracted oracle is `broad_error`; add or strengthen a focused assertion for the exact exception type/message
   Related test (1 of 2 matched rows): tests/test_levels.py:10 test_too_long (assertion too weak to tell the old behavior from the new)
   Suggested test file: tests/test_levels.py
-  Suggested test: test_parse
-  Test node: tests/test_levels.py::test_parse
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input && python -m pytest tests/test_levels.py::test_parse) (high)
+  Suggested test: test_too_long
+  Test node: tests/test_levels.py::test_too_long
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input && python -m pytest tests/test_levels.py::test_too_long) (high)
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `parse`
@@ -37,7 +37,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input --diff <cwd>/fixtures/python_raise_continuation_fstring_no_credit/diff.patch --mode fast probe:src_levels.py:python_preview:v1-fd71ef25
   ripr context --root <cwd>/fixtures/python_raise_continuation_fstring_no_credit/input --diff <cwd>/fixtures/python_raise_continuation_fstring_no_credit/diff.patch --mode fast --at probe:src_levels.py:python_preview:v1-fd71ef25
-  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `src/levels.py` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command
+  no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

@@ -187,29 +187,7 @@ fn dataclass_inputs(
     if owner.parameters.len() != 1 {
         return None;
     }
-    let header = lines.iter().position(|line| {
-        let trimmed = line.trim_start();
-        leading(line) == 0
-            && (trimmed.starts_with(&format!("class {class}:"))
-                || trimmed.starts_with(&format!("class {class}(")))
-    })?;
-    // Exactly one plain `@dataclass` decorator directly above the class.
-    let mut decorators = Vec::new();
-    for line in lines[..header].iter().rev() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('@') {
-            break;
-        }
-        decorators.push(trimmed);
-    }
-    if !matches!(
-        decorators.as_slice(),
-        ["@dataclass" | "@dataclass()" | "@dataclasses.dataclass" | "@dataclasses.dataclass()"]
-    ) || !lines[header].trim_end().ends_with(':')
-        || lines[header].contains('(')
-    {
-        return None;
-    }
+    let header = plain_dataclass_header(lines, class)?;
     // A store to a field before the guard replaces the constructed value.
     let (_, stored) = method_stores(owner, owner_source, class)?;
     if stored.iter().any(|target| target.starts_with("self.")) {
@@ -281,12 +259,15 @@ fn dataclass_inputs(
     // or inside a class-level `if`) changes the default the field reader
     // took (#18123 review): each field must be bound exactly once.
     let module = parse_module_result(&owner.file, owner_source).ok()?;
+    // `plain_dataclass_header` found exactly one decorator line above it.
     // The line scan stops at a blank or comment line, so a decorator above
     // one is missed: the parsed class must carry that single decorator
     // (#18123 review).
-    if !decorators
-        .first()
-        .is_some_and(|decorator| standard_dataclass_decorator(&module, decorator))
+    let decorator = header
+        .checked_sub(1)
+        .and_then(|above| lines.get(above))
+        .map(|line| line.trim())?;
+    if !standard_dataclass_decorator(&module, decorator)
         || class_definition(&module, class)?.decorator_list.len() != 1
     {
         return None;
@@ -474,37 +455,73 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
 /// Whether the module imports from `typing`, `typing_extensions` or
 /// `dataclasses` under another name, at any statement depth and over any
 /// number of lines (`from typing import (\n    ClassVar as CV,\n)`, #18123
-/// review).
-fn imports_marker_module_as(module: &Mod) -> bool {
+/// review), and spells that name again somewhere in the file (#19745).
+fn imports_marker_module_as(module: &Mod, lines: &[&str]) -> bool {
     let marker_module = |module: &str| {
         ["typing", "typing_extensions", "dataclasses"]
             .iter()
-            .any(|root| module == *root || module.starts_with(&format!("{root}.")))
+            .any(|root| {
+                module
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
     };
-    let mut renamed = false;
+    let mut aliases: Vec<String> = Vec::new();
     if let Mod::Module(module) = module {
         visit_statements(&module.body, &mut |statement| match statement {
             Stmt::Import(import) => {
-                renamed |= import
-                    .names
-                    .iter()
-                    .any(|alias| alias.asname.is_some() && marker_module(&alias.name));
+                aliases.extend(
+                    import
+                        .names
+                        .iter()
+                        .filter(|alias| marker_module(&alias.name))
+                        .filter_map(|alias| alias.asname.as_ref().map(|name| name.to_string())),
+                );
             }
-            Stmt::ImportFrom(import) => {
-                renamed |= import.module.as_deref().is_some_and(&marker_module)
-                    && import.names.iter().any(|alias| alias.asname.is_some());
+            Stmt::ImportFrom(import) if import.module.as_deref().is_some_and(&marker_module) => {
+                aliases.extend(
+                    import
+                        .names
+                        .iter()
+                        .filter_map(|alias| alias.asname.as_ref().map(|name| name.to_string())),
+                );
             }
             _ => {}
         });
     }
-    renamed
+    // An alias spelled nowhere but its own import binds nothing the class
+    // reads (#19745: `from dataclasses import dataclass, field as f` with no
+    // `f(...)`), so only an alias spelled again, anywhere in the file,
+    // strings and comments included, makes the rows unsure.
+    aliases.iter().any(|alias| {
+        let mut spellings = 0;
+        lines.iter().any(|line| {
+            spellings += identifier_spellings(line, alias);
+            spellings > 1
+        })
+    })
+}
+
+/// How many times `line` spells `word` as a whole identifier, inside
+/// strings and comments too.
+fn identifier_spellings(line: &str, word: &str) -> usize {
+    let is_identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    line.match_indices(word)
+        .filter(|(at, _)| {
+            !line[..*at].chars().next_back().is_some_and(is_identifier)
+                && !line[at + word.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_identifier)
+        })
+        .count()
 }
 
 /// Whether the module imports a dataclass pseudo-field marker module under
 /// another name, or a top-level line binds a module-level name to an
 /// expression that mentions a dataclass pseudo-field marker.
 fn renames_field_marker(module: &Mod, lines: &[&str]) -> bool {
-    if imports_marker_module_as(module) {
+    if imports_marker_module_as(module, lines) {
         return true;
     }
     lines.iter().any(|line| {
@@ -1156,6 +1173,117 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
         }
     }
     false
+}
+
+/// Whether building the owner's class runs the owner (#17856): `__init__` of
+/// a plain top-level class with no bases and no `__new__`, or a `self`-only
+/// plain synchronous, non-generator `__post_init__` of a plain standard-library
+/// `@dataclass` that defines neither `__init__` nor `__new__` (#19746). A base, decorator or metaclass could replace construction, so
+/// anything else is read as not run.
+pub(in crate::analysis::language::python) fn construction_runs_owner(
+    owner: &PythonOwner,
+    owner_source: &str,
+) -> bool {
+    let class = owner.class_path.as_str();
+    if owner.owner_kind != Some(OwnerKind::Method)
+        || class.is_empty()
+        || class.contains('.')
+        || owner
+            .class_facts
+            .methods
+            .iter()
+            .any(|name| name == "__new__")
+    {
+        return false;
+    }
+    match owner.name.as_str() {
+        "__init__" => owner.class_facts.plain && owner.class_facts.no_bases,
+        "__post_init__" => {
+            let lines: Vec<&str> = owner_source.lines().collect();
+            if owner.parameters.len() != 1
+                || owner
+                    .class_facts
+                    .methods
+                    .iter()
+                    .any(|name| name == "__init__")
+            {
+                return false;
+            }
+            let Some(header) = plain_dataclass_header(&lines, class) else {
+                return false;
+            };
+            let Ok(module) = parse_module_result(&owner.file, owner_source) else {
+                return false;
+            };
+            let Some(definition) = class_definition(&module, class) else {
+                return false;
+            };
+            // The header scan stops at a blank or comment line; the parsed
+            // class must carry that single decorator (#18123 review), and
+            // the decorator must be the standard library's: a module-level
+            // `def dataclass(cls)` may pass `init=False`, and then nothing
+            // calls `__post_init__` (#19746).
+            definition.decorator_list.len() == 1
+                && header
+                    .checked_sub(1)
+                    .and_then(|above| lines.get(above))
+                    .is_some_and(|decorator| {
+                        standard_dataclass_decorator(&module, decorator.trim())
+                    })
+                && post_init_body_runs(definition)
+        }
+        _ => false,
+    }
+}
+
+/// Whether the generated `__init__`'s call of `__post_init__` runs its
+/// body (#19746): the class defines it once, as a plain `def` with no
+/// `yield` or `yield from` anywhere in it. An `async def` or a generator
+/// returns a coroutine or generator unrun, so its raise never happens on
+/// construction. A `yield` in a nested scope withholds too (fail-closed).
+fn post_init_body_runs(definition: &ast::StmtClassDef) -> bool {
+    let mut definitions = definition.body.iter().filter(|statement| match statement {
+        Stmt::FunctionDef(function) => function.name.as_str() == "__post_init__",
+        Stmt::AsyncFunctionDef(function) => function.name.as_str() == "__post_init__",
+        _ => false,
+    });
+    let (Some(Stmt::FunctionDef(function)), None) = (definitions.next(), definitions.next()) else {
+        return false;
+    };
+    let mut yields = false;
+    visit_exprs_in_statements(&function.body, &mut |expression| {
+        yields |= matches!(expression, Expr::Yield(_) | Expr::YieldFrom(_));
+    });
+    !yields
+}
+
+/// The line of the sole top-level `class <class>` header with no bases,
+/// directly under exactly one plain `@dataclass` decorator.
+fn plain_dataclass_header(lines: &[&str], class: &str) -> Option<usize> {
+    let is_header = |line: &&str| {
+        let trimmed = line.trim_start();
+        leading(line) == 0
+            && (trimmed.starts_with(&format!("class {class}:"))
+                || trimmed.starts_with(&format!("class {class}(")))
+    };
+    let header = lines.iter().position(is_header)?;
+    if lines.iter().filter(|line| is_header(line)).count() != 1 {
+        return None;
+    }
+    let mut decorators = Vec::new();
+    for line in lines[..header].iter().rev() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('@') {
+            break;
+        }
+        decorators.push(trimmed);
+    }
+    (matches!(
+        decorators.as_slice(),
+        ["@dataclass" | "@dataclass()" | "@dataclasses.dataclass" | "@dataclasses.dataclass()"]
+    ) && lines[header].trim_end().ends_with(':')
+        && !lines[header].contains('('))
+    .then_some(header)
 }
 
 /// The test body's local names bound other than by a plain assignment of a

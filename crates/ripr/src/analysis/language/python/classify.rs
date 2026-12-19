@@ -50,7 +50,8 @@ use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
-    classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
+    classify_sink_alignment_prepared, enclosing_literal_pair, owner_global_names,
+    sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
@@ -1091,6 +1092,9 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
     });
+    let module_globals = owner_source
+        .map(|source| owner_global_names(source, owner))
+        .unwrap_or_default();
     // Only the owner-result branch reads this, for a method owner's changed
     // predicate; skip the parse for every other line.
     let feeds_return = matches!(
@@ -1142,6 +1146,7 @@ fn classify_change_for_owner_inner<'a>(
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            module_globals: &module_globals,
             feeds_return,
             unreturned_field_store,
         },
@@ -1286,6 +1291,37 @@ fn classify_change_for_owner_inner<'a>(
                 test_file: credit.test.file.clone(),
                 text: credit.assertion.text.clone(),
                 kind: OracleKind::ExactValue,
+            }),
+        },
+        None => alignment,
+    };
+    // An exception assertion whose body builds the owner's class runs a
+    // constructor dunder the class calls on construction (#17856).
+    let constructor_raise = (module_value.is_empty() && !alignment.observes())
+        .then(|| {
+            owner_source.and_then(|source| {
+                super::constructor_raise::constructor_raise_credit(
+                    owner,
+                    source,
+                    line,
+                    &focus,
+                    &related_candidates,
+                )
+            })
+        })
+        .flatten();
+    let alignment = match constructor_raise {
+        Some(credit) => SinkAlignment {
+            changed_sink: alignment.changed_sink,
+            observed_sink: Some(credit.assertion.text.clone()),
+            oracle_alignment: "direct".to_string(),
+            alignment_reason: "strong_oracle_observes_constructor_call".to_string(),
+            superseded_alignment_reason: None,
+            credited: Some(CreditedAssertion {
+                test_name: credit.test.name.clone(),
+                test_file: credit.test.file.clone(),
+                text: credit.assertion.text.clone(),
+                kind: OracleKind::ExactErrorVariant,
             }),
         },
         None => alignment,
@@ -1657,14 +1693,47 @@ fn classify_change_for_owner_inner<'a>(
             {
                 return Some(read);
             }
-            python_boundary_evidence(
-                line_text,
-                old_line_text,
-                owner,
-                owner_source,
-                &related_candidates,
-                &focus,
-            )
+            let read = |candidates: &[PythonRelatedCandidate<'_>]| {
+                python_boundary_evidence(
+                    line_text,
+                    old_line_text,
+                    owner,
+                    owner_source,
+                    candidates,
+                    &focus,
+                )
+            };
+            let evidence = read(&related_candidates);
+            // #19441: the boundary rows come from owner calls in related tests
+            // only. A strong test that calls a pure forwarder of the owner
+            // (`check(x)` returning `big(x)`) passes the owner an input no row
+            // holds, so a miss is read again with that test's forwarder calls
+            // as owner rows, as the guarded-arm readers do (#19203).
+            match (evidence, owner_source) {
+                (Some(found), Some(source))
+                    if matches!(
+                        found.activation,
+                        BoundaryActivation::Missing
+                            | BoundaryActivation::UnreadInput
+                            | BoundaryActivation::UnplacedOperand
+                    ) =>
+                {
+                    let forwarded = super::caller_rows::forwarded_caller_candidates(
+                        owner, owners, all_tests, source, &focus,
+                    );
+                    if forwarded.is_empty() {
+                        Some(found)
+                    } else {
+                        let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
+                            .iter()
+                            .copied()
+                            .chain(forwarded)
+                            .collect();
+                        read(&with_forwarded)
+                    }
+                }
+                (evidence, _) => evidence,
+            }
         })
         .flatten()
     });
@@ -1994,18 +2063,24 @@ fn classify_change_for_owner_inner<'a>(
             )
             .or_else(|| {
                 // #18850: the expected message is none the owner raises, and
-                // an argument call evaluated first can raise it instead.
-                matches!(family, ProbeFamily::Predicate)
-                    .then(|| {
-                        message_pin::argument_raise::python_argument_raise_gap(
-                            owner,
-                            owner_source,
-                            line,
-                            &related_candidates,
-                            &focus,
-                        )
-                    })
-                    .flatten()
+                // an argument call evaluated first can raise it instead. A
+                // changed raise line (#19721) also counts its old message.
+                use message_pin::argument_raise::ChangedLine;
+                let changed = match family {
+                    ProbeFamily::Predicate => Some(ChangedLine::Guard),
+                    ProbeFamily::ErrorPath => {
+                        old_line_text.map(|old_line_text| ChangedLine::Raise { old_line_text })
+                    }
+                    _ => None,
+                }?;
+                message_pin::argument_raise::python_argument_raise_gap(
+                    owner,
+                    owner_source,
+                    line,
+                    changed,
+                    &related_candidates,
+                    &focus,
+                )
             })
             .or_else(|| {
                 // #15356: a raised-class swap that no assertion names exactly.
@@ -2819,6 +2894,7 @@ fn classify_change_for_owner_inner<'a>(
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
+                module_globals: &module_globals,
                 feeds_return,
                 unreturned_field_store,
             },
@@ -2904,8 +2980,13 @@ fn classify_change_for_owner_inner<'a>(
         && static_limit
             .as_ref()
             .is_some_and(super::static_limits::is_generated_state_machine_limit);
-    let unbound_dunder_reach = unbound_dunder_reach || generated_machine_reach;
-    let reach_state = if unbound_dunder_reach {
+    let caller_walk_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::static_limits::is_caller_chain_cut_limit);
+    let reach_not_established =
+        unbound_dunder_reach || generated_machine_reach || caller_walk_reach;
+    let reach_state = if reach_not_established {
         StageState::Unknown
     } else {
         reach_state
@@ -2913,6 +2994,11 @@ fn classify_change_for_owner_inner<'a>(
     let reach_summary = if generated_machine_reach {
         format!(
             "`{}` is called by a generated Hypothesis state-machine test whose rules the preview adapter does not analyze; test reach is not established.",
+            owner.name
+        )
+    } else if caller_walk_reach {
+        format!(
+            "ripr related no test to `{}` or to any caller it followed, but a caller it did not follow may lead a test here; test reach is not established.",
             owner.name
         )
     } else if unbound_dunder_reach {
@@ -3399,8 +3485,35 @@ fn classify_change_for_owner_inner<'a>(
     let repair_placement = (!unproven_list_equality
         && !imported_literal_gap
         && uncredited_boundary_assertion.is_none())
-    .then(|| python_repair_placement(&class, &related_candidates))
+    .then(|| {
+        // #19813: the changed raise's builtin class, so an error-path card
+        // skips a test whose expected classes cannot catch it.
+        let raised_chain = owner_source
+            .and_then(|source| super::exception_variant::raised_builtin_chain(line_text, source));
+        python_repair_placement(
+            &class,
+            &related_candidates,
+            &repair_family,
+            raised_chain.as_deref(),
+        )
+    })
     .flatten();
+    // #19498: the selected test already holds an assertion, but an early exit
+    // it always takes stands before it. Strengthening that assertion in place
+    // changes nothing; name the exit instead. Wording only: the class and the
+    // placement are unchanged.
+    let recommended = match (
+        repair_placement
+            .as_ref()
+            .and_then(|placement| placement.suggested_test_early_exit.as_ref()),
+        missing_discriminators.first(),
+    ) {
+        (Some(exit), Some(missing)) => Some(format!(
+            "Python preview: the related test always leaves early at {exit}, so its assertions after that line never run; change that condition or remove the exit, or assert before it, so a check of `{}` runs.",
+            missing.value
+        )),
+        _ => recommended,
+    };
     let confidence_value = if matches!(class, ExposureClass::Exposed) {
         0.6
     } else if matches!(class, ExposureClass::StaticUnknown) {
@@ -3507,6 +3620,9 @@ fn classify_change_for_owner_inner<'a>(
             "suggested_test_location_reason: {}",
             placement.location_reason
         ));
+        if let Some(exit) = &placement.suggested_test_early_exit {
+            evidence.push(format!("suggested_test_early_exit: {exit}"));
+        }
     }
     // The unread-owner-result-field fact is evidence only: it never changes
     // the class or the alignment above. It is read only where the strong
@@ -3537,6 +3653,7 @@ fn classify_change_for_owner_inner<'a>(
             line_facts,
             feeds_return,
             literal_pair: literal_pair.as_ref(),
+            module_globals: &module_globals,
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,
             focus: &focus,
