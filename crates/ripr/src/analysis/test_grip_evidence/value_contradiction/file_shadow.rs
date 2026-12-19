@@ -8,6 +8,7 @@ use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::count_name_tokens;
@@ -23,36 +24,47 @@ pub(super) fn test_file_shadows_owner_name(
     let Some(file) = index.files().get(&test.file) else {
         return false;
     };
-    let preamble =
-        module_level_source_excluding_test_bodies(file.source.as_ref(), index, &test.file);
-    if module_level_declares_same_name_fn(&preamble, owner, test) {
+    let source = file.source.as_ref();
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        // Fail-closed: an unparseable slice must not reopen shadowed folds (#14466).
         return true;
-    }
-    if module_level_binding_shadows_imports(&preamble, &owner.name, owner, test, index) {
-        return true;
-    }
-    false
+    };
+    let root = parse.tree();
+    let indexed_test_fn_lines = indexed_test_fn_start_lines(index, test.file.as_path());
+    root_level_fn_named_owner_shadows(&root, owner, test, source, &indexed_test_fn_lines)
+        || {
+            let root_use_source = root_level_use_source(&root);
+            let root_non_mod_source = root_level_non_mod_item_source(&root);
+            root_level_binding_shadows_imports(
+                &root,
+                root_use_source.as_str(),
+                root_non_mod_source.as_str(),
+                &owner.name,
+                owner,
+                test,
+                index,
+            )
+        }
 }
 
-fn module_level_binding_shadows_imports(
-    preamble: &str,
+fn root_level_binding_shadows_imports(
+    root: &ast::SourceFile,
+    root_use_source: &str,
+    root_non_mod_source: &str,
     owner_name: &str,
     owner: &FunctionSummary,
     test: &TestSummary,
     index: &RustIndex,
 ) -> bool {
-    let Some(parse) = parse_clean_source_file_memoized(preamble) else {
-        return false;
-    };
-    if module_level_item_binds_owner_name(&parse.tree(), owner_name) {
+    if module_level_item_binds_owner_name(root, owner_name) {
         return true;
     }
-    if file_imports_foreign_callee_name(preamble, owner_name, &index.package_names)
-        || macro_may_define_item_named(preamble, owner_name)
+    if file_imports_foreign_callee_name(root_use_source, owner_name, &index.package_names)
+        || macro_may_define_item_named(root_non_mod_source, owner_name)
     {
         return true;
     }
-    if !non_glob_use_binds_name(preamble, owner_name) {
+    if !non_glob_use_binds_name(root_use_source, owner_name) {
         return false;
     }
     match shared_owner_call_identity(index, owner) {
@@ -71,17 +83,15 @@ fn non_glob_use_binds_name(source: &str, name: &str) -> bool {
     })
 }
 
-fn module_level_declares_same_name_fn(
-    preamble: &str,
+fn root_level_fn_named_owner_shadows(
+    root: &ast::SourceFile,
     owner: &FunctionSummary,
     test: &TestSummary,
+    source: &str,
+    indexed_test_fn_lines: &HashSet<usize>,
 ) -> bool {
-    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(preamble) else {
-        return false;
-    };
     let owner_name = owner.name.as_str();
-    let same_file = test.file == owner.file;
-    parse.tree().items().any(|item| {
+    root.items().any(|item| {
         let ast::Item::Fn(function) = item else {
             return false;
         };
@@ -91,23 +101,84 @@ fn module_level_declares_same_name_fn(
         {
             return false;
         }
-        if same_file {
-            let fn_start = function
-                .fn_token()
-                .map(|token| token.text_range().start())
-                .unwrap_or_else(|| function.syntax().text_range().start());
-            if line_at_offset(preamble, usize::from(fn_start)) == owner.start_line {
-                return false;
-            }
+        if is_indexed_test_function(function.syntax(), indexed_test_fn_lines, source) {
+            return false;
+        }
+        if is_owner_function(function.syntax(), owner, test, source) {
+            return false;
         }
         true
     })
+}
+
+fn is_owner_function(
+    function: &ra_ap_syntax::SyntaxNode,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    source: &str,
+) -> bool {
+    if test.file != owner.file {
+        return false;
+    }
+    let Some(function) = ast::Fn::cast(function.clone()) else {
+        return false;
+    };
+    fn_start_line(&function, source) == Some(owner.start_line)
+}
+
+fn is_indexed_test_function(
+    function: &ra_ap_syntax::SyntaxNode,
+    indexed_test_fn_lines: &HashSet<usize>,
+    source: &str,
+) -> bool {
+    let Some(function) = ast::Fn::cast(function.clone()) else {
+        return false;
+    };
+    fn_start_line(&function, source).is_some_and(|line| indexed_test_fn_lines.contains(&line))
+}
+
+fn fn_start_line(function: &ast::Fn, source: &str) -> Option<usize> {
+    let fn_start = function
+        .fn_token()
+        .map(|token| token.text_range().start())
+        .unwrap_or_else(|| function.syntax().text_range().start());
+    Some(line_at_offset(source, usize::from(fn_start)))
 }
 
 fn line_at_offset(source: &str, offset: usize) -> usize {
     source
         .get(..offset.min(source.len()))
         .map_or(1, |prefix| prefix.matches('\n').count() + 1)
+}
+
+fn indexed_test_fn_start_lines(index: &RustIndex, file: &Path) -> HashSet<usize> {
+    index
+        .tests()
+        .iter()
+        .filter(|test| test.file.as_path() == file)
+        .filter(|test| test.start_line > 0)
+        .map(|test| test.start_line)
+        .collect()
+}
+
+fn root_level_use_source(root: &ast::SourceFile) -> String {
+    root.items()
+        .filter_map(|item| match item {
+            ast::Item::Use(import) => Some(import.syntax().text().to_string()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Root-module items excluding nested `mod { ... }` bodies (tests often live
+/// there); used for macro-site scans that must not depend on truncated slices.
+fn root_level_non_mod_item_source(root: &ast::SourceFile) -> String {
+    root.items()
+        .filter(|item| !matches!(item, ast::Item::Module(_)))
+        .map(|item| item.syntax().text().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Top-level `const` / `static` items in the test-file root module only.
@@ -118,42 +189,4 @@ fn module_level_item_binds_owner_name(file: &ast::SourceFile, owner_name: &str) 
         ast::Item::Static(item) => names_owner(item.name()),
         _ => false,
     })
-}
-
-fn module_level_source_excluding_test_bodies(
-    source: &str,
-    index: &RustIndex,
-    file: &Path,
-) -> String {
-    let lines: Vec<&str> = source.lines().collect();
-    let Some(first_test_line) = index
-        .tests()
-        .iter()
-        .filter(|test| test.file.as_path() == file)
-        .filter(|test| test.start_line > 0)
-        .map(|test| test.start_line)
-        .min()
-    else {
-        return source.to_string();
-    };
-    // Stop before the first `#[test]` / `fn` line: blanking the body but leaving
-    // a trailing `#[test]` attribute makes the slice unparsable and fail-closed
-    // shadowing would refuse every fold.
-    let mut end = first_test_line.saturating_sub(1).min(lines.len());
-    while end > 0 {
-        let trimmed = lines[end - 1].trim();
-        if trimmed.is_empty() {
-            end -= 1;
-            continue;
-        }
-        if trimmed.starts_with('#') {
-            end -= 1;
-            continue;
-        }
-        break;
-    }
-    if end == 0 {
-        return String::new();
-    }
-    lines[..end].join("\n")
 }
