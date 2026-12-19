@@ -1095,6 +1095,10 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
     /// The owner's result cannot carry the changed effect (#17962,
     /// [`super::effect_alignment::result_cannot_read_effect`]).
     pub(in crate::analysis::language::python) result_unread_effect: bool,
+    /// The changed line stores a plain local that the owner rebinds before
+    /// any read (#18742, [`super::dead_local_store`]), so no read of the
+    /// result can carry the change.
+    pub(in crate::analysis::language::python) changed_local_unread: bool,
 }
 
 /// What the owner source says about the changed line beyond its text: the
@@ -1533,6 +1537,7 @@ pub(super) fn sink_alignment_and_rows(
     let ChangedLineFacts {
         guard_entered,
         result_unread_effect,
+        changed_local_unread,
     } = line_facts;
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
@@ -2177,7 +2182,10 @@ pub(super) fn sink_alignment_and_rows(
     // entry, module call). The changed-token branch reads the written field
     // itself and keeps `gates_ok` alone.
     let result_gates_ok = |unit: &AlignmentUnit<'_>| {
-        !result_cannot_observe_write && !unread_by_test(unit) && gates_ok(unit)
+        !result_cannot_observe_write
+            && !changed_local_unread
+            && !unread_by_test(unit)
+            && gates_ok(unit)
     };
     // What each related test can read of the changed effect, with its owner
     // identity, is a per-test fact: built once, then checked per assertion.
