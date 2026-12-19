@@ -31,20 +31,19 @@ pub(super) fn test_file_shadows_owner_name(
     };
     let root = parse.tree();
     let indexed_test_fn_lines = indexed_test_fn_start_lines(index, test.file.as_path());
-    root_level_fn_named_owner_shadows(&root, owner, test, source, &indexed_test_fn_lines)
-        || {
-            let root_use_source = root_level_use_source(&root);
-            let root_non_mod_source = root_level_non_mod_item_source(&root);
-            root_level_binding_shadows_imports(
-                &root,
-                root_use_source.as_str(),
-                root_non_mod_source.as_str(),
-                &owner.name,
-                owner,
-                test,
-                index,
-            )
-        }
+    root_level_fn_named_owner_shadows(&root, owner, test, source, &indexed_test_fn_lines) || {
+        let root_use_source = root_level_use_source(&root);
+        let root_non_mod_source = root_level_non_mod_item_source(&root);
+        root_level_binding_shadows_imports(
+            &root,
+            root_use_source.as_str(),
+            root_non_mod_source.as_str(),
+            &owner.name,
+            owner,
+            test,
+            index,
+        )
+    }
 }
 
 fn root_level_binding_shadows_imports(
