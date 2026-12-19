@@ -211,7 +211,69 @@ fn stall_error(budget: Duration) -> String {
 }
 
 pub fn run(command: Command) -> Result<Output, String> {
-    capture(command, Duration::from_mins(10), true)
+    capture(command, STEP_BUDGET, true)
+}
+
+/// Budget for one child step of a help proof.
+const STEP_BUDGET: Duration = Duration::from_mins(10);
+
+/// One total budget shared by the child steps of a multi-step help proof
+/// (#19806). Each step gets what is left of the total, capped at the usual
+/// per-step budget, so a stall fails as the test that owns it, with the
+/// step named and every step's elapsed time, before the job limit would
+/// cancel the shard around it.
+pub struct StepDeadline {
+    start: Instant,
+    total: Duration,
+    steps: Vec<(&'static str, Duration)>,
+}
+
+impl StepDeadline {
+    pub fn new(total: Duration) -> Self {
+        Self {
+            start: Instant::now(),
+            total,
+            steps: Vec::new(),
+        }
+    }
+
+    /// Runs `command` as `step` within the remaining total budget.
+    pub fn run(&mut self, step: &'static str, command: Command) -> Result<Output, String> {
+        let remaining = self.total.saturating_sub(self.start.elapsed());
+        if remaining.is_zero() {
+            return Err(format!(
+                "{step}: the {:?} total budget was spent before this step started ({})",
+                self.total,
+                self.timeline()
+            ));
+        }
+        let began = Instant::now();
+        let result = capture(command, remaining.min(STEP_BUDGET), true);
+        self.steps.push((step, began.elapsed()));
+        result.map_err(|error| format!("{step}: {error} ({})", self.timeline()))
+    }
+
+    /// A runner for helpers that take one, labelling each command `step`.
+    pub fn runner(
+        &mut self,
+        step: &'static str,
+    ) -> impl FnMut(Command) -> Result<Output, String> + '_ {
+        move |command| self.run(step, command)
+    }
+
+    fn timeline(&self) -> String {
+        let steps = self
+            .steps
+            .iter()
+            .map(|(step, elapsed)| format!("{step} {:.1}s", elapsed.as_secs_f64()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "steps so far: {steps}; {:.1}s of the {:?} total used",
+            self.start.elapsed().as_secs_f64(),
+            self.total
+        )
+    }
 }
 
 pub fn require_success(output: Output, label: &str) -> Result<Output, String> {
@@ -241,11 +303,19 @@ fn guide_candidate_target_dir(root: &Path) -> PathBuf {
 }
 
 pub fn candidate_binary() -> Result<PathBuf, String> {
+    candidate_binary_using(run)
+}
+
+/// [`candidate_binary`], running any build through `execute`. The first
+/// caller builds; later callers reuse that result.
+pub fn candidate_binary_using(
+    execute: impl FnMut(Command) -> Result<Output, String>,
+) -> Result<PathBuf, String> {
     static BINARY: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     BINARY
         .get_or_init(|| {
             let prepared = std::env::var_os("RIPR_GUIDE_CANDIDATE_BINARY");
-            build_candidate(&workspace(), prepared.as_deref(), run)
+            build_candidate(&workspace(), prepared.as_deref(), execute)
         })
         .clone()
 }
@@ -552,7 +622,10 @@ pub fn rendered_help(args: &[&str]) -> Result<String, String> {
     String::from_utf8(output.stdout).map_err(|error| error.to_string())
 }
 
-pub fn extracted_package(root: &Path) -> Result<PathBuf, String> {
+pub fn extracted_package(
+    root: &Path,
+    mut execute: impl FnMut(Command) -> Result<Output, String>,
+) -> Result<PathBuf, String> {
     static ARCHIVE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
     let bytes = ARCHIVE
         .get_or_init(|| {
@@ -577,7 +650,7 @@ pub fn extracted_package(root: &Path) -> Result<PathBuf, String> {
                     "--target-dir",
                 ])
                 .arg(&scratch.0);
-            require_success(run(command)?, "source package creation")?;
+            require_success(execute(command)?, "source package creation")?;
             let mut archives = std::fs::read_dir(scratch.0.join("package"))
                 .map_err(|error| error.to_string())?
                 .collect::<Result<Vec<_>, _>>()
@@ -638,7 +711,11 @@ pub fn extracted_package(root: &Path) -> Result<PathBuf, String> {
     Ok(package)
 }
 
-pub fn compile_portable(package: &Path, output: &Path) -> Result<Output, String> {
+pub fn compile_portable(
+    package: &Path,
+    output: &Path,
+    mut execute: impl FnMut(Command) -> Result<Output, String>,
+) -> Result<Output, String> {
     let mut command = Command::new("rustc");
     command
         .current_dir(package)
@@ -651,5 +728,5 @@ pub fn compile_portable(package: &Path, output: &Path) -> Result<Output, String>
         .arg(output)
         .env("CARGO_BIN_EXE_ripr", candidate_binary()?)
         .env("RUSTUP_AUTO_INSTALL", "0");
-    run(command)
+    execute(command)
 }

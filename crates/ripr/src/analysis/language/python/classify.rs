@@ -1109,9 +1109,19 @@ fn classify_change_for_owner_inner<'a>(
     let result_unread_effect = owner_source.is_some_and(|source| {
         effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
     });
+    let changed_local_unread = owner_source.is_some_and(|source| {
+        super::dead_local_store::changed_local_rebound_unread(
+            source,
+            owner,
+            line,
+            line_text,
+            old_line_text,
+        )
+    });
     let line_facts = ChangedLineFacts {
         guard_entered,
         result_unread_effect,
+        changed_local_unread,
     };
     let result_selectors = super::method_result_local::changed_result_selectors(
         owner_source,
@@ -2822,6 +2832,14 @@ fn classify_change_for_owner_inner<'a>(
                     "A strong Python list oracle reaches `{}`, but static evidence cannot establish that list equality discriminates this change. Review the old and new return values under Python equality; mixed scalar kinds and nonliteral returns remain outside this bounded evidence.",
                     owner.name
                 )
+            } else if changed_local_unread {
+                // The changed store is replaced before anything reads it
+                // (#18742), so another assertion on the same output cannot
+                // tell the versions apart either (#19856 review).
+                format!(
+                    "A strong Python oracle reaches `{}`, but the changed value is replaced before `{}` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
+                    owner.name, owner.name
+                )
             } else {
                 format!(
                     "A strong Python oracle reaches `{}`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.",
@@ -3485,7 +3503,18 @@ fn classify_change_for_owner_inner<'a>(
     let repair_placement = (!unproven_list_equality
         && !imported_literal_gap
         && uncredited_boundary_assertion.is_none())
-    .then(|| python_repair_placement(&class, &related_candidates, &repair_family))
+    .then(|| {
+        // #19813: the changed raise's builtin class, so an error-path card
+        // skips a test whose expected classes cannot catch it.
+        let raised_chain = owner_source
+            .and_then(|source| super::exception_variant::raised_builtin_chain(line_text, source));
+        python_repair_placement(
+            &class,
+            &related_candidates,
+            &repair_family,
+            raised_chain.as_deref(),
+        )
+    })
     .flatten();
     // #19498: the selected test already holds an assertion, but an early exit
     // it always takes stands before it. Strengthening that assertion in place
