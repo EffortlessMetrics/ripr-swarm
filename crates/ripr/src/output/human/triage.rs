@@ -2761,11 +2761,25 @@ fn has_no_distinct_change(unknown: &Finding) -> bool {
     }
 }
 
+/// Whether an unknown probe names a prefix `let` on the changed owner
+/// (whole-value and similar shapes): the binding edit is advisory once a
+/// sibling decisive verdict covers the constructor output.
+fn prefix_let_static_unknown(unknown: &Finding) -> bool {
+    matches!(unknown.class, ExposureClass::StaticUnknown)
+        && (unknown.probe.expression.trim_start().starts_with("let ")
+            || unknown.canonical_gap.as_ref().is_some_and(|gap| {
+                gap.normalized_discriminator.starts_with("let_")
+            }))
+}
+
 /// Whether a decisive production verdict shadows an unknown probe:
 /// same changed owner, and either the same changed behavior or an
 /// unknown with no distinct change of its own to lose. Owner identity
 /// alone never shadows — two independent edits in one function keep
-/// the unknown's limitation headline.
+/// the unknown's limitation headline, except #19572: an `exposed`
+/// verdict on the same owner shadows a prefix `let` `static_unknown`
+/// so default human output does not lead with a gap id that names
+/// internal state tokens while the field credit is already decisive.
 fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
     let (Some(decisive_owner), Some(unknown_owner)) =
         (triage_owner_key(decisive), triage_owner_key(unknown))
@@ -2773,7 +2787,9 @@ fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
         return false;
     };
     decisive_owner == unknown_owner
-        && (covers_same_changed_behavior(decisive, unknown) || has_no_distinct_change(unknown))
+        && (covers_same_changed_behavior(decisive, unknown)
+            || has_no_distinct_change(unknown)
+            || (decisive.class == ExposureClass::Exposed && prefix_let_static_unknown(unknown)))
 }
 
 /// `repair_rank` for a non-preview static-limited finding: behind every
