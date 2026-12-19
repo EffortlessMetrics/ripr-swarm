@@ -6619,6 +6619,7 @@ impl OwnerReturnPin {
                     owner,
                     probe.before.as_deref(),
                     &probe.expression,
+                    owner_file_keeps_integer_names(owner, index),
                 )
             }),
             tuple_projection,
@@ -17323,7 +17324,10 @@ pub(in crate::analysis) fn owner_uses_rebound_integer_name(
 /// credit needs the owner's file to leave every integer type name unbound
 /// (`type u32 = u8;` would narrow it) and to glob-import nothing beyond its
 /// parent module (`use crate::narrow::*;` could bind one).
-fn owner_file_keeps_integer_names(owner: &FunctionSummary, index: &RustIndex) -> bool {
+pub(in crate::analysis) fn owner_file_keeps_integer_names(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
     index.files().get(&owner.file).is_some_and(|facts| {
         let masked = mask_comments_and_strings(&facts.source);
         let foreign_glob = whole_word_offsets(&masked, "use")

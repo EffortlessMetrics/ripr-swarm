@@ -695,7 +695,7 @@ pub(crate) fn probe(
             .filter(|path| !path.is_empty())
             .collect::<BTreeSet<_>>()
     };
-    let dirty = below_root(records.dirty);
+    let mut dirty = below_root(records.dirty);
     let mut ignored = IgnoredPaths {
         files: below_root(records.ignored_files),
         directories: below_root(records.ignored_directories)
@@ -709,6 +709,17 @@ pub(crate) fn probe(
     // `--worktree` covers.
     let untracked = below_root(records.untracked);
     let snapshot_inputs = below_root(records.snapshot_inputs);
+    // Snapshot inputs (package.json, tsconfig.json, runner configs) are not
+    // adapter-routed, so they are not in `dirty` even when they differ from
+    // `HEAD`. Load their committed bytes into the overlay so config readers
+    // (#19515) see `HEAD`, not an uncommitted edit. Jest snapshot files stay
+    // in `snapshot_inputs` for demotion logic only and must not populate
+    // `entries` / `dirty_paths`.
+    for path in &snapshot_inputs {
+        if committed_config_overlay_input(path) {
+            dirty.insert(path.clone());
+        }
+    }
     if dirty.is_empty()
         && ignored.files.is_empty()
         && ignored.directories.is_empty()
@@ -1178,6 +1189,19 @@ fn cargo_authority_input(path: &[u8]) -> bool {
 /// runner config is also routed); a non-UTF-8 name is not one.
 fn snapshot_input(path: &[u8]) -> bool {
     std::str::from_utf8(path).is_ok_and(|path| super::language::snapshot_input(Path::new(path)))
+}
+
+/// Snapshot-input paths whose committed bytes belong in the overlay `entries`
+/// map for config readers (#19515). `.snap` files are excluded: they are not
+/// read through `read_config_capped` and must not surface as `dirty_paths`.
+fn committed_config_overlay_input(path: &str) -> bool {
+    if path.ends_with(".snap") {
+        return false;
+    }
+    let Some(name) = Path::new(path).file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    name.starts_with("tsconfig") || name.starts_with("jsconfig") || snapshot_input(path.as_bytes())
 }
 
 /// An ignored record inside a `target/ripr` output tree (at the repository
