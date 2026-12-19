@@ -1,0 +1,8 @@
+# Registers the #19608 equality-spelling tuple-projection pins under the
+# existing owner-return pin contract.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/return_value_contracts/guard_return_closed_pin.rs::an_assert_equality_on_a_tuple_projection_is_exposed_like_its_assert_eq_twin",
+  "crates/ripr/tests/return_value_contracts/guard_return_closed_pin.rs::an_assert_equality_on_a_tuple_projection_keeps_every_twin_refusal",
+]

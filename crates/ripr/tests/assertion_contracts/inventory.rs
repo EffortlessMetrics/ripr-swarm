@@ -1,4 +1,4 @@
-//! Retain the 123 old-layout cases from Linux run 46574452185/1 and eight later main cases.
+//! Retain the 123 old-layout cases from Linux run 46574452185/1 and 11 later main cases.
 //! Baseline: 140146205b60355a20a6d9ee269c0bcedf48871b; the group was accepted.
 //! Each `assertion_contracts::<module>::<name>` entry maps old binary
 //! `ripr::<module>`, test `<name>`, to binary `ripr::assertion_contracts`.
@@ -7,6 +7,8 @@
 use std::process::Command;
 
 const EXPECTED_CASES: &[&str] = &[
+    "assertion_contracts::assertion_helper_credit::a_test_file_declared_only_by_an_unbuilt_module_does_not_expose",
+    "assertion_contracts::assertion_helper_credit::a_test_file_declared_through_a_built_chain_still_exposes",
     "assertion_contracts::assertion_helper_credit::cloned_callbacks_keep_repo_audit_oracles_on_repeated_analysis",
     "assertion_contracts::assertion_helper_credit::cloned_unused_callbacks_have_no_public_observation_or_oracle",
     "assertion_contracts::assertion_helper_credit::declared_integration_helper_with_autotests_false_still_exposes",
@@ -44,6 +46,7 @@ const EXPECTED_CASES: &[&str] = &[
     "assertion_contracts::block_on_async_block_assertions::a_crate_qualified_block_on_runs_the_async_block",
     "assertion_contracts::block_on_async_block_assertions::a_weak_assertion_inside_block_on_stays_weak",
     "assertion_contracts::block_on_async_block_assertions::the_fixture_pins_the_owner_when_the_asserts_sit_in_the_test_body",
+    "assertion_contracts::check_helper_argument_pins::a_boolean_owner_pin_pairs_only_the_tests_sole_bound_boundary_call",
     "assertion_contracts::check_helper_argument_pins::a_direct_template_rendering_pins_a_scalar_owner",
     "assertion_contracts::check_helper_argument_pins::a_helper_comparing_its_parameters_pins_the_arguments_the_test_passes",
     "assertion_contracts::check_helper_argument_pins::a_later_genuine_pin_counts_after_a_wrong_owner_call",

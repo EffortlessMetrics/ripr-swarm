@@ -257,6 +257,22 @@ pub(crate) struct GapRecord {
     /// from (#15302); absent when it runs from the selected root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) verify_cwd: Option<String>,
+    /// An independent Windows pytest route. Its fixed argv is checked
+    /// against the root-relative compatibility command before projection.
+    #[serde(
+        default,
+        deserialize_with = "optional_project_pytest_route",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) project_verify: Option<crate::output::python_repair_card::ProjectPytestRoute>,
+}
+
+// An unusable advisory alternative must not invalidate the existing ledger route.
+fn optional_project_pytest_route<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::output::python_repair_card::ProjectPytestRoute>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -761,7 +777,19 @@ pub(crate) fn build_gap_decision_ledger_report(
     let mut source_refusal_repair_route = None;
     let mut records = match input.records_json {
         Ok(contents) => {
-            let source_value = serde_json::from_str::<Value>(&contents).ok();
+            let mut source_value = serde_json::from_str::<Value>(&contents).ok();
+            // #16512: validate the stamped schema before any metadata is
+            // snapshotted. An unsupported-version envelope is rejected by the
+            // parse below; its `analysis_outcome`, `run_limitations`, root and
+            // provenance members must not ride into the blocked replacement,
+            // which this binary stamps with its own supported version.
+            if matches!(input.source_kind, GapDecisionLedgerSourceKind::Records)
+                && source_value
+                    .as_ref()
+                    .is_some_and(|value| validate_stamped_gap_ledger_schema(value).is_err())
+            {
+                source_value = None;
+            }
             source_content_committed = source_value
                 .as_ref()
                 .and_then(|value| value.pointer("/artifact/content_sha256"))
@@ -1275,6 +1303,45 @@ pub(crate) fn parse_gap_record_source_json(
     )
 }
 
+/// Validate the stamped ledger envelope before reading any records from it.
+/// Bare `records`/`gap_records` arrays and fixture-case envelopes are legacy
+/// parser inputs, not ledgers, so they keep their compatibility path. Once a
+/// document stamps `schema_version` or names itself `gap_decision_ledger`, a
+/// reader must not silently apply the supported-version contract to bytes it
+/// does not understand (#16512).
+pub(crate) fn validate_stamped_gap_ledger_schema(value: &Value) -> Result<(), String> {
+    let Some(object) = value.as_object() else {
+        return Ok(());
+    };
+    let schema = object.get("schema_version");
+    let names_ledger = object.get("kind").and_then(Value::as_str) == Some(REPORT_KIND);
+    if schema.is_none() && !names_ledger {
+        return Ok(());
+    }
+    if schema.and_then(Value::as_str) == Some(SCHEMA_VERSION) {
+        return Ok(());
+    }
+    let found = match schema {
+        None => "missing".to_string(),
+        Some(Value::String(found)) => format!("`{found}`"),
+        Some(found) => format!("not a string (found {})", json_type_name(found)),
+    };
+    Err(format!(
+        "[unsupported_schema] the gap decision ledger schema_version is {found}, but this binary supports `{SCHEMA_VERSION}`; regenerate the ledger with a compatible ripr or read it with the ripr version that wrote it instead of treating it as `{SCHEMA_VERSION}` records"
+    ))
+}
+
+fn json_type_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
 fn parse_gap_record_source_json_with_root(
     contents: &str,
     selected_root: Option<&Path>,
@@ -1284,6 +1351,7 @@ fn parse_gap_record_source_json_with_root(
             "invalid JSON: {err}; regenerate the input with the command that wrote it, then rerun"
         )
     })?;
+    validate_stamped_gap_ledger_schema(&value)?;
     let root = value
         .as_object()
         .and_then(|object| object.get("root"))
@@ -1651,6 +1719,7 @@ fn gap_record_from_repo_exposure_seam(seam: &Value) -> Option<GapRecord> {
         authority_boundary: "gate_decision_artifact_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -1841,7 +1910,7 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
         evidence_ids.push(canonical_gap_id.clone());
     }
 
-    Some(GapRecord {
+    let mut record = GapRecord {
         source_currentness: None,
         gap_id: format!("gap:pr:{canonical_gap_id}"),
         canonical_gap_id,
@@ -1882,7 +1951,13 @@ fn gap_record_from_python_repair_finding(finding: &Value, index: usize) -> Optio
             .to_string(),
         typescript_package_root: None,
         verify_cwd,
-    })
+        project_verify: card
+            .pointer("/verify/project")
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
+    };
+    record.project_verify =
+        crate::output::python_repair_card::ProjectPytestRoute::from_record(&record);
+    Some(record)
 }
 
 /// Whether the finding carries the analyzer's unread-owner-result-field fact
@@ -2257,6 +2332,7 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
             finding,
         ),
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -2404,6 +2480,7 @@ fn gap_record_from_typescript_not_delegatable_finding(
         authority_boundary: "preview_advisory_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -2508,6 +2585,7 @@ fn gap_record_from_typescript_no_action_finding(
         authority_boundary: "preview_advisory_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -2629,6 +2707,7 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         authority_boundary,
         typescript_package_root,
         verify_cwd,
+        project_verify,
     } = record;
     let Some(GapRepairRoute {
         route_kind: _,
@@ -2670,6 +2749,7 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         && safe_gate_predicate.is_none()
         && typescript_package_root.is_none()
         && verify_cwd.is_none()
+        && project_verify.is_none()
         && inspection_command.is_none()
         && proposed_target.is_none()
         && verification_commands.len() == 1
@@ -2760,6 +2840,7 @@ fn gap_record_from_python_static_limit_finding(finding: &Value, index: usize) ->
         authority_boundary: "preview_advisory_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -2848,6 +2929,7 @@ fn gap_record_from_python_no_action_finding(finding: &Value, index: usize) -> Op
         authority_boundary: "preview_advisory_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -2883,6 +2965,14 @@ fn gap_record_from_python_no_repair_card_finding(
             )
         })
         .flatten();
+    // The producer distinguishes an unreadable computed operand from an established
+    // missing boundary. Read its stable code, independent of the Missing prose.
+    let unplaced = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
+    let unplaced_operand = finding["confidence_basis"].as_array().is_some_and(|basis| {
+        basis
+            .iter()
+            .any(|cap| cap["code"].as_str() == Some(unplaced.as_str()))
+    });
     // #11103: the boundary decline already names the equality in the Missing
     // check but cannot bind one operand to a test input, so no repair card
     // exists. Name that operand instead of the generic line; routing stays
@@ -2894,8 +2984,27 @@ fn gap_record_from_python_no_repair_card_finding(
     // the same extraction the human triage and the agent refusal use.
     let multi_comparison = crate::output::human::multi_comparison_predicate(&missing)
         .filter(|_| first_missing_discriminator_value(finding).is_none());
+    // #17344: an existing test already calls the owner on the changed
+    // boundary; ask to run it first, through the same wording as human triage.
+    let uncredited =
+        crate::output::human::uncredited_boundary_test(&string_array_at(finding, &["evidence"]))
+            .filter(|_| repo_reason.is_none())
+            .map(|test| crate::output::human::uncredited_boundary_reason_and_step(&test));
+    let mut manual_step = if unplaced_operand {
+        crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
+    } else {
+        "add or strengthen a test by hand"
+    };
     let reason = if let Some(repo_reason) = repo_reason.as_deref() {
         repo_reason.to_string()
+    } else if let Some((reason, step)) = uncredited {
+        manual_step = step;
+        reason
+    } else if unplaced_operand {
+        missing
+            .first()
+            .cloned()
+            .unwrap_or_else(|| unplaced.summary(Some(crate::domain::LanguageId::Python)))
     } else if let Some(predicate) = multi_comparison {
         predicate.reason()
     } else if let Some(operand) = unresolved_operand {
@@ -2908,7 +3017,7 @@ fn gap_record_from_python_no_repair_card_finding(
         "its test placement or related-test evidence is incomplete".to_string()
     };
     let detail = format!(
-        "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+        "this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`"
     );
     let behavior_kind = string_at(finding, &["canonical_gap", "behavior_kind"])
         .or_else(|| string_at(finding, &["probe", "family"]))
@@ -2987,6 +3096,7 @@ fn gap_record_from_python_no_repair_card_finding(
         authority_boundary: "preview_advisory_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 
@@ -3368,6 +3478,7 @@ fn gap_record_from_finding_alignment_item(item: &Value, index: usize) -> Option<
         authority_boundary: "gate_decision_artifact_only".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     })
 }
 

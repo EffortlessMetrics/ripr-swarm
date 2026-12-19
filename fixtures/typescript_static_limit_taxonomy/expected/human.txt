@@ -23,9 +23,10 @@ Start here:
   Missing check (1 of 2): Only heuristic TypeScript test links were found for `dispatch`; verify the
     suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
-  Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; Repair route: inspect
-    the concrete dispatch key or add analyzer support for explicit dispatch-map resolution before
-    issuing a repair packet.; no actionable repair packet is emitted
+  Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; Check by hand that a
+    test pins the dispatched result for the key this change selects, or confirm it with real
+    mutation testing; a test cannot clear this limit, because it comes from the changed line's
+    computed call; no actionable repair packet is emitted
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach weak: 1 related test(s) found for owner `dispatch`

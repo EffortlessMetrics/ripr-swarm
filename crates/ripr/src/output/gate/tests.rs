@@ -511,6 +511,32 @@ fn gate_gap_ledger_that_is_not_a_ledger_names_accepted_sources() -> Result<(), S
 }
 
 #[test]
+fn gate_rejects_a_future_gap_ledger_schema_before_reading_records() -> Result<(), String> {
+    let dir = temp_dir("gate-gap-ledger-schema")?;
+    let ledger = write_temp_json(
+        &dir,
+        "gap-decision-ledger.json",
+        r#"{"schema_version":"0.2","kind":"gap_decision_ledger","records":[{"gap_id":"gap:future"}]}"#,
+    )?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::VisibleOnly)?;
+    input.pr_guidance = None;
+    input.gap_ledger = Some(ledger);
+
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.status, "config_error");
+    let error = report
+        .config_errors
+        .iter()
+        .find(|error| error.contains("gap decision ledger input"))
+        .ok_or("missing gap-ledger schema config error")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+    assert!(error.contains("0.2"), "{error}");
+    assert!(error.contains("supports `0.1`"), "{error}");
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn gate_calibrated_mode_requires_explicit_baseline() -> Result<(), String> {
     let (_fixture_input, input) = fixture_input(GateMode::CalibratedGate)?;
     let report = build_gate_decision_report(&input)?;
@@ -1317,7 +1343,7 @@ fn gate_admits_consumable_document_with_known_refusal_status() -> Result<(), Str
         &dir,
         "gap-ledger.json",
         r#"{
-          "schema_version": "0.2",
+          "schema_version": "0.1",
           "kind": "gap_decision_ledger",
           "status": "no_records",
           "records": [],
@@ -1339,6 +1365,60 @@ fn gate_admits_consumable_document_with_known_refusal_status() -> Result<(), Str
 }
 
 #[test]
+fn gate_refuses_a_blocked_gap_ledger_and_admits_an_empty_clean_one() -> Result<(), String> {
+    // #19575: `reports gap-ledger` writes this `blocked` shape (no records,
+    // no refusal marker) when its source cannot be used, then exits 2. The
+    // gate must not read it as zero gaps and pass.
+    let dir = temp_dir("gate-blocked-gap-ledger")?;
+    let blocked = write_temp_json(
+        &dir,
+        "blocked.json",
+        r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "gap_decision_ledger",
+          "status": "blocked",
+          "inputs": {"source_kind": "records", "records": "not-json.txt"},
+          "records": []
+        }"#,
+    )?;
+    for mode in [GateMode::Acknowledgeable, GateMode::VisibleOnly] {
+        let (_fixture_input, mut input) = fixture_input(mode)?;
+        input.pr_guidance = None;
+        input.gap_ledger = Some(blocked.clone());
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, "config_error", "{:?}", report.config_errors);
+        assert!(
+            report
+                .config_errors
+                .iter()
+                .any(|error| error.contains("`blocked` ledger") && error.contains("blocked.json")),
+            "the refusal names the blocked ledger: {:?}",
+            report.config_errors
+        );
+    }
+    // The same document with the clean empty status is admitted.
+    let empty = write_temp_json(
+        &dir,
+        "empty.json",
+        r#"{
+          "schema_version": "0.1",
+          "tool": "ripr",
+          "kind": "gap_decision_ledger",
+          "status": "no_records",
+          "records": []
+        }"#,
+    )?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+    input.pr_guidance = None;
+    input.gap_ledger = Some(empty);
+    let report = build_gate_decision_report(&input)?;
+    assert_eq!(report.status, "pass", "{:?}", report.config_errors);
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+#[test]
 fn gate_gap_ledger_refuses_generic_non_consumable_record() -> Result<(), String> {
     // #10733: a document whose disclosed run_limitations entry is explicitly
     // non-consumable under an unknown typed status is still a refusal, caught
@@ -1348,7 +1428,7 @@ fn gate_gap_ledger_refuses_generic_non_consumable_record() -> Result<(), String>
         &dir,
         "gap-ledger.json",
         r#"{
-          "schema_version": "0.2",
+          "schema_version": "0.1",
           "kind": "gap_decision_ledger",
           "status": "advisory",
           "records": [],

@@ -58,8 +58,8 @@ pub(crate) use owner_pin::{
     opaque_row_names, owner_pin_assertions, owner_pin_assertions_with_default_features,
     owner_reference_count, qualified_matches_paths, returns_leave_the_function,
     skipping_table_column, source_binds_value_name, source_declares_value_name,
-    source_imported_claims_macros, standard_derive_names, supported_targeted_item_context,
-    trusted_macro_binding_site_sets, trusted_macro_binding_sites,
+    source_imported_claims_macros, standard_derive_names, supported_entry_item_context,
+    supported_targeted_item_context, trusted_macro_binding_site_sets, trusted_macro_binding_sites,
     trusted_macro_binding_sites_in_context, use_rebinds_crate_name,
 };
 pub(crate) use owner_pin::{
@@ -117,6 +117,7 @@ pub(crate) use ra::{
     lendable_names, macro_call_columns, module_item_scopes, module_path_targets,
     opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
     passes_call_making_closure_many, unconditionally_invoked_param_positions,
+    visible_module_static_names,
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{

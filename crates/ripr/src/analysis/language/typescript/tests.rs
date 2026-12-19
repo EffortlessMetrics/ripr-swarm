@@ -166,6 +166,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         require_rebound_in_file: false,
+        testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
@@ -440,8 +441,31 @@ fn assert_static_limit(finding: &Finding, kind: StaticLimitKind, expected_text: 
         finding.missing
     );
     let recommended = finding.recommended_next_step.as_deref().unwrap_or_default();
+    // #17401: the next step is user-facing guidance, never the analyzer's
+    // own repair route ("add ... support"). Limits raised from the changed
+    // production code say a test cannot clear them (#17693) instead of
+    // asking for a test that may already exist; a mocked module keeps the
+    // shared test-shaped guidance, which a test change can settle.
+    let production_side = matches!(
+        kind,
+        StaticLimitKind::DynamicDispatch
+            | StaticLimitKind::Metaprogramming
+            | StaticLimitKind::DecoratorIndirection
+            | StaticLimitKind::MissingImportGraph
+    );
+    // Pinned as literal text, not only compared with the shared owner, so a
+    // regression in `next_step_for_language` itself still goes red here.
+    let guidance_ok = if production_side {
+        recommended.contains("Check by hand that a test")
+            && recommended.contains("a test cannot clear this limit, because")
+            && !recommended.contains(kind.next_step().trim_end_matches('.'))
+    } else {
+        recommended.contains(kind.next_step().trim_end_matches('.'))
+    };
     assert!(
-        recommended.contains(expected_text) && recommended.contains("Repair route:"),
+        recommended.contains(expected_text)
+            && guidance_ok
+            && !recommended.contains("Repair route:"),
         "expected limitation-oriented next step for {expected_text:?}, got {recommended:?}"
     );
     assert!(finding.activation.missing_discriminators.is_empty());
@@ -22285,6 +22309,7 @@ mod enum_member_tests;
 mod error_payload_tests;
 mod export_equals_tests;
 mod export_value_alias_tests;
+mod exported_class_entry_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
@@ -22323,6 +22348,7 @@ mod mocked_callee_tests;
 mod module_const_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
+mod module_value_export_reader_tests;
 mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;

@@ -1052,6 +1052,39 @@ Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs` through
 `weakly_exposed`) and `fixtures/return_value_bound_shared_field_name_control`
 (must stay `exposed`).
 
+### A struct update that sets the changed field (#18807)
+
+The same rule covers a `field_construction` probe on a field of the record
+literal the owner returns, since the test sees that field only through the
+call's value. Two parts of the compared operands never connect to the owner:
+
+- the base of a struct update that sets every changed field itself (`..p` in
+  `Point { lift: 1, ..p }` for `lift: 0` changed to `lift: 1`), because the
+  update takes from `p` only the fields it does not name. The base must hand
+  over one value's fields as they are: a local, or a call or method chain whose
+  arguments are all literals (`origin_shift(3)`, `p.clone()`). A base that
+  computes fields itself (`Point { x: p.lift, ..p }`) may copy the changed
+  field into a kept one, so it is read as before;
+- the parameters of a closure called on the spot, and the reads of them in its
+  body (`(|p: Point| p.lift)(..)` reads the parameter, not the test's `p`),
+  when no argument makes a call outside a cut base. A call-bearing argument
+  may reach the owner through a helper (`Point::default()` in
+  `fixtures/rust_field_construction_closure_operand_custom_default`, which
+  keeps `exposed`), so its closure keeps the existing reading.
+
+So `assert_eq!((|p: Point| p.lift)(Point { lift: 1, ..p }), 1)` and
+`assert_eq!(Point { lift: 1, ..p }.lift, 1)` read `weakly_exposed` for both
+probes, while `(|p: Point| p.lift)(p)`, `(|| p.lift)()` and an operand that
+also reads `p.lift` keep `exposed`. An update that does not name every changed
+field keeps today's reading. Text the parser cannot read is left as it is.
+
+Proof: `crates/ripr/tests/return_value_discarded_owner_value.rs`, and the
+honesty-corpus fixtures
+`fixtures/field_construction_struct_update_overrides_changed_field` (must stay
+`weakly_exposed`) and
+`fixtures/field_construction_struct_update_closure_reads_owner_control` (must
+stay `exposed`).
+
 ## Repo-scope owner-value masking (#15071)
 
 The `predicate_boundary` and `return_value` seams on an unconditional
@@ -1686,10 +1719,58 @@ owner counts, whether or not the macro calls it), or when the chain passes the
 transitive depth. An inherent method that merely shares such a name (`Size::from`,
 `Size::clone`) is not blind. The `predicate_boundary` seam on the same
 expression is not covered. A constant named with one or two characters (`MB`)
-is read like a longer one. Two further shapes keep the earlier repo reading
-and are tracked in #19539: an assertion macro written with a path or another
-delimiter (`std::assert_eq!(..)`, `assert_eq![..]`) keeps its diagnostic text
-in the compared operands, so a name shared only with the message keeps the
-credit; and an inherent method that shares its name with an unrelated trait
-method the language dispatches (`Size::from` beside `impl From<u64> for
-Other`) is treated as an owner the name walk cannot follow.
+is read like a longer one.
+
+Two further shapes are covered (#19539). The compared operands are read from an
+assertion macro written with the standard-library path (`std::assert_eq!`,
+`core::assert_eq!`, `::std::assert_eq!`) or any delimiter (`assert_eq![..]`,
+`assert_eq!{..}`). A non-constant name shared only with the message or format
+arguments (`"Size conversion"`) is not a tie, so `mib_constant` with
+`std::assert_eq!(units.len() as u64 * MIB, 2_097_152, "Size conversion")` is
+withheld like the bare spelling. A constant named anywhere in the statement
+(operands, message or format arguments) is the constant tie: an assertion whose
+operands share no non-constant name with the owner and that names the constant
+only in its message (`assert_eq!(units.len(), 2, "MIB units")`, or
+`"{}", MIB`) is refused, bare or path-written. A macro under any other path is
+not read and keeps the earlier repo reading. The same operand helper serves the
+`ripr check` return-value confirmation, where the message likewise stops
+confirming an owner token. The implicit-dispatch exemption is keyed on the
+selected owner, not its bare name: a free function or an inherent method is
+never dispatchable, since trait dispatch never selects it (`.into()` runs
+`impl From<u64> for Size`, never an inherent `Size::from`), so `Size::from`
+beside an unrelated `impl From<u64> for Other`, or beside `impl From<u32> for
+Size`, is no longer treated as an owner the name walk cannot follow and reads
+`reachable_unrevealed` when its only test reaches it through the trait call; a
+test that calls `Size::from(2)` directly and asserts on it keeps its grip. A
+trait-impl owner (`impl From<u64> for Size`) stands the rule down, and so does a
+function on the name path to the owner that is itself a trait method. A trait
+method that shares the owner's name (`impl Add for Meters { fn add(..) {
+Size::add(..) } }` calling an inherent `Size::add`) is not read as reaching the
+owner, because the bare-name graph cannot tell that call from an unrelated
+`u64::add(..)`; such an owner reads `reachable_unrevealed`, a known limit on the
+fail-closed side. The honesty corpus pins the
+readings (`rust_repo_proximity_constant_token_path_written_macro_withheld`,
+`rust_repo_proximity_constant_token_constant_named_only_in_the_message_withheld`,
+`rust_repo_proximity_constant_token_unrelated_trait_method_name_withheld`, and
+the control `rust_repo_proximity_constant_token_own_trait_impl_conversion_grips`,
+which pins the trait impl `strongly_gripped` and the inherent seam
+`reachable_unrevealed`).
+
+A differently named trait method on the name path no longer stands the rule
+down for a free or inherent owner when its text shows no way to run that owner
+(#19631): every function of that name calls or mentions no other name on the
+path (a helper passed as `apply(scale, x)` counts), invokes
+no macro and holds no `use`, `type` or `as`, and mentions the owner's name only
+in calls `T::name(..)` where `T` is neither the owner's type nor `Self`, and is
+a primitive type (`u64::add(..)` in `impl Mul for Meters`) or a type with its
+own inherent function of that name declared in the caller's module
+(`Meters::add(..)`, which wins over any trait method). No workspace function of
+the owner's name may call that name again or any name on the path. A method
+call (`Size(n).add(..)`), `Size::add(..)` or `Self::add(..)` on the owner's
+type, an alias of it, a same-named type whose inherent function sits in another
+module, a type with no inherent function of the name, a path not called in
+place (`let f = Size::add;`), a module path, a same-named function that leads
+back to the owner, or a macro in the caller keeps the stand-down. A
+module-level alias that shadows a primitive name (`use Size as u64`) is not
+read; that is a known limit. The honesty corpus pins the reading
+(`rust_repo_proximity_constant_token_other_type_trait_caller_withheld`).

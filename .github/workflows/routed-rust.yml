@@ -1114,7 +1114,12 @@ jobs:
     # covered_by test binaries and runs workspace Clippy, which does not fit the
     # old 20min cap. Runs 43635293436, 43635494995, 43636266395 and 43638224810
     # were all cancelled at ~20m17s with step 6 still running. Advances #14644.
-    timeout-minutes: 45
+    # 90min (#19791): 45 did not fit either. Merge-group run 50155218859 found no
+    # cache, spent 11 minutes on the Markdown contract tests and was cancelled
+    # at 45m with precommit still in its one-job Clippy step (the 16 GB runner
+    # makes precommit run cargo with CARGO_BUILD_JOBS=1), which ejected a
+    # docs-only entry with no source failure.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:

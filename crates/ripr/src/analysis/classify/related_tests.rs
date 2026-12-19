@@ -52,6 +52,7 @@ mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
 mod path_arg;
+mod root_rebinding;
 mod root_type_rival;
 mod std_receiver;
 mod std_trait_rival;
@@ -2079,8 +2080,11 @@ fn find_related_tests_with_candidates<'a>(
                         &entry.self_type,
                         &BTreeSet::new(),
                         index,
-                    ) && entry.identity.binds_inherent_entry_type(test, index)
-                        && (method_call_resolves_to_impl(
+                    ) && entry.identity.binds_inherent_entry_type(
+                        test,
+                        index,
+                        &entry.caller.name,
+                    ) && (method_call_resolves_to_impl(
                             test,
                             &entry.caller.name,
                             &entry.self_type,
@@ -7391,7 +7395,7 @@ fn method_entry_uses_plain_receiver(
 ) -> bool {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
     let method = entry.name.as_str();
-    if super::helper_transfer::body_has_unresolved_macro_bindings(&test.body, index) {
+    if super::helper_transfer::body_has_unresolved_macro_bindings(&test.body, &test.file, index) {
         return false;
     }
     let Some(parsed) = crate::analysis::syntax::parse_clean_source_file(&test.body) else {
@@ -7407,37 +7411,70 @@ fn method_entry_uses_plain_receiver(
     else {
         return false;
     };
-    // The legacy receiver reader is not a lexical-scope resolver. Accept only
-    // distinct plain top-level let bindings, with no nested binding patterns.
-    // Read tokens too: assertion macro arguments can hide patterns from AST
-    // descendants, but they must not lend a different receiver's type.
-    let mut bindings = BTreeSet::new();
+    // The legacy receiver reader is not a lexical-scope resolver. A receiver
+    // is a plain top-level `let` (or an established helper parameter) whose
+    // name no other pattern in the body binds, so a nested `let`, a `for` or
+    // `match` binder or an `if let` cannot stand between that `let` and a
+    // call site (#19134). Read tokens too: assertion macro arguments hide
+    // patterns from AST descendants, so a `let`, `for` or `match` the tree
+    // does not show still refuses.
+    let mut binders: BTreeMap<String, usize> = BTreeMap::new();
+    for pattern in statements
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+    {
+        let Some(name) = pattern.name() else {
+            return false;
+        };
+        *binders
+            .entry(name.text().trim_start_matches("r#").to_string())
+            .or_default() += 1;
+    }
     // #19010: a helper's parameters the caller established as the impl type.
     let mut typed_receivers: BTreeSet<String> = typed_parameters.clone();
+    if typed_receivers
+        .iter()
+        .any(|parameter| binders.contains_key(parameter))
+    {
+        return false;
+    }
     // #16976: byte ranges of constructor initializers (`Req::parse("3")`,
     // `Req::parse("3").unwrap()`) whose `Type::` path mention is the
     // receiver's own construction, not a UFCS call of the entry.
     let mut constructor_spans: Vec<std::ops::Range<usize>> = Vec::new();
     let mut lets = 0;
+    let mut fors = 0;
+    let mut matches = 0;
+    for node in statements.syntax().descendants() {
+        if ast::LetExpr::can_cast(node.kind()) {
+            lets += 1;
+        } else if ast::ForExpr::can_cast(node.kind()) {
+            fors += 1;
+        } else if ast::MatchExpr::can_cast(node.kind()) {
+            matches += 1;
+        }
+    }
     for binding in statements
         .syntax()
         .descendants()
         .filter_map(ast::LetStmt::cast)
     {
+        lets += 1;
         if binding.syntax().parent().as_ref() != Some(statements.syntax()) {
-            return false;
+            continue;
         }
         let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
-            return false;
+            continue;
         };
         let Some(name) = pattern.name() else {
             return false;
         };
         if pattern.pat().is_some()
             || pattern.ref_token().is_some()
-            || !bindings.insert(name.text().trim_start_matches("r#").to_string())
+            || binders.get(name.text().trim_start_matches("r#")) != Some(&1)
         {
-            return false;
+            continue;
         }
         let plain_type = match binding.ty() {
             Some(ty) => ty.syntax().text().to_string().trim() == self_type,
@@ -7473,9 +7510,10 @@ fn method_entry_uses_plain_receiver(
         if plain_type {
             typed_receivers.insert(name.text().trim_start_matches("r#").to_string());
         }
-        lets += 1;
     }
     let mut let_tokens = 0;
+    let mut for_tokens = 0;
+    let mut match_tokens = 0;
     let tokens: Vec<_> = statements
         .syntax()
         .descendants_with_tokens()
@@ -7511,14 +7549,15 @@ fn method_entry_uses_plain_receiver(
             }
             has_method_site = true;
         }
-        if token.kind() == SyntaxKind::LET_KW {
-            let_tokens += 1;
+        match token.kind() {
+            SyntaxKind::LET_KW => let_tokens += 1,
+            SyntaxKind::FOR_KW => for_tokens += 1,
+            SyntaxKind::MATCH_KW => match_tokens += 1,
+            _ => {}
         }
         if matches!(
             token.kind(),
-            SyntaxKind::FOR_KW
-                | SyntaxKind::MATCH_KW
-                | SyntaxKind::FN_KW
+            SyntaxKind::FN_KW
                 | SyntaxKind::ASYNC_KW
                 | SyntaxKind::USE_KW
                 | SyntaxKind::CONST_KW
@@ -7536,7 +7575,7 @@ fn method_entry_uses_plain_receiver(
             return false;
         }
     }
-    if lets != let_tokens || !has_method_site {
+    if lets != let_tokens || fors != for_tokens || matches != match_tokens || !has_method_site {
         return false;
     }
     let body = mask_comments_and_strings(&test.body);
@@ -7595,14 +7634,17 @@ fn helper_borne_method_entry(
                         &entry.self_type,
                         &typed,
                         index,
-                    ) && entry.identity.binds_inherent_entry_type(&helper, index)
-                        && !impl_identity_is_shadowed(
-                            &helper,
-                            entry.caller,
-                            &entry.self_type,
-                            source,
-                            index,
-                        )
+                    ) && entry.identity.binds_inherent_entry_type(
+                        &helper,
+                        index,
+                        &entry.caller.name,
+                    ) && !impl_identity_is_shadowed(
+                        &helper,
+                        entry.caller,
+                        &entry.self_type,
+                        source,
+                        index,
+                    )
                 },
             )
             && !impl_identity_is_shadowed(test, entry.caller, &entry.self_type, source, index)
@@ -7774,6 +7816,44 @@ fn method_call_resolves_to_impl_in(
     })
 }
 
+/// #19647: whether every method-call spelling of `owner`'s name on the call
+/// line `text` names its receiver as another indexed type that defines a
+/// `self` method of that name (`L.check(10)` beside a test-file `impl L {
+/// fn check(&self, ..) }`, or a second library type's trait impl). Such a
+/// call runs that type's method, never the owner. A receiver the line does
+/// not name, or names as the owner's own self type, is not refused here.
+pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    text: &str,
+) -> bool {
+    let own_type = match &owner.impl_context {
+        FunctionImplContext::Impl { self_type } => Some(self_type.as_str()),
+        _ => None,
+    };
+    let rivals = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.id != owner.id && other.name == owner.name && other.item.has_self_param
+        })
+        .filter_map(|other| match &other.impl_context {
+            FunctionImplContext::Impl { self_type } if Some(self_type.as_str()) != own_type => {
+                Some(self_type.as_str())
+            }
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    let mut sites = method_call_sites(text, &owner.name).peekable();
+    sites.peek().is_some()
+        && !rivals.is_empty()
+        && sites.all(|at| {
+            rivals.iter().any(|rival| {
+                call_site_resolves_to_type(text, at, &owner.name, rival, None, "", "", false)
+            })
+        })
+}
+
 /// An indexed name is not the receiver authority for an inherent method:
 /// dependency methods are absent from the workspace's same-name count (#7415).
 pub(in crate::analysis) fn requires_inherent_receiver_identity(owner: &FunctionSummary) -> bool {
@@ -7855,6 +7935,14 @@ fn inherent_receiver_call_resolves_with(
         return false;
     }
     let factory = |ty: &str, name: &str| {
+        // #17874: an annotation's bare type name is the owner's only when
+        // the test file neither aliases nor renames that spelling. With no
+        // index there is no file to read, and the annotation stands.
+        if ty == root_rebinding::ANNOTATION_REQUEST {
+            return index.is_none_or(|index| {
+                !root_rebinding::file_respells_type(index, &test.file, name, test)
+            });
+        }
         index.is_some_and(|index| {
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
@@ -8088,7 +8176,7 @@ fn helper_borne_call_resolves(
     // file's import to bind that name to the owner's own type (the #8999
     // method-entry authority).
     super::call_identity::inherent_entry_type_identity(index, owner)
-        .is_some_and(|identity| identity.binds_inherent_entry_type(test, index))
+        .is_some_and(|identity| identity.binds_inherent_entry_type(test, index, &owner.name))
 }
 
 /// A helper-name graph supplies candidates, never executable function identity.
@@ -8533,6 +8621,9 @@ fn deref_wrapper_call_resolves(
         return false;
     };
     let constructor = |ty: &str, name: &str| {
+        if ty == root_rebinding::ANNOTATION_REQUEST {
+            return !root_rebinding::file_respells_type(index, &test.file, name, test);
+        }
         ty.is_empty()
             && name == wrapper
             && !free_function_declared(index, &test.file, wrapper)
@@ -8869,6 +8960,10 @@ fn enclosing_fn_rebinds_type_name(call: &SyntaxNode, ty: &str) -> bool {
 /// Whether the test's enclosing module (in the indexed file) imports `name`
 /// or a glob that may rebind a crate-root free function of the same name.
 fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
+    // #17874: the file root's own imports, which no inline `mod` holds.
+    if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
+        return true;
+    }
     match parent_tuple_import::test_function_node(index, test) {
         Err(()) => true,
         Ok(None) => false,
@@ -9031,7 +9126,8 @@ fn visible_receiver_binding_names_type(
                         &annotation.syntax().text().to_string(),
                     )
                     .as_deref()
-                        == Some(impl_type);
+                        == Some(impl_type)
+                        && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
                 }
                 return binding.initializer().is_some_and(|initializer| {
                     let text = mask_comments_and_strings(&initializer.syntax().text().to_string());
@@ -9081,7 +9177,7 @@ fn tuple_binding_names_type(
                 unqualified_annotation_type_name(&element.syntax().text().to_string()).as_deref()
                     == Some(impl_type)
             },
-        );
+        ) && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
     }
     let Some(head) = binding
         .initializer()
@@ -9754,6 +9850,11 @@ fn impl_identity_is_shadowed(
     {
         return true;
     }
+    // #19619: a qualified call `Type::name(..)` whose type the test's own
+    // file declares and brings into scope runs that type, not the owner's.
+    if super::call_identity::qualified_calls_bind_test_file_type(index, test, owner, impl_type) {
+        return true;
+    }
     // #7053: a trait-impl owner is also shadowed by a same-named `trait`
     // declared in the test's own module scope: `Render::render(..)` and
     // `.render()` there name the test-local trait, so the production impl is
@@ -10003,6 +10104,14 @@ fn owner_call_relation_reason_gated(
     // rebinds the receiver too (#7067), in either spelling, exactly as it
     // refuses the owner pin.
     if impl_identity_is_shadowed(test, owner, &impl_type, test_source, index) {
+        return RelationReason::WeakTokenSubstring;
+    }
+    // #19641: `demo::b::C::check(..)` names another type `C`'s impl when a
+    // module other than the owner's defines it, so the test never runs the
+    // owner.
+    if indexed_same_name_count > 1
+        && super::call_identity::every_type_path_call_names_a_rival_impl(index, owner, test)
+    {
         return RelationReason::WeakTokenSubstring;
     }
     // #14074: one type implementing a generic trait twice (`From<u32>` and

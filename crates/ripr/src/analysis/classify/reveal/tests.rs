@@ -7164,6 +7164,74 @@ fn assertion_shares_only_constant_names_reads_the_shared_names() {
     assert!(!shares("Size(count * kb)", "assert_eq!(kb * 2, 2048);"));
 }
 
+/// #19539: the compared operands are read for an assertion macro written with
+/// the standard-library path or another delimiter, never the message.
+#[test]
+fn return_confirmation_operands_read_path_and_delimiter_spellings() {
+    let operands = |text: &str| return_confirmation_operands(text);
+    for text in [
+        "assert_eq!(a, b, \"Size\");",
+        "std::assert_eq!(a, b, \"Size\");",
+        "core::assert_eq!(a, b, \"Size\");",
+        "::std::assert_eq!(a, b, \"Size\");",
+        "assert_eq![a, b, \"Size\"];",
+        "assert_eq!{a, b, \"Size\"}",
+        "std::assert_eq! [a, b, \"Size\"];",
+    ] {
+        let read = operands(text).unwrap_or_default();
+        assert!(
+            read.contains('a') && read.contains('b') && !read.contains("Size"),
+            "{text} read {read:?}"
+        );
+    }
+    // A macro under another path, or a non-assertion, is not read.
+    for text in [
+        "other::assert_eq!(a, b);",
+        "my_assert_eq!(a, b);",
+        "std::println!(\"{}\", a);",
+        "std::assert_eq(a, b);",
+        "let x = std::assert_eq!(a, b);",
+    ] {
+        assert_eq!(operands(text), None, "{text}");
+    }
+    let parameters = vec!["count".to_string()];
+    // The message is not an operand: only `MIB` is shared.
+    assert!(assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(units.len() as u64 * MIB, 2_097_152, \"Size conversion\");",
+        &parameters
+    ));
+    // An operand that names the type still keeps the credit.
+    assert!(!assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(Size(units.len() as u64 * MIB).0, 2_097_152);",
+        &parameters
+    ));
+    // A constant named only in the message or format arguments is still the
+    // constant tie (#19539); a type name there is not an operand tie.
+    for text in [
+        "assert_eq!(units.len(), 2, \"MIB units\");",
+        "std::assert_eq!(units.len(), 2, \"MIB units\");",
+        "assert_eq![units.len(), 2, \"MIB units\"];",
+        "assert_eq!{units.len(), 2, \"MIB units\"}",
+        "std::assert_eq!(units.len(), 2, \"{}\", MIB);",
+        "std::assert!(units.len() > 0, \"MIB units\");",
+        "core::assert_ne!(units.len(), 0, \"MIB\");",
+        "std::assert_eq!(units.len(), 2, \"Size MIB\");",
+    ] {
+        assert!(
+            assertion_shares_only_constant_names("Size(count * MIB)", text, &parameters),
+            "{text}"
+        );
+    }
+    // The type named only in the message, with no constant, ties nothing.
+    assert!(!assertion_shares_only_constant_names(
+        "Size(count * MIB)",
+        "std::assert_eq!(units.len(), 2, \"Size\");",
+        &parameters
+    ));
+}
+
 fn probe_named_lower() -> Probe {
     probe(ProbeFamily::ReturnValue, "self.0 >= limit")
 }
@@ -9120,6 +9188,24 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
         ("", "c.items", "Bag { items: free_items(21) }.items", false),
         ("", "c", "Bag { items: vec![21] }", false),
         ("", "&c", "&Bag { items: vec![21] }", false),
+        // #19093: a count read on the owner-fed side against a helper-fed
+        // expected value inside a block, `if` or `match`.
+        ("", "c.items.len()", "{ make_bag(20).items.len() }", true),
+        (
+            "",
+            "c.items.len()",
+            "(if true { make_bag(20).items.len() } else { 0 })",
+            true,
+        ),
+        (
+            "",
+            "c.items.len()",
+            "(match 1 { _ => make_bag(20).items.len() })",
+            true,
+        ),
+        ("", "c.items.len()", "1", false),
+        ("", "c.items.len()", "vec![21].len()", false),
+        ("", "make_bag(20).items.len()", "c.items.len()", true),
     ] {
         for (first, second) in [(left, other), (other, left)] {
             let assertion = format!("assert_eq!({first}, {second});");
@@ -9165,6 +9251,384 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// #19093 / #19658: a helper-fed `.len()` comparison is withheld only on the
+/// test's last assertion.
+#[test]
+fn a_len_helper_compare_before_a_later_assertion_is_not_withheld() -> Result<(), String> {
+    let bodies = |name: &str| {
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let judge = |body: &str, assertions: Vec<OracleFact>, assertion: &OracleFact| {
+        let reads = assertion_field_collection_reads(&assertion.text, "items", true, true);
+        field_collection_compared_side_owner_dependent(
+            "items",
+            &reads,
+            owner,
+            &TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions("t", body, assertions)
+            },
+            assertion,
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    let early = OracleFact {
+        line: 4,
+        ..oracle(
+            "assert_eq!(c.items.len(), make_bag(20).items.len());",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let later = OracleFact {
+        line: 5,
+        ..oracle(
+            "assert_eq!(c.items.len(), 1);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let body = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nassert_eq!(c.items.len(), make_bag(20).items.len());\nassert_eq!(c.items.len(), 1);\n}";
+    assert!(
+        !judge(body, vec![early.clone(), later], &early),
+        "a later assertion may still earn credit"
+    );
+    let block = OracleFact {
+        line: 5,
+        ..oracle(
+            "assert_eq!(c.items.len(), { make_bag(20).items.len() });",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let last_body = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nassert_eq!(c.items.len(), { make_bag(20).items.len() });\n}";
+    assert!(
+        judge(last_body, vec![block.clone()], &block),
+        "the last assertion withholds a block-wrapped helper length"
+    );
+    Ok(())
+}
+
+/// #19093: last-assertion detection matches `(line, text)`, not pointer identity.
+#[test]
+fn test_last_assertion_uses_line_and_text_not_pointer_identity() {
+    let first = OracleFact {
+        line: 10,
+        ..oracle(
+            "assert_eq!(a, 1);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let second = OracleFact {
+        line: 10,
+        ..oracle(
+            "assert_eq!(a, 2);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let later_line = OracleFact {
+        line: 11,
+        ..oracle(
+            "assert_eq!(a, 3);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let body = "fn t() {}";
+    let same_line = TestSummary {
+        start_line: 1,
+        ..test_with_body_assertions("t", body, vec![first.clone(), second.clone()])
+    };
+    assert!(!oracle_fact_is_test_last_assertion(&same_line, &first));
+    assert!(oracle_fact_is_test_last_assertion(&same_line, &second));
+    assert!(oracle_fact_is_test_last_assertion(
+        &same_line,
+        &OracleFact {
+            text: second.text.clone(),
+            ..second.clone()
+        }
+    ));
+    let two_lines = TestSummary {
+        start_line: 1,
+        ..test_with_body_assertions("t", body, vec![first, later_line.clone()])
+    };
+    assert!(!oracle_fact_is_test_last_assertion(
+        &two_lines,
+        &OracleFact {
+            text: "assert_eq!(a, 1);".to_string(),
+            line: 10,
+            kind: OracleKind::ExactValue,
+            strength: OracleStrength::Strong,
+            observed_tokens: Vec::new(),
+            ok_value_observed: None,
+        }
+    ));
+    assert!(oracle_fact_is_test_last_assertion(
+        &two_lines,
+        &OracleFact {
+            text: later_line.text.clone(),
+            line: later_line.line,
+            kind: OracleKind::ExactValue,
+            strength: OracleStrength::Strong,
+            observed_tokens: Vec::new(),
+            ok_value_observed: None,
+        }
+    ));
+}
+
+/// #19582: a `format!("{:?}", ..)` or `.as_slice()` wrapper carried alike by
+/// both operands hides the field read, so the comparison is judged as the
+/// unwrapped operands. A wrapper on one side only, another format string, an
+/// unreadable format, a literal or helper-free operand and a module-qualified
+/// call keep the plain verdict (not dependent).
+#[test]
+fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
+    for (setup, assertion, dependent) in [
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c), format!("{:?}", make_bag(20)));"#,
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c), format!("{:?}", Bag { items: make_bag(20).items }));"#,
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:#?}", c.items), format!("{:#?}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), make_bag(20).items.as_slice());",
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{}", c.items), format!("{}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(make_bag(20).items.as_slice(), c.items.as_slice());",
+            true,
+        ),
+        (
+            "let mut d = Bag::new(); d.add(20);",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", d.items));"#,
+            true,
+        ),
+        // #19658: deeper nesting and the lossy readers `.len()`, `[N]` and
+        // `.iter().collect::<Vec<_>>()`, carried alike by both sides.
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", format!("{:?}", format!("{:?}", c.items))), format!("{:?}", format!("{:?}", format!("{:?}", make_bag(20).items))));"#,
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.len(), make_bag(20).items.len());",
+            true,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items.len()), format!("{:?}", make_bag(20).items.len()));"#,
+            true,
+        ),
+        ("", "assert_eq!(c.items[0], make_bag(20).items[0]);", true),
+        (
+            "",
+            "assert_eq!(c.items.iter().collect::<Vec<_>>(), make_bag(20).items.iter().collect::<Vec<_>>());",
+            true,
+        ),
+        ("", "assert_eq!(c.items.len(), 1);", false),
+        ("", "assert_eq!(c.items.len(), vec![21].len());", false),
+        ("", "assert_eq!(c.items[0], 21);", false),
+        ("", "assert_eq!(c.items[0], make_bag(20).items[1]);", false),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", vec![21]));"#,
+            false,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), "[21]");"#,
+            false,
+        ),
+        ("", "assert_eq!(c.items.as_slice(), &[21]);", false),
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), vec![21].as_slice());",
+            false,
+        ),
+        // Only one side wrapped, or wrapped differently: not read.
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), make_bag(20).items);",
+            false,
+        ),
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:#?}", make_bag(20).items));"#,
+            false,
+        ),
+        // An inline format argument cannot be read.
+        (
+            "",
+            r#"assert_eq!(format!("{c:?}"), format!("{:?}", make_bag(20)));"#,
+            false,
+        ),
+        // A module-qualified helper may be another function.
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", other::make_bag(20).items));"#,
+            false,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.as_slice(), other::make_bag(20).items.as_slice());",
+            false,
+        ),
+        // A helper that never reaches the owner is independent.
+        (
+            "",
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", free_items(21)));"#,
+            false,
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+        let test = TestSummary {
+            start_line: 1,
+            ..test_with_body_assertions(
+                "t",
+                &body,
+                vec![OracleFact {
+                    line: 5,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        let bodies = |name: &str| {
+            if name == "free_items" {
+                return vec!["fn free_items(x: u32) -> Vec<u32> { vec![x] }".to_owned()];
+            }
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let owner =
+            OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+        assert_eq!(
+            field_collection_wrapped_side_owner_dependent(
+                "items",
+                FieldReadMode {
+                    count_reads: true,
+                    append_write: true,
+                },
+                owner,
+                &test,
+                &test.assertions[0],
+                &|_, _, _| false,
+                &bodies,
+            ),
+            dependent,
+            "{setup} {assertion}"
+        );
+    }
+    Ok(())
+}
+
+/// #19582: only an `assert_eq!` whose operands carry the same admitted wrapper
+/// is unwrapped, and a module-qualified call is told from a type-qualified one.
+#[test]
+fn wrapped_equality_unwrapping_reads_only_matching_wrappers() {
+    for (text, expected) in [
+        (
+            r#"assert_eq!(format!("{:?}", a), format!("{:?}", b));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{}", a.f(1, 2)), format!("{}", b), "msg");"#,
+            Some("assert_eq!(a.f(1, 2), b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:#?}", a), format!("{:#?}", b));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:#?}", a), format!("{:?}", b));"#,
+            None,
+        ),
+        (
+            "assert_eq!(a.as_slice(), b.as_slice());",
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", a.as_slice()), format!("{:?}", b.as_slice()));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", format!("{:?}", format!("{:?}", a))), format!("{:?}", format!("{:?}", format!("{:?}", b))));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        ("assert_eq!(a.len(), b.len());", Some("assert_eq!(a, b)")),
+        ("assert_eq!(a[0], b[0]);", Some("assert_eq!(a, b)")),
+        (
+            "assert_eq!(vec![1][0], b[0]);",
+            Some("assert_eq!(vec![1], b)"),
+        ),
+        (
+            "assert_eq!(a.iter().collect::<Vec<_>>(), b.iter().collect::<Vec<_>>());",
+            Some("assert_eq!(a, b)"),
+        ),
+        ("assert_eq!(a[0], b[1]);", None),
+        ("assert_eq!(a[i], b[i]);", None),
+        ("assert_eq!(vec![1], vec![2]);", None),
+        ("assert_eq!(a.len(), b);", None),
+        (r#"assert_eq!(format!("{:?}", a), "[1]");"#, None),
+        ("assert_eq!(a.as_slice(), b);", None),
+        (r#"assert_eq!(format!("{:?}", a), format!("{}", b));"#, None),
+        (
+            r#"assert_ne!(format!("{:?}", a), format!("{:?}", b));"#,
+            None,
+        ),
+        (
+            r#"assert_eq!(format!("{:?} {}", a, 1), format!("{:?} {}", b, 1));"#,
+            None,
+        ),
+        ("assert_eq!(a, b);", None),
+    ] {
+        assert_eq!(
+            unwrap_identically_wrapped_equality(text).as_deref(),
+            expected,
+            "{text}"
+        );
+    }
+    assert!(has_module_qualified_call("other::make_bag(20).items"));
+    assert!(has_module_qualified_call("crate::util::build (1)"));
+    assert!(!has_module_qualified_call("Bag::new()"));
+    assert!(!has_module_qualified_call("Vec::<u8>::new()"));
+    assert!(!has_module_qualified_call(r#"format!("a::b(1)", c.items)"#));
+    assert!(!has_module_qualified_call("c.items"));
 }
 
 /// #19097: a turbofish generic list is one argument group, so its comma
@@ -9240,6 +9704,10 @@ const TWIN_LIB: &[(&str, &str)] = &[
     (
         "expected",
         "fn expected() -> Bag { Bag { items: vec![21] } }",
+    ),
+    (
+        "items_of",
+        "fn items_of(x: u32) -> Vec<u32> { make_bag(x).items }",
     ),
     ("via_helper", "fn via_helper() -> Bag { make_bag(1) }"),
     ("deep", "fn deep() -> Bag { via_helper() }"),
@@ -9615,6 +10083,112 @@ fn operators_dispatched_traits_and_crate_macros_reach_the_owner() {
     assert!(!twin_numeric_literal("20abc"));
 }
 
+/// #19377: a helper call written inline in a method argument on the twin is
+/// judged for owner independence like the let-bound and `&mut` forms.
+#[test]
+fn a_helper_call_inline_in_a_twin_method_argument_is_judged() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let twin = "    let mut d = Bag { items: vec![] };\n";
+    let fresh = "    let mut d = Bag::new();\n";
+    for head in [twin, fresh] {
+        assert!(bad(&format!(
+            "{head}    d.items.extend(make_bag(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(make_bag::<u32>(20).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend(items_of(20));")));
+        assert!(bad(&format!("{head}    d.items.push(items_of(20)[0]);")));
+        assert!(bad(&format!(
+            "{head}    d.items.append(&mut make_bag(20).items);"
+        )));
+        assert!(bad(&format!(
+            "    let n = 20;\n{head}    d.items.extend(make_bag(n).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend(unresolved(20));")));
+        // An all-caps static fn pointer is not a constructor.
+        assert!(bad(&format!("{head}    d.items.extend(MAKE(20).items);")));
+        // A local closure bound to an uppercase name is judged like any
+        // local closure.
+        assert!(bad(&format!(
+            "{head}    let Make = |n: u32| make_bag(n);\n    d.items.extend(Make(20).items);"
+        )));
+    }
+    // The compared side may be a clone of the twin's field.
+    assert!(bad(&format!(
+        "{twin}    d.items.extend(make_bag(20).items);\n    let _ = d.items.clone();"
+    )));
+    // Owner-free arguments keep their credit.
+    for head in [twin, fresh] {
+        assert!(ok(&format!("{head}    d.items.extend(vec![21]);")));
+        assert!(ok(&format!("{head}    d.items.push(21);")));
+        // A tuple pattern after `let` is not a call.
+        assert!(ok(&format!(
+            "{head}    d.items.push(21);\n    let (..) = (d.items.len(), 1);"
+        )));
+        assert!(ok(&format!("{head}    d.items.extend(expected().items);")));
+        assert!(ok(&format!("{head}    d.items.extend(Vec::<u32>::new());")));
+        assert!(ok(&format!("{head}    d.items.push(Some(21).unwrap());")));
+        assert!(ok(&format!(
+            "{head}    d.items.push(Line(Sku(\"B\".to_string()), 2));"
+        )));
+    }
+}
+
+/// #19677: a parenthesized callee (`(make_bag)(20)`) runs the helper like
+/// the plain call, so it is judged the same way; a name passed as an argument
+/// to a call whose result is called (`apply(make_bag)(20)`) is not its callee.
+#[test]
+fn a_parenthesized_helper_call_in_a_twin_argument_is_judged() {
+    let ok = |lines: &str| twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let bad = |lines: &str| !twin_independent(lines, "d", TWIN_LIB, &["c"]);
+    let twin = "    let mut d = Bag { items: vec![] };\n";
+    let fresh = "    let mut d = Bag::new();\n";
+    for head in [twin, fresh] {
+        assert!(bad(&format!(
+            "{head}    d.items.extend((make_bag)(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(( make_bag )(20).items);"
+        )));
+        assert!(bad(&format!(
+            "{head}    d.items.extend(((make_bag))(20).items);"
+        )));
+        assert!(bad(&format!("{head}    d.items.extend((items_of)(20));")));
+        // Owner-free parenthesized callees keep their credit.
+        assert!(ok(&format!(
+            "{head}    d.items.extend((expected)().items);"
+        )));
+    }
+    // The let-bound spelling was already withheld.
+    assert!(bad(
+        "    let b = (make_bag)(20);\n    let mut d = Bag::new();\n    d.items.extend(b.items);"
+    ));
+    assert!(twin_parenthesized_call("x.extend((", ")(20)"));
+    assert!(twin_parenthesized_call("x.extend((( ", " ))(20)"));
+    assert!(twin_parenthesized_call("let b = (", ")(20)"));
+    assert!(!twin_parenthesized_call("x.extend(apply(", ")(20)"));
+    assert!(!twin_parenthesized_call("x.extend((", ").items"));
+    assert!(!twin_parenthesized_call("x.extend(v[0](", ")(20)"));
+    // A keyword, `=>`, `->`, a spaced comparison and a prefix `!` group;
+    // a turbofish, a macro name and an unspaced `>` call.
+    for before in [
+        "return (",
+        "if (",
+        "match (",
+        "x => (",
+        "-> (",
+        "a > (",
+        "x.extend(!(",
+    ] {
+        assert!(twin_parenthesized_call(before, ")(20)"), "{before}");
+    }
+    for before in ["x.extend(f::<u8>(", "x.extend(vec!(", "x.extend(a>("] {
+        assert!(!twin_parenthesized_call(before, ")(20)"), "{before}");
+    }
+}
+
 /// #18003 queue ejection: a twin whose compared field is wholly replaced
 /// after the owner ran (`clear` or an assignment at the declaration's own
 /// depth) is judged only by what follows, so it keeps credit; a rewrite in a
@@ -9734,4 +10308,109 @@ fn values_fed_into_a_twin_are_traced() {
         crate_vec,
         &["c"]
     ));
+}
+
+/// #19658 item 3: a wrapped expected value bound once to a plain local is
+/// read in place, so it is judged like the inline form. A `mut`, shadowed,
+/// destructured or differently wrapped local keeps the plain verdict.
+#[test]
+fn a_bound_wrapped_expected_value_is_read_in_place() -> Result<(), String> {
+    for (setup, assertion, dependent) in [
+        (
+            r#"let exp = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            true,
+        ),
+        (
+            r#"let exp: String = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(exp, format!("{:?}", c.items));"#,
+            true,
+        ),
+        (
+            "let exp = make_bag(20).items.len();",
+            "assert_eq!(c.items.len(), exp);",
+            true,
+        ),
+        // Both sides bound to locals first (#19795 review). Both are read in
+        // place, but the `let act = format!(.., c.items)` statement between
+        // the owner call and the assertion reads as a possible rewrite of
+        // `c`, so this refusal does not fire. The check is not credited
+        // either: `assert_eq!(act, exp)` reads no field of `c`, and the
+        // fixture shape reads `weakly_exposed` with and without this change.
+        (
+            r#"let act = format!("{:?}", c.items); let exp = format!("{:?}", make_bag(20).items);"#,
+            "assert_eq!(act, exp);",
+            false,
+        ),
+        (
+            r#"let act = format!("{:?}", c.items); let exp = format!("{:?}", vec![21]);"#,
+            "assert_eq!(act, exp);",
+            false,
+        ),
+        (
+            r#"let exp = format!("{:?}", vec![21]);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let exp = format!("{:#?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let mut exp = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let exp = format!("{:?}", vec![21]); let exp = format!("{:?}", make_bag(20).items);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+        (
+            r#"let (exp, _) = (format!("{:?}", make_bag(20).items), 0);"#,
+            r#"assert_eq!(format!("{:?}", c.items), exp);"#,
+            false,
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{setup}\n{assertion}\n}}");
+        let test = TestSummary {
+            start_line: 1,
+            ..test_with_body_assertions(
+                "t",
+                &body,
+                vec![OracleFact {
+                    line: 5,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        let bodies = |name: &str| {
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let owner =
+            OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+        assert_eq!(
+            field_collection_wrapped_side_owner_dependent(
+                "items",
+                FieldReadMode {
+                    count_reads: true,
+                    append_write: true,
+                },
+                owner,
+                &test,
+                &test.assertions[0],
+                &|_, _, _| false,
+                &bodies,
+            ),
+            dependent,
+            "{setup} {assertion}"
+        );
+    }
+    Ok(())
 }

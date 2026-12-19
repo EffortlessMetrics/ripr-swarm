@@ -4,14 +4,21 @@ Usage: ripr evidence-health [--root PATH] [--out PATH] [--out-md PATH]
                             [--mutation-calibration PATH] [--quiet]
 
 Options:
-  --root PATH                    Workspace root to summarize. Defaults to
-                                 current directory.
+  --root PATH                    Workspace root to summarize. Defaults to the
+                                 current directory, then walks up to the
+                                 enclosing workspace or package, or the git
+                                 top level; `--root .` pins this directory.
   --out PATH                     JSON output path. Defaults to
-                                 target/ripr/reports/evidence-health.json.
+                                 target/ripr/reports/evidence-health.json; a
+                                 relative path resolves against the resolved
+                                 root.
   --out-md PATH                  Markdown output path. Defaults to
-                                 target/ripr/reports/evidence-health.md.
+                                 target/ripr/reports/evidence-health.md; a
+                                 relative path resolves against the resolved
+                                 root.
   --mutation-calibration PATH    Optional imported mutation-calibration JSON for
-                                 calibration availability counts.
+                                 calibration availability counts (read as typed
+                                 from the current directory).
   --quiet                        Silence the stderr progress lines (also
                                  RIPR_QUIET).
 
@@ -210,13 +217,15 @@ Examples:
 pub(super) const BASELINE_HELP: &str = r#"Create, diff, and shrink a reviewed baseline of acknowledged test gaps.
 
 Usage:
-  ripr baseline create (--from PATH | --from-check PATH) [--out PATH]
-                       [--dry-run] [--force]
-  ripr baseline diff --baseline PATH --current PATH [--out PATH] [--out-md PATH]
+  ripr baseline create (--from PATH | --from-check PATH) [--root PATH]
+                       [--out PATH] [--dry-run] [--force]
+  ripr baseline diff --baseline PATH --current PATH [--root PATH]
+                     [--out PATH] [--out-md PATH]
   ripr baseline update --baseline PATH --current PATH --remove-resolved
-                       [--migrate-legacy-identities] [--out PATH]
+                       [--migrate-legacy-identities] [--root PATH]
+                       [--out PATH]
   ripr baseline update --baseline PATH --current PATH
-                       --migrate-legacy-identities [--out PATH]
+                       --migrate-legacy-identities [--root PATH] [--out PATH]
 
 Create options:
   --from PATH    Gate-decision JSON from `ripr gate evaluate` or `ripr gate
@@ -228,7 +237,12 @@ Create options:
                  classes weakly_exposed, reachable_unrevealed and no_static_path
                  of the entire tree. Refuses a diff-scoped or incomplete artifact.
                  Give exactly one of --from or --from-check.
-  --out PATH     Baseline ledger path. Defaults to .ripr/gate-baseline.json.
+  --root PATH    Repository root. Defaults to the current directory, then walks up to the
+                 enclosing workspace or package, or the git top level; `--root .` pins this
+                 directory. The default and relative --out path resolve against it; --from
+                 and --from-check are read as typed from the current directory.
+  --out PATH     Baseline ledger path. Defaults to .ripr/gate-baseline.json under the root;
+                 a relative path resolves against the root.
   --dry-run      Print the baseline ledger JSON without writing.
   --force        Overwrite an existing baseline ledger.
 
@@ -236,13 +250,23 @@ Diff options:
   --baseline PATH    Required. Reviewed baseline ledger, for example
                      .ripr/gate-baseline.json.
   --current PATH     Current gate-decision JSON from `ripr gate evaluate`.
+  --root PATH        Repository root. Defaults to the current directory, then
+                     walks up to the enclosing workspace or package, or the git
+                     top level; `--root .` pins this directory. The default and
+                     relative --out / --out-md paths resolve against it;
+                     --baseline and --current are read as typed from the current
+                     directory.
   --out PATH         JSON output path. Defaults to
-                     target/ripr/reports/baseline-debt-delta.json.
+                     target/ripr/reports/baseline-debt-delta.json under the
+                     root; a relative path resolves against the root.
   --out-md PATH      Markdown output path. Defaults to
-                     target/ripr/reports/baseline-debt-delta.md.
+                     target/ripr/reports/baseline-debt-delta.md under the root;
+                     a relative path resolves against the root.
 
 Update options:
-  --baseline PATH               Reviewed baseline ledger to refresh.
+  --baseline PATH               Reviewed baseline ledger to refresh. Read as
+                                typed from the current directory; without --out
+                                it is rewritten in place.
   --current PATH                Current gate-decision JSON from `ripr gate
                                 evaluate`. A decision with status config_error
                                 is refused.
@@ -253,7 +277,14 @@ Update options:
                                 id. One of --remove-resolved or
                                 --migrate-legacy-identities is required;
                                 adopting new debt is never supported.
-  --out PATH                    Updated baseline path. Defaults to --baseline.
+  --root PATH                   Repository root. Defaults to the current
+                                directory, then walks up to the enclosing
+                                workspace or package, or the git top level;
+                                `--root .` pins this directory. A relative --out
+                                resolves against it; --baseline and --current
+                                are read as typed from the current directory.
+  --out PATH                    Updated baseline path; a relative path resolves
+                                against the root. Defaults to --baseline.
 
 The baseline create command writes a stable reviewed historical-debt ledger
 from existing gate-decision evidence. It includes advisory, acknowledged, and
@@ -307,12 +338,18 @@ command sets them: edit .ripr/gate-baseline.json and set `owner` and
 "#;
 pub(super) const ZERO_HELP: &str = r#"Summarize current RIPR Zero progress over existing baselines and gate decisions.
 
-Usage: ripr zero status --delta PATH [--baseline PATH] [--gap-ledger PATH]
-                        [--gate PATH] [--pr-guidance PATH]
+Usage: ripr zero status --delta PATH [--root PATH] [--baseline PATH]
+                        [--gap-ledger PATH] [--gate PATH]
+                        [--pr-guidance PATH]
                         [--recommendation-calibration PATH] [--out PATH]
                         [--out-md PATH]
 
 Status options:
+  --root PATH                           Repository root. Defaults to the current directory, then walks up to
+                                        the enclosing workspace or package, or the git top level; `--root .`
+                                        pins this directory. The default and relative --out / --out-md paths
+                                        resolve against it; the input paths below are read as typed from the
+                                        current directory.
   --baseline PATH                       Optional reviewed gate baseline ledger.
   --delta PATH                          Required baseline-debt-delta JSON from
                                         `ripr baseline diff`.
@@ -326,9 +363,13 @@ Status options:
   --recommendation-calibration PATH     Optional recommendation calibration
                                         JSON.
   --out PATH                            JSON output path. Defaults to
-                                        target/ripr/reports/ripr-zero-status.json.
+                                        target/ripr/reports/ripr-zero-status.json
+                                        under the root; a relative path resolves
+                                        against the root.
   --out-md PATH                         Markdown output path. Defaults to
-                                        target/ripr/reports/ripr-zero-status.md.
+                                        target/ripr/reports/ripr-zero-status.md
+                                        under the root; a relative path resolves
+                                        against the root.
 
 The RIPR Zero status report is read-only advisory progress evidence over
 existing baselines, baseline debt deltas, gap decision ledgers, gate decisions, PR guidance, and
@@ -371,8 +412,14 @@ Usage: ripr policy readiness [--root PATH] [--gate-decision PATH]
                                       [--out PATH] [--out-md PATH]
 
 Readiness options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths are read
+                                        as typed from the current directory.
   --gate-decision PATH                  Optional gate-decision JSON from `ripr
                                         gate evaluate`.
   --baseline-delta PATH                 Optional baseline-debt-delta JSON from
@@ -384,15 +431,28 @@ Readiness options:
   --waiver-aging PATH                   Optional waiver-aging JSON.
   --suppression-health PATH             Optional suppression-health JSON.
   --repo-config PATH                    Optional repo config summary JSON.
-  --previous-readiness PATH             Optional prior policy-readiness JSON.
+  --previous-readiness PATH             Optional prior policy-readiness JSON; a
+                                        relative path resolves against the
+                                        root, like --out, so a rolling update
+                                        reads the file it writes.
   --out PATH                            JSON output path. Defaults to
-                                        target/ripr/reports/policy-readiness.json.
+                                        target/ripr/reports/policy-readiness.json
+                                        under the root; a relative path
+                                        resolves against the root.
   --out-md PATH                         Markdown output path. Defaults to
-                                        target/ripr/reports/policy-readiness.md.
+                                        target/ripr/reports/policy-readiness.md
+                                        under the root; a relative path
+                                        resolves against the root.
 
 Operations options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths are read as
+                                        typed from the current directory.
   --policy-readiness PATH               Policy-readiness JSON from `ripr policy
                                         readiness`.
   --waiver-aging PATH                   Optional waiver-aging JSON.
@@ -410,8 +470,19 @@ Operations options:
                                         target/ripr/reports/policy-operations.md.
 
 History options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths (including
+                                        --history) are read as typed from the
+                                        current directory; a relative
+                                        --out-jsonl resolves against the root,
+                                        and a --history spelling the same path
+                                        as --out-jsonl (a rolling history) is
+                                        read from that same file.
   --current PATH                        Policy-operations JSON from `ripr policy
                                         operations`.
   --history PATH                        Optional policy history JSONL.
@@ -428,8 +499,14 @@ History options:
                                         does not pass this flag.
 
 Promotion options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths are read as
+                                        typed from the current directory.
   --to MODE                             Target mode: visible-only,
                                         acknowledgeable, baseline-check, or
                                         calibrated-gate.
@@ -443,8 +520,14 @@ Promotion options:
                                         target/ripr/reports/policy-promotion-<mode>.md.
 
 Preview promotion options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths are read as
+                                        typed from the current directory.
   --language LANGUAGE                   Preview language under review:
                                         typescript or python.
   --class CLASS                         Preview evidence class under review
@@ -458,8 +541,14 @@ Preview promotion options:
                                         target/ripr/reports/preview-promotion-<language>-<class>.md.
 
 Waiver aging options:
-  --root PATH                           Display root for the report. Defaults to
-                                        current directory.
+  --root PATH                           Workspace root: shown in the report and
+                                        the base of the default and relative
+                                        --out / --out-md paths. Defaults to the
+                                        current directory, then walks up to the
+                                        enclosing workspace or package, or the
+                                        git top level; `--root .` pins this
+                                        directory. Other input paths are read as
+                                        typed from the current directory.
   --ledger PATH                         Optional current PR evidence ledger
                                         JSON.
   --history PATH                        Optional PR evidence ledger JSONL
@@ -470,8 +559,13 @@ Waiver aging options:
                                         target/ripr/reports/waiver-aging.md.
 
 Suppression health options:
-  --root PATH                           Workspace root for reading the manifest.
-                                        Defaults to current directory.
+  --root PATH                           Workspace root: where the manifest is
+                                        read and the base of the default and
+                                        relative --out / --out-md paths.
+                                        Defaults to the current directory, then
+                                        walks up to the enclosing workspace or
+                                        package, or the git top level;
+                                        `--root .` pins this directory.
   --manifest PATH                       Suppression manifest path. Defaults to
                                         .ripr/suppressions.toml.
   --out PATH                            JSON output path. Defaults to

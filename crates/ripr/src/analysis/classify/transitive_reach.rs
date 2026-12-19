@@ -23,7 +23,7 @@
 mod isolated_calls;
 
 use crate::analysis::classify::call_identity::{
-    production_text_calls_owner, shared_owner_call_identity,
+    path_qualified_call_types, production_text_calls_owner, shared_owner_call_identity,
 };
 use crate::analysis::facts::{
     CallFact, FunctionContainer, FunctionSummary, OracleFact, RustIndex, TestFact,
@@ -205,6 +205,10 @@ impl WitnessMemo {
 struct ReachGraph<'a> {
     isolated_test_uses: OnceLock<Option<isolated_calls::TestUses>>,
     all_tests: Vec<&'a TestFact>,
+    /// Names of every indexed test function, filled on first use. Test
+    /// functions are not in `by_name`, yet a test may call another one as a
+    /// helper (#17469 review), so such a call keeps the unindexed allowance.
+    test_names: OnceLock<HashSet<&'a str>>,
     /// Each test body with comments and strings masked, aligned with
     /// `all_tests` and filled on first use. Witness corroboration reads a
     /// test's body for every reaching callee of every owner, and masking it
@@ -466,6 +470,20 @@ impl InheritedGraphCounter {
 }
 
 impl<'a> ReachGraph<'a> {
+    /// Whether some indexed test function is named `name`. Calling another
+    /// `#[test]` fn is legal Rust, and its body may reach the owner, so the
+    /// call keeps the unindexed allowance whatever the owner's container.
+    fn is_test_name(&self, name: &str) -> bool {
+        self.test_names
+            .get_or_init(|| {
+                self.all_tests
+                    .iter()
+                    .map(|test| test.name.trim_start_matches("r#"))
+                    .collect()
+            })
+            .contains(name.trim_start_matches("r#"))
+    }
+
     fn build(index: &'a RustIndex) -> Self {
         #[cfg(test)]
         GRAPH_BUILD_COUNT.with(|count| {
@@ -563,6 +581,7 @@ impl<'a> ReachGraph<'a> {
         Self {
             all_tests,
             isolated_test_uses: OnceLock::new(),
+            test_names: OnceLock::new(),
             masked_test_bodies,
             test_identifiers,
             receiver_checks,
@@ -1164,6 +1183,13 @@ impl<'a> ReachGraph<'a> {
     }
 }
 
+/// Rust's primitive type names (#19631). `u64::add(..)` runs std's impl or a
+/// workspace `impl Add<T> for u64`, never an inherent method of another type.
+const PRIMITIVE_TYPES: &[&str] = &[
+    "bool", "char", "str", "f32", "f64", "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16",
+    "u32", "u64", "u128", "usize",
+];
+
 /// Trait methods Rust calls through syntax, macros or scope rather than by
 /// name, so a test reaches them with no call fact (#6297 review).
 pub(super) const IMPLICIT_DISPATCH_METHODS: &[&str] = &[
@@ -1261,6 +1287,12 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// The owner is, or is reached from, a trait method the language calls
     /// without naming it, so any test may run it.
     implicit_dispatch: bool,
+    /// The owner is, or is reached from, a method of some trait impl or
+    /// trait, or a function of unknown container. Code ripr does not index
+    /// (std or a dependency, called by a lower-case name) reaches crate code
+    /// only through such a method or a callback the test itself calls, so
+    /// without one an unindexed call cannot run the owner (#17469).
+    trait_dispatch_reachable: bool,
     /// The name walk is blind to the path: some `macro_rules!` body names
     /// the owner (a production function may reach it through a macro hop),
     /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it. Any test may run it
@@ -1768,9 +1800,13 @@ impl OwnerReach<'_, '_> {
     /// it calls the owner, calls a production function that reaches the
     /// owner within `MAX_TRANSITIVE_DEPTH` hops, or calls a lower-case name
     /// with no indexed function: a std or trait method such as `parse` or
-    /// `to_string` can dispatch into the owner unseen. Only constructors and
-    /// indexed functions with no name path to the owner rule it out. Macro
-    /// bodies are the caller's concern.
+    /// `to_string` can dispatch into the owner unseen, but only when the
+    /// owner is, or is reached from, a trait method (#17469): std code does
+    /// not name an inherent crate function. A call to another test function
+    /// (also absent from the production index) keeps the allowance. Only constructors, indexed
+    /// functions with no name path to the owner, and unindexed calls when no
+    /// trait method leads to the owner rule it out. Macro bodies are the
+    /// caller's concern.
     pub(in crate::analysis) fn test_may_reach(&self, test: &TestFact) -> bool {
         if self.implicit_dispatch || self.path_untraced {
             return true;
@@ -1786,7 +1822,8 @@ impl OwnerReach<'_, '_> {
                 && (name == self.owner_name
                     || self.reaching.contains(name)
                     || (!self.graph.by_name.contains_key(name)
-                        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')))
+                        && name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                        && (self.trait_dispatch_reachable || self.graph.is_test_name(name))))
         })
     }
 
@@ -1808,12 +1845,173 @@ impl OwnerReach<'_, '_> {
         })
     }
 
-    /// Whether the name walk cannot see every call of the owner (#19151):
-    /// the language can dispatch into it without naming it (`.into()` for a
+    /// Whether the name walk cannot see every call of `owner` (#19151): the
+    /// language can dispatch into it without naming it (`.into()` for a
     /// `From::from` owner, `Default::default`), or a macro body may name it.
     /// A test with no named call may still run such an owner.
-    pub(in crate::analysis) fn name_walk_is_blind(&self) -> bool {
-        self.implicit_dispatch || self.path_untraced
+    ///
+    /// The implicit-dispatch half is keyed on the selected owner (#19539), not
+    /// on its bare name: an inherent method or free function that merely
+    /// shares a name with some other type's trait method is reached by name
+    /// only, so `Size::from` beside `impl From<u64> for Other` is not blind. An
+    /// inherent method or free function is never dispatchable by its own name:
+    /// trait dispatch never selects it (`.into()` runs `impl From<u64> for
+    /// Size`, not `Size::from`). A differently named trait method on the name
+    /// path to the owner keeps the per-name reading, unless it names the
+    /// owner's name only as another type's function (`u64::add(..)` in `impl
+    /// Mul for Meters`, #19631). A same-named one
+    /// (`impl Add for Meters { fn add(..) { Size::add(..) } }`) does not: the
+    /// bare-name graph cannot tell it from an unrelated `u64::add` call, so
+    /// that shape reads below a grip (a known limit, the fail-closed side).
+    pub(in crate::analysis) fn name_walk_is_blind(&self, owner: &FunctionSummary) -> bool {
+        self.path_untraced || self.owner_dispatches_implicitly(owner)
+    }
+
+    fn owner_dispatches_implicitly(&self, owner: &FunctionSummary) -> bool {
+        if !self.implicit_dispatch {
+            // The per-name flag is a superset of the keyed reading.
+            return false;
+        }
+        let owner_dispatches = IMPLICIT_DISPATCH_METHODS.contains(&self.owner_name.as_str())
+            && match &owner.item.container {
+                // Trait dispatch never selects an inherent method, so
+                // `.into()` runs `impl From<u64> for Size`, not `Size::from`.
+                FunctionContainer::Free
+                | FunctionContainer::Local
+                | FunctionContainer::Inherent { .. } => false,
+                FunctionContainer::TraitImpl { .. }
+                | FunctionContainer::Trait { .. }
+                | FunctionContainer::Unknown => true,
+            };
+        owner_dispatches
+            || self
+                .reaching
+                .iter()
+                .copied()
+                // The walk never lists the owner's own name as reaching it. A
+                // same-named trait caller (`fn add` calling `Size::add`) is not
+                // added: the bare-name graph cannot tell it from an unrelated
+                // `u64::add` call, and crediting that would be a false grip.
+                .filter(|name| IMPLICIT_DISPATCH_METHODS.contains(name))
+                .filter(|name| !self.callers_reach_only_other_types(name, owner))
+                .any(|name| {
+                    self.graph.by_name.get(name).is_none_or(|functions| {
+                        functions.iter().any(|function| {
+                            matches!(
+                                function.item.container,
+                                FunctionContainer::TraitImpl { .. }
+                                    | FunctionContainer::Trait { .. }
+                                    | FunctionContainer::Unknown
+                            )
+                        })
+                    })
+                })
+    }
+
+    /// Whether every function named `caller` reaches the owner's name only
+    /// through calls path-qualified to another type (#19631), so trait
+    /// dispatch into it never runs the owner: `impl Mul for Meters { fn
+    /// mul(..) { u64::add(..) } }` beside an inherent `Size::add` owner.
+    ///
+    /// Withhold-only: it can only drop a stand-down, which lets the
+    /// constant-name rule refuse a grip. Each such function must call or
+    /// mention no other reaching name, invoke no macro and hold no `use`,
+    /// `type` or `as`,
+    /// and every mention of the owner's name in its body must be a call
+    /// `T::name(..)` where `T` is neither the owner's type nor `Self`, and is
+    /// a primitive type or a type with its own inherent function of that name
+    /// in the caller's module. No workspace function of that name may call
+    /// the name again or a name reaching the owner. A bare or method call, a
+    /// path not called in place (`let f = Size::add;`), an unread qualifier, a
+    /// generic parameter, a module path or an unindexed caller keeps the
+    /// stand-down. Only inherent and free owners: a trait owner dispatches by
+    /// its name. A module-level alias that shadows a primitive name (`use
+    /// Size as u64`) is not read.
+    fn callers_reach_only_other_types(&self, caller: &str, owner: &FunctionSummary) -> bool {
+        let owner_type = match owner.item.container {
+            FunctionContainer::Inherent { .. } => {
+                match super::related_tests::impl_self_type_name(&owner.id.0) {
+                    Some(owner_type) => Some(owner_type),
+                    None => return false,
+                }
+            }
+            FunctionContainer::Free => None,
+            FunctionContainer::Local
+            | FunctionContainer::TraitImpl { .. }
+            | FunctionContainer::Trait { .. }
+            | FunctionContainer::Unknown => return false,
+        };
+        let owner_name = self.owner_name.as_str();
+        let Some(functions) = self.graph.by_name.get(caller) else {
+            return false;
+        };
+        // `T::name(..)` runs std or some workspace function named like the
+        // owner. None of those may call the name again or any name reaching
+        // the owner, or the path could go on to it (`impl Add for Meters {
+        // fn add(..) { Size::add(..) } }`, or a trait default body a primitive
+        // picks up that calls a helper of the owner).
+        let same_named = self
+            .graph
+            .by_name
+            .get(owner_name)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if !same_named.iter().all(|function| {
+            macro_invocations_in_text(&function.body, function.start_line).is_empty()
+                && calls_of(function).all(|call| {
+                    !is_macro_call(&call.name)
+                        && call.name != owner_name
+                        && !self.reaching.contains(call.name.as_str())
+                })
+        }) {
+            return false;
+        }
+        // A non-primitive `T` must hold its own inherent function of that
+        // name, declared in the caller's own module: it wins over any trait
+        // method on `T::name`, and that module cannot also bring the owner's
+        // type in as `T` (`use super::Size as Meters` beside `impl Meters`
+        // is a name clash, and an `impl Meters` on such an alias would
+        // redefine the owner). A `use` or `type` item inside the caller's
+        // body could still rebind `T`, so the caller must hold none.
+        let module_of =
+            |function: &FunctionSummary| function.id.0.split("::impl ").next().map(str::to_string);
+        let other_type = |qualifier: &str, caller: &FunctionSummary| {
+            PRIMITIVE_TYPES.contains(&qualifier)
+                || same_named.iter().any(|function| {
+                    matches!(function.item.container, FunctionContainer::Inherent { .. })
+                        && super::related_tests::impl_self_type_name(&function.id.0).as_deref()
+                            == Some(qualifier)
+                        && function.file == caller.file
+                        && module_of(function) == module_of(caller)
+                })
+        };
+        !functions.is_empty()
+            && functions.iter().all(|function| {
+                // A macro may expand to any call; the call facts do not
+                // always list it (`println!`), so read the body text.
+                macro_invocations_in_text(&function.body, function.start_line).is_empty()
+                    && !identifier_runs(&function.body).any(|word| {
+                        matches!(word, "use" | "type" | "as")
+                            // A reaching helper named without a call
+                            // (`apply(scale, x)`) may still run the owner.
+                            || (word != owner_name
+                                && word != function.name
+                                && self.reaching.contains(word))
+                    })
+                    && calls_of(function).all(|call| {
+                        !is_macro_call(&call.name)
+                            && (call.name == owner_name
+                                || !self.reaching.contains(call.name.as_str()))
+                    })
+                    && path_qualified_call_types(&function.body, owner_name).is_some_and(|types| {
+                        !types.is_empty()
+                            && types.iter().all(|qualifier| {
+                                qualifier != "Self"
+                                    && owner_type.as_deref() != Some(qualifier.as_str())
+                                    && other_type(qualifier, function)
+                            })
+                    })
+            })
     }
 
     /// Supplemental negative evidence for a changed field assignment. Keep
@@ -2547,6 +2745,20 @@ impl<'a> TransitiveReachIndex<'a> {
                     })
                 })
             });
+        let trait_dispatch_reachable = std::iter::once(owner_name)
+            .chain(reaching.iter().copied())
+            .any(|name| {
+                graph.by_name.get(name).is_none_or(|functions| {
+                    functions.iter().any(|function| {
+                        matches!(
+                            function.item.container,
+                            FunctionContainer::TraitImpl { .. }
+                                | FunctionContainer::Trait { .. }
+                                | FunctionContainer::Unknown
+                        )
+                    })
+                })
+            });
         let path_untraced = graph.macro_may_mention(owner_name)
             || reaching.iter().any(|name| graph.macro_may_mention(name))
             || graph.walk_past_bound(owner_name, |_| Some(())).is_some();
@@ -2556,11 +2768,32 @@ impl<'a> TransitiveReachIndex<'a> {
             owner_name: owner_name.to_string(),
             reaching,
             implicit_dispatch,
+            trait_dispatch_reachable,
             // A macro body naming the owner, or any function on a path to it
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from
             // the name walk.
             path_untraced,
             unbounded_reaching: OnceLock::new(),
+        }
+    }
+
+    /// The indexed file of the one function `owner_id` names (#18998), in
+    /// the form a test's file is indexed in; `None` when the id is not
+    /// exactly one indexed function.
+    pub(in crate::analysis) fn owner_file(
+        &self,
+        owner_id: &crate::domain::SymbolId,
+        owner_name: &str,
+    ) -> Option<&Path> {
+        let mut owners = self
+            .graph()
+            .by_name
+            .get(owner_name)?
+            .iter()
+            .filter(|function| &function.id == owner_id);
+        match (owners.next(), owners.next()) {
+            (Some(owner), None) => Some(owner.file.as_path()),
+            _ => None,
         }
     }
 

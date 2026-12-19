@@ -1,4 +1,4 @@
-//! Retain the 123 old-layout cases from Linux run 46574452185/1 and ten later main cases.
+//! Retain the 123 old-layout cases from Linux run 46574452185/1 and 19 later main cases.
 //! Baseline: 140146205b60355a20a6d9ee269c0bcedf48871b; the group was accepted.
 //! Each `return_value_contracts::<module>::<name>` entry maps old binary
 //! `ripr::<module>`, test `<name>`, to binary `ripr::return_value_contracts`.
@@ -37,6 +37,7 @@ const EXPECTED_CASES: &[&str] = &[
     "return_value_contracts::early_return_scalar_literal_credit::sibling_exit_pin_does_not_confirm_the_early_return_probe",
     "return_value_contracts::early_return_scalar_literal_credit::single_digit_early_return_literal_is_credited",
     "return_value_contracts::early_return_scalar_literal_credit::tier_literal_controls_never_borrow_observation",
+    "return_value_contracts::guard_return_closed_pin::a_bound_result_compared_with_a_float_literal_reads_like_the_inline_call",
     "return_value_contracts::guard_return_closed_pin::a_call_beside_the_signed_minimum_keeps_its_pin",
     "return_value_contracts::guard_return_closed_pin::a_call_both_versions_panic_on_credits_no_pin",
     "return_value_contracts::guard_return_closed_pin::a_call_one_version_panics_on_credits_only_the_returned_value",
@@ -48,8 +49,12 @@ const EXPECTED_CASES: &[&str] = &[
     "return_value_contracts::guard_return_closed_pin::a_pin_that_cannot_tell_the_versions_apart_stays_below_exposed",
     "return_value_contracts::guard_return_closed_pin::a_single_line_owner_credits_only_a_reached_arm",
     "return_value_contracts::guard_return_closed_pin::a_tuple_owner_pin_of_a_value_neither_version_returns_is_not_exposed",
+    "return_value_contracts::guard_return_closed_pin::an_assert_equality_on_a_tuple_projection_is_exposed_like_its_assert_eq_twin",
+    "return_value_contracts::guard_return_closed_pin::an_assert_equality_on_a_tuple_projection_keeps_every_twin_refusal",
     "return_value_contracts::guard_return_closed_pin::an_exact_pin_on_a_changed_tail_branch_value_is_exposed_only_where_it_runs",
     "return_value_contracts::guard_return_closed_pin::an_exact_pin_whose_literal_takes_the_changed_guard_is_exposed",
+    "return_value_contracts::guard_return_closed_pin::an_overflowing_call_credits_no_pin_neither_version_computes",
+    "return_value_contracts::guard_return_closed_pin::an_overflowing_call_keeps_the_pin_of_a_value_a_version_returns",
     "return_value_contracts::guard_return_closed_pin::one_line_condition_and_arm_controls_keep_each_edit_and_other_arm_distinct",
     "return_value_contracts::guard_return_closed_pin::switching_arms_cannot_credit_the_arm_value_edit",
     "return_value_contracts::helper_computed_expected_owner_pin::helper_computed_expected_values_do_not_credit_the_owner_pin",
@@ -60,9 +65,12 @@ const EXPECTED_CASES: &[&str] = &[
     "return_value_contracts::let_bound_lone_equality_pin::refused_bindings_and_conditions_lend_no_lone_equality_pin",
     "return_value_contracts::lossy_post_operation_pin::a_pin_the_lossy_operation_hides_the_change_from_never_credits_exposed",
     "return_value_contracts::returned_comparison_boundary::a_bare_arm_after_a_nontrivial_earlier_result_still_binds_the_name",
+    "return_value_contracts::returned_comparison_boundary::a_bare_boundary_assert_in_one_test_and_a_far_pin_in_another_do_not_expose_the_return",
     "return_value_contracts::returned_comparison_boundary::a_bare_call_with_no_placeable_owner_identity_reads_infection_unknown",
+    "return_value_contracts::returned_comparison_boundary::a_boundary_input_and_a_whole_return_pin_in_one_test_keep_the_return_exposed",
     "return_value_contracts::returned_comparison_boundary::a_crate_qualified_owner_call_is_still_a_boundary_input",
     "return_value_contracts::returned_comparison_boundary::a_dependency_export_of_a_same_named_function_is_not_the_owner",
+    "return_value_contracts::returned_comparison_boundary::a_far_pin_in_one_test_and_a_bare_boundary_call_in_another_do_not_expose_the_return",
     "return_value_contracts::returned_comparison_boundary::a_genuine_reexport_of_the_owner_still_supplies_the_boundary_input",
     "return_value_contracts::returned_comparison_boundary::a_match_binding_split_across_lines_makes_the_boundary_unresolved",
     "return_value_contracts::returned_comparison_boundary::a_multiline_tuple_or_array_binding_makes_the_boundary_unresolved",

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit inside `if a or b:` no longer reads `exposed` when no observed test input satisfies either side (`size("abc") == 3` against `if x == "a" or x == "b":`). The guard reader now also reads `len(x) > 5`-style length checks on a literal string or list, and `isinstance` against `bytes`, `bytearray`, `complex`, `list`, `tuple`, `dict`, `set` and `frozenset`. A guard with a side it cannot read keeps the earlier result (#17965).

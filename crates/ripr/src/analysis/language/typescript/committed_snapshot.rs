@@ -308,7 +308,7 @@ fn committed_snapshot_file(root: &Path, test_file: &Path) -> Option<CommittedSna
         return None;
     }
     let path = root.join(&snapshots).join(format!("{name}.snap"));
-    let text = read_config_capped(&path).ok()?;
+    let text = read_config_capped(root, &path).ok()?;
     let header = text.lines().next()?;
     let (separator, runner) = if header.starts_with("// Jest Snapshot v1") {
         (" ", SnapshotRunner::Jest)
@@ -1021,12 +1021,13 @@ fn passes_config_by_path(text: &str) -> bool {
 /// The verdict is memoized per analysis run (#7708): every test file under
 /// the same ancestors shares one read of each directory.
 fn scan_config_directory(
+    workspace_root: &Path,
     directory: &Path,
     allow_symlink: bool,
     configs: &mut RunnerConfigs,
 ) -> Option<()> {
     let mentions_vitest = run_cached_config_directory(directory, allow_symlink, || {
-        scan_config_directory_uncached(directory, allow_symlink)
+        scan_config_directory_uncached(workspace_root, directory, allow_symlink)
     })?;
     configs.mentions_vitest |= mentions_vitest;
     Some(())
@@ -1034,7 +1035,11 @@ fn scan_config_directory(
 
 /// One uncached read of `directory`'s configs: `Some(mentions_vitest)` when
 /// every one is clean, `None` when any refuses.
-fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Option<bool> {
+fn scan_config_directory_uncached(
+    workspace_root: &Path,
+    directory: &Path,
+    allow_symlink: bool,
+) -> Option<bool> {
     // `read_dir` follows a symlinked directory, so a link could point at a
     // tree this reader never judged; `read_config_capped` already refuses a
     // symlinked file.
@@ -1058,7 +1063,7 @@ fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Opti
         if !is_config {
             continue;
         }
-        let text = read_config_capped(&entry.path()).ok()?;
+        let text = read_config_capped(workspace_root, &entry.path()).ok()?;
         if SNAPSHOT_OVERRIDES
             .iter()
             .any(|override_text| text.contains(override_text))
@@ -1257,6 +1262,7 @@ pub(super) fn runner_configs_within(
             return None;
         }
         scan_config_directory(
+            root,
             &root.join(relative),
             relative.as_os_str().is_empty(),
             &mut configs,
@@ -1264,7 +1270,7 @@ pub(super) fn runner_configs_within(
         current = relative.parent();
     }
     for dir in directories_above_root(root, above_root_limit)? {
-        scan_config_directory(&dir, false, &mut configs)?;
+        scan_config_directory(root, &dir, false, &mut configs)?;
     }
     Some(configs)
 }

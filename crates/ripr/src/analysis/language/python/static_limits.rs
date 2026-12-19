@@ -18,8 +18,8 @@ use super::related_tests::{
     HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
     MAX_HELPER_CALLERS, PythonRelatedCandidate, PythonRelationKind, body_calls_owner,
     body_exercises_dunder_protocol, dunder_method_class, import_source_module_matches_owner,
-    is_python_identifier_char, line_prefix_looks_like_comment_or_string, test_imports_owner_module,
-    test_may_reach_owner_class, test_references_owner_class,
+    is_python_identifier_char, line_prefix_looks_like_comment_or_string, related_test_relation,
+    test_imports_owner_module, test_may_reach_owner_class, test_references_owner_class,
 };
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
@@ -1143,7 +1143,9 @@ fn receiver_is_rebound_from_non_stdlib_functools(imports: &[PythonImport], recei
 /// stdlib qualified spelling unless `functools` is rebound (`import wrappers
 /// as functools` or `from helpers import functools`). `import functools as
 /// ft` then `@ft.lru_cache` is the same binding unless `ft` is also rebound.
-/// Call arguments are already dropped by `expr_full_name`.
+/// Call arguments are already dropped by `expr_full_name`. Credit that
+/// follows a decorated function into the helpers it calls needs the stricter
+/// [`has_explicit_functools_memoization_provenance`].
 pub(super) fn is_imported_functools_memoization_decorator(
     decorator: &str,
     imports: &[PythonImport],
@@ -1171,6 +1173,47 @@ pub(super) fn is_imported_functools_memoization_decorator(
         .iter()
         .any(|import| import.alias == decorator && import.source_module != "functools");
     from_functools && !competing_alias
+}
+
+/// [`is_imported_functools_memoization_decorator`] plus explicit import
+/// provenance for a qualified spelling: an `import functools` (or `as`) must
+/// bind the receiver, since a bare `functools` name with no import may be any
+/// local object. Used where a memoization decorator grants helper reach
+/// (#19076); the owner's own decorator limit keeps the lenient reading.
+pub(super) fn has_explicit_functools_memoization_provenance(
+    decorator: &str,
+    imports: &[PythonImport],
+) -> bool {
+    if !is_imported_functools_memoization_decorator(decorator, imports) {
+        return false;
+    }
+    match decorator.rsplit_once('.') {
+        Some((receiver, _)) => imports
+            .iter()
+            .any(|import| import_binds_stdlib_functools_module(import) && import.alias == receiver),
+        None => true,
+    }
+}
+
+/// The canonical `functools` member a decorator spelling resolves to: the
+/// attribute of a `functools` module receiver, or the imported member a bare
+/// alias binds (`from functools import cache as lru_cache` is `cache`). A bare
+/// alias bound to more than one member resolves to none. Callers keying on the
+/// member must still require
+/// `has_explicit_functools_memoization_provenance` for the provenance.
+pub(super) fn functools_memoization_member<'a>(
+    decorator: &'a str,
+    imports: &'a [PythonImport],
+) -> Option<&'a str> {
+    if let Some((_, method)) = decorator.rsplit_once('.') {
+        return Some(method);
+    }
+    let mut members = imports
+        .iter()
+        .filter(|import| import.alias == decorator && import.source_module == "functools")
+        .map(|import| import.imported.as_str());
+    let first = members.next()?;
+    members.all(|member| member == first).then_some(first)
 }
 
 /// A deleted decorator line of a function owner (#18097). Removing a
@@ -2238,6 +2281,132 @@ pub(super) fn cross_module_reach_limit(
         missing: format!(
             "Static limit `missing_import_graph`: related tests reach `{}` only through functions of other modules that import it ({shown}); the Python preview adapter does not evaluate values across the module boundary, so it does not grade this edit as a gap.",
             owner.name
+        ),
+    })
+}
+
+/// Whether `limit` is the caller-walk `python_transitive_reach_unresolved`
+/// limit from [`caller_chain_cut_limit`]: a caller ripr did not follow may
+/// lead a test to the owner, so its reach stage must read `unknown`, never
+/// `no` (#19639). That function is the only producer of this kind as a
+/// `PythonStaticLimit`; the same-class RIPR-SPEC-0201 route sets the kind on
+/// the finding after classification and is not read here.
+pub(super) fn is_caller_chain_cut_limit(limit: &PythonStaticLimit) -> bool {
+    matches!(limit.kind, StaticLimitKind::PythonTransitiveReachUnresolved)
+}
+
+/// A helper no test reaches that a same-file function calls through a
+/// decorator the adapter cannot read as running its function (#19076). Such a
+/// decorator may call, replace or swallow the call, so a test of that caller
+/// neither reaches nor misses the helper: the edit is unresolved, never
+/// `no_static_path`. The walk climbs same-file bare-name callers (followable or
+/// opaque) within the helper-caller depth, through opaque callers too
+/// (#19678); a path that crosses an opaque edge names the limit at the first
+/// caller on it, the decorated one or any caller above it, that some test
+/// relates to. It never grants
+/// reach, so an opaque decorator keeps its row empty and its verdict capped.
+pub(super) fn opaque_decorated_caller_limit(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &[super::PythonTest],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    if !related_candidates.is_empty()
+        || owner.is_module_owner()
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+        || owner.qualified_name != owner.name
+    {
+        return None;
+    }
+    // Each frontier entry carries the first opaque-decorated caller its path
+    // crossed, if any (#19678): the walk continues upstream through that
+    // caller, so `test -> entry -> opaque_worker -> leaf` names the limit too.
+    let mut frontier: Vec<(&str, Option<&PythonOwner>)> = vec![(owner.name.as_str(), None)];
+    let mut seen: Vec<&PythonOwner> = Vec::new();
+    for _ in 0..MAX_HELPER_CALLER_DEPTH {
+        let mut next: Vec<(&str, Option<&PythonOwner>)> = Vec::new();
+        for caller in owners {
+            if caller.is_module_owner()
+                || caller.file != owner.file
+                || caller.owner_kind != Some(OwnerKind::Function)
+                || !caller.class_path.is_empty()
+                || std::ptr::eq(caller, owner)
+                || seen.iter().any(|known| std::ptr::eq(*known, caller))
+            {
+                continue;
+            }
+            // A followable edge keeps the path's crossing; an opaque edge
+            // makes this caller the crossing unless the path already had one.
+            // When several frontier entries match, any crossing wins over
+            // none (#19780 review): the limit only abstains, so a crossed
+            // path is never dropped for a clean one, and the first crossing
+            // in frontier (file) order is kept.
+            let mut matched = false;
+            let mut crossed: Option<&PythonOwner> = None;
+            for (name, earlier) in &frontier {
+                if caller.module_callees.iter().any(|callee| callee == name) {
+                    matched = true;
+                    crossed = crossed.or(*earlier);
+                }
+                if caller.opaque_callees.iter().any(|callee| callee == name) {
+                    matched = true;
+                    crossed = crossed.or(Some(earlier.unwrap_or(caller)));
+                }
+            }
+            if !matched {
+                continue;
+            }
+            seen.push(caller);
+            if let Some(decorated) = crossed
+                && all_tests.iter().any(|test| {
+                    related_test_relation(test, caller)
+                        .is_some_and(|relation| relation.uses_oracle())
+                })
+            {
+                return decorator_indirection_limit(owner, caller, decorated);
+            }
+            next.push((caller.name.as_str(), crossed));
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    None
+}
+
+/// The `decorator_indirection` limit for a test of `caller`, whose path to
+/// `owner` crosses the opaque-decorated `decorated` (the caller itself, or a
+/// function between them, #19678).
+fn decorator_indirection_limit(
+    owner: &PythonOwner,
+    caller: &PythonOwner,
+    decorated: &PythonOwner,
+) -> Option<PythonStaticLimit> {
+    let decorator = decorated.opaque_decorator.as_deref()?;
+    if std::ptr::eq(caller, decorated) {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::DecoratorIndirection,
+            evidence: format!(
+                "static_limit decorator_indirection: `{}` reaches `{}` through decorator `{decorator}`",
+                caller.name, owner.name
+            ),
+            missing: format!(
+                "Static limit `decorator_indirection`: `{}` reaches `{}` (directly or through same-file helpers) but is decorated with `{decorator}`, which the preview adapter cannot read as running the function unchanged; a test of `{}` may or may not reach this edit, so static evidence does not grade it as having no test path.",
+                caller.name, owner.name, caller.name
+            ),
+        });
+    }
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::DecoratorIndirection,
+        evidence: format!(
+            "static_limit decorator_indirection: `{}` reaches `{}` through `{}`, decorated with `{decorator}`",
+            caller.name, owner.name, decorated.name
+        ),
+        missing: format!(
+            "Static limit `decorator_indirection`: `{}` reaches `{}` through `{}`, which is decorated with `{decorator}`; the preview adapter cannot read that decorator as running the function unchanged, so a test of `{}` may or may not reach this edit, and static evidence does not grade it as having no test path.",
+            caller.name, owner.name, decorated.name, caller.name
         ),
     })
 }
