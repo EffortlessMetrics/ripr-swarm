@@ -4,11 +4,19 @@
 //! this module owns how named phases spell their `status=` field and how
 //! committed tests interpret those shapes without restating the grammar.
 
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:17186-latency-phase-status-vocabulary: producer paths use the formatters only; parsers are exercised under cfg(test) (#17186)"
+    )
+)]
+
 /// Phase name for per-window evaluated/retained accounting during review evidence.
-pub const REVIEW_EVIDENCE_WINDOW_PHASE: &str = "review_evidence_window";
+pub(crate) const REVIEW_EVIDENCE_WINDOW_PHASE: &str = "review_evidence_window";
 
 /// Producer site for [`review_evidence_window_evaluated_status`]; cited in parse errors.
-pub const REVIEW_EVIDENCE_WINDOW_EVALUATED_PRODUCER: &str =
+pub(crate) const REVIEW_EVIDENCE_WINDOW_EVALUATED_PRODUCER: &str =
     "crates/ripr/src/analysis/seam_inventory.rs::classify_evidence_windows";
 
 const EVALUATED_STATUS_PREFIX: &str = "evaluated_";
@@ -16,7 +24,7 @@ const WINDOW_INFIX: &str = "_window_";
 const RETAINED_INFIX: &str = "_retained_";
 
 /// Emit the evaluated-window `status=` value for [`REVIEW_EVIDENCE_WINDOW_PHASE`].
-pub fn review_evidence_window_evaluated_status(
+pub(crate) fn review_evidence_window_evaluated_status(
     evaluated: usize,
     window_len: usize,
     retained: usize,
@@ -27,13 +35,13 @@ pub fn review_evidence_window_evaluated_status(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReviewEvidenceWindowEvaluatedCounts {
+pub(crate) struct ReviewEvidenceWindowEvaluatedCounts {
     pub window_len: usize,
     pub retained: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReviewEvidenceWindowStatus {
+pub(crate) enum ReviewEvidenceWindowStatus {
     /// Carries the retained-payload bound oracle in `cli_smoke`.
     Evaluated {
         evaluated_total: usize,
@@ -44,13 +52,13 @@ pub enum ReviewEvidenceWindowStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ParsedLatencyTraceFields {
-    pub phase: String,
-    pub status: String,
+pub(crate) struct ParsedLatencyTraceFields {
+    pub(crate) phase: String,
+    pub(crate) status: String,
 }
 
 /// Extract `phase` and `status` from one `ripr_repo_exposure_latency` stderr line.
-pub fn parse_latency_trace_fields(line: &str) -> Option<ParsedLatencyTraceFields> {
+pub(crate) fn parse_latency_trace_fields(line: &str) -> Option<ParsedLatencyTraceFields> {
     let rest = line.strip_prefix("ripr_repo_exposure_latency ")?;
     let mut phase = None;
     let mut status = None;
@@ -68,7 +76,7 @@ pub fn parse_latency_trace_fields(line: &str) -> Option<ParsedLatencyTraceFields
 }
 
 /// Classify one `status=` payload for [`REVIEW_EVIDENCE_WINDOW_PHASE`].
-pub fn classify_review_evidence_window_status(
+pub(crate) fn classify_review_evidence_window_status(
     status: &str,
 ) -> Result<ReviewEvidenceWindowStatus, String> {
     let Some(body) = status.strip_prefix(EVALUATED_STATUS_PREFIX) else {
@@ -124,7 +132,7 @@ fn evaluated_parse_error(phase: &str, status: &str, producer: &str, detail: &str
 /// When `line` is an evaluated [`REVIEW_EVIDENCE_WINDOW_PHASE`] trace, return its counts.
 ///
 /// Supplementary shapes under the same phase yield `Ok(None)` instead of an error.
-pub fn try_parse_review_evidence_window_evaluated_from_line(
+pub(crate) fn try_parse_review_evidence_window_evaluated_from_line(
     line: &str,
 ) -> Result<Option<ReviewEvidenceWindowEvaluatedCounts>, String> {
     let Some(fields) = parse_latency_trace_fields(line) else {
@@ -138,3 +146,7 @@ pub fn try_parse_review_evidence_window_evaluated_from_line(
         ReviewEvidenceWindowStatus::Supplementary { .. } => Ok(None),
     }
 }
+
+#[cfg(test)]
+#[path = "latency_phase_status/tests.rs"]
+mod tests;

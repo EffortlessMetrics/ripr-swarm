@@ -1,6 +1,6 @@
-//! Discriminating controls for `analysis::latency_phase_status` (#17186).
+#![cfg(not(ripr_lib_test_skip = "analysis::latency_phase_status"))]
 
-use ripr::analysis::latency_phase_status::{
+use super::{
     REVIEW_EVIDENCE_WINDOW_EVALUATED_PRODUCER, REVIEW_EVIDENCE_WINDOW_PHASE,
     ReviewEvidenceWindowStatus, classify_review_evidence_window_status, parse_latency_trace_fields,
     review_evidence_window_evaluated_status, try_parse_review_evidence_window_evaluated_from_line,
