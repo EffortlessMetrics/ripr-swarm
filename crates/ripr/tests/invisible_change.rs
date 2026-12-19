@@ -2273,3 +2273,35 @@ fn only_prelude_attributes_in_the_count_owner_scope_can_defeat_its_agreement() -
     }
     Ok(())
 }
+
+#[test]
+fn closure_tables_supply_multiplier_inputs_like_a_for_table() -> Result<(), String> {
+    // `for_each` over an inline array and a closure called with literal
+    // rows (#14215) run once per row, so they supply inputs the same way.
+    for body in [
+        "[0, 0].into_iter().for_each(|i| assert_eq!(f(i), 0));",
+        "[(0, 0)].into_iter().for_each(|(i, want)| assert_eq!(f(i), want));",
+        "let check = |i: u32, want: u32| assert_eq!(f(i), want); check(0, 0);",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            reads_same_value(&finding),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    for body in [
+        "[(4, 8), (0, 0)].into_iter().for_each(|(i, want)| assert_eq!(f(i), want));",
+        "let check = |i: u32, want: u32| assert_eq!(f(i), want); check(4, 8); check(0, 0);",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
+    }
+    let unread = multiplier_finding(
+        "[(zero(), 0)].into_iter().for_each(|(i, want)| assert_eq!(f(i), want));",
+    )?;
+    assert_eq!(unread.ripr.infect.state, StageState::Weak);
+    assert_eq!(unread.ripr.infect.confidence, Confidence::Low);
+    Ok(())
+}
