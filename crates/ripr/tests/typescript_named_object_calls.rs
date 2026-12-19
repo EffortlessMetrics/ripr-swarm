@@ -19,20 +19,31 @@ fn finding_with_config(
     test: &str,
     config: &str,
 ) -> Result<Value, Box<dyn std::error::Error>> {
+    finding_in("registration", label, export, test, config)
+}
+
+/// The `subscribe` finding when the changed module is `src/<stem>.ts`.
+fn finding_in(
+    stem: &str,
+    label: &str,
+    export: &str,
+    test: &str,
+    config: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     fs::create_dir(root.join("src"))?;
     fs::create_dir(root.join("test"))?;
-    let file = "src/registration.ts";
+    let file = format!("src/{stem}.ts");
     fs::write(
-        root.join(file),
+        root.join(&file),
         format!(
             "const subscribe = (callback: () => void) => {{\n  return undefined;\n}};\n{export}\n"
         ),
     )?;
     fs::write(
         root.join("src/index.ts"),
-        "export { options } from './registration';\n",
+        format!("export {{ options }} from './{stem}';\n"),
     )?;
     fs::write(root.join("test/registration.test.ts"), test)?;
     fs::write(root.join("jest.config.js"), config)?;
@@ -247,5 +258,35 @@ fn unrelated_and_replaced_named_bindings_supply_no_test_site()
         "const config = { moduleNameMapper: { '^project/internal$': '<rootDir>/src/index.ts' } }; config.moduleNameMapper = {}; export default config;",
     )?;
     assert_eq!(replaced_mapping["classification"], "no_static_path");
+    Ok(())
+}
+
+#[test]
+fn a_jest_excluded_test_named_module_keeps_its_named_member_registration()
+-> Result<(), Box<dyn std::error::Error>> {
+    // #19515: `src/test.ts` is named like a test, but the Jest config only
+    // runs `test/**/*.test.ts`, so it is production code (#17556). Its named
+    // export's member reaches the same registration as an ordinary name.
+    let config = "module.exports = { testMatch: ['**/test/**/*.test.ts'] };";
+    for (stem, import) in [
+        ("registration", "../src/registration"),
+        ("test", "../src/test"),
+    ] {
+        let direct = format!(
+            "import {{ options as config }} from '{import}';\nit('fires', () => {{ config.onFocus(jest.fn()); }});\n"
+        );
+        let f = finding_in(stem, stem, EXPORT, &direct, config)?;
+        assert_eq!(f["classification"], "static_unknown", "{stem}: {f}");
+        assert_eq!(
+            f["related_tests"].as_array().map(Vec::len),
+            Some(1),
+            "{stem}: {f}"
+        );
+        assert_eq!(f["related_tests"][0]["name"], "fires", "{stem}: {f}");
+        assert_eq!(
+            f["related_tests"][0]["oracle_strength"], "unknown",
+            "{stem}: {f}"
+        );
+    }
     Ok(())
 }

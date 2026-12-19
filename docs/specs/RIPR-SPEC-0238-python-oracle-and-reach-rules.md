@@ -388,7 +388,11 @@ one changed raise only (#12952); the general class-only table row stays weak.
    conditions above, with no cause, and the owner holds no `try` or `with`
    block; an f-string or computed message, a pattern with regex syntax, the
    callable form, a comparison joined after the body and a body with only
-   literal arguments keep the existing verdict.
+   literal arguments keep the existing verdict. A changed `raise` line
+   (#19721) reads the same way, except that the old line must itself be a
+   single-line `raise Exc("literal")` and its message counts as one of the
+   owner's: a pattern that matches the old message fails after the edit, so
+   it keeps its credit. Any other old line keeps the existing verdict.
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
@@ -1258,7 +1262,12 @@ else `orthogonal`. When the token delta is empty and the changed line is
 control flow, the delta falls back to the line's tokens without the plain name
 a function or method owner's line assigns (`code = 200 if ok else 503`): that
 name is the owner's local, which no test reads, so `response.code` in an
-assertion is another object's field (#17644). The fallback also leaves out the
+assertion is another object's field (#17644). A name the owner's own
+scope declares `global` is module state: an assertion credits it only through
+a module spelling the test's own imports give (`app.status.code` after
+`import app.status`). Another object's `response.code`, a test local rebinding
+the module's name, and a `from app.status import code` copy do not observe
+it, and `nonlocal` state, which no test can name, is not credited. The fallback also leaves out the
 owner's parameter names: a test local or a pass-through field such as `e.doc`
 for `self.doc = doc` matches a parameter name without observing which branch
 ran (#17434). An exact error-variant assertion still reads the parameter
@@ -1324,7 +1333,8 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line
    writes (a quoted key is a string, a decimal integer key is an integer,
-   and no other key spelling is read), or, for a changed condition, one
+   in a subscript store or a display alike, #19558, and no other key
+   spelling is read), or, for a changed condition, one
    its own branches store and no unconditional later store at the
    condition's depth overwrites, or, for a changed `name = ...`, one whose
    stored value reads `name` before a later rebinding of `name` that does
@@ -1333,6 +1343,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    or keyword counts only at the top level of the result, so a change
    inside a nested display or a nested call's arguments selects the key
    that holds it, never a same-named key of the result, #18920;
+   a read that goes on below that key, index or attribute
+   (`r["outer"]["b"]`, `r.get("outer").get("b")`, `r.status.code`) must
+   name, at every level, a member the changed line re-values inside a dict
+   literal or keyword call that both versions of the line spell out, so a
+   sibling member, a computed key or a value the line does not spell out
+   withholds, while a method called on the member reads all of it, #19685;
    the test must not change `r` in place or pass it, positionally, starred
    or by keyword, to any call other than a bare read-only builtin such as
    `len` that neither the test nor its module rebinds, or a unittest
@@ -2460,7 +2476,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     A value-collapsing wrapper is coarse only for the edit it provably hides
     (#17968): `sorted(f(x))` (no `key=` or `reverse=`) when the edit permutes
     the top-level elements of one list, tuple or set display and changes
-    nothing else on the line, `set(f(x))`/`frozenset(f(x))` when it also
+    nothing else on the line, and no element's value is a set or dict
+    display, alone or inside a tuple or list display (sets order by subset,
+    so `sorted([{2}, {1}])` keeps the input order, #19496; a display that
+    is an operand, as in `1 in {1}`, yields a bool and still sorts),
+    `set(f(x))`/`frozenset(f(x))` when it also
     repeats or drops elements of that display, a case folder (`.lower()`,
     `.upper()`, `.title()`) when the edit changes only the ASCII case of
     string-literal text (swapping one case method for another, such as
@@ -2478,6 +2498,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     `sorted(f(x)[:1])`, where a reorder changes which elements are kept). A
     case edit counts only when every literal on the line is returned text,
     not a key, call argument or f-string field (`d['Key']` to `d['key']`),
+    and no `%` operator sits on the line (`'%s-a' % x` to `'%S-A' % x`
+    changes a format spec, #19496),
     and a literal holding an escaped backslash is never a whitespace edit.
     A bare tuple return (`return a, b` to `return b, a`) is read as the
     tuple display it evaluates to.
@@ -2496,7 +2518,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     opaque-wrapper rule for every edit, not because of this one. Known
     gaps, unchanged from before and still read `exposed` for an edit the
     wrapper hides: a character reorder inside one string under `set(..)`, and a
-    conditional permutation (`return [a, b] if c else [b, a]`); and, for
+    conditional permutation (`return [a, b] if c else [b, a]`). Known
+    lost credit under `sorted` (#19496), since the order depends on runtime
+    values: elements that are names bound to sets or frozensets, a float
+    `nan` among the elements, and equal elements of different identity read
+    with `is` (`sorted([1, True])[0] is True`); and, for
     whitespace, an edge literal that is parenthesised, followed by a
     comment, repeated, inside an f-string, `%` format, implicit
     concatenation or conditional, or under `.strip(..)` with an argument. Wrappers whose effect depends on

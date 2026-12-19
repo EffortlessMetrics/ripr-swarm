@@ -4283,30 +4283,29 @@ fn check_suppression_policy_rejects_unsupported_formats() -> Result<(), String> 
     // `run_status=analysis_failed` record an agent would read as an analyzer
     // failure; stdout stays empty and stderr names the requested format.
     // `agent` admits explicit policy (#13185); only non-findings formats refuse.
-    for format in ["json-terse"] {
-        let output = run_ripr(&[
-            "check",
-            "--root",
-            &root,
-            "--diff",
-            &diff,
-            "--format",
-            format,
-            "--suppression-policy",
-            &policy_arg,
-        ]);
-        assert_eq!(output.status.code(), Some(2), "{format}");
-        assert!(
-            output.stdout.is_empty(),
-            "{format}: stdout {:?}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains(&format!("--format {format} does not apply it")),
-            "{format}: stderr {stderr}"
-        );
-    }
+    let format = "json-terse";
+    let output = run_ripr(&[
+        "check",
+        "--root",
+        &root,
+        "--diff",
+        &diff,
+        "--format",
+        format,
+        "--suppression-policy",
+        &policy_arg,
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{format}");
+    assert!(
+        output.stdout.is_empty(),
+        "{format}: stdout {:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("--format {format} does not apply it")),
+        "{format}: stderr {stderr}"
+    );
     Ok(())
 }
 

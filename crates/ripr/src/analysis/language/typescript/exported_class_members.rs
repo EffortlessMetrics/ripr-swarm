@@ -39,7 +39,7 @@ use super::class_entries::{assigns_member_named, rebinds_this_member};
 use super::module_class_nodes::mentions_literal_key;
 use super::module_entries::{blank_spans, returned_functions, returned_generators};
 use super::*;
-use oxc_ast::ast::{Class, ClassElement, MethodDefinitionKind, PropertyKey};
+use oxc_ast::ast::{Class, ClassElement, Function, MethodDefinitionKind, PropertyKey};
 use std::collections::BTreeMap;
 
 /// One followable member of an exported class: `key` is `Class::member`, a
@@ -55,6 +55,9 @@ pub(super) struct ExportedClassMember<'s> {
     /// => runTask(n); }` never calls `runTask`), so their bare calls are not
     /// the entry's calls.
     pub(super) calls: std::borrow::Cow<'s, str>,
+    /// Params and body only: the member's own `name(...) {` header must not
+    /// count as a shadowing declaration of `name` (#19507).
+    pub(super) shadow_scope: std::borrow::Cow<'s, str>,
 }
 
 /// An exported class declaration the graph may follow, before the
@@ -173,14 +176,8 @@ pub(super) fn exported_class_members<'s>(
                 continue;
             }
             let text = span_text(source, method.span);
-            let calls = match method.value.body.as_ref() {
-                Some(body) => {
-                    let returned = returned_functions(&body.statements);
-                    let dormant = returned_generators(&body.statements);
-                    blank_spans(text, method.span.start, returned.iter().chain(&dormant))
-                }
-                None => std::borrow::Cow::Borrowed(text),
-            };
+            let shadow_scope = member_shadow_scope(source, &method.value);
+            let calls = member_calls_text(source, method.span, &method.value);
             members.push(ExportedClassMember {
                 key: format!("{class_name}::{name}"),
                 entry: TypeScriptModuleEntry {
@@ -202,6 +199,7 @@ pub(super) fn exported_class_members<'s>(
                 },
                 text,
                 calls,
+                shadow_scope,
             });
         }
     }
@@ -223,4 +221,47 @@ fn span_text(source: &str, span: oxc_span::Span) -> &str {
     source
         .get(span.start as usize..span.end as usize)
         .unwrap_or_default()
+}
+
+/// Executable call text for a member entry: formal parameters and body, with
+/// the member key/header and returned nested functions blanked (#19507).
+fn member_calls_text<'s>(
+    source: &'s str,
+    method_span: oxc_span::Span,
+    function: &Function<'s>,
+) -> std::borrow::Cow<'s, str> {
+    let text = span_text(source, method_span);
+    let base = method_span.start;
+    let mut blanks: Vec<oxc_span::Span> = Vec::new();
+    if function.params.span.start > base {
+        blanks.push(oxc_span::Span::new(base, function.params.span.start));
+    }
+    if let Some(body) = &function.body {
+        blanks.extend(returned_functions(&body.statements));
+        blanks.extend(returned_generators(&body.statements));
+    }
+    blank_spans(text, base, blanks.iter())
+}
+
+/// Source slices for formal parameters and the body, excluding the member key
+/// and header, for shadowing-declaration checks (#19507).
+fn member_shadow_scope<'s>(source: &'s str, function: &Function<'s>) -> std::borrow::Cow<'s, str> {
+    let params = span_text(source, function.params.span);
+    let body = function
+        .body
+        .as_ref()
+        .map(|block| span_text(source, block.span))
+        .filter(|slice| !slice.is_empty());
+    match (params.is_empty(), body) {
+        (true, None) => std::borrow::Cow::Borrowed(""),
+        (false, None) => std::borrow::Cow::Borrowed(params),
+        (true, Some(body)) => std::borrow::Cow::Borrowed(body),
+        (false, Some(body)) => {
+            let mut joined = String::with_capacity(params.len() + 1 + body.len());
+            joined.push_str(params);
+            joined.push('\n');
+            joined.push_str(body);
+            std::borrow::Cow::Owned(joined)
+        }
+    }
 }

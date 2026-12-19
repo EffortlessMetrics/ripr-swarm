@@ -354,6 +354,69 @@ fn function_local_assignment_target<'a>(
     (!value.starts_with('=')).then_some(name)
 }
 
+/// The names a function owner declares `global` in its own body
+/// (`global code`, `global a, b`): an assignment to one writes module state
+/// that a test can read as `<module>.<name>`, not a local (#17644).
+///
+/// Only the owner's own scope counts. A nested `def` or `class` body declares
+/// for that inner scope, and a line inside a triple-quoted string is not a
+/// statement. `nonlocal` names are left out: enclosing-function state has no
+/// name a test can spell, so the owner-call branches are its only observers.
+pub(super) fn owner_global_names(owner_source: &str, owner: &PythonOwner) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut nested_indent: Option<usize> = None;
+    let mut open_quote: Option<&str> = None;
+    for line in owner_source
+        .lines()
+        .skip(owner.start_line)
+        .take(owner.end_line.saturating_sub(owner.start_line))
+    {
+        let code = line.trim_start();
+        let indent = line.len() - code.len();
+        if let Some(quote) = open_quote {
+            if line.matches(quote).count() % 2 == 1 {
+                open_quote = None;
+            }
+            continue;
+        }
+        if let Some(quote) = ["\"\"\"", "'''"]
+            .into_iter()
+            .find(|quote| line.matches(quote).count() % 2 == 1)
+        {
+            open_quote = Some(quote);
+            continue;
+        }
+        if code.is_empty() || code.starts_with('#') {
+            continue;
+        }
+        if nested_indent.is_some_and(|nested| indent > nested) {
+            continue;
+        }
+        nested_indent = None;
+        let mut words = code.splitn(2, char::is_whitespace);
+        let keyword = words.next().unwrap_or_default();
+        if matches!(keyword, "def" | "class" | "async") {
+            nested_indent = Some(indent);
+            continue;
+        }
+        if keyword != "global" {
+            continue;
+        }
+        let declared = words.next().unwrap_or_default();
+        let declared = declared.split(['#', ';']).next().unwrap_or_default();
+        names.extend(
+            declared
+                .split(',')
+                .map(str::trim)
+                .take_while(|name| {
+                    !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                })
+                .map(str::to_string),
+        );
+    }
+    names
+}
+
 /// Parse a dict-literal line (a `return {...}` or `lhs = {...}`) into its top-level
 /// `(key, value)` pairs. Keys are unquoted; values keep their source text. Returns
 /// `None` if the line has no `{...}` body or no parseable fields.
@@ -1042,6 +1105,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// Names the owner declares `global`: an assignment to one writes module
+    /// state a test reads as `<module>.<name>`, not a local (#17644).
+    pub(super) module_globals: &'a [String],
     pub(super) feeds_return: bool,
     /// The changed line is a `self.<field>` store that no `return`/`yield`
     /// able to follow it reads, so the returned value cannot carry it (#19409).
@@ -1480,6 +1546,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        module_globals,
         feeds_return,
         unreturned_field_store,
     } = site;
@@ -1650,6 +1717,7 @@ pub(super) fn sink_alignment_and_rows(
     // discriminate the change. When the old line is unavailable (a pure addition),
     // every token is part of the delta.
     let mut fallback_parameter_tokens: Vec<String> = Vec::new();
+    let mut global_target: Option<String> = None;
     let delta_tokens: Vec<String> = match old_line_text {
         Some(old) => {
             let old_tokens: std::collections::BTreeSet<String> =
@@ -1689,7 +1757,14 @@ pub(super) fn sink_alignment_and_rows(
                     // (`code = 200 if ok else 503`) writes a name no test can
                     // read; the same word in an assertion (`response.code`) is
                     // another object's field, not this sink (#17644).
+                    // A name the owner declares `global` is module state. It
+                    // leaves the token group too, and is credited only where a
+                    // test reads it through a module it imports
+                    // (`global_target_read`).
                     let local_target = function_local_assignment_target(line_text, owner);
+                    global_target = local_target
+                        .filter(|name| module_globals.iter().any(|declared| declared == name))
+                        .map(str::to_string);
                     let (parameters, others): (Vec<String>, Vec<String>) = change_only
                         .iter()
                         .filter(|token| local_target != Some(token.as_str()))
@@ -1757,6 +1832,21 @@ pub(super) fn sink_alignment_and_rows(
         } else {
             observes(unit, group)
         }
+    };
+    // A module global the owner rebinds is read only as an attribute of a
+    // module the test imports (`app.status.code` after `import app.status`).
+    // A bare `code` from `from app.status import code` is a copy taken at
+    // import, and `response.code` or a test local named `status` is another
+    // object, so neither observes it (#17644). The spellings come from the
+    // test's own import provenance, which refuses a rebound alias.
+    let global_target_read = |unit: &AlignmentUnit<'_>| -> bool {
+        let (Some(name), Some(test)) = (global_target.as_deref(), unit.test) else {
+            return false;
+        };
+        super::related_tests::module_callees_named(test, owner, name, false)
+            .iter()
+            .filter(|spelling| spelling.contains('.'))
+            .any(|spelling| observes_body_scoped(unit, std::slice::from_ref(spelling)))
     };
     let observes_imported_owner_body_scoped =
         |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
@@ -2267,7 +2357,8 @@ pub(super) fn sink_alignment_and_rows(
             &|unit| {
                 (observes_body_scoped(unit, &delta_tokens)
                     || (matches!(unit.kind, OracleKind::ExactErrorVariant)
-                        && observes_body_scoped(unit, &fallback_parameter_tokens)))
+                        && observes_body_scoped(unit, &fallback_parameter_tokens))
+                    || global_target_read(unit))
                     && change_only_credit_ok(unit)
                     // A changed token in an assertion reads the channel only
                     // through the effect branch below (#17962).

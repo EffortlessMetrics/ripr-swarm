@@ -61,3 +61,11 @@ fn compares_a_qualified_ok_around_a_helper_result() {
     c.add(20);
     assert_eq!(c.items, Result::<_, ()>::Ok(make_bag(20)).unwrap().items);
 }
+
+#[test]
+fn compares_formatted_fields_with_a_bound_formatted_helper_field() {
+    let mut c = Bag::new();
+    c.add(20);
+    let exp = format!("{:?}", make_bag(20).items);
+    assert_eq!(format!("{:?}", c.items), exp);
+}

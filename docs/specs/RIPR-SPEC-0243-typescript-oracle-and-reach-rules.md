@@ -873,7 +873,12 @@ is read through its one-line `const` / `let` / `var` binding or
 `function bad(` line in the body, with or without a type annotation
 (`const bad: () => void = () => parse('')`, amended 2026-12-16, #19535). A
 string-literal member key after a receiver (`lib['parse']`) names the
-owner; the same string as data (`other(['parse'])`) does not. An unread
+owner; the same string as data (`other(['parse'])`) does not. A verified
+import alias of the owner in the test (`parse: parseHeader`,
+`parse as parseHeader`) names the owner too, whichever relation credited
+the test (amended 2026-12-18, #19528); an alias of a same-named export from
+another module, a member of that name on another object
+(`other.parseHeader`) and any alias for a class-method owner do not. An unread
 argument, a multi-line binding and a rebound local read `broad_error` /
 weak. A test that never names the
 owner (reach through a caller or an import alias) keeps its reading: this
@@ -2322,7 +2327,13 @@ a literal-bound string of printable ASCII characters (#17985),
 arguments (a non-empty pattern, a replacement without `$`) and
 `slice(start)` / `slice(start, end)` with integer bounds of magnitude at
 most 1e9 on such a string
-(#19680) and
+(#19680),
+literal arrays of these values (a spread of an evaluated array included,
+no holes, at most 16 elements) with `sort()` / `toSorted()`, with no
+argument (by plain-ASCII string form, which needs integer numbers) or one
+concise two-parameter arrow comparator that answers every pair with a
+number and opposite signs for swapped pairs (#19680; arrays compare
+element by element, never by `===`, and only this rule reads them) and
 `Math.min` / `max` / `abs` / `floor` / `ceil` / `trunc`. Anything else
 (a free identifier, another call, a non-literal argument, mixed-type
 coercion, a parameter reassigned in the owner, a class pin credit, a lookup
@@ -2379,11 +2390,13 @@ still reads unexercised (#9436). An operator edit changes no number, so it
 keeps the boundary-witness reading. A boolean argument is also probed at its
 negation, and a printable-ASCII string argument in upper case, in lower case,
 padded with a space on each side, empty (#17985), doubled, and repeated past
-64 characters (#19680), so `a && b` changed to
+64 characters (#19680); an array argument is probed reversed and with an
+element below every other appended (#19680), so `a && b` changed to
 `a || b` with only the `(true, true)` and `(false, false)` rows, and
 `s.toLowerCase()` changed to `s` with only a lower-case input,
 `replaceAll` changed to `replace` with only a one-match input, and a `slice`
-bound changed with only an input shorter than both bounds, read
+bound changed with only an input shorter than both bounds, and a dropped
+`sort` with only an already sorted input, read
 unexercised, while a row or input on which the versions differ keeps the
 verdict. `crates/ripr/tests/typescript_literal_inputs_agree.rs` holds the
 production-path positives and negatives; the honesty-corpus fixtures
@@ -2645,10 +2658,16 @@ needle holds whitespace; a replace whose pattern matches a needle may remove
 it and stops the widening; a case change keeps only needles already in its
 case and folds the comparison (none left means never activated); an earlier
 replace adds its pattern needles only when its replacement is a plain string
-without `$` that holds a current needle, compared case-sensitively unless the
+without `$`, or an arrow function whose body is a plain string (where a `$` is
+literal text, #19614), that holds a current needle, compared case-sensitively unless the
 folding comes from a case change or the appended pattern's `i` flag, and every
 needle is one character, because a removal can join neighbours into a longer
-needle (`axb` becomes `ab`). So `s.replace(/&/g, "&amp;")` gaining
+needle (`axb` becomes `ab`). A pattern that is one atom repeated with `+`
+(`/;+/`, `/[xy]+/`) reads as the atom, and `\d` as the ten ASCII digits
+(#19614). A parenthesized base `(s + "text")` or `("text" + s)` that joins a
+plain string to the name puts that text in every result, so when the text
+holds a needle every input activates the call; a text that holds none adds
+nothing, and with a longer needle the join keeps the plain reading. So `s.replace(/&/g, "&amp;")` gaining
 `.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
 witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
 `.replace(/A/g, "x")` is never activated. A base that is not a name or member
@@ -2903,7 +2922,10 @@ that same identifier. Any write of another value rebinds the slot: an object
 whole-export entry (`module.exports = { price: flat }`, an inline function or
 arrow, a method or getter, a conditional), `exports.N = ...`,
 `module.exports.N = ...`, a literal `exports['N'] = ...` or a chained
-`exports.a = exports.b = ...`, whatever the order of the writes. In an ES
+`exports.a = exports.b = ...`, whatever the order of the writes. A chain
+stops at a compound inner assignment (`exports.price = (exports.cost ||=
+price)`): its value is the slot's combined value, not its right side, so the
+outer slot is rebound (#19408). In an ES
 module, `export { local as N }` with another local, and `export { x as N }
 from '...'`, rebind `N`. The declaration then reads `no_static_path` from such
 a test, as a whole-export sibling does. Before, the relation matched the
@@ -5146,14 +5168,17 @@ keys); do not take the next number.
   The #17589 unit rows pin the case-direction value search, the loose-equality
   refusal and the exact-only replace-chain activating set;
   `widened_activating_inputs_match_the_review_matrix` in
-  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 36
+  `crates/ripr/tests/typescript_added_alternative.rs` runs `ripr check` on 45
   review rows, each checked in node: inputs that change the result through a
   step the rule reads exactly stay `exposed`, inputs that leave it unchanged
   (function and `$` replacements, a joined needle, a case change in the wrong
   direction, an unreadable pattern or base, a later step that removes the
   written needle, a sticky pattern, a substring of a folded search value) stay
-  `weakly_exposed`, and seven rows whose input changes the result through a step the rule cannot read
-  exactly are pinned as known under-credit at `weakly_exposed`.
+  `weakly_exposed`, and five rows whose input changes the result through a step the rule cannot read
+  exactly are pinned as known under-credit at `weakly_exposed`. The #19614
+  rows credit a constant arrow replacement, a `(s + ";")` base and `\d+` and
+  one-atom `+` patterns, beside survivors whose input the earlier step does not
+  write the needle for.
   `widened_needles_bind_to_the_chain_base_parameter` pins the same widened
   texts in a second owner argument at `weakly_exposed` and in the chain's base
   argument at `exposed`. The `must_not_promote` cases
