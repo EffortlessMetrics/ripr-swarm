@@ -2094,6 +2094,46 @@ fn start_here_does_not_demote_production_unknown_below_test_decisive() {
 /// probe on the next line, both for the same production function.
 /// The decisive probe leads; the unknown is listed first so insertion
 /// order cannot masquerade as ranking.
+/// #19572: a prefix `let` with a real before/after edit stays behind an
+/// `exposed` sibling on the same owner so Start here keeps a plain gap id.
+#[test]
+fn start_here_prefers_exposed_over_distinct_prefix_let_static_unknown() {
+    let mut unknown = finding_for_owner(
+        "finding:let-unknown",
+        "src/lib.rs",
+        9,
+        ExposureClass::StaticUnknown,
+        "version",
+    );
+    unknown.probe.expression = "let k = 2;".to_string();
+    unknown.probe.before = Some("let k = 5;".to_string());
+    unknown.probe.after = Some("let k = 2;".to_string());
+    let decisive = finding_for_owner(
+        "finding:field-exposed",
+        "src/lib.rs",
+        12,
+        ExposureClass::Exposed,
+        "version",
+    );
+    let output = test_output(vec![unknown, decisive]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("finding:field-exposed")
+    );
+    assert_eq!(triage.state, HumanTriageState::NoActionableGap);
+    let mut out = String::new();
+    render_human_triage(
+        &mut out,
+        &triage,
+        &output,
+        &RiprConfig::default(),
+        None,
+        CheckDiffProvenance::CommittedHistory,
+    );
+    assert!(!out.contains("static_unknown"), "{out}");
+}
+
 #[test]
 fn start_here_prefers_same_owner_exposed_over_production_static_unknown() {
     let unknown = finding_for_owner(
