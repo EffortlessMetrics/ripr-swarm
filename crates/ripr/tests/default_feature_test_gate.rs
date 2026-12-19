@@ -517,9 +517,7 @@ fn a_qualified_std_assert_eq_in_a_cfg_gated_mod_matches_bare_assert_eq_admission
 fn a_qualified_std_assert_eq_in_a_cfg_any_module_stays_uncredited() -> Result<(), String> {
     let lib =
         "#[cfg(any())]\nmod python;\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
-    let python = format!(
-        "#[cfg(test)]\nmod tests {{\n    #[test]\n    fn pins() {{\n        std::assert_eq!(crate::gate(10), true);\n    }}\n}}\n"
-    );
+    const PYTHON: &str = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn pins() {\n        std::assert_eq!(crate::gate(10), true);\n    }\n}\n";
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3,5 +3,5 @@ mod python;\n \n pub fn gate(value: u32) -> bool {\n-    10 <= value\n+    11 <= value\n }\n";
     let fixture = Fixture::with_files(&[
         (
@@ -527,7 +525,7 @@ fn a_qualified_std_assert_eq_in_a_cfg_any_module_stays_uncredited() -> Result<()
             "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         ),
         ("src/lib.rs", lib),
-        ("src/python.rs", &python),
+        ("src/python.rs", PYTHON),
         ("diff.patch", diff),
     ])?;
     let output = check_workspace(CheckInput {
