@@ -1817,7 +1817,7 @@ suite('Extension Smoke', () => {
   ];
   for (const [index, blockedStart] of blockedFindingStarts.entries()) {
     const blocked = blockedStart !== undefined;
-    test(`startCurrentRepair ${blockedStart ? blockedStart.name : 'keeps the no-gap message for a finding the server names no blocker for'}`, async function (this: Mocha.Context) {
+    test(`startCurrentRepair ${blockedStart ? blockedStart.name : 'says the finding has no repair when the server names no blocker (#19689)'}`, async function (this: Mocha.Context) {
       skipUnlessTrustedTestHost(this);
       const reason = blockedStart?.reason ?? '';
       const context = createControllerTestContext({
@@ -1879,10 +1879,13 @@ suite('Extension Smoke', () => {
           );
           assert.ok(!context.infoMessages.some((message) => message.includes('No current ripr repair gap')));
         } else {
+          // #19689: the finding is on the selected line, so the message names
+          // it and points at its hover instead of saying nothing is here.
           assert.ok(
-            context.infoMessages.some((message) => message === 'No current ripr repair gap is available near the active selection.'),
+            context.infoMessages.some((message) => message.startsWith('The ripr finding on this line is not a test gap ripr can turn into a repair, so there is no repair to start.')),
             context.infoMessages.join(' | ')
           );
+          assert.ok(!context.infoMessages.some((message) => message.includes('No current ripr repair gap')), context.infoMessages.join(' | '));
         }
       } finally {
         collection.dispose();
@@ -3135,6 +3138,44 @@ suite('Extension Smoke', () => {
       assert.ok(tooltip.includes('Interactive saves defer the spot inventory'), tooltip);
       assert.ok(
         tooltip.includes('Next safe action: Run ripr: Refresh Full Analysis to compute the full spot inventory.'),
+        tooltip
+      );
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('deferred status after a save still names findings the profile hides (#19689)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+
+      // A save defers spots on every run, so without the count here the
+      // hidden findings only showed after a full refresh (#19689 finding 4).
+      context.client.emitNotification('ripr/analysisStatus', {
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state: 'succeeded',
+        run_status: 'seams_deferred',
+        attempt_id: 'save-hidden',
+        snapshot_id: 'snapshot:save-hidden',
+        withheld_findings: { count: 2, preview_count: 0, gap_count: 2, classes: [], recovery_route: null }
+      });
+
+      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(
+        (context.status.backgroundColor as { id?: string } | undefined)?.id,
+        undefined,
+        'the after-save state keeps the default colour'
+      );
+      const tooltip = String(context.status.tooltip);
+      assert.ok(
+        tooltip.includes('ripr analysis completed; spot and gap evidence is deferred, and 2 finding(s) are hidden by the actionable diagnostic profile.'),
+        tooltip
+      );
+      assert.ok(
+        tooltip.includes('Next safe action: Run ripr: Refresh Full Analysis to compute the full spot inventory. To see the hidden findings, set ripr.diagnosticProfile to "full".'),
         tooltip
       );
     } finally {

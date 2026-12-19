@@ -333,6 +333,19 @@ fn hand_written_step_respects_the_stub_refusal() {
     );
 }
 
+#[test]
+fn same_output_refusal_does_not_offer_the_rejected_boundary_test() -> Result<(), String> {
+    let mut finding = test_finding("same-output");
+    finding.probe.family = ProbeFamily::Predicate;
+    let step = hand_written_test_step(&finding, TestStubRefusal::SameBoundaryOutput.reason(), true);
+    if !step.contains("if you find an input or observable side effect")
+        || step.contains("Write this test by hand")
+    {
+        return Err(step);
+    }
+    Ok(())
+}
+
 /// #2379: without confirmed reach, the hand-written step checks the existing
 /// tests first and makes the new test conditional; confirmed reach (and only
 /// that, not callee-only reach) keeps the direct instruction.

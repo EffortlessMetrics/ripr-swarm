@@ -1693,7 +1693,10 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `1.72`: the sole argument call of an `Err(..)` construction carries an
 /// `error_path` probe shape whatever its type is named (#18664); `1.71` facts
 /// give one only to payloads whose text contains `Error::`.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.72";
+/// `1.73`: only [`macro_binding_candidates`] skips method-shaped `.expect(..)`
+/// tokens; [`macro_binding_ambiguities`] keeps opaque `).expect(` captures
+/// uncertain (#7901); `1.72` facts may carry the stale binding.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.73";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live
@@ -1701,7 +1704,9 @@ pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.72";
 /// remaining audit budget on full-evidence JSON serialization.
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 20_000;
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str = "RIPR_REPO_SEAM_CACHE_LIMIT";
+#[cfg(test)]
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 100_000;
+#[cfg(test)]
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str =
     "RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS";
 /// Ordinary encoded single-entry or shard ceiling. Named store-path bound for
@@ -1934,12 +1939,14 @@ fn classified_seam_cache_store_limit_from_env(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn compact_classified_seam_cache_store_limit() -> Result<usize, String> {
     compact_classified_seam_cache_store_limit_from_env(std::env::var(
         COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV,
     ))
 }
 
+#[cfg(test)]
 fn compact_classified_seam_cache_store_limit_from_env(
     value: Result<String, std::env::VarError>,
 ) -> Result<usize, String> {
@@ -3203,6 +3210,7 @@ impl RepoSeamFactCache {
         self.store_compact_classified_seams_with_limit_and_fallback(key, seams, &[], store_limit)
     }
 
+    #[cfg(test)]
     pub(crate) fn store_compact_classified_seams_with_limit_and_fallback(
         &self,
         key: &RepoSeamCacheKey,

@@ -114,6 +114,110 @@ fn a_project_dir_narrows_its_patterns_and_jest_test_match_is_read() {
     );
 }
 
+/// #17404: date-fns `test.tp.ts` registers no test itself; it mocks the
+/// implementation and re-runs `test.ts`. A matched file that imports a test
+/// file is a test; one that imports only production code, a package, or a
+/// file that merely matches the pattern is not.
+#[test]
+fn a_matched_file_that_re_runs_a_test_file_is_a_test() {
+    let config = (
+        "vitest.config.ts",
+        "export default { test: { projects: [{ test: { dir: 'src', include: ['**/test.tp.ts'] } }] } };",
+    );
+    let rerun = "import { vi } from 'vitest';\n\
+                 import { tpyIsWeekend } from './index.tp.ts';\n\
+                 vi.mock(import('./index.ts'), () => ({ isWeekend: tpyIsWeekend }));\n\
+                 await import('./test.ts');\n";
+    assert_eq!(
+        added(
+            config,
+            &[
+                ("src/isWeekend/test.tp.ts", rerun),
+                ("src/isWeekend/test.ts", TEST_SOURCE),
+                ("src/isWeekend/index.ts", PRODUCT_SOURCE),
+                ("src/isWeekend/index.tp.ts", PRODUCT_SOURCE),
+                // Static import without an extension, of a convention test.
+                ("src/b/test.tp.ts", "import './test';\n"),
+                ("src/b/test.ts", TEST_SOURCE),
+                // Imports production code only (dynamic and static).
+                (
+                    "src/c/test.tp.ts",
+                    "import { x } from './index';\nawait import('./index.ts');\n",
+                ),
+                ("src/c/index.ts", PRODUCT_SOURCE),
+                // A package specifier that happens to end in `test`.
+                (
+                    "src/d/test.tp.ts",
+                    "import 'node:test';\nimport './nope/test';\n"
+                ),
+                // Imports a file that matches the pattern but registers
+                // nothing, so neither is a test.
+                ("src/e/test.tp.ts", "await import('../f/test.tp.ts');\n"),
+                ("src/f/test.tp.ts", PRODUCT_SOURCE),
+                // Imports a test, but the pattern does not name it.
+                ("other/test.tp.ts", "await import('./test.ts');\n"),
+                ("other/test.ts", TEST_SOURCE),
+                // Re-exports only, with no `import` keyword.
+                ("src/g/test.tp.ts", "export * from './test.ts';\n"),
+                ("src/g/test.ts", TEST_SOURCE),
+                ("src/h/test.tp.ts", "export { default } from './test';\n"),
+                ("src/h/test.ts", TEST_SOURCE),
+                // ESM TypeScript names the emitted `.js` of `test.ts`.
+                ("src/i/test.tp.ts", "await import('./test.js');\n"),
+                ("src/i/test.ts", TEST_SOURCE),
+                // Type-only imports and re-exports are erased: not tests.
+                (
+                    "src/j/test.tp.ts",
+                    "import type { Case } from './test';\nexport type * from './test.ts';\n\
+                     import { type Row } from './test.ts';\nexport type { T } from './test';\n",
+                ),
+                ("src/j/test.ts", TEST_SOURCE),
+            ],
+        ),
+        vec![
+            "src/b/test.tp.ts".to_string(),
+            "src/g/test.tp.ts".to_string(),
+            "src/h/test.tp.ts".to_string(),
+            "src/i/test.tp.ts".to_string(),
+            "src/isWeekend/test.tp.ts".to_string(),
+        ]
+    );
+}
+
+/// #17404 review: the convention predicate the caller passes is the seed
+/// for re-run imports. Diff mode passes one that honours Jest exclusions
+/// (#17556), so a name-only `scripts/test.js` that Jest does not run cannot
+/// make its importer a test.
+#[test]
+fn a_re_run_import_seeds_only_from_the_callers_test_predicate() {
+    let config = "jest.config.js";
+    let workspace = vec![
+        PathBuf::from(config),
+        PathBuf::from("src/a/runner.js"),
+        PathBuf::from("scripts/test.js"),
+    ];
+    let mut sources: HashMap<PathBuf, String> = HashMap::new();
+    sources.insert(
+        PathBuf::from(config),
+        "module.exports = { testMatch: ['<rootDir>/src/**/runner.js'] };".to_string(),
+    );
+    sources.insert(
+        PathBuf::from("src/a/runner.js"),
+        "import '../../scripts/test.js';\n".to_string(),
+    );
+    sources.insert(PathBuf::from("scripts/test.js"), PRODUCT_SOURCE.to_string());
+    let excluded =
+        |path: &Path| discovery::is_test_file(path) && path != Path::new("scripts/test.js");
+    assert!(runner_included_test_files(&workspace, &sources, excluded).is_empty());
+    // The same files with the raw convention predicate do seed it.
+    assert_eq!(
+        runner_included_test_files(&workspace, &sources, discovery::is_test_file)
+            .into_iter()
+            .collect::<Vec<_>>(),
+        vec!["src/a/runner.js".to_string()]
+    );
+}
+
 #[test]
 fn configs_whose_matching_cannot_be_bounded_add_nothing() {
     for config in [

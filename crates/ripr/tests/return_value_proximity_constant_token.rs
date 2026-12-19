@@ -699,3 +699,72 @@ fn a_path_written_assertion_is_read_by_its_operands_on_the_check_path() -> Resul
     }
     Ok(())
 }
+
+/// The repo `grip_class` of the inherent `Size::add` seam beside `extra`
+/// items, with only the `smoke` test calling it and `mib_constant` sharing the
+/// constant name (#19631).
+fn size_add_grip_beside(extra: &str) -> Result<String, String> {
+    let lib = format!(
+        "pub const MIB: u64 = 1_048_576;\n\npub struct Size(pub u64);\n\npub struct Meters(pub u64);\n\nimpl Size {{\n    pub fn add(&self, n: u64) -> Size {{\n        Size(self.0 + n * MIB)\n    }}\n}}\n\n{extra}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn smoke() {{\n        let _ = Size(1).add(2);\n    }}\n\n    #[test]\n    fn mib_constant() {{\n        let units = [1u64, 2];\n        assert_eq!(units.len() as u64 * MIB, 2_097_152);\n    }}\n}}\n"
+    );
+    let mut seams = repo_return_seams_in("Size::add", &lib)?;
+    seams.retain(|seam| {
+        seam["owner"]
+            .as_str()
+            .is_some_and(|owner| owner.contains("impl Size::add"))
+    });
+    match seams.as_slice() {
+        [seam] => seam_grip(seam),
+        _ => Err(format!("want one inherent Size::add seam: {seams:?}")),
+    }
+}
+
+/// #19631: an unrelated trait method that calls only another type's `add`
+/// (`u64::add`, or `Meters::add` where `Meters` has its own inherent `add`)
+/// cannot run the inherent `Size::add`, so it does not stand the
+/// constant-name rule down and `mib_constant` grips nothing.
+#[test]
+fn a_trait_method_calling_only_another_types_function_does_not_keep_the_repo_grip()
+-> Result<(), String> {
+    for extra in [
+        "use std::ops::Add;\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(u64::add(self.0, other.0))\n    }\n}",
+        "impl Meters {\n    pub fn add(&self, n: u64) -> Meters {\n        Meters(self.0 + n)\n    }\n}\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters::add(&self, other.0)\n    }\n}",
+    ] {
+        let grip = size_add_grip_beside(extra)?;
+        if grip == "strongly_gripped" {
+            return Err(format!("an unrelated `add` caller kept the grip:\n{extra}"));
+        }
+    }
+    Ok(())
+}
+
+/// #19631 controls: a trait method whose `add` call may run `Size::add` keeps
+/// the stand-down, so the earlier grip stays. A method call, `Size::add` or
+/// `Self::add` on the owner's type, an alias of the owner's type (also one
+/// named like a type whose inherent `add` sits in another module), a type
+/// with no inherent `add`, a same-named function that calls `add` again or a
+/// helper of the owner, a path to the owner not called in place, a helper of
+/// the owner passed as a function, and a macro in the caller each keep it.
+#[test]
+fn a_trait_method_that_may_reach_the_owner_keeps_the_repo_grip() -> Result<(), String> {
+    for extra in [
+        "impl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(Size(self.0).add(other.0).0)\n    }\n}",
+        "impl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(Size::add(&Size(self.0), other.0).0)\n    }\n}",
+        "impl std::ops::Mul<u64> for Size {\n    type Output = Size;\n    fn mul(self, n: u64) -> Size {\n        Self::add(&self, n)\n    }\n}",
+        "pub type Other = Size;\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(Other::add(&Size(self.0), other.0).0)\n    }\n}",
+        "impl Meters {\n    pub fn add(&self, n: u64) -> Meters {\n        Meters(Size(self.0).add(n).0)\n    }\n}\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters::add(&self, other.0)\n    }\n}",
+        "pub mod other {\n    pub struct Meters(pub u64);\n    impl Meters {\n        pub fn add(&self, n: u64) -> u64 {\n            self.0 + n\n        }\n    }\n}\n\npub mod b {\n    use super::Size as Meters;\n    pub struct W(pub u64);\n    impl std::ops::Mul for W {\n        type Output = W;\n        fn mul(self, o: W) -> W {\n            W(Meters::add(&Meters(self.0), o.0).0)\n        }\n    }\n}",
+        "pub trait Plus {\n    fn add(self, o: u64) -> u64;\n}\n\npub fn helper(n: u64) -> u64 {\n    Size(1).add(n).0\n}\n\nimpl Plus for u64 {\n    fn add(self, o: u64) -> u64 {\n        helper(o)\n    }\n}\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        Meters(u64::add(self.0, other.0))\n    }\n}",
+        "use std::ops::Add;\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        let f = Size::add;\n        let r = f(&Size(self.0), other.0);\n        Meters(u64::add(r.0, other.0))\n    }\n}",
+        "use std::ops::Add;\n\npub fn scale(x: u64) -> u64 {\n    Size(x).add(1).0\n}\n\npub fn apply(f: fn(u64) -> u64, x: u64) -> u64 {\n    f(x)\n}\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        let _ = u64::add(1, other.0);\n        Meters(apply(scale, self.0))\n    }\n}",
+        "use std::ops::Add;\n\nimpl std::ops::Mul for Meters {\n    type Output = Meters;\n    fn mul(self, other: Meters) -> Meters {\n        println!(\"{}\", other.0);\n        Meters(u64::add(self.0, other.0))\n    }\n}",
+    ] {
+        let grip = size_add_grip_beside(extra)?;
+        if grip != "strongly_gripped" {
+            return Err(format!(
+                "read {grip}, want the stand-down's strongly_gripped:\n{extra}"
+            ));
+        }
+    }
+    Ok(())
+}

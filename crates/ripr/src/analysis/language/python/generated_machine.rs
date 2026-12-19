@@ -305,6 +305,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         file: file.to_path_buf(),
         line: machine.line,
         body_text: machine.body_text.clone(),
+        dead_ranges: Vec::new(),
         imports: machine.imports.clone(),
         decorators: Vec::new(),
         activation_controls: Vec::new(),
@@ -324,6 +325,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),
         constant_rebinding: Default::default(),
+        taken_exit: None,
         doctest_example: false,
     }
 }

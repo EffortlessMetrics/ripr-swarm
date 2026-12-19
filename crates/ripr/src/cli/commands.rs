@@ -116,7 +116,7 @@ pub(super) use config_command::config;
 /// typed spelling and the cwd guard; an absolute output is the caller's choice.
 /// A root that is not a directory is left for the command's own root check,
 /// which names it and says what to pass.
-fn anchor_contained_output(root: &Path, out: &Path) -> Result<PathBuf, String> {
+pub(super) fn anchor_contained_output(root: &Path, out: &Path) -> Result<PathBuf, String> {
     let at_cwd = root.as_os_str().is_empty() || root == Path::new(".");
     if !out.is_absolute() && !at_cwd && root.is_dir() {
         crate::atomic_file::ensure_relative_output_contained_in(root, out)?;

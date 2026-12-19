@@ -748,6 +748,14 @@ says so, because those tests are not in `structuredContent` either. A test
 with no oracle reads `none` after its colon. `changed`
 falls back to the expression when `before` or `after` is absent and adds `arm
 result: <result>` when the document carries `changed_behavior.arm_result`.
+The first line's `owner=` reads `causal_attribution.owner`. A finding with no
+canonical gap, such as every TypeScript and Python preview finding, has no
+causal attribution, so `ripr_get_gap` names its owner as
+`changed_behavior.owner` (the producer's probe owner with its `path::` prefix
+dropped, absent when none was recorded) and the brief falls back to it
+(#19768). `ripr_prepare_repair` copies `changed_behavior` whole, so the key
+appears there too. Gaps with a canonical owner do not carry it, so their
+evidence digest is unchanged. The `ripr_list_gaps` brief prints no owner.
 `missing` falls back to the producer's `missing` prose when no discriminator is
 listed, and says `missing: none listed` when neither exists. A gap with no
 related test says `test: none related`, and a document with neither the

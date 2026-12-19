@@ -36,3 +36,29 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_predicate_parameter_token_passthrough_field_no_exposed_credit (3)
+
+Reason:
+RIPR-SPEC-0238: #17850 reads DecodeError("bad", doc, 1) as a constructor boundary row; pos 1 < len(doc) under both versions, so the stop reason is boundary_input_not_matched; class stays weakly_exposed
+
+Command:
+`cargo xtask goldens bless python_predicate_parameter_token_passthrough_field_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_predicate_parameter_token_passthrough_field_no_exposed_credit (4)
+
+Reason:
+RIPR-SPEC-0108: constructor rows abstain when __init__ passes self to a call (ValueError.__init__(self, ...)); reading returns to main's weakly_exposed without the unmatched cap
+
+Command:
+`cargo xtask goldens bless python_predicate_parameter_token_passthrough_field_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

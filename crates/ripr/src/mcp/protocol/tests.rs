@@ -643,6 +643,55 @@ fn brief_gap_text_carries_the_test_author_facts_and_drops_bulk_evidence() -> Res
     Ok(())
 }
 
+/// #19768: a preview finding has no causal attribution, so the brief names
+/// the probe owner from `changed_behavior.owner`; a canonical owner wins.
+#[test]
+fn brief_gap_text_names_the_probe_owner_when_no_causal_attribution() -> Result<(), String> {
+    let preview = json!({
+        "schema_version": "ripr-mcp-gap-v1",
+        "snapshot_id": "snapshot-123",
+        "item": {
+            "canonical_id": "probe:a", "class": "weakly_exposed",
+            "location": {"file": "src/lru.ts", "line": 13},
+            "causal_attribution": null,
+            "changed_behavior": {"expression": "x > y", "owner": "insert"},
+        },
+    });
+    let text = brief_text_of(preview)?;
+    if !text.contains("ripr gap: weakly_exposed src/lru.ts:13 owner=insert.") {
+        return Err(format!("probe owner not named: {text}"));
+    }
+    let null_owner = json!({
+        "schema_version": "ripr-mcp-gap-v1",
+        "snapshot_id": "snapshot-123",
+        "item": {
+            "canonical_id": "gap:b", "class": "weakly_exposed",
+            "location": {"file": "src/lru.ts", "line": 13},
+            "causal_attribution": {"owner": null},
+            "changed_behavior": {"expression": "x > y", "owner": "insert"},
+        },
+    });
+    let text = brief_text_of(null_owner)?;
+    if !text.contains("owner=insert.") {
+        return Err(format!("null canonical owner hid the probe owner: {text}"));
+    }
+    let canonical = json!({
+        "schema_version": "ripr-mcp-gap-v1",
+        "snapshot_id": "snapshot-123",
+        "item": {
+            "canonical_id": "gap:a", "class": "weakly_exposed",
+            "location": {"file": "src/lib.rs", "line": 2},
+            "causal_attribution": {"owner": "levy"},
+            "changed_behavior": {"expression": "x > y", "owner": "other"},
+        },
+    });
+    let text = brief_text_of(canonical)?;
+    if !text.contains("owner=levy.") {
+        return Err(format!("canonical owner not preferred: {text}"));
+    }
+    Ok(())
+}
+
 /// Discriminating negatives for the gap brief: absent facts are marked,
 /// never invented; long lists say how many stay structured; a hostile
 /// string cannot forge a line; and a gap-schema document without an
