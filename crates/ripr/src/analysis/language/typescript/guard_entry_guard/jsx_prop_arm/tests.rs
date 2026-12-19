@@ -138,7 +138,7 @@ fn refuses_a_defaulted_renamed_or_reused_prop() {
         assert_eq!(
             arm(&owner, line_new, line_old),
             None,
-            format!("`{reserved}` is kept by React, not passed as a destructured prop")
+            "`{reserved}` is kept by React, not passed as a destructured prop"
         );
     }
     let renamed = BTN.replace("({ loading }", "({ busy: loading }");
