@@ -36,22 +36,33 @@
 //! Not seen: a subclass in another module that replaces the attribute, and
 //! an attribute store another module makes.
 
-use std::collections::HashMap;
-
 use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
+use std::collections::HashMap;
 
+use super::PythonImport;
 use super::module_callees::{own_scope_binds, own_scope_expressions};
 use super::module_constants::{
     nested_scope_may_bind, visit_exprs_in_statements, visit_statements, walk_expr,
 };
 
+fn imported_class_symbol(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_uppercase())
+        && name.chars().any(|ch| ch.is_ascii_lowercase())
+}
+
 /// For each function (`name`) or method (`Class.name`) of the module, the
 /// `Class.method` names it calls through an attribute of a typed receiver.
+/// Callee on a class imported from another module: `{source_module}::{Class.method}`.
+pub(super) const RECEIVER_IMPORT_CALLEE_SEP: &str = "::";
+
 /// Sorted and without duplicates; a function with none is absent.
 pub(super) fn receiver_method_callees(
     module: &[Stmt],
     module_rebound_names: &[String],
+    imports: &[PythonImport],
 ) -> HashMap<String, Vec<String>> {
     let mut found = HashMap::new();
     if module_rebound_names.iter().any(|name| name == "*") {
@@ -193,37 +204,42 @@ pub(super) fn receiver_method_callees(
             }
         }
     }
-    // Classes imported once by name (`from pkg.textwrap import TextWrapper`) may
-    // be constructed as locals the same way as classes defined in this module
-    // (#11914 click `wrap_text` shape).
-    let mut imported_classes: HashMap<String, usize> = HashMap::new();
-    visit_statements(module, &mut |stmt| {
-        let Stmt::ImportFrom(import) = stmt else {
-            return;
-        };
-        if !import.level.is_none_or(|level| level.to_u32() == 0) {
-            return;
+    // Classes imported once by name (`from pkg.textwrap import TextWrapper`,
+    // including relative `from ._textwrap import TextWrapper`) may be
+    // constructed as locals the same way as classes of this module (#11914).
+    // The import's resolved `source_module` is recorded on each callee so a
+    // stdlib or third-party `TextWrapper` cannot credit an unrelated owner.
+    let mut import_counts: HashMap<String, usize> = HashMap::new();
+    let mut imported_bindings: HashMap<String, (String, String)> = HashMap::new();
+    for import in imports {
+        if import.source_module.is_empty() {
+            continue;
         }
-        for alias in &import.names {
-            if alias.name.as_str() == "*" {
-                continue;
-            }
-            let local = alias
-                .asname
-                .as_ref()
-                .map(|name| name.to_string())
-                .unwrap_or_else(|| alias.name.to_string());
-            if local
-                .chars()
-                .next()
-                .is_some_and(|ch| ch.is_ascii_uppercase())
-                && local.chars().any(|ch| ch.is_ascii_lowercase())
-            {
-                *imported_classes.entry(local).or_default() += 1;
-            }
+        if !imported_class_symbol(import.imported.as_str()) {
+            continue;
         }
-    });
-    imported_classes.retain(|_, count| *count == 1);
+        let local = import.alias.clone();
+        if module_rebound_names.iter().any(|rebound| rebound == &local) {
+            continue;
+        }
+        *import_counts.entry(local.clone()).or_default() += 1;
+        imported_bindings.insert(
+            local,
+            (import.source_module.clone(), import.imported.clone()),
+        );
+    }
+    imported_bindings.retain(|local, _| import_counts.get(local) == Some(&1));
+
+    let push_callee = |callees: &mut Vec<String>, receiver_class: &str, method_name: &str| {
+        if classes.contains_key(receiver_class) {
+            callees.push(format!("{receiver_class}.{method_name}"));
+        } else if let Some((source_module, imported_class)) = imported_bindings.get(receiver_class)
+        {
+            callees.push(format!(
+                "{source_module}{RECEIVER_IMPORT_CALLEE_SEP}{imported_class}.{method_name}"
+            ));
+        }
+    };
 
     let callable_method = |class: &str, method: &str| {
         if classes.get(class).is_some_and(|class| {
@@ -231,7 +247,7 @@ pub(super) fn receiver_method_callees(
         }) {
             return true;
         }
-        imported_classes.contains_key(class) && !stores.contains_key(method)
+        imported_bindings.contains_key(class) && !stores.contains_key(method)
     };
     let mut scan = |qualified: String,
                     args: &ast::Arguments,
@@ -304,7 +320,7 @@ pub(super) fn receiver_method_callees(
                 .get_key_value(constructed_name)
                 .map(|(class, _)| *class)
                 .or_else(|| {
-                    imported_classes
+                    imported_bindings
                         .contains_key(constructed_name)
                         .then_some(constructed_name)
                 });
@@ -389,7 +405,7 @@ pub(super) fn receiver_method_callees(
                         return;
                     };
                     if callable_method(receiver_class, method_name) {
-                        callees.push(format!("{receiver_class}.{method_name}"));
+                        push_callee(&mut callees, receiver_class, method_name);
                     }
                 }
                 Expr::Attribute(attribute) => {
@@ -410,7 +426,7 @@ pub(super) fn receiver_method_callees(
                         return;
                     };
                     if callable_method(constructed, method_name) {
-                        callees.push(format!("{constructed}.{method_name}"));
+                        push_callee(&mut callees, constructed, method_name);
                     }
                 }
                 _ => {}

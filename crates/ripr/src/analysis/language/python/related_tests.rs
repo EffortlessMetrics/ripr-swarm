@@ -727,6 +727,35 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     found
 }
 
+/// Whether a [`receiver_method_callees`] entry names `owner`. An unqualified
+/// `Class.method` callee is trusted only when `caller_file` is `owner.file`;
+/// an import-qualified `M::Class.method` must match `owner` under
+/// [`import_source_module_matches_owner`].
+fn receiver_import_method_callee_names_owner(
+    callee: &str,
+    owner: &PythonOwner,
+    caller_file: &Path,
+) -> bool {
+    use super::receiver_attribute_calls::RECEIVER_IMPORT_CALLEE_SEP;
+
+    let (qualified, source_module) = match callee.split_once(RECEIVER_IMPORT_CALLEE_SEP) {
+        Some((module_path, rest)) => (rest, Some(module_path)),
+        None => (callee, None),
+    };
+    if qualified != owner.qualified_name {
+        return false;
+    }
+    let Some(module_path) = source_module else {
+        return caller_file == owner.file;
+    };
+    let import = PythonImport {
+        alias: String::new(),
+        imported: owner.class_path.clone(),
+        source_module: module_path.to_string(),
+    };
+    import_source_module_matches_owner(&import, owner, caller_file)
+}
+
 /// The functions of the owner's module that call the method `owner` through
 /// an attribute of a typed receiver (`receiver_method_callees`, #19633), and
 /// the callers the helper walk finds above each that is a top-level function
@@ -758,7 +787,7 @@ fn receiver_attribute_caller_chain<'o>(
             .class_facts
             .receiver_method_callees
             .iter()
-            .any(|callee| callee == &owner.qualified_name)
+            .any(|callee| receiver_import_method_callee_names_owner(callee, owner, &candidate.file))
         {
             direct.push(candidate);
         }
@@ -774,7 +803,7 @@ fn receiver_attribute_caller_chain<'o>(
             .class_facts
             .receiver_method_callees
             .iter()
-            .any(|callee| callee == &owner.qualified_name)
+            .any(|callee| receiver_import_method_callee_names_owner(callee, owner, &candidate.file))
             && !direct.iter().any(|seen| std::ptr::eq(*seen, candidate))
         {
             direct.push(candidate);
