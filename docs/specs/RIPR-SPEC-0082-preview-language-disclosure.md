@@ -391,8 +391,8 @@ line as printed, runs `ripr config validate`, and reruns the check),
 
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::the_single_package_root_hint_says_sibling_package_tests_are_not_read`
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::changes_in_two_packages_name_both_and_offer_no_single_root`
-- `crates/ripr/tests/python_nested_packages_parity.rs::json_agent_and_pilot_agree_on_single_nested_package_root`
-- `crates/ripr/tests/python_nested_packages_parity.rs::multi_package_changes_omit_suggested_root_in_json_and_agent`
+- `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::json_agent_and_pilot_agree_on_single_nested_package_root`
+- `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::multi_package_changes_omit_suggested_root_in_json_and_agent`
 - `crates/ripr/src/output/nested_python_preview/tests.rs`
 - `crates/ripr/src/lsp/state/tests.rs::unavailable_adapter_nested_python_disclosure_uses_session_root`
 - `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_typescript_files_in_scope`

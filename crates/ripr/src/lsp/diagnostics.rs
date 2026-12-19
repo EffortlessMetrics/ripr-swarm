@@ -1067,11 +1067,16 @@ fn push_unlisted_language_not_analyzed(
             .unavailable_adapter
             .nested_python_disclosure(&snapshot.root)
             .map(|disclosure| disclosure.lsp_notice_suffix());
+        let suffix = if language == crate::domain::LanguageId::Python {
+            nested_suffix.as_deref()
+        } else {
+            None
+        };
         diagnostics.push(language_not_analyzed_diagnostic(
             language,
             &relative.to_string_lossy().replace('\\', "/"),
             &super::config::LspAnalysisConfig::default(),
-            nested_suffix.as_deref(),
+            suffix,
         ));
     }
 }

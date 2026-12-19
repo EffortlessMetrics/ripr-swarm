@@ -23,8 +23,13 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -93,15 +98,23 @@ impl Repo {
     ) -> Result<(serde_json::Value, serde_json::Value), String> {
         let diff_path = self.base.join("change.diff");
         write(&diff_path, diff.as_bytes())?;
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(["check", "--mode", mode, "--root"])
-            .arg(&self.root)
-            .arg("--diff")
-            .arg(&diff_path)
-            .args(["--format", "json"])
-            .env("RIPR_CACHE_DIR", self.base.join("cache"))
-            .output()
-            .map_err(|e| format!("run ripr check: {e}"))?;
+        let cache_dir = self.base.join("cache");
+        let cache_dir = cache_dir.to_string_lossy();
+        let output = ripr_output(
+            None,
+            &[
+                "check",
+                "--mode",
+                mode,
+                "--root",
+                self.root.to_str().ok_or("root path is not UTF-8")?,
+                "--diff",
+                diff_path.to_str().ok_or("diff path is not UTF-8")?,
+                "--format",
+                "json",
+            ],
+            &[("RIPR_CACHE_DIR", cache_dir.as_ref())],
+        )?;
         if !output.status.success() {
             return Err(format!(
                 "ripr check failed: {}\n{}",
@@ -128,6 +141,38 @@ impl Drop for Repo {
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::write(path, bytes).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn write_text(path: &Path, text: &str) -> Result<(), String> {
+    write(path, text.as_bytes())
+}
+
+/// Single `Command::new` site for this integration target (process allowlist).
+fn ripr_output(cwd: Option<&Path>, args: &[&str], env: &[(&str, &str)]) -> Result<Output, String> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    command.args(args);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    command
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))
+}
+
+fn ripr_stdout_at_root(root: &Path, args: &[&str]) -> Result<String, String> {
+    let output = ripr_output(Some(root), args, &[("NO_COLOR", "1")])?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr {:?} failed: {}\n{}",
+            args,
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn names_sentinel(outcome: &serde_json::Value) -> bool {
@@ -232,4 +277,180 @@ fn rust_diff_on_mixed_preview_fixture_still_reaches_the_sentinel() -> Result<(),
         "the sentinel is invisible on the mixed fixture, so the preview-language test proves nothing: {outcome}"
     );
     Ok(())
+}
+
+/// Two nested `pyproject.toml` packages under one root with default Rust-only
+/// config (#13761 parity with human/JSON/agent/pilot surfaces).
+#[cfg(feature = "lang-python")]
+fn materialize_nested_python_packages_monorepo(
+    label: &str,
+) -> Result<(TempDirGuard, PathBuf), String> {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-preview-nested-packages-{label}-{}-{id}",
+        std::process::id()
+    ));
+    let guard = TempDirGuard(root.clone());
+    for (path, text) in [
+        (
+            "libs/a/pyproject.toml",
+            "[project]\nname = \"liba\"\nversion = \"0.0.0\"\n",
+        ),
+        ("libs/a/liba/__init__.py", ""),
+        (
+            "libs/a/liba/mathx.py",
+            "def is_adult(age):\n    return age >= 18\n",
+        ),
+        (
+            "libs/b/pyproject.toml",
+            "[project]\nname = \"libb\"\nversion = \"0.0.0\"\n",
+        ),
+        ("libs/b/libb/__init__.py", ""),
+        (
+            "libs/b/libb/ship.py",
+            "def heavy(weight):\n    return weight > 10\n",
+        ),
+    ] {
+        let file = root.join(path);
+        if let Some(parent) = file.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("create {path}: {error}"))?;
+        }
+        write_text(&file, text)?;
+    }
+    fixture_git_ok(&root, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    fixture_git_ok(&root, &["config", "commit.gpgsign", "false"])?;
+    fixture_git_ok(&root, &["config", "user.name", "fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@example.invalid"])?;
+    fixture_git_ok(&root, &["add", "-A"])?;
+    fixture_git_ok(&root, &["commit", "-q", "-m", "init"])?;
+    Ok((guard, root))
+}
+
+/// #13761: JSON, agent and pilot agree when one nested package owns the change.
+#[cfg(feature = "lang-python")]
+#[test]
+fn json_agent_and_pilot_agree_on_single_nested_package_root() -> Result<(), String> {
+    let (_guard, root) = materialize_nested_python_packages_monorepo("single")?;
+    write_text(
+        &root.join("libs/b/libb/ship.py"),
+        "def heavy(weight):\n    return weight > 12\n",
+    )?;
+    let json = ripr_stdout_at_root(
+        &root,
+        &[
+            "check",
+            "--root",
+            ".",
+            "--worktree",
+            "--base",
+            "HEAD",
+            "--format",
+            "json",
+        ],
+    )?;
+    let report: serde_json::Value =
+        serde_json::from_str(&json).map_err(|error| format!("json parse: {error}"))?;
+    let row = &report["preview_languages"][0];
+    assert_eq!(row["language"], "python");
+    assert_eq!(
+        row["nested_packages"],
+        serde_json::json!(["libs/a", "libs/b"])
+    );
+    assert_eq!(
+        row["nested_packages_with_changes"],
+        serde_json::json!(["libs/b"])
+    );
+    let suggested = row["suggested_check_root"]
+        .as_str()
+        .ok_or("missing suggested_check_root")?;
+    assert!(
+        suggested.ends_with("/libs/b") || suggested.ends_with("\\libs\\b"),
+        "got {suggested}"
+    );
+
+    let agent = ripr_stdout_at_root(
+        &root,
+        &[
+            "check",
+            "--root",
+            ".",
+            "--worktree",
+            "--base",
+            "HEAD",
+            "--format",
+            "agent",
+        ],
+    )?;
+    assert!(agent.contains("preview_python_nested_packages=libs/a,libs/b\n"));
+    assert!(agent.contains("preview_python_nested_changed=libs/b\n"));
+    assert!(agent.contains("preview_python_check_root="));
+
+    let pilot = ripr_stdout_at_root(&root, &["pilot", "--root", "."])?;
+    assert!(
+        pilot.contains("libs/b") && pilot.contains("ripr check --root"),
+        "pilot should route Python check to the nested package; got:\n{pilot}"
+    );
+    Ok(())
+}
+
+/// #13761: multiple changed packages omit `suggested_check_root` in JSON/agent.
+#[cfg(feature = "lang-python")]
+#[test]
+fn multi_package_changes_omit_suggested_root_in_json_and_agent() -> Result<(), String> {
+    let (_guard, root) = materialize_nested_python_packages_monorepo("multi")?;
+    write_text(
+        &root.join("libs/a/liba/mathx.py"),
+        "def is_adult(age):\n    return age > 18\n",
+    )?;
+    write_text(
+        &root.join("libs/b/libb/ship.py"),
+        "def heavy(weight):\n    return weight > 12\n",
+    )?;
+    let json = ripr_stdout_at_root(
+        &root,
+        &[
+            "check",
+            "--root",
+            ".",
+            "--worktree",
+            "--base",
+            "HEAD",
+            "--format",
+            "json",
+        ],
+    )?;
+    let report: serde_json::Value =
+        serde_json::from_str(&json).map_err(|error| format!("json parse: {error}"))?;
+    let row = &report["preview_languages"][0];
+    assert_eq!(
+        row["nested_packages_with_changes"],
+        serde_json::json!(["libs/a", "libs/b"])
+    );
+    assert!(row.get("suggested_check_root").is_none());
+
+    let agent = ripr_stdout_at_root(
+        &root,
+        &[
+            "check",
+            "--root",
+            ".",
+            "--worktree",
+            "--base",
+            "HEAD",
+            "--format",
+            "agent",
+        ],
+    )?;
+    assert!(agent.contains("preview_python_nested_changed=libs/a,libs/b\n"));
+    assert!(!agent.contains("preview_python_check_root="));
+    Ok(())
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }

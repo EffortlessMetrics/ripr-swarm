@@ -1,2 +1,0 @@
-crates/ripr/tests/python_nested_packages_parity.rs|Command::new|2|cli-tests|#13761: runs git and the built ripr binary in an isolated temp two-package Python monorepo for JSON, agent and pilot parity checks.
-crates/ripr/tests/python_nested_packages_parity.rs|use std::process::Command|1|cli-tests|#13761: imports Command for the isolated nested-packages parity integration tests.
