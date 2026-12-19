@@ -1626,16 +1626,28 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let manifest = std::fs::read_to_string(fixture.join("input/Cargo.toml"))
         .map_err(|error| error.to_string())?;
-    let source = format!(
+    let imported = format!(
         "{production}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    use pretty_assertions::assert_eq;\n    #[test]\n    fn checks() {{\n        assert_eq!(weight(4), 12);\n    }}\n}}\n"
     );
-    for (case, dependency, exposed) in [
-        ("registry", "pretty_assertions = \"1\"", true),
-        (
-            "renamed_package",
-            "pretty_assertions = { package = \"fake-assertions\", path = \"../fake\" }",
-            false,
-        ),
+    // #19683: the path-qualified spelling passes the same manifest authority.
+    // A glob import could bind the root from another file (#7641), so the
+    // owner is imported by name.
+    let qualified = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    #[test]\n    fn checks() {{\n        pretty_assertions::assert_eq!(weight(4), 12);\n    }}\n}}\n"
+    );
+    let sibling = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    #[test]\n    fn checks() {{\n        pretty_assertions::assert_eq!(1, 1);\n        assert_eq!(weight(4), 12);\n    }}\n}}\n"
+    );
+    let registry = "pretty_assertions = \"1\"";
+    let renamed = "pretty_assertions = { package = \"fake-assertions\", path = \"../fake\" }";
+    for (case, source, dependency, exposed) in [
+        ("registry", &imported, registry, true),
+        ("renamed_package", &imported, renamed, false),
+        ("qualified_registry", &qualified, registry, true),
+        ("qualified_renamed_package", &qualified, renamed, false),
+        // An unverified qualified call anywhere in the test may expand to an
+        // early return, so the later standard assertion earns no credit.
+        ("qualified_unverified_sibling", &sibling, renamed, false),
     ] {
         // The fake package sits outside the analyzed root, as a registry or
         // path dependency would.
@@ -1653,7 +1665,7 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
             // `[workspace]` keeps an enclosing checkout from claiming it.
             &format!("{manifest}\n[workspace]\n\n[dev-dependencies]\n{dependency}\n"),
         )?;
-        write(root.join("src/lib.rs"), &source)?;
+        write(root.join("src/lib.rs"), source)?;
         write(
             fake.join("Cargo.toml"),
             "[package]\nname = \"fake-assertions\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -1681,9 +1693,10 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
             "{case}: {}",
             findings[0]["classification"]
         );
-        if exposed {
+        if exposed || case == "qualified_unverified_sibling" {
             // Running the registry case needs the network; the shipped crate
-            // panics exactly when the standard macro does.
+            // panics exactly when the standard macro does. The sibling case
+            // is unproven, not wrong: this fake macro does not return early.
             continue;
         }
         // Offline: the renamed package resolves from its path.

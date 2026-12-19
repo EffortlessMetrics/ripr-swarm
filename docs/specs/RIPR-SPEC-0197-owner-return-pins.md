@@ -249,8 +249,15 @@ wrong credits.
    dependency to the name, and every file on the test's module path keeps
    the root available (no `#![no_std]` without `extern crate std`). Never
    `assert_ne!`, `debug_assert_eq!`, another drop-in or crate-specific
-   qualified `assert_eq!` (`pretty_assertions::assert_eq!`, which needs a
-   manifest check) or a `*_assert_eq!`. Its oracle kind is exact-value,
+   qualified `assert_eq!` (except `pretty_assertions::assert_eq!`, below) or
+   a `*_assert_eq!`. `pretty_assertions::assert_eq!` called by path (#19683)
+   counts on the same terms as `use pretty_assertions::assert_eq;`: the file
+   has no module, import, `extern crate` rename or item-position macro call
+   that could bind the root, and no glob import; and the crate name passes
+   the manifest check below. Every path-qualified `pretty_assertions`
+   assertion in the file must pass that check, not only the credited one,
+   because an unverified one may expand to an early return. A doc example
+   has no manifest check of its own, so it stays refused there. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The
