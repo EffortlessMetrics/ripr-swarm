@@ -128,6 +128,21 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     (
+        "python_constructor_raise_async_post_init_no_credit",
+        Orthogonal,
+        1,
+    ),
+    (
+        "python_constructor_raise_generator_post_init_no_credit",
+        Orthogonal,
+        1,
+    ),
+    (
+        "python_constructor_raise_shadowed_dataclass_no_credit",
+        Orthogonal,
+        1,
+    ),
+    (
         "python_constructor_raise_sibling_assertion_no_credit",
         Orthogonal,
         1,
@@ -262,7 +277,17 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         Orthogonal,
         1,
     ),
+    (
+        "python_method_result_local_decimal_key_sibling_weak",
+        Orthogonal,
+        1,
+    ),
     ("python_method_result_local_hex_key_weak", Orthogonal, 1),
+    (
+        "python_method_result_local_nested_member_sibling_weak",
+        Orthogonal,
+        1,
+    ),
     (
         "python_method_result_local_nested_sibling_key_weak",
         Orthogonal,
@@ -306,6 +331,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_pytest_raises", NoStrongOracle, 1),
+    (
+        "python_raise_line_argument_call_no_credit",
+        FamilySelection,
+        1,
+    ),
     (
         "python_raises_bare_owner_outside_body_no_credit",
         Orthogonal,

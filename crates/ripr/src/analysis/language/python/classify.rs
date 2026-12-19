@@ -50,7 +50,8 @@ use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
-    classify_sink_alignment_prepared, enclosing_literal_pair, sink_alignment_and_rows,
+    classify_sink_alignment_prepared, enclosing_literal_pair, owner_global_names,
+    sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
@@ -1091,6 +1092,9 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
     });
+    let module_globals = owner_source
+        .map(|source| owner_global_names(source, owner))
+        .unwrap_or_default();
     // Only the owner-result branch reads this, for a method owner's changed
     // predicate; skip the parse for every other line.
     let feeds_return = matches!(
@@ -1142,6 +1146,7 @@ fn classify_change_for_owner_inner<'a>(
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            module_globals: &module_globals,
             feeds_return,
             unreturned_field_store,
         },
@@ -2058,18 +2063,24 @@ fn classify_change_for_owner_inner<'a>(
             )
             .or_else(|| {
                 // #18850: the expected message is none the owner raises, and
-                // an argument call evaluated first can raise it instead.
-                matches!(family, ProbeFamily::Predicate)
-                    .then(|| {
-                        message_pin::argument_raise::python_argument_raise_gap(
-                            owner,
-                            owner_source,
-                            line,
-                            &related_candidates,
-                            &focus,
-                        )
-                    })
-                    .flatten()
+                // an argument call evaluated first can raise it instead. A
+                // changed raise line (#19721) also counts its old message.
+                use message_pin::argument_raise::ChangedLine;
+                let changed = match family {
+                    ProbeFamily::Predicate => Some(ChangedLine::Guard),
+                    ProbeFamily::ErrorPath => {
+                        old_line_text.map(|old_line_text| ChangedLine::Raise { old_line_text })
+                    }
+                    _ => None,
+                }?;
+                message_pin::argument_raise::python_argument_raise_gap(
+                    owner,
+                    owner_source,
+                    line,
+                    changed,
+                    &related_candidates,
+                    &focus,
+                )
             })
             .or_else(|| {
                 // #15356: a raised-class swap that no assertion names exactly.
@@ -2883,6 +2894,7 @@ fn classify_change_for_owner_inner<'a>(
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
+                module_globals: &module_globals,
                 feeds_return,
                 unreturned_field_store,
             },
@@ -3611,6 +3623,7 @@ fn classify_change_for_owner_inner<'a>(
             line_facts,
             feeds_return,
             literal_pair: literal_pair.as_ref(),
+            module_globals: &module_globals,
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,
             focus: &focus,
