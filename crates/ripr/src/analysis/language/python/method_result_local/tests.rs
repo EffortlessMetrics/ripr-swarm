@@ -539,6 +539,265 @@ fn a_nested_key_selects_only_the_key_that_holds_it() -> Result<(), String> {
     Ok(())
 }
 
+fn selectors_in(owner_source: &str, line: usize, old: &str) -> Result<Option<Vec<String>>, String> {
+    let owners = extract_owners(Path::new("src/view.py"), owner_source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let text = owner_source
+        .lines()
+        .nth(line - 1)
+        .ok_or("expected the line")?;
+    Ok(changed_result_selectors(
+        Some(owner_source),
+        owner,
+        line,
+        text,
+        Some(old),
+    ))
+}
+
+/// #19801: a key the changed line writes and a later write replaces before
+/// the return never reaches the result; the empty list says so.
+#[test]
+fn a_key_replaced_by_a_later_write_is_not_selected() -> Result<(), String> {
+    let cases: [(&str, usize, &str, Option<Vec<String>>); 7] = [
+        // A later duplicate key in the same display wins.
+        (
+            "class View:\n    def build(self):\n        return {'k': [7, 8], 'k': [1]}\n",
+            3,
+            "        return {'k': [8, 7], 'k': [1]}",
+            Some(vec![]),
+        ),
+        // The last duplicate is the changed one: it reaches the result.
+        (
+            "class View:\n    def build(self):\n        return {'k': [1], 'k': [7, 8]}\n",
+            3,
+            "        return {'k': [1], 'k': [8, 7]}",
+            Some(vec!["k".to_string()]),
+        ),
+        // A duplicate key on a later line of the same display.
+        (
+            "class View:\n    def build(self):\n        return {\n            'k': [7, 8],\n            'j': 1,\n            'k': [1],\n        }\n",
+            4,
+            "            'k': [8, 7],",
+            Some(vec![]),
+        ),
+        // A later plain store into the built name.
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8], 'j': 1}\n        r['k'] = [9]\n        return r\n",
+            3,
+            "        r = {'k': [8, 7], 'j': 1}",
+            Some(vec![]),
+        ),
+        // Integer subscript stores, and a store after the changed branch.
+        (
+            "class View:\n    def build(self, flag):\n        r = {}\n        if flag:\n            r[16] = [7, 8]\n        r[16] = [9]\n        return r\n",
+            5,
+            "            r[16] = [8, 7]",
+            Some(vec![]),
+        ),
+        // A later store whose value reads the name carries the change.
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = r['k'] + [9]\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+            Some(vec!["k".to_string()]),
+        ),
+        // A store into another name replaces nothing.
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        other = {}\n        other['k'] = [9]\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+            Some(vec!["k".to_string()]),
+        ),
+    ];
+    for (source, line, old, expected) in cases {
+        assert_eq!(selectors_in(source, line, old)?, expected, "{source}");
+    }
+    Ok(())
+}
+
+/// #19801: a later store that some path skips does not replace the key: a
+/// sibling branch, a store inside a later branch, a store after an early
+/// return, or a store after the name escapes to an alias.
+#[test]
+fn a_later_store_some_path_skips_does_not_replace_the_key() -> Result<(), String> {
+    let kept = Some(vec!["k".to_string()]);
+    let cases: [(&str, usize, &str); 4] = [
+        (
+            "class View:\n    def build(self, flag):\n        r = {}\n        if flag:\n            r['k'] = [7, 8]\n        else:\n            r['k'] = [9]\n        return r\n",
+            5,
+            "            r['k'] = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self, flag):\n        r = {'k': [7, 8]}\n        if flag:\n            r['k'] = [9]\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self, flag):\n        r = {'k': [7, 8]}\n        if flag:\n            return r\n        r['k'] = [9]\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        out = dict(r)\n        r['k'] = [9]\n        return out\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+    ];
+    for (source, line, old) in cases {
+        assert_eq!(selectors_in(source, line, old)?, kept, "{source}");
+    }
+    Ok(())
+}
+
+/// #19808 review: a later store or use the scan cannot fully read does not
+/// replace the key: a value continued onto later lines, an f-string that
+/// reads the name, a continuation line that uses the name, an assignment
+/// expression that carries the changed value into a duplicate key, and a
+/// `try` or `with` around the changed statement that can skip the store.
+#[test]
+fn a_store_the_scan_cannot_fully_read_does_not_replace_the_key() -> Result<(), String> {
+    let kept = Some(vec!["k".to_string()]);
+    let cases: [(&str, usize, &str); 10] = [
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = f\"\"\"\n{r['k']}\n\"\"\"\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = Box()\n        r.k = [7, 8]\n        r.k = f\"{r.k}\"\n        return r\n",
+            4,
+            "        r.k = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self):\n        return {\n            'k': (v := [7, 8]),\n            'k': v,\n        }\n",
+            4,
+            "            'k': (v := [8, 7]),",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = (\n            r['k'] + [9]\n        )\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = (\n            [9]\n        )\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = f\"{r['k']}\"\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        out = dict(\n            r,\n        )\n        r['k'] = [9]\n        return out\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        return {'k': (v := [7, 8]), 'k': v}\n",
+            3,
+            "        return {'k': (v := [8, 7]), 'k': v}",
+        ),
+        (
+            "class View:\n    def build(self, text):\n        try:\n            r = {'k': [7, 8]}\n            int(text)\n            r['k'] = [9]\n        except ValueError:\n            pass\n        return r\n",
+            4,
+            "            r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self, text):\n        with suppress(ValueError):\n            r = {'k': [7, 8]}\n            int(text)\n            r['k'] = [9]\n        return r\n",
+            4,
+            "            r = {'k': [8, 7]}",
+        ),
+    ];
+    for (source, line, old) in cases {
+        assert_eq!(selectors_in(source, line, old)?, kept, "{source}");
+    }
+    // Control: a later plain attribute store replaces the attribute.
+    assert_eq!(
+        selectors_in(
+            "class View:\n    def build(self):\n        r = Box()\n        r.k = [7, 8]\n        r.k = [9]\n        return r\n",
+            4,
+            "        r.k = [8, 7]",
+        )?,
+        Some(vec![])
+    );
+    // Controls: a one-line constant f-string and a plain store outside any
+    // `try` still replace the key.
+    for source in [
+        "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = f\"x\"\n        return r\n",
+        "class View:\n    def build(self, text):\n        if text:\n            r = {'k': [7, 8]}\n            r['k'] = [9]\n            return r\n        return {}\n",
+    ] {
+        let line = if source.contains("if text") { 4 } else { 3 };
+        let old = if source.contains("if text") {
+            "            r = {'k': [8, 7]}"
+        } else {
+            "        r = {'k': [8, 7]}"
+        };
+        assert_eq!(selectors_in(source, line, old)?, Some(vec![]), "{source}");
+    }
+    Ok(())
+}
+
+/// #19808 review, second pass: a walrus-bound value stored back, an inline
+/// exit, and a multi-line string before an enclosing `try` keep the key;
+/// a duplicate key in one display still replaces it inside a `try`.
+#[test]
+fn walrus_stores_inline_exits_and_multiline_strings_keep_the_key() -> Result<(), String> {
+    let kept = Some(vec!["k".to_string()]);
+    let cases: [(&str, usize, &str); 4] = [
+        (
+            "class View:\n    def build(self):\n        r = {'k': (v := [7, 8])}\n        r['k'] = v\n        return r\n",
+            3,
+            "        r = {'k': (v := [8, 7])}",
+        ),
+        (
+            "class View:\n    def build(self, stop):\n        r = {}\n        for item in [0]:\n            r['k'] = [7, 8]\n            if stop: break\n            r['k'] = [9]\n        return r\n",
+            5,
+            "            r['k'] = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self, stop):\n        r = {}\n        for item in [0]:\n            r['k'] = [7, 8]\n            if stop: continue\n            r['k'] = [9]\n        return r\n",
+            5,
+            "            r['k'] = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self, text):\n        try:\n            note = \"\"\"\ntext\n\"\"\"\n            r = {'k': [7, 8]}\n            int(text)\n            r['k'] = [9]\n        except ValueError:\n            pass\n        return r\n",
+            7,
+            "            r = {'k': [8, 7]}",
+        ),
+    ];
+    for (source, line, old) in cases {
+        assert_eq!(selectors_in(source, line, old)?, kept, "{source}");
+    }
+    let in_try = "class View:\n    def build(self):\n        try:\n            return {\n                'k': [7, 8],\n                'k': [9],\n            }\n        except ValueError:\n            return {}\n";
+    assert_eq!(
+        selectors_in(in_try, 5, "                'k': [8, 7],")?,
+        Some(vec![])
+    );
+    Ok(())
+}
+
+/// #19801: when every key the changed line writes is replaced, no read of
+/// the local observes the change, not even a whole-result comparison.
+#[test]
+fn no_read_counts_when_every_changed_key_is_replaced() {
+    let none: &[String] = &[];
+    for read in [
+        "assert response['k'] == [9]",
+        "assert response == {'k': [9]}",
+        "self.assertEqual(response, {'k': [9]})",
+    ] {
+        assert!(
+            !oracle_reads_result_local(read, "response", Some(none)),
+            "{read}"
+        );
+    }
+}
+
 /// #19685: a read below a selected key observes the change only through a
 /// member the changed line re-values.
 #[test]

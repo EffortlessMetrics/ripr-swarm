@@ -138,6 +138,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     (
+        "python_constructor_raise_preceding_statement_no_credit",
+        Orthogonal,
+        1,
+    ),
+    (
         "python_constructor_raise_shadowed_dataclass_no_credit",
         Orthogonal,
         1,
@@ -161,6 +166,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_effect_order_module_before_call", Orthogonal, 1),
     ("python_else_arm_no_exposed_credit", Direct, 1),
     ("python_empty_sink_unrelated_short_function", Orthogonal, 1),
+    (
+        "python_error_message_repair_skips_uncatchable_class_test",
+        FamilySelection,
+        1,
+    ),
     (
         "python_error_message_repair_targets_exception_test",
         FamilySelection,
@@ -279,6 +289,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ),
     (
         "python_method_result_local_decimal_key_sibling_weak",
+        Orthogonal,
+        1,
+    ),
+    (
+        "python_method_result_local_duplicate_key_weak",
         Orthogonal,
         1,
     ),

@@ -1,5 +1,6 @@
 use super::PythonFramework;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
+use super::exception_variant::expected_builtins_outside;
 use super::fixtures::literal_owner_instance_fixture;
 use super::sink_alignment::AlignmentPrep;
 use super::source_utils::normalized_path;
@@ -210,6 +211,9 @@ pub(super) struct PythonRepairPlacement {
     pub(super) verify_command: String,
     pub(super) verify_command_confidence: &'static str,
     pub(super) location_reason: &'static str,
+    /// The selected test's always-taken early exit that hides its assertions
+    /// (#19498): `path:line` and the `if` condition.
+    pub(super) suggested_test_early_exit: Option<String>,
 }
 
 /// Owner-level candidates already computed in one diff run (#10750). They
@@ -1795,15 +1799,19 @@ pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Op
     }
 }
 
+/// `raised_chain` is the changed raise's builtin class and its ancestors
+/// ([`super::exception_variant::raised_builtin_chain`]), when known.
 pub(super) fn python_repair_placement(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
     repair_family: &ProbeFamily,
+    raised_chain: Option<&[String]>,
 ) -> Option<PythonRepairPlacement> {
+    let error_path = matches!(repair_family, ProbeFamily::ErrorPath);
     repair_placement_from(
         class,
         related_candidates,
-        matches!(repair_family, ProbeFamily::ErrorPath),
+        error_path.then_some(raised_chain),
         cfg!(windows),
     )
 }
@@ -1816,7 +1824,7 @@ pub(super) fn python_repair_placement_on(
     related_candidates: &[PythonRelatedCandidate<'_>],
     windows: bool,
 ) -> Option<PythonRepairPlacement> {
-    repair_placement_from(class, related_candidates, false, windows)
+    repair_placement_from(class, related_candidates, None, windows)
 }
 
 /// The placement producer. The target is the first runnable oracle relation,
@@ -1827,10 +1835,17 @@ pub(super) fn python_repair_placement_on(
 /// assertion is still broad, else the first one with any exception assertion,
 /// else the first runnable relation. Selection only: it changes no relation,
 /// oracle or class.
+///
+/// `prefer_exception_test` is `Some` for an error-path repair, holding the
+/// changed raise's builtin class chain when known. An exception assertion
+/// that expects only untouched builtins outside that chain cannot catch the
+/// raise, so a `match=` added there can never observe it (#19813); it is
+/// not counted. When every exception assertion is of that kind, no existing
+/// test can be strengthened to see the change and there is no placement.
 fn repair_placement_from(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
-    prefer_exception_test: bool,
+    prefer_exception_test: Option<Option<&[String]>>,
     windows: bool,
 ) -> Option<PythonRepairPlacement> {
     if !matches!(class, ExposureClass::WeaklyExposed) {
@@ -1847,28 +1862,63 @@ fn repair_placement_from(
     // strongly. That pin did not credit this change, so it observes another
     // raise (a sibling message of the same type); a test whose exception
     // assertion is still broad is the one to strengthen first.
+    let raised_chain = prefer_exception_test.flatten();
+    let cannot_catch = |test: &PythonTest, assertion_text: &str| {
+        let Some(expected) =
+            raised_chain.and_then(|chain| expected_builtins_outside(assertion_text, chain))
+        else {
+            return false;
+        };
+        let rebinding = &test.constant_rebinding;
+        !rebinding.module_opaque
+            && expected.iter().all(|class| {
+                !rebinding.rebinds(class)
+                    && !rebinding.module_bound.contains(class)
+                    && test
+                        .imports
+                        .iter()
+                        .all(|import| import.alias != *class && import.imported != "*")
+            })
+    };
+    let exception_assertions = |test: &PythonTest| {
+        test.assertions
+            .iter()
+            .filter(|assertion| assertion.oracle_shape == PythonOracleShape::ExceptionAssertion)
+            .count()
+    };
     let exception_pin = |test: &PythonTest| {
         let mut exceptions = test
             .assertions
             .iter()
             .filter(|assertion| assertion.oracle_shape == PythonOracleShape::ExceptionAssertion)
+            .filter(|assertion| !cannot_catch(test, &assertion.text))
             .peekable();
         exceptions.peek()?;
         Some(exceptions.any(|assertion| assertion.oracle_strength == OracleStrength::Strong))
     };
-    let selected = prefer_exception_test
-        .then(|| {
-            runnable
+    let selected = match prefer_exception_test {
+        Some(_) => {
+            let catching = runnable
                 .iter()
                 .position(|(candidate, _)| exception_pin(candidate.test) == Some(false))
                 .or_else(|| {
                     runnable
                         .iter()
                         .position(|(candidate, _)| exception_pin(candidate.test).is_some())
-                })
-        })
-        .flatten()
-        .unwrap_or(0);
+                });
+            let any_exception = runnable
+                .iter()
+                .any(|(candidate, _)| exception_assertions(candidate.test) > 0);
+            match catching {
+                Some(index) => index,
+                // #19813: every exception assertion expects a class that
+                // cannot catch the raise; none of these tests can see it.
+                None if any_exception => return None,
+                None => 0,
+            }
+        }
+        None => 0,
+    };
     let (candidate, verify_command) = runnable.into_iter().nth(selected)?;
     let path = normalized_path(&candidate.test.file);
     // Public rows use bare names, so two classes/frameworks in one file can
@@ -1881,6 +1931,11 @@ fn repair_placement_from(
         })
         .nth(1)
         .map(|_| candidate.test.line);
+    let suggested_test_early_exit = candidate
+        .test
+        .taken_exit
+        .as_ref()
+        .map(|exit| format!("{path}:{} `if {}:`", exit.line, exit.condition));
     match candidate.test.framework {
         PythonFramework::Pytest => {
             let node = candidate.test.qualified_name.replace('.', "::");
@@ -1899,6 +1954,7 @@ fn repair_placement_from(
                 verify_command,
                 verify_command_confidence: "high",
                 location_reason: "strengthen existing weak pytest relation",
+                suggested_test_early_exit,
             })
         }
         PythonFramework::Unittest => Some(PythonRepairPlacement {
@@ -1911,6 +1967,7 @@ fn repair_placement_from(
             verify_command,
             verify_command_confidence: "high",
             location_reason: "strengthen existing weak unittest relation",
+            suggested_test_early_exit,
         }),
     }
 }

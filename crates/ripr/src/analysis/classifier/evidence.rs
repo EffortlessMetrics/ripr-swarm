@@ -4098,6 +4098,7 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
         test_summaries,
+        !crate::analysis::classify::owner_uses_rebound_integer_name(owner, index),
     )? {
         crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput => {
             Some(StageEvidence::new(
