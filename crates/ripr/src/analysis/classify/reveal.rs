@@ -922,6 +922,12 @@ fn field_collection_compared_side_owner_dependent(
                             owner_fed.get(read.binding.as_str()) == Some(&read.getter.as_deref())
                         },
                     )
+                    || (super::propagation_witness::reads_only_count(side)
+                        && super::propagation_witness::subject_field_collection_read(side, path)
+                            .is_some_and(|read| {
+                                owner_fed.get(read.binding.as_str())
+                                    == Some(&read.getter.as_deref())
+                            }))
             };
             // A plain field read of another binding (`d.items`) is judged
             // below by that binding's own history, which sees a rewrite after
@@ -931,14 +937,27 @@ fn field_collection_compared_side_owner_dependent(
                 super::propagation_witness::whole_collection_read(side, path)
                     .is_some_and(|read| reads.iter().any(|seen| seen.binding == read.binding))
             };
-            let other = match (owner_side(left), owner_side(right)) {
-                (true, false) => Some(right),
-                (false, true) => Some(left),
+            let owner_other = match (owner_side(left), owner_side(right)) {
+                (true, false) => Some((left, right)),
+                (false, true) => Some((right, left)),
                 _ => None,
             }
-            .filter(|operand| !binding_read(operand));
-            if other.is_some_and(|operand| !independence.compared_operand_independent(operand)) {
-                return true;
+            .filter(|(_, other)| !binding_read(other));
+            let is_last_assertion = !test.assertions.iter().any(|other_assertion| {
+                other_assertion.line >= assertion.line && !std::ptr::eq(other_assertion, assertion)
+            });
+            if let Some((owner_operand, other)) = owner_other
+                && !independence.compared_operand_independent(other)
+            {
+                // #19093 / #19658: a `.len()` compare whose expected side
+                // reaches the owner through a helper, block or `if` is refused
+                // only on the test's last assertion; a later pin may still earn
+                // credit when it tells the versions apart.
+                let count_owner =
+                    super::propagation_witness::reads_only_count(owner_operand.trim());
+                if !count_owner || is_last_assertion {
+                    return true;
+                }
             }
         }
         if reads

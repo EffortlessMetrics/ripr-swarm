@@ -9188,6 +9188,24 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
         ("", "c.items", "Bag { items: free_items(21) }.items", false),
         ("", "c", "Bag { items: vec![21] }", false),
         ("", "&c", "&Bag { items: vec![21] }", false),
+        // #19093: a count read on the owner-fed side against a helper-fed
+        // expected value inside a block, `if` or `match`.
+        ("", "c.items.len()", "{ make_bag(20).items.len() }", true),
+        (
+            "",
+            "c.items.len()",
+            "(if true { make_bag(20).items.len() } else { 0 })",
+            true,
+        ),
+        (
+            "",
+            "c.items.len()",
+            "(match 1 { _ => make_bag(20).items.len() })",
+            true,
+        ),
+        ("", "c.items.len()", "1", false),
+        ("", "c.items.len()", "vec![21].len()", false),
+        ("", "make_bag(20).items.len()", "c.items.len()", true),
     ] {
         for (first, second) in [(left, other), (other, left)] {
             let assertion = format!("assert_eq!({first}, {second});");
@@ -9232,6 +9250,69 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
             );
         }
     }
+    Ok(())
+}
+
+/// #19093 / #19658: a helper-fed `.len()` comparison is withheld only on the
+/// test's last assertion.
+#[test]
+fn a_len_helper_compare_before_a_later_assertion_is_not_withheld() -> Result<(), String> {
+    let bodies = |name: &str| {
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let judge = |body: &str, assertions: Vec<OracleFact>, assertion: &OracleFact| {
+        let reads = assertion_field_collection_reads(&assertion.text, "items", true, true);
+        field_collection_compared_side_owner_dependent(
+            "items",
+            &reads,
+            owner,
+            &TestSummary {
+                start_line: 1,
+                ..test_with_body_assertions("t", body, assertions)
+            },
+            assertion,
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    let early = OracleFact {
+        line: 4,
+        ..oracle(
+            "assert_eq!(c.items.len(), make_bag(20).items.len());",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let later = OracleFact {
+        line: 5,
+        ..oracle(
+            "assert_eq!(c.items.len(), 1);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let body = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nassert_eq!(c.items.len(), make_bag(20).items.len());\nassert_eq!(c.items.len(), 1);\n}";
+    assert!(
+        !judge(body, vec![early.clone(), later], &early),
+        "a later assertion may still earn credit"
+    );
+    let block = OracleFact {
+        ..oracle(
+            "assert_eq!(c.items.len(), { make_bag(20).items.len() });",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let last_body = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nassert_eq!(c.items.len(), { make_bag(20).items.len() });\n}";
+    assert!(
+        judge(last_body, vec![block.clone()], &block),
+        "the last assertion withholds a block-wrapped helper length"
+    );
     Ok(())
 }
 
@@ -9293,6 +9374,21 @@ fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
         (
             "",
             "assert_eq!(c.items.len(), make_bag(20).items.len());",
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.len(), { make_bag(20).items.len() });",
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.len(), (if true { make_bag(20).items.len() } else { 0 }));",
+            true,
+        ),
+        (
+            "",
+            "assert_eq!(c.items.len(), (match 1 { _ => make_bag(20).items.len() }));",
             true,
         ),
         (
