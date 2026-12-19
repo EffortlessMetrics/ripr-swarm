@@ -216,3 +216,112 @@ fn the_accumulator_at_a_line_is_found_by_its_offset_from_the_fn_line() {
     assert!(loop_accumulator_at(SUM, 2).is_none());
     assert!(loop_accumulator_at(SUM, 5).is_none());
 }
+
+#[test]
+fn integer_literal_value_rejects_computed_or_non_decimal_tokens() {
+    for text in ["5 + 3", "15 - 1", "15 + x", "0X10", "-5u32"] {
+        assert_eq!(integer_literal_value(text), None, "{text}");
+    }
+    assert_eq!(integer_literal_value("5u32"), Some(5));
+    assert_eq!(integer_literal_value("-5_i64"), Some(-5));
+    assert_eq!(integer_literal_value("1_000"), Some(1_000));
+}
+
+const SUM_TO_RANGE: &str = "fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 1..=n {
+        acc += i;
+    }
+    acc
+}\n";
+
+#[test]
+fn range_fold_uses_constant_time_arithmetic() {
+    let bound = loop_range_bound_at(SUM_TO_RANGE, 2);
+    assert!(bound.is_some(), "range-bound shape");
+    let huge = 10_000_000_000i128;
+    let expected_fold = huge * (huge + 1) / 2;
+    assert_eq!(
+        bound.as_ref().and_then(|bound| {
+            fold_range_line_for_argument(SUM_TO_RANGE, 2, "    for i in 1..=n {", bound, huge)
+        }),
+        Some(RangeFold {
+            trip_count: 10_000_000_000,
+            fold: expected_fold,
+        })
+    );
+}
+
+#[test]
+fn range_fold_covers_exclusive_empty_negative_and_subtracting_shapes() {
+    let bound = loop_range_bound_at(SUM_TO_RANGE, 2);
+    assert!(bound.is_some(), "shape");
+    if let Some(bound) = bound.as_ref() {
+        let fold_at = |for_line: &str, argument: i128| {
+            fold_range_line_for_argument(SUM_TO_RANGE, 2, for_line, bound, argument)
+        };
+        assert_eq!(
+            fold_at("    for i in 1..n {", 5),
+            Some(RangeFold {
+                trip_count: 4,
+                fold: 10,
+            })
+        );
+        assert_eq!(
+            fold_at("    for i in 1..=n {", 5),
+            Some(RangeFold {
+                trip_count: 5,
+                fold: 15,
+            })
+        );
+        assert_eq!(
+            fold_at("    for i in 1..=n {", 0),
+            Some(RangeFold {
+                trip_count: 0,
+                fold: 0,
+            })
+        );
+        assert_eq!(
+            fold_at("    for i in 5..=n {", 3),
+            Some(RangeFold {
+                trip_count: 0,
+                fold: 0,
+            })
+        );
+    }
+
+    let subtracting = "fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 1..=n {
+        acc -= i;
+    }
+    acc
+}\n";
+    let sub_bound = loop_range_bound_at(subtracting, 2);
+    assert!(
+        sub_bound.as_ref().is_some_and(|bound| bound.subtracts),
+        "subtracting shape"
+    );
+    assert_eq!(
+        sub_bound.as_ref().and_then(|bound| {
+            fold_range_line_for_argument(subtracting, 2, "    for i in 1..=n {", bound, 3)
+        }),
+        Some(RangeFold {
+            trip_count: 3,
+            fold: -6,
+        })
+    );
+}
+
+#[test]
+fn range_fold_returns_none_on_overflow() {
+    let bound = loop_range_bound_at(SUM_TO_RANGE, 2);
+    assert!(bound.is_some(), "shape");
+    let start = i128::MAX - 1;
+    let for_line = format!("    for i in {start}..=n {{");
+    if let Some(bound) = bound.as_ref() {
+        assert!(
+            fold_range_line_for_argument(SUM_TO_RANGE, 2, &for_line, bound, i128::MAX).is_none()
+        );
+    }
+}
