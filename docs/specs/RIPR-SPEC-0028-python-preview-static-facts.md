@@ -714,7 +714,11 @@ it (`Version.__init__` reaching `_validate_epoch`), following bare-name calls
 for at most twelve hops in the helper's file and at most 64 callers over
 every hop, nearest first; each caller is followed once, so mutually recursive
 callers end the walk (#18927: tomli's tests call `loads`, four calls above
-`parse_inline_table`). The relation is uncertain,
+`parse_inline_table`). A call through a local alias the caller's own scope
+binds to the helper's name (`parse_escapes = parse_basic_str_escape`, then
+`parse_escapes(src, pos)`) is followed like a bare call; branches are not
+read, so each name bound to the alias counts, and a parameter or a name the
+scope binds itself is no helper (#19035). The relation is uncertain,
 carries no graded oracle, and never reaches `exposed`, however exact the test's
 assertion on the entry point is. In a `weakly_exposed`
 finding the row still shows its test's family-selected assertion and kind,

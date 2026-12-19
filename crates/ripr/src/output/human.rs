@@ -940,7 +940,7 @@ pub(super) fn render_header_summary(
         .filter(|&n| n > 0)
     {
         let noun = if count == 1 { "file" } else { "files" };
-        out.push_str(&format!("Repo scope excluded {count} discovered TypeScript/JavaScript {noun} by role (declarations, docs-site files or tool configs).\n\n"));
+        out.push_str(&format!("Repo scope excluded {count} discovered TypeScript/JavaScript {noun} by role (declarations, docs-site files, tool configs or root `scripts/` files).\n\n"));
     }
     out
 }

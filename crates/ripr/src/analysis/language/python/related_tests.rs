@@ -1111,19 +1111,20 @@ fn module_function_caller_chain<'o>(
                 .filter(|(file, name, _, _)| {
                     caller.file.as_path() == *file
                         && caller.name != *name
-                        && caller.module_callees.iter().any(|callee| callee == name)
-                        && calls_in_own_scope(
-                            caller,
-                            // A bare name reaches a top-level function of that
-                            // file, not a method that spells the same.
-                            by_file
-                                .get(file)
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|position| owners.get(*position))
-                                .find(|bound| top_level_function(bound) && bound.name == *name),
-                            name,
-                        )
+                        && ((caller.module_callees.iter().any(|callee| callee == name)
+                            && calls_in_own_scope(
+                                caller,
+                                // A bare name reaches a top-level function of
+                                // that file, not a method that spells the same.
+                                by_file
+                                    .get(file)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|position| owners.get(*position))
+                                    .find(|bound| top_level_function(bound) && bound.name == *name),
+                                name,
+                            ))
+                            || calls_through_local_alias(caller, name))
                 })
                 // The edge that never crossed a module boundary wins; among
                 // equals, the first frontier entry names the path.
@@ -1218,6 +1219,14 @@ fn module_function_caller_chain<'o>(
         rebound_unfollowed,
         method_caller: None,
     }
+}
+
+/// Whether `caller` calls `name` through a local alias its own scope binds
+/// (`parse = parse_basic` then `parse(...)`, #19035), a reach edge like a bare
+/// call. A routed handler is not followed this way: the route relation reads
+/// its own awaited calls, which an alias does not show.
+fn calls_through_local_alias(caller: &PythonOwner, name: &str) -> bool {
+    caller.route_paths.is_empty() && caller.alias_callees.iter().any(|callee| callee == name)
 }
 
 /// Whether `caller` may be followed through the bare call of `name` that its
