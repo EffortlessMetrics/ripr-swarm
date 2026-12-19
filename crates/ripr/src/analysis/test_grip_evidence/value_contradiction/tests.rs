@@ -2003,3 +2003,15 @@ fn a_const_generic_parameter_of_the_const_name_stays_unread() -> Result<(), Stri
     );
     Ok(())
 }
+
+#[test]
+fn immutable_let_before_the_tail_folds_at_literal_inputs() -> Result<(), String> {
+    let after = "pub fn delay_ms(n: u64) -> u64 {\n    let offset = 6400;\n    (100 + offset + n).min(5100)\n}\n";
+    let before =
+        "pub fn delay_ms(n: u64) -> u64 {\n    let offset = 5000;\n    100 + offset + n\n}\n";
+    assert_eq!(fold_owner_body_at(after, 0), Some(5100));
+    assert_eq!(fold_owner_body_at(before, 0), Some(5100));
+    assert_eq!(fold_owner_body_at(after, 50), Some(5100));
+    assert_eq!(fold_owner_body_at(before, 50), Some(5150));
+    Ok(())
+}

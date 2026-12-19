@@ -729,6 +729,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// the owner reads a receiver field and they are established.
     pub(in crate::analysis) receiver_constructors:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+    /// #19793: the owner body before the diff up to the probe line, when the
+    /// diff reconstruction establishes it.
+    pub(in crate::analysis) owner_old_body: Option<&'a str>,
 }
 
 /// #17347: the owner's indexed file, read lazily. The index read is traced
@@ -1012,6 +1015,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         owner_file_source,
         receiver_discriminants,
         receiver_constructors,
+        owner_old_body,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1385,6 +1389,13 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             constructors: receiver_constructors,
                         },
                         !integer_names_rebound,
+                        crate::analysis::test_grip_evidence::BothVersionsBaselineContext {
+                            probe_line: Some(probe.location.line),
+                            owner_old_body,
+                            changed_new_lines: owner_file_source
+                                .as_ref()
+                                .map(|file| file.changed_lines),
+                        },
                     )
                     .or_else(|| {
                         // #17347: the same reading once the module integer

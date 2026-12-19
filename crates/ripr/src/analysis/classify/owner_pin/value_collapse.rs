@@ -81,13 +81,27 @@ pub(super) fn both_versions_change(
     owner: &FunctionSummary,
     index: &RustIndex,
     owner_file_changed_lines: Option<&[usize]>,
+    owner_old_body: Option<&str>,
 ) -> Option<PointerReturnChange> {
     let integer_names_trusted = super::owner_file_keeps_integer_names(owner, index);
-    let plain = PointerReturnChange::new(
+    let before = probe.before.as_deref();
+    let baseline = before.map(|before| {
+        crate::analysis::test_grip_evidence::both_versions_baseline_owner_body(
+            owner,
+            before,
+            &probe.expression,
+            probe.location.line,
+            owner_old_body,
+            owner_file_changed_lines,
+        )
+    });
+    let baseline_ref = baseline.as_deref();
+    let plain = PointerReturnChange::new_with_baseline(
         owner,
-        probe.before.as_deref(),
+        before,
         &probe.expression,
         integer_names_trusted,
+        baseline_ref,
     );
     if plain
         .as_ref()
