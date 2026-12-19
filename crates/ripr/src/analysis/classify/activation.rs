@@ -878,7 +878,9 @@ fn observed_discriminator_values(
     if let Some(guarded) = guarded_comparison(probe, owner) {
         return match guarded.reading(probe, owner, related_tests, helper_chain, index) {
             GuardedReading::Reached(facts) => facts,
-            GuardedReading::Unreached(_) | GuardedReading::Unread => Vec::new(),
+            GuardedReading::AwayFromBoundary { .. }
+            | GuardedReading::Unreached(_)
+            | GuardedReading::Unread => Vec::new(),
         };
     }
     let parameters = function_parameters(owner);
@@ -1227,6 +1229,48 @@ fn equality_value(left: &EqualitySide<'_>, right: &EqualitySide<'_>) -> (String,
 fn is_plain_integer(value: &str) -> bool {
     let digits = value.strip_prefix('-').unwrap_or(value);
     !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
+}
+
+/// Whether a guarded comparison row spells the compared parameter with a
+/// value ripr can read for the away-from-boundary weak reading (#18044).
+pub(in crate::analysis) fn guarded_boundary_argument_resolved(
+    owner: &FunctionSummary,
+    _parameter: &str,
+    boundary: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+    value: &str,
+) -> bool {
+    let trimmed = value.trim();
+    if is_plain_integer(trimmed) || is_plain_integer(&trimmed.replace('_', "")) {
+        return true;
+    }
+    if crate::analysis::value_resolution::argument_names_constant(trimmed, boundary) {
+        return true;
+    }
+    boundary_constant(owner, boundary, index).is_some_and(|constant| {
+        crate::analysis::value_resolution::argument_names_constant(trimmed, &constant.name)
+    })
+}
+
+/// Whether a related-test argument names or spells the guarded boundary value
+/// (#18044 review): a constant passed by name must not read as away-from-boundary.
+pub(in crate::analysis) fn guarded_boundary_argument_on_boundary(
+    owner: &FunctionSummary,
+    boundary: &str,
+    boundary_value: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+    value: &str,
+) -> bool {
+    let trimmed = value.trim();
+    if comparable_value(trimmed) == comparable_value(boundary_value) {
+        return true;
+    }
+    if crate::analysis::value_resolution::argument_names_constant(trimmed, boundary) {
+        return true;
+    }
+    boundary_constant(owner, boundary, index).is_some_and(|constant| {
+        crate::analysis::value_resolution::argument_names_constant(trimmed, &constant.name)
+    })
 }
 
 /// One operand of an equality fact: its source text, its exact value in the
@@ -3859,9 +3903,9 @@ fn missing_boundary_discriminator(
     // #13037: `amount >= LIMIT && !express` compares `amount` with `LIMIT`;
     // the `&&` tail only selects which rows reach that boundary, so it is
     // not part of either operand. A guarded boundary no row reaches is
-    // reported as unresolved with the guard named, and a guarded shape this
-    // reading declines is unresolved too: neither is ever an actionable
-    // missing discriminator (fail-closed), and neither falls through to the
+    // reported as unresolved with the guard named when no guard-holding row
+    // spells a resolved away-from-boundary operand (#18044). A guarded shape
+    // this reading declines is unresolved too; neither falls through to the
     // compound reading (#9637), which ignores the guards. Every shape that
     // is not guarded keeps the reading below unchanged.
     let Some(guarded) = guarded_comparison(probe, owner) else {
@@ -3869,6 +3913,18 @@ fn missing_boundary_discriminator(
     };
     match guarded.reading(probe, owner, related_tests, helper_chain, index) {
         GuardedReading::Reached(_) => None,
+        GuardedReading::AwayFromBoundary {
+            parameter,
+            boundary,
+            boundary_value,
+            observed,
+        } => Some(guarded.away_from_boundary_fact(
+            &parameter,
+            &boundary,
+            &boundary_value,
+            &observed,
+            flow_sinks,
+        )),
         GuardedReading::Unreached(reason) => {
             *unresolved = Some(reason);
             None
@@ -3885,7 +3941,16 @@ enum GuardedReading {
     /// Readable rows hold every guard and sit on the boundary value; one
     /// `parameter == value && guard == bool` fact per such row.
     Reached(Vec<ValueFact>),
-    /// Rows are readable, but none that holds the guards sits on the boundary.
+    /// Every row that holds the guards passes a resolved boundary operand away
+    /// from the equality point (#18044).
+    AwayFromBoundary {
+        parameter: String,
+        boundary: String,
+        boundary_value: String,
+        observed: Vec<String>,
+    },
+    /// Rows are readable, but none that holds the guards sits on the boundary
+    /// and the away-from-boundary weak reading does not apply.
     Unreached(String),
     /// The operands, rows or control flow are not ones this reading trusts.
     Unread,
@@ -3999,13 +4064,102 @@ impl GuardedComparison {
             })
             .collect::<Vec<_>>();
         if facts.is_empty() {
-            GuardedReading::Unreached(self.unreached_reason(
-                &parameter,
-                &boundary,
-                &boundary_value.value,
-            ))
+            let guarded: Vec<_> = guarded_rows().collect();
+            if guarded.is_empty() {
+                return GuardedReading::Unreached(self.unreached_reason(
+                    &parameter,
+                    &boundary,
+                    &boundary_value.value,
+                ));
+            }
+            for row in &rows {
+                if self.holds(row) || self.row_has_provably_failing_guard(row) {
+                    continue;
+                }
+                return GuardedReading::Unreached(self.unreached_reason(
+                    &parameter,
+                    &boundary,
+                    &boundary_value.value,
+                ));
+            }
+            let mut observed: Vec<String> = Vec::new();
+            for row in guarded {
+                let Some(cell) = parameter_value(row, &parameter) else {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                };
+                if !guarded_boundary_argument_resolved(
+                    owner,
+                    &parameter,
+                    &boundary,
+                    index,
+                    cell.value.trim(),
+                ) {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                }
+                if guarded_boundary_argument_on_boundary(
+                    owner,
+                    &boundary,
+                    &boundary_value.value,
+                    index,
+                    cell.value.trim(),
+                ) {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                }
+                let value = cell.value.trim().to_string();
+                if !observed
+                    .iter()
+                    .any(|seen| comparable_value(seen) == comparable_value(&value))
+                {
+                    observed.push(value);
+                }
+            }
+            return GuardedReading::AwayFromBoundary {
+                parameter,
+                boundary,
+                boundary_value: boundary_value.value,
+                observed,
+            };
+        }
+        GuardedReading::Reached(facts)
+    }
+
+    fn away_from_boundary_fact(
+        &self,
+        parameter: &str,
+        boundary: &str,
+        boundary_value: &str,
+        observed: &[String],
+        flow_sinks: &[FlowSinkFact],
+    ) -> MissingDiscriminatorFact {
+        let boundary_display = if boundary == boundary_value {
+            format!("`{boundary_value}`")
         } else {
-            GuardedReading::Reached(facts)
+            format!("`{boundary}` (`{boundary_value}`)")
+        };
+        let reason = format!(
+            "No related test call with {} passes `{parameter}` equal to the boundary value {boundary_display}; observed `{parameter}` values with {}: {}",
+            self.guard_list(),
+            self.guard_list(),
+            list_or_unknown(observed),
+        );
+        MissingDiscriminatorFact {
+            value: format!("{parameter} == {boundary}"),
+            reason,
+            flow_sink: first_visible_flow_sink(flow_sinks).cloned(),
+            shape: DiscriminatorShape::Boundary,
+            drafted_boundary: None,
         }
     }
 
@@ -4130,6 +4284,20 @@ impl GuardedComparison {
         self.guards.iter().all(|(parameter, value)| {
             parameter_value(row, parameter)
                 .is_some_and(|cell| cell.value.trim() == if *value { "true" } else { "false" })
+        })
+    }
+
+    /// A non-guard-holding row must spell at least one guard as the literal
+    /// that leaves it outside the guarded region; unresolved-only guard inputs
+    /// on such a row cannot support the away-from-boundary weak reading.
+    fn row_has_provably_failing_guard(&self, row: &[ParameterValue]) -> bool {
+        self.guards.iter().any(|(parameter, required)| {
+            parameter_value(row, parameter).is_some_and(|cell| {
+                matches!(
+                    (cell.value.trim(), *required),
+                    ("false", true) | ("true", false)
+                )
+            })
         })
     }
 }
