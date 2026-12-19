@@ -318,6 +318,7 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
         &ExposureClass::WeaklyExposed,
         &candidates,
         &ProbeFamily::ErrorPath,
+        None,
     )
     .ok_or("error-path repair must keep a route")?;
     assert_eq!(error.suggested_test_name, "test_incorrect_load");
@@ -325,6 +326,7 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
         &ExposureClass::WeaklyExposed,
         &candidates,
         &ProbeFamily::ReturnValue,
+        None,
     )
     .ok_or("return-value repair must keep a route")?;
     assert_eq!(value.suggested_test_name, "test_load");
@@ -333,6 +335,7 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
         &ExposureClass::WeaklyExposed,
         &candidates[..1],
         &ProbeFamily::ErrorPath,
+        None,
     )
     .ok_or("error-path repair without an exception test keeps the first route")?;
     assert_eq!(lone.suggested_test_name, "test_load");
@@ -361,6 +364,7 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
         &ExposureClass::WeaklyExposed,
         &ordered,
         &ProbeFamily::ErrorPath,
+        None,
     )
     .ok_or("error-path repair must keep a route")?;
     assert_eq!(broad_first.suggested_test_name, "test_too_short");
@@ -368,8 +372,136 @@ fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), 
         &ExposureClass::WeaklyExposed,
         &ordered[..2],
         &ProbeFamily::ErrorPath,
+        None,
     )
     .ok_or("a pinned exception test is still preferred over a happy path")?;
     assert_eq!(pinned_only.suggested_test_name, "test_too_long_message");
+    Ok(())
+}
+
+const OTHER_CLASS_TESTS: &str = "import pytest\n\ndef test_rejects_an_end_past_the_region():\n    with pytest.raises(IndexError):\n        clip(\"abc\", 99)\n\ndef test_rejects_cursor_left():\n    with pytest.raises(ValueError):\n        clip(\"<abc\", 1)\n";
+
+fn first_placement(source: &str, raised: &[String]) -> Result<Option<String>, String> {
+    let tests = extract_tests(Path::new("tests/test_clip.py"), source);
+    if tests.is_empty() {
+        return Err(format!("expected tests in {source}"));
+    }
+    let candidates: Vec<_> = tests
+        .iter()
+        .map(|test| PythonRelatedCandidate {
+            test,
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        })
+        .collect();
+    Ok(python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        &candidates,
+        &ProbeFamily::ErrorPath,
+        Some(raised),
+    )
+    .map(|placement| placement.suggested_test_name))
+}
+
+#[test]
+fn error_path_repair_skips_a_test_whose_expected_class_cannot_catch_the_raise() -> Result<(), String>
+{
+    // #19813: a changed `raise ValueError(...)` cannot be observed under
+    // `pytest.raises(IndexError)`, even though that test sorts first.
+    let value_error: Vec<String> = ["ValueError", "Exception", "BaseException"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(
+        first_placement(OTHER_CLASS_TESTS, &value_error)?,
+        Some("test_rejects_cursor_left".to_string())
+    );
+    // An `IndexError` raise reads the other way round.
+    let index_error: Vec<String> = ["IndexError", "LookupError", "Exception", "BaseException"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(
+        first_placement(OTHER_CLASS_TESTS, &index_error)?,
+        Some("test_rejects_an_end_past_the_region".to_string())
+    );
+    // A base class or a tuple that holds one catches the raise.
+    for expected in ["LookupError", "(IndexError, KeyError)", "Exception"] {
+        let source = OTHER_CLASS_TESTS
+            .replacen("ValueError", "KeyError", 1)
+            .replacen(
+                "pytest.raises(IndexError)",
+                &format!("pytest.raises({expected})"),
+                1,
+            );
+        let raised: Vec<String> = ["KeyError", "LookupError", "Exception", "BaseException"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            first_placement(&source, &raised)?,
+            Some("test_rejects_an_end_past_the_region".to_string()),
+            "{expected}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn error_path_repair_has_no_placement_when_no_exception_test_can_catch() -> Result<(), String> {
+    // #19813: every exception assertion expects a class outside the raise's
+    // chain, so no existing test can be strengthened to observe it.
+    let only_index = "import pytest\n\ndef test_keeps_a_prefix():\n    assert clip(\"abc\", 1) == \"a\"\n\ndef test_rejects_an_end_past_the_region():\n    with pytest.raises(IndexError):\n        clip(\"abc\", 99)\n";
+    let value_error: Vec<String> = ["ValueError", "Exception", "BaseException"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(first_placement(only_index, &value_error)?, None);
+    // Without a known raised class the exception test is still chosen.
+    let tests = extract_tests(Path::new("tests/test_clip.py"), only_index);
+    let candidates: Vec<_> = tests
+        .iter()
+        .map(|test| PythonRelatedCandidate {
+            test,
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        })
+        .collect();
+    let unknown = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        &candidates,
+        &ProbeFamily::ErrorPath,
+        None,
+    )
+    .ok_or("an unknown raised class keeps the exception test")?;
+    assert_eq!(
+        unknown.suggested_test_name,
+        "test_rejects_an_end_past_the_region"
+    );
+    // With no exception assertion at all the first runnable test stays.
+    let happy = "def test_keeps_a_prefix():\n    assert clip(\"abc\", 1) == \"a\"\n";
+    assert_eq!(
+        first_placement(happy, &value_error)?,
+        Some("test_keeps_a_prefix".to_string())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rebound_expected_class_name_may_still_catch_the_raise() -> Result<(), String> {
+    // #19813: the test module may bind `IndexError` to something else, so
+    // its assertion is not known to miss a `ValueError` raise.
+    let value_error: Vec<String> = ["ValueError", "Exception", "BaseException"]
+        .map(String::from)
+        .to_vec();
+    for prefix in [
+        "IndexError = ValueError\n",
+        "from errors import IndexError\n",
+        "from errors import *\n",
+        "class IndexError(ValueError):\n    pass\n",
+    ] {
+        let source = format!("{prefix}{OTHER_CLASS_TESTS}");
+        assert_eq!(
+            first_placement(&source, &value_error)?,
+            Some("test_rejects_an_end_past_the_region".to_string()),
+            "{prefix}"
+        );
+    }
     Ok(())
 }

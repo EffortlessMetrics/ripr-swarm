@@ -1159,3 +1159,55 @@ fn stale_aliased_expectation_requires_one_unmodified_import_of_the_old_class() -
     }
     Ok(())
 }
+
+#[test]
+fn raised_builtin_chain_reads_only_an_untouched_builtin_raise() {
+    use super::exception_variant::raised_builtin_chain;
+    // #19813: the changed raise's class and ancestors, for repair placement.
+    let owner = "def clip(text, end):\n    if end < -1:\n        raise ValueError(f\"bad {end}\")\n    return text[:end]\n";
+    assert_eq!(
+        raised_builtin_chain("        raise ValueError(f\"bad {end}\")", owner),
+        Some(
+            ["ValueError", "Exception", "BaseException"]
+                .map(String::from)
+                .to_vec()
+        )
+    );
+    // Not a raise, a dotted or local class, a rebound builtin, a star
+    // import, or a constructor that may build another class: unknown.
+    for (line, source) in [
+        ("        return text[:end]", owner.to_string()),
+        (
+            "        raise errors.ValueError(\"bad\")",
+            owner.replace(
+                "raise ValueError(f\"bad {end}\")",
+                "raise errors.ValueError(\"bad\")",
+            ),
+        ),
+        (
+            "        raise ClipError(\"bad\")",
+            format!(
+                "class ClipError(ValueError):\n    pass\n{}",
+                owner.replace("ValueError(f\"bad {end}\")", "ClipError(\"bad\")")
+            ),
+        ),
+        (
+            "        raise ValueError(f\"bad {end}\")",
+            format!("ValueError = KeyError\n{owner}"),
+        ),
+        (
+            "        raise ValueError(f\"bad {end}\")",
+            format!("from errors import *\n{owner}"),
+        ),
+        (
+            "        raise ValueError(f\"bad {end}\")",
+            owner.replace("(text, end)", "(text, end, ValueError=KeyError)"),
+        ),
+        (
+            "        raise FileNotFoundError(\"bad\")",
+            owner.replace("ValueError(f\"bad {end}\")", "FileNotFoundError(\"bad\")"),
+        ),
+    ] {
+        assert_eq!(raised_builtin_chain(line, &source), None, "{source}");
+    }
+}
