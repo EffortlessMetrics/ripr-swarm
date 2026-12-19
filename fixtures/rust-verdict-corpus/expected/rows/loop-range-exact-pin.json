@@ -1,0 +1,22 @@
+{
+  "case_id": "loop-range-exact-pin",
+  "subject_id": "authored-loop-range-bound-exact",
+  "origin": "authored",
+  "anchor": "src/lib.rs:3",
+  "behavior_family": "loop_range_bound",
+  "test_shape": "exact_pin_separating_range",
+  "hard_case": true,
+  "truth": "discriminated",
+  "ideal_verdict": "credited",
+  "observed_verdict": "credited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "exposed"
+  ],
+  "outcome": "ideal",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}

@@ -8,7 +8,7 @@
 
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxToken,
-    ast::{self, HasArgList, HasGenericArgs, HasName},
+    ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasName, RangeItem},
 };
 
 /// The accumulator update an owner returns through its tail.
@@ -55,7 +55,7 @@ pub(crate) fn loop_accumulator(
     if function.unsafe_token().is_some() {
         return None;
     }
-    let (local, term) = updated_local(update)?;
+    let (local, term) = updated_local(&update)?;
     let statement = ast::ExprStmt::cast(update.syntax().parent()?)?;
     let loop_block = ast::StmtList::cast(statement.syntax().parent()?)?;
     let for_expr = ast::ForExpr::cast(loop_block.syntax().parent()?.parent()?)?;
@@ -586,6 +586,356 @@ fn declares_zero(let_stmt: &ast::LetStmt, local: &str) -> bool {
                 | "isize"
         )
     })
+}
+
+/// RIPR-SPEC-0370: a `for i in 1..n { acc += i; }` accumulator whose iterable
+/// is a range with literal or single-use parameter bounds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LoopRangeBound {
+    pub(crate) local: String,
+    pub(crate) walked_position: usize,
+    pub(crate) subtracts: bool,
+    pub(crate) parameter: String,
+}
+
+/// Folded range walk for one pinned argument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RangeFold {
+    pub(crate) trip_count: usize,
+    pub(crate) fold: i128,
+}
+
+/// A decimal integer literal with an optional sign, digit separators and a
+/// built-in integer suffix. Rejects non-decimal bases.
+pub(crate) fn integer_literal_value(text: &str) -> Option<i128> {
+    let text = text.trim();
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let compact: String = text.chars().filter(|ch| *ch != '_').collect();
+    if compact.starts_with("0x") || compact.starts_with("0b") || compact.starts_with("0o") {
+        return None;
+    }
+    let end = compact
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(compact.len());
+    let digits = &compact[..end];
+    let value = digits.parse::<i128>().ok()?;
+    Some(if negative { -value } else { value })
+}
+
+/// The range-bound owner on `changed_line` when the owner has the shape.
+pub(crate) fn loop_range_bound_at(body: &str, changed_line: usize) -> Option<LoopRangeBound> {
+    let parse = super::parse_clean_source_file(body)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    function
+        .syntax()
+        .descendants()
+        .filter_map(ast::ForExpr::cast)
+        .find(|for_expr| {
+            let start = usize::from(for_expr.syntax().text_range().start());
+            body.get(..start)
+                .is_some_and(|before| before.matches('\n').count() == changed_line)
+        })
+        .and_then(|for_expr| loop_range_bound(&function, &for_expr))
+}
+
+/// The accumulator update `for_expr` belongs to when its iterable is an
+/// integer range, or `None` when any fact is missing.
+pub(crate) fn loop_range_bound(
+    function: &ast::Fn,
+    for_expr: &ast::ForExpr,
+) -> Option<LoopRangeBound> {
+    if function.unsafe_token().is_some() {
+        return None;
+    }
+    let loop_block = for_expr.loop_body()?;
+    let Some(loop_list) = loop_block.stmt_list() else {
+        return None;
+    };
+    if loop_list.statements().count() != 1 || loop_list.tail_expr().is_some() {
+        return None;
+    }
+    let ast::Stmt::ExprStmt(update_stmt) = loop_list.statements().next()? else {
+        return None;
+    };
+    let ast::Expr::BinExpr(update) = update_stmt.expr()? else {
+        return None;
+    };
+    let (local, term) = updated_local(&update)?;
+    let body = function.body()?;
+    let stmts = body.stmt_list()?;
+    let statements: Vec<ast::Stmt> = stmts.statements().collect();
+    let [
+        ast::Stmt::LetStmt(initialization),
+        ast::Stmt::ExprStmt(loop_statement),
+    ] = statements.as_slice()
+    else {
+        return None;
+    };
+    if loop_statement.expr().as_ref().map(AstNode::syntax) != Some(for_expr.syntax())
+        || !declares_zero(initialization, &local)
+    {
+        return None;
+    }
+    let ast::Expr::RangeExpr(range) = for_expr.iterable()? else {
+        return None;
+    };
+    let loop_variable = loop_variable(for_expr)?;
+    if !is_plain_term(&term, &loop_variable) {
+        return None;
+    }
+    let subtracts = update.op_token().is_some_and(|op| op.text() == "-=")
+        || (update.op_token().is_some_and(|op| op.text() == "=")
+            && ast::BinExpr::cast(update.rhs()?.syntax().clone())?
+                .op_token()
+                .is_some_and(|op| op.text() == "-"));
+    let parameter = range_parameter(function, &range)?;
+    if parameter == local || parameter == loop_variable || loop_variable == local {
+        return None;
+    }
+    let position = function
+        .param_list()?
+        .params()
+        .position(|param| parameter_is_builtin_integer_named(&param, &parameter))?;
+    let tail = stmts.tail_expr()?;
+    if path_ident(&tail).as_deref() != Some(local.as_str()) {
+        return None;
+    }
+    if !loop_accumulator_shape_body_clean(function, for_expr.syntax()) {
+        return None;
+    }
+    let named_local = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT
+                && token.text() == local
+                && !token_is_method_name_ref(token)
+        })
+        .count();
+    let expected_local = if update.op_token().is_some_and(|op| op.text() == "=") {
+        4
+    } else {
+        3
+    };
+    if named_local != expected_local {
+        return None;
+    }
+    let walked_names = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == parameter)
+        .count();
+    if walked_names != 2 {
+        return None;
+    }
+    Some(LoopRangeBound {
+        local,
+        walked_position: position,
+        subtracts,
+        parameter,
+    })
+}
+
+/// Folds the `for` range on `changed_line` after substituting `for_line` into
+/// `owner_body`.
+pub(crate) fn fold_range_line_for_argument(
+    owner_body: &str,
+    changed_line: usize,
+    for_line: &str,
+    bound: &LoopRangeBound,
+    argument: i128,
+) -> Option<RangeFold> {
+    let mut lines: Vec<String> = owner_body.lines().map(str::to_string).collect();
+    lines
+        .get_mut(changed_line)?
+        .clone_from(&for_line.to_string());
+    let replaced = lines.join("\n");
+    let parse = super::parse_clean_source_file(&replaced)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let for_expr = function
+        .syntax()
+        .descendants()
+        .filter_map(ast::ForExpr::cast)
+        .find(|for_expr| {
+            let start = usize::from(for_expr.syntax().text_range().start());
+            replaced
+                .get(..start)
+                .is_some_and(|before| before.matches('\n').count() == changed_line)
+        })?;
+    let ast::Expr::RangeExpr(range) = for_expr.iterable()? else {
+        return None;
+    };
+    fold_range_expr(&range, bound, argument)
+}
+
+fn fold_range_expr(
+    range: &ast::RangeExpr,
+    bound: &LoopRangeBound,
+    argument: i128,
+) -> Option<RangeFold> {
+    let inclusive = matches!(range.op_kind()?, ast::RangeOp::Inclusive);
+    let start = bound_endpoint(range.start(), &bound.parameter, argument)?;
+    let end = bound_endpoint(range.end(), &bound.parameter, argument)?;
+    let values: Vec<i128> = if inclusive {
+        if start > end {
+            Vec::new()
+        } else {
+            (start..=end).collect()
+        }
+    } else if start >= end {
+        Vec::new()
+    } else {
+        (start..end).collect()
+    };
+    let operator = if bound.subtracts { '-' } else { '+' };
+    let mut fold = 0i128;
+    for value in &values {
+        fold = match operator {
+            '+' => fold.checked_add(*value)?,
+            '-' => fold.checked_sub(*value)?,
+            _ => return None,
+        };
+    }
+    Some(RangeFold {
+        trip_count: values.len(),
+        fold,
+    })
+}
+
+fn bound_endpoint(expr: Option<ast::Expr>, parameter: &str, argument: i128) -> Option<i128> {
+    let expr = expr?;
+    if let Some(name) = path_ident(&expr) {
+        if name == parameter {
+            return (argument >= 0).then_some(argument);
+        }
+        return None;
+    }
+    let ast::Expr::Literal(literal) = expr else {
+        return None;
+    };
+    let ast::LiteralKind::IntNumber(number) = literal.kind() else {
+        return None;
+    };
+    integer_literal_value(number.text())
+}
+
+fn range_parameter(function: &ast::Fn, range: &ast::RangeExpr) -> Option<String> {
+    let mut parameter = None;
+    for endpoint in [range.start(), range.end()] {
+        let Some(expr) = endpoint else {
+            continue;
+        };
+        if let Some(name) = path_ident(&expr) {
+            if parameter.is_some() && parameter.as_deref() != Some(name.as_str()) {
+                return None;
+            }
+            parameter = Some(name);
+        } else if !matches!(
+            expr,
+            ast::Expr::Literal(literal)
+                if matches!(literal.kind(), ast::LiteralKind::IntNumber(_))
+        ) {
+            return None;
+        }
+    }
+    let name = parameter?;
+    let matched = function.param_list()?.params().find(|param| {
+        param
+            .pat()
+            .and_then(|pat| match pat {
+                ast::Pat::IdentPat(ident) => ident.name(),
+                _ => None,
+            })
+            .is_some_and(|ident| ident.text() == name)
+    })?;
+    parameter_is_builtin_integer_named(&matched, &name).then_some(name)
+}
+
+fn parameter_is_builtin_integer_named(param: &ast::Param, name: &str) -> bool {
+    let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
+        return false;
+    };
+    if pattern.name().is_none_or(|ident| ident.text() != name) {
+        return false;
+    }
+    let Some(ty) = param.ty() else {
+        return false;
+    };
+    let ty: String = ty
+        .syntax()
+        .text()
+        .to_string()
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    matches!(
+        ty.as_str(),
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+    )
+}
+
+/// Shared body-shape constraints for accumulator and range-bound owners.
+fn loop_accumulator_shape_body_clean(
+    function: &ast::Fn,
+    for_syntax: &ra_ap_syntax::SyntaxNode,
+) -> bool {
+    if function.async_token().is_some() {
+        return false;
+    }
+    let mut awaits = 0usize;
+    for node in function.syntax().descendants() {
+        if node.kind() == SyntaxKind::AWAIT_EXPR {
+            awaits += 1;
+        }
+        if matches!(
+            node.kind(),
+            SyntaxKind::RETURN_EXPR
+                | SyntaxKind::BREAK_EXPR
+                | SyntaxKind::CONTINUE_EXPR
+                | SyntaxKind::TRY_EXPR
+                | SyntaxKind::MACRO_CALL
+                | SyntaxKind::CLOSURE_EXPR
+                | SyntaxKind::LOOP_EXPR
+                | SyntaxKind::WHILE_EXPR
+                | SyntaxKind::IF_EXPR
+                | SyntaxKind::MATCH_EXPR
+        ) {
+            return false;
+        }
+        if node.kind() == SyntaxKind::FOR_EXPR && node != *for_syntax {
+            return false;
+        }
+        if node.kind() == SyntaxKind::BLOCK_EXPR
+            && node.parent().map(|parent| parent.kind()) != Some(SyntaxKind::FN)
+            && node.parent().map(|parent| parent.kind()) != Some(SyntaxKind::FOR_EXPR)
+        {
+            return false;
+        }
+    }
+    awaits == 0
 }
 
 #[cfg(test)]
