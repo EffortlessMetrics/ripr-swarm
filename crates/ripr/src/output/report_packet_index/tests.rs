@@ -1911,8 +1911,17 @@ fn non_regular_declared_artifact_specs_fail_closed_without_blocking() -> Result<
     )?;
     let check = root.join("target/ripr/pr/check.json");
     let comments = root.join("target/ripr/review/comments.json");
-    std::fs::create_dir_all(check.parent().unwrap()).map_err(|err| err.to_string())?;
-    std::fs::create_dir_all(comments.parent().unwrap()).map_err(|err| err.to_string())?;
+    let Some(check_parent) = check.parent() else {
+        return Err(format!("check path {} has no parent", check.display()));
+    };
+    let Some(comments_parent) = comments.parent() else {
+        return Err(format!(
+            "comments path {} has no parent",
+            comments.display()
+        ));
+    };
+    std::fs::create_dir_all(check_parent).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(comments_parent).map_err(|err| err.to_string())?;
     assert!(
         std::process::Command::new("mkfifo")
             .arg(&check)

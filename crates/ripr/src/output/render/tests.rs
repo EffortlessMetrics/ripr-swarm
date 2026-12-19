@@ -1919,7 +1919,13 @@ fn badge_plus_refuses_non_regular_test_efficiency_report_without_blocking() -> R
 
     let output = check_output_with_temp_report_workspace(Vec::new())?;
     let report = output.root.join("target/ripr/reports/test-efficiency.json");
-    std::fs::create_dir_all(report.parent().unwrap()).map_err(|err| err.to_string())?;
+    let Some(report_parent) = report.parent() else {
+        return Err(format!(
+            "test-efficiency report path {} has no parent",
+            report.display()
+        ));
+    };
+    std::fs::create_dir_all(report_parent).map_err(|err| err.to_string())?;
     assert!(
         std::process::Command::new("mkfifo")
             .arg(&report)

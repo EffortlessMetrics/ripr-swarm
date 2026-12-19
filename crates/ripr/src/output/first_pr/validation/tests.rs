@@ -110,7 +110,8 @@ fn validate_start_here_packet_refuses_fifo_without_blocking() -> Result<(), Stri
         r#"{"schema_version":"0.1","tool":"ripr","kind":"first_pr_start_here","status":"blocked","posture":"advisory","selected":{"state":"no_action"}}"#,
     )
     .map_err(|err| err.to_string())?;
-    assert!(validate_start_here_packet(&json, &markdown, "ripr first-pr").is_ok());
+    validate_start_here_packet(&json, &markdown, "ripr first-pr")
+        .map_err(|err| format!("regular start-here control must validate: {err}"))?;
     std::fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
     Ok(())
 }

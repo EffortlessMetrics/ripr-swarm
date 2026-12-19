@@ -444,7 +444,10 @@ fn repository_artifact_leaf_is_regular_file_matches_symlink_metadata() -> Result
 #[test]
 fn repository_artifact_leaf_rejects_fifo_and_symlink_without_following() -> Result<(), String> {
     let path = temp_file("artifact-leaf-base", b"x")?;
-    let dir = path.parent().unwrap().to_path_buf();
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("temp artifact path {} has no parent", path.display()))?
+        .to_path_buf();
     let fifo = dir.join("fifo-leaf");
     let _ = std::fs::remove_file(&fifo);
     let made = std::process::Command::new("mkfifo")
