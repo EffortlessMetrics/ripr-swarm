@@ -71,25 +71,17 @@ pub fn parse_latency_trace_fields(line: &str) -> Option<ParsedLatencyTraceFields
 pub fn classify_review_evidence_window_status(
     status: &str,
 ) -> Result<ReviewEvidenceWindowStatus, String> {
-    if !status.starts_with(EVALUATED_STATUS_PREFIX) {
+    let Some(body) = status.strip_prefix(EVALUATED_STATUS_PREFIX) else {
         return Ok(ReviewEvidenceWindowStatus::Supplementary {
             status: status.to_string(),
         });
-    }
-    parse_evaluated_status(status)
+    };
+    parse_evaluated_status(body, status)
 }
 
-fn parse_evaluated_status(status: &str) -> Result<ReviewEvidenceWindowStatus, String> {
+fn parse_evaluated_status(body: &str, status: &str) -> Result<ReviewEvidenceWindowStatus, String> {
     let phase = REVIEW_EVIDENCE_WINDOW_PHASE;
     let producer = REVIEW_EVIDENCE_WINDOW_EVALUATED_PRODUCER;
-    let Some(body) = status.strip_prefix(EVALUATED_STATUS_PREFIX) else {
-        return Err(evaluated_parse_error(
-            phase,
-            status,
-            producer,
-            "missing evaluated_ prefix",
-        ));
-    };
     let (evaluated_str, after_evaluated) = body.split_once(WINDOW_INFIX).ok_or_else(|| {
         evaluated_parse_error(
             phase,
