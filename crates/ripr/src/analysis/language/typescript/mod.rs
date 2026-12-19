@@ -79,6 +79,8 @@ mod boundary_input_one_line_tests;
 #[cfg(test)]
 mod boundary_input_tests;
 #[cfg(test)]
+mod signed_literal_boundary_input_tests;
+#[cfg(test)]
 mod boundary_label_tests;
 mod boundary_selection;
 mod bounded_read;
