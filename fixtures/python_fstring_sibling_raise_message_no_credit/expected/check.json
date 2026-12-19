@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"raise ValueError(f\"{version} is not a valid version string\")","line":10}
       ],
-      "evidence": ["owner: parse", "owner_kind: function", "missing_discriminator: message \"{...} is not a valid version string\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_version.py", "suggested_test_name: test_parse_accepts_a_version", "suggested_test_node_id: tests/test_version.py::test_parse_accepts_a_version", "suggested_verify_command: python -m pytest tests/test_version.py::test_parse_accepts_a_version", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_parse_accepts_a_version)", "test_verify_command: python -m pytest tests/test_version.py::test_parse_accepts_a_version (test_parse_accepts_a_version)", "related_test_relation: syntactic_call (test_parse_accepts_a_version)", "test_oracle_shape: no_error_path_relevant_assertion (test_parse_accepts_a_version)", "test_framework: pytest (test_parse_rejects_a_long_version)", "test_verify_command: python -m pytest tests/test_version.py::test_parse_rejects_a_long_version (test_parse_rejects_a_long_version)", "related_test_relation: syntactic_call (test_parse_rejects_a_long_version)", "test_oracle: exact_error_variant strong (test_parse_rejects_a_long_version)", "test_oracle_shape: exception_assertion (test_parse_rejects_a_long_version)"],
+      "evidence": ["owner: parse", "owner_kind: function", "missing_discriminator: message \"{...} is not a valid version string\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_version.py", "suggested_test_name: test_parse_rejects_a_long_version", "suggested_test_node_id: tests/test_version.py::test_parse_rejects_a_long_version", "suggested_verify_command: python -m pytest tests/test_version.py::test_parse_rejects_a_long_version", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_parse_accepts_a_version)", "test_verify_command: python -m pytest tests/test_version.py::test_parse_accepts_a_version (test_parse_accepts_a_version)", "related_test_relation: syntactic_call (test_parse_accepts_a_version)", "test_oracle_shape: no_error_path_relevant_assertion (test_parse_accepts_a_version)", "test_framework: pytest (test_parse_rejects_a_long_version)", "test_verify_command: python -m pytest tests/test_version.py::test_parse_rejects_a_long_version (test_parse_rejects_a_long_version)", "related_test_relation: syntactic_call (test_parse_rejects_a_long_version)", "test_oracle: exact_error_variant strong (test_parse_rejects_a_long_version)", "test_oracle_shape: exception_assertion (test_parse_rejects_a_long_version)"],
       "missing": ["A strong Python oracle reaches `parse`, but no strong related error assertion pins this `ValueError` message: every literal message pattern (`maximum length`) matches neither the old message \"{...} is not valid version string\" nor the new message \"{...} is not a valid version string\" outside their interpolated values, so it observes a different raise. Add a `match=` pattern that the old message does not satisfy."],
       "assertion_texts": {
       },
@@ -107,9 +107,9 @@
       ],
       "repair_placement": {
         "suggested_test_file": "tests/test_version.py",
-        "suggested_test_name": "test_parse_accepts_a_version",
-        "suggested_test_node_id": "tests/test_version.py::test_parse_accepts_a_version",
-        "verify_command": "python -m pytest tests/test_version.py::test_parse_accepts_a_version",
+        "suggested_test_name": "test_parse_rejects_a_long_version",
+        "suggested_test_node_id": "tests/test_version.py::test_parse_rejects_a_long_version",
+        "verify_command": "python -m pytest tests/test_version.py::test_parse_rejects_a_long_version",
         "verify_command_confidence": "high"
        },
       "python_repair_card": {
@@ -122,17 +122,17 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "parse",
         "changed_behavior": "exception_path changed at src/version.py:10: `raise ValueError(f\"{version} is not a valid version string\")`",
-        "current_test_evidence": "tests/test_version.py:6 test_parse_accepts_a_version currently has oracle_strength=unknown, oracle_kind=unknown",
+        "current_test_evidence": "tests/test_version.py:10 test_parse_rejects_a_long_version currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match=\"maximum length\")",
         "missing_discriminator": "message \"{...} is not a valid version string\"",
         "recommended_test_shape": "Strengthen the existing pytest exception assertion for `message \"{...} is not a valid version string\"`.",
         "suggested_assertion": "with pytest.raises(<expected exception>): ...",
         "suggested_location": {
           "test_file": "tests/test_version.py",
-          "test_name": "test_parse_accepts_a_version",
-          "pytest_node_id": "tests/test_version.py::test_parse_accepts_a_version"
+          "test_name": "test_parse_rejects_a_long_version",
+          "pytest_node_id": "tests/test_version.py::test_parse_rejects_a_long_version"
          },
         "verify": {
-          "command": "python -m pytest tests/test_version.py::test_parse_accepts_a_version",
+          "command": "python -m pytest tests/test_version.py::test_parse_rejects_a_long_version",
           "confidence": "high"
          },
         "receipt": {

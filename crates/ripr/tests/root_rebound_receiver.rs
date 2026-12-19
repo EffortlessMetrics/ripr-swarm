@@ -214,3 +214,32 @@ fn a_rename_through_a_crate_alias_or_under_an_unknown_cfg_still_refuses() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn an_alias_inside_a_sibling_test_leaves_this_annotation_alone() -> Result<(), String> {
+    // #19509 shape 3: a `type` alias in another test's body is block-scoped
+    // there, so this test's `Sender` annotation still names the workspace
+    // type.
+    let sibling_alias = "use chan::*;\n\n#[test]\nfn other() {\n    type Sender<T> = Receiver<T>;\n    let (_a, b) = channel::<u32>();\n    let r: Sender<u32> = b;\n    assert_eq!(r.send(100), Ok(()));\n}\n\n#[test]\nfn sends() {\n    let (s, _r): (Sender<u32>, Receiver<u32>) = channel();\n    assert_eq!(s.send(100), Err(101));\n}\n";
+    assert_eq!(
+        class_with(sibling_alias)?,
+        ExposureClass::Exposed,
+        "the sibling's alias cannot reach this annotation"
+    );
+    // Controls: the same alias in this test's own body, at the root, or in
+    // a helper whose body the test runs (and whose annotation is read with
+    // the helper's own lines) still reaches the annotation.
+    for test in [
+        "use chan::*;\n\nfn helper() {\n    type Sender<T> = Receiver<T>;\n    let (_a, b) = channel::<u32>();\n    let s: Sender<u32> = b;\n    assert_eq!(s.send(100), Ok(()));\n}\n\n#[test]\nfn sends() {\n    helper();\n}\n",
+        "use chan::*;\n\n#[test]\nfn other() {\n    type Sender<T> = Receiver<T>;\n    let (_a, b) = channel::<u32>();\n    let s: Sender<u32> = b;\n    assert_eq!(s.send(100), Ok(()));\n}\n\n#[test]\nfn sends() {\n    other();\n}\n",
+        "use chan::*;\n\n#[test]\nfn other() {\n    let (s, _r) = channel::<u32>();\n    assert!(s.send(1).is_ok());\n}\n\n#[test]\nfn sends() {\n    type Sender<T> = Receiver<T>;\n    let (_a, s): (chan::Sender<u32>, Sender<u32>) = channel();\n    assert_eq!(s.send(100), Ok(()));\n}\n",
+        "use chan::*;\ntype Sender<T> = Receiver<T>;\n\n#[test]\nfn other() {\n    let (_a, b) = channel::<u32>();\n    assert!(b.send(1).is_ok());\n}\n\n#[test]\nfn sends() {\n    let (_a, b) = channel::<u32>();\n    let s: Sender<u32> = b;\n    assert_eq!(s.send(100), Ok(()));\n}\n",
+    ] {
+        assert_ne!(
+            class_with(test)?,
+            ExposureClass::Exposed,
+            "the alias reaches this annotation:\n{test}"
+        );
+    }
+    Ok(())
+}

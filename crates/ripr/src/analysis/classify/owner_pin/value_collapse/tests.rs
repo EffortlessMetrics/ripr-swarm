@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 
-use super::{change_may_collapse_unproven, changed_part_may_collapse};
+use super::{bare_owner_call, change_may_collapse_unproven, changed_part_may_collapse};
 use crate::analysis::classify::owner_file_keeps_integer_names;
 use crate::analysis::facts::compose_fixture_source_roles;
 use crate::analysis::rust_index::{FunctionSummary, RustIndex};
@@ -172,5 +172,29 @@ fn a_change_beside_or_outside_a_collapsing_step_is_not() {
             !changed_part_may_collapse(expression, before),
             "{expression}"
         );
+    }
+}
+
+#[test]
+fn a_bare_owner_call_is_read_only_when_a_path_alone_precedes_the_name() {
+    for (operand, call) in [
+        ("delay_ms(0)", Some("delay_ms(0)")),
+        (" krate::delay_ms(0) ", Some("delay_ms(0)")),
+        (
+            "crate::retry::delay_ms(0).unwrap()",
+            Some("delay_ms(0).unwrap()"),
+        ),
+        ("delay_ms (0)", Some("delay_ms (0)")),
+        // A receiver, a wrapper, a borrow, a parenthesis or another name.
+        ("policy(1).delay_ms(0)", None),
+        ("wrap(delay_ms(0))", None),
+        ("&delay_ms(0)", None),
+        ("(delay_ms(0))", None),
+        ("my_delay_ms(0)", None),
+        ("other::my_delay_ms(0)", None),
+        ("delay_ms", None),
+        ("-delay_ms(0)", None),
+    ] {
+        assert_eq!(bare_owner_call(operand, "delay_ms"), call, "{operand}");
     }
 }

@@ -437,6 +437,11 @@ pub(in crate::analysis) struct PointerReturnChange {
     /// name or glob-import beyond its parent (#16447), the both-versions
     /// comparison is not trusted.
     integer_names_trusted: bool,
+    /// #19662: the comparison reads module integer consts as their
+    /// literals. Before that reading such an owner kept no pin behind a
+    /// collapsing step, so it credits a call only where both versions were
+    /// evaluated and differ; see [`Self::refuses_call`].
+    reads_module_constants: bool,
 }
 
 impl PointerReturnChange {
@@ -456,7 +461,40 @@ impl PointerReturnChange {
             after: after.to_string(),
             baseline: OnceLock::new(),
             integer_names_trusted,
+            reads_module_constants: false,
         })
+    }
+
+    /// #19662: the same comparison after the module integer consts the
+    /// owner names are read as their literals (see [`module_const_inline`]),
+    /// so `(BASE_MS * 2u64.pow(attempt)).min(5_000)` is evaluated at each
+    /// asserted call like its literal spelling. `None` when the owner names
+    /// no such const or any refusal there applies.
+    pub(in crate::analysis) fn with_module_constants<'s>(
+        owner: &FunctionSummary,
+        before: Option<&str>,
+        after: &str,
+        index: &RustIndex,
+        file_source: impl FnOnce() -> Option<&'s str>,
+        changed_new_lines: &[usize],
+    ) -> Option<Self> {
+        let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
+            owner,
+            before?,
+            after,
+            file_source,
+            changed_new_lines,
+        )?;
+        let integer_names_trusted =
+            crate::analysis::classify::owner_file_keeps_integer_names(owner, index);
+        let mut change = Self::new(&inlined, Some(&before), &after, integer_names_trusted)?;
+        change.reads_module_constants = true;
+        Some(change)
+    }
+
+    /// Whether this comparison was built by reading module integer consts.
+    pub(in crate::analysis) fn reads_module_constants(&self) -> bool {
+        self.reads_module_constants
     }
 
     /// The baseline body, when the fold reads both versions and a small
@@ -479,7 +517,7 @@ impl PointerReturnChange {
     }
 
     /// #17872: whether the fold evaluates both versions of the owner, so a
-    /// call at which they agree is caught by [`Self::is_invisible_at_call`]
+    /// call at which they agree is caught by [`Self::refuses_call`]
     /// and the both-versions reading, not left to the changed text's shape.
     ///
     /// A shared constructor or one-argument call peeled off both versions
@@ -498,34 +536,63 @@ impl PointerReturnChange {
         })
     }
 
-    /// Refuse only a completed comparison that proves this call misses the
-    /// change. Unknown folds and equivalent rewrites keep today's reading.
-    pub(in crate::analysis) fn is_invisible_at_call(&self, call: &str) -> bool {
-        self.is_invisible_at_call_in(call, None)
+    /// Whether a pin on `call` is refused. A plain comparison refuses only
+    /// a completed comparison that proves this call misses the change:
+    /// unknown folds and equivalent rewrites keep their reading. A
+    /// comparison that reads module integer consts (#19662) is the only
+    /// thing admitting its pin, so it also refuses a call it cannot evaluate
+    /// (a variable argument, a loop binding): credit needs both versions
+    /// evaluated and different there.
+    pub(in crate::analysis) fn refuses_call(&self, call: &str) -> bool {
+        self.refuses_call_in(call, None)
     }
 
-    /// [`Self::is_invisible_at_call`], with a plain-name argument read as the
+    /// [`Self::refuses_call`], with a plain-name argument read as the
     /// integer literal its one immutable `let` binds in `test_body` (#17956,
     /// see [`let_bound_argument`]), so a derived pin reads `owner(n)` under
     /// `let n = 0;` as the bare call does.
-    pub(in crate::analysis) fn is_invisible_at_call_in_test(
-        &self,
-        call: &str,
-        test_body: &str,
-    ) -> bool {
-        self.is_invisible_at_call_in(call, Some(test_body))
+    pub(in crate::analysis) fn refuses_call_in_test(&self, call: &str, test_body: &str) -> bool {
+        self.refuses_call_in(call, Some(test_body))
     }
 
-    fn is_invisible_at_call_in(&self, call: &str, test_body: Option<&str>) -> bool {
-        let Some(baseline) = self.folded_baseline() else {
+    fn refuses_call_in(&self, call: &str, test_body: Option<&str>) -> bool {
+        match self.versions_agree_at_call(call, test_body) {
+            Some(agree) => agree,
+            None => self.reads_module_constants,
+        }
+    }
+
+    /// #19662 review: whether `expected` is an integer the fold reads that
+    /// neither version returns at `call` (`assert_eq!(delay_ms(6), 999)`
+    /// against 6400 and 5000). Such an assertion fails on the code before
+    /// and after the change, so it does not tell them apart. An expected
+    /// operand the fold does not read (a named value, a call) says nothing.
+    pub(in crate::analysis) fn expected_matches_neither_version(
+        &self,
+        call: &str,
+        expected: &str,
+    ) -> bool {
+        let Some((changed, unchanged)) = self.versions_at_call(call, None) else {
             return false;
         };
-        let Some(open) = call.find('(') else {
-            return false;
-        };
-        let Some(inside) = super::delimited_contents_at(call, open) else {
-            return false;
-        };
+        fold_expression(expected, &BTreeMap::new())
+            .is_some_and(|expected| expected != changed && expected != unchanged)
+    }
+
+    /// Both versions folded at the literal arguments of `call`: `Some(true)`
+    /// when they return one value, `Some(false)` when they differ, `None`
+    /// when either version or an argument is not read.
+    fn versions_agree_at_call(&self, call: &str, test_body: Option<&str>) -> Option<bool> {
+        self.versions_at_call(call, test_body)
+            .map(|(changed, unchanged)| changed == unchanged)
+    }
+
+    /// The changed and the baseline owner folded at the literal arguments
+    /// of `call`.
+    fn versions_at_call(&self, call: &str, test_body: Option<&str>) -> Option<(i128, i128)> {
+        let baseline = self.folded_baseline()?;
+        let open = call.find('(')?;
+        let inside = super::delimited_contents_at(call, open)?;
         let environment = BTreeMap::new();
         let mut values = Vec::new();
         let arguments = super::split_top_level_commas(&inside);
@@ -534,18 +601,11 @@ impl PointerReturnChange {
             None => arguments,
         };
         for argument in arguments {
-            let Some(value) = fold_expression(&argument, &environment) else {
-                return false;
-            };
-            values.push(value);
+            values.push(fold_expression(&argument, &environment)?);
         }
-        match (
-            fold_function_text(&self.current, &values),
-            fold_function_text(baseline, &values),
-        ) {
-            (Some(changed), Some(unchanged)) => changed == unchanged,
-            _ => false,
-        }
+        let changed = fold_function_text(&self.current, &values)?;
+        let unchanged = fold_function_text(baseline, &values)?;
+        Some((changed, unchanged))
     }
 }
 

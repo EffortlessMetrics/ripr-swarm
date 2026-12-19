@@ -1302,8 +1302,13 @@ impl ClassifiedProbeEvidence {
                     }
                     Some(WholeFunctionArm::RepeatedValue) | None => None,
                 };
-                let pin =
-                    OwnerReturnPin::establish_for_diff(context.probe, owner, context.index, old)?;
+                let pin = OwnerReturnPin::establish_for_diff(
+                    context.probe,
+                    owner,
+                    context.index,
+                    old,
+                    context.owner_file_changed_lines.as_deref(),
+                )?;
                 // #14387: a closed guard-return pin needs the actual old owner.
                 // A single paired replacement reconstructs it from the diff.
                 pin.with_closed_guard_old_owner(
@@ -1381,6 +1386,9 @@ impl ClassifiedProbeEvidence {
                     )
                     // RIPR-SPEC-0229 decision 7: a constant-row table's cells (#5328).
                     .with_table_rows(context.related_tests.iter().map(|(test, _)| *test))
+                    // #17419: `let`-bound tuple arguments of a projected
+                    // tuple scrutinee, the shape `ripr agent stub` prints.
+                    .with_let_bound_inputs(context.related_tests.iter().map(|(test, _)| *test))
             });
         let field_oracle_needs_admission = arm_selector
             .as_ref()
