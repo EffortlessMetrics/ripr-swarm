@@ -79,7 +79,7 @@ type Report = (String, String, Vec<(u64, String)>);
 impl Scratch {
     /// A crate whose committed `src/lib.rs` is `BASE` and whose worktree
     /// holds `after`, both followed by the same test module.
-    fn create(after: &str) -> Result<Self, String> {
+    fn create_with_base(base: &str, after: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-extracted-helper-header-{}-{}",
@@ -91,8 +91,6 @@ impl Scratch {
             common::fixture_git::fixture_git_ok(&root, args)
                 .map_err(|error| format!("fixture git {args:?}: {error}"))
         };
-        // CI sets TMPDIR inside the checkout; its own repository keeps the
-        // scratch an exact Git top-level (#10683).
         git(&["init", "-q"])?;
         std::fs::write(
             root.join("Cargo.toml"),
@@ -100,7 +98,7 @@ impl Scratch {
         )
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join(".gitignore"), "/target/\n").map_err(|error| error.to_string())?;
-        std::fs::write(root.join("src/lib.rs"), format!("{BASE}{TESTS}"))
+        std::fs::write(root.join("src/lib.rs"), format!("{base}{TESTS}"))
             .map_err(|error| error.to_string())?;
         git(&["add", "-A"])?;
         git(&[
@@ -116,6 +114,10 @@ impl Scratch {
         std::fs::write(root.join("src/lib.rs"), format!("{after}{TESTS}"))
             .map_err(|error| error.to_string())?;
         Ok(Self(root))
+    }
+
+    fn create(after: &str) -> Result<Self, String> {
+        Self::create_with_base(BASE, after)
     }
 
     fn check(&self) -> Result<Report, String> {
@@ -255,6 +257,39 @@ where
         unknown
             .iter()
             .any(|(line, text)| *line == 1 && text.contains("scaled_by")),
+        "{unknown:?}"
+    );
+    assert!(verify.starts_with("verify=refused|"), "{verify}");
+    Ok(())
+}
+
+#[test]
+fn a_removed_inner_block_closer_is_not_treated_as_a_relocated_function_closer() -> Result<(), String>
+{
+    const WITH_IF: &str = "pub fn scaled<T>(value: T) -> u64
+where
+    T: Into<u64>,
+{
+    let v: u64 = value.into();
+    if v > 0 {
+        v * 2
+    } else {
+        0
+    }
+}
+";
+    const CONSTANT_ZERO: &str = "pub fn scaled<T>(value: T) -> u64
+where
+    T: Into<u64>,
+{
+    let v: u64 = value.into();
+    0
+}
+";
+    let scratch = Scratch::create_with_base(WITH_IF, CONSTANT_ZERO)?;
+    let (_, verify, unknown) = scratch.check()?;
+    assert!(
+        unknown.iter().any(|(_, text)| text.contains("v * 2")),
         "{unknown:?}"
     );
     assert!(verify.starts_with("verify=refused|"), "{verify}");

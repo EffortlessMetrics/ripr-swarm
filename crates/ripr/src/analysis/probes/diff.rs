@@ -2982,7 +2982,9 @@ fn removed_line_is_preserved_function_closer(
     }
     if let Some(unchanged_owner) = old_index
         .and_then(|old| find_owner_function(old, &changed.path, removed.line))
-        .filter(|owner| headers.has_unchanged_header_named(&owner.name))
+        .filter(|owner| {
+            owner.end_line == removed.line && headers.has_unchanged_header_named(&owner.name)
+        })
     {
         return find_file_facts(index, &changed.path)
             .and_then(|facts| {
