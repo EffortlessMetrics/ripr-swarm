@@ -3157,11 +3157,15 @@ because type text cannot show what a path names: `type Slot<'a> = &'a mut
 bool` or a struct holding `&'a mut bool` lets `*slot = f(v)` write through an
 immutable binding. Read-only by value are primitives, `String`, the helper's
 own type parameters, and tuples, arrays and slices of those; behind a shared
-reference any path is read-only unless its text names `mut`, `impl` or `dyn`.
-A by-value parameter of a workspace type therefore reads as unlendable. A
-write through interior mutability
-behind a shared borrow of an allowlisted parameter (`f(&value)`) is the
-documented residual. A local `let check = Flags::contains;` called in the helper is not a
+reference any path is read-only unless its text names `mut`, `impl`, `dyn`,
+or a known interior-mutable type (`Cell`, `RefCell`, `Mutex`, `RwLock`,
+`Atomic*`, `OnceCell`, `OnceLock`, `UnsafeCell`, and nested or generic
+combinations such as `&(Cell<bool>, u32)` or `&Arc<Mutex<bool>>`). A
+by-value parameter of a workspace type therefore reads as unlendable. An
+assertion that reads a free identifier resolving to a module-visible `static`
+item is not copied either (`static STORE: Mutex<bool>` written by the opaque
+parameter call, #18658). A `const` of immutable type remains free to read. A
+local `let check = Flags::contains;` called in the helper is not a
 parameter and keeps the helper closed.
 
 This adds reach and observation facts only. The function value is not read
