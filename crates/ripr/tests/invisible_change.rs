@@ -1775,6 +1775,39 @@ fn a_guard_operand_cannot_claim_an_identically_spelled_return_arm() -> Result<()
     Ok(())
 }
 
+const REBOUND_SATURATING_DELAY: &str = "#[allow(non_camel_case_types)]\ntype u64 = u8;\n\npub fn delay_ms(n: u64) -> u64 {\n    200u8.saturating_add(n + 1).max(10)\n}\n";
+
+#[test]
+fn a_rebound_integer_name_at_a_saturating_input_reads_weakly_exposed() -> Result<(), String> {
+    // #19786: both versions saturate at 255 for `delay_ms(60)`, but the fold
+    // reads `u64` in its built-in range and falsely treats the change as exposed.
+    let findings = findings_at(
+        REBOUND_SATURATING_DELAY,
+        5,
+        "    200u8.saturating_add(n).max(10)",
+        "use invisible::delay_ms;\n\n#[test]\nfn t() {\n    assert_eq!(delay_ms(60), 255);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_clean_integer_name_still_folds_saturating_agreement_at_the_asserted_input()
+-> Result<(), String> {
+    let lib = "pub fn delay_ms(n: u8) -> u8 {\n    200u8.saturating_add(n + 1).max(10)\n}\n";
+    let findings = findings_at(
+        lib,
+        2,
+        "    200u8.saturating_add(n).max(10)",
+        "use invisible::delay_ms;\n\n#[test]\nfn t() {\n    assert_eq!(delay_ms(60), 255);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
 #[test]
 fn a_bare_integer_pin_requires_an_unshadowed_width() -> Result<(), String> {
     for (declaration, contradicted) in [

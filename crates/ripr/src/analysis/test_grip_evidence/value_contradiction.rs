@@ -432,6 +432,11 @@ pub(in crate::analysis) struct PointerReturnChange {
     before: String,
     after: String,
     baseline: OnceLock<Option<String>>,
+    /// #19786: the fold evaluates each integer type in the built-in range of
+    /// its spelling. When the owner's file may rebind a primitive integer
+    /// name or glob-import beyond its parent (#16447), the both-versions
+    /// comparison is not trusted.
+    integer_names_trusted: bool,
     /// #19662: the comparison reads module integer consts as their
     /// literals. Before that reading such an owner kept no pin behind a
     /// collapsing step, so it credits a call only where both versions were
@@ -444,6 +449,7 @@ impl PointerReturnChange {
         owner: &FunctionSummary,
         before: Option<&str>,
         after: &str,
+        integer_names_trusted: bool,
     ) -> Option<Self> {
         let before = before?;
         if before == after || owner.body.matches(after).count() != 1 {
@@ -454,6 +460,7 @@ impl PointerReturnChange {
             before: before.to_string(),
             after: after.to_string(),
             baseline: OnceLock::new(),
+            integer_names_trusted,
             reads_module_constants: false,
         })
     }
@@ -467,6 +474,7 @@ impl PointerReturnChange {
         owner: &FunctionSummary,
         before: Option<&str>,
         after: &str,
+        index: &RustIndex,
         file_source: impl FnOnce() -> Option<&'s str>,
         changed_new_lines: &[usize],
     ) -> Option<Self> {
@@ -477,7 +485,9 @@ impl PointerReturnChange {
             file_source,
             changed_new_lines,
         )?;
-        let mut change = Self::new(&inlined, Some(&before), &after)?;
+        let integer_names_trusted =
+            crate::analysis::classify::owner_file_keeps_integer_names(owner, index);
+        let mut change = Self::new(&inlined, Some(&before), &after, integer_names_trusted)?;
         change.reads_module_constants = true;
         Some(change)
     }
@@ -490,6 +500,9 @@ impl PointerReturnChange {
     /// The baseline body, when the fold reads both versions and a small
     /// input grid finds a call at which they differ.
     fn folded_baseline(&self) -> Option<&String> {
+        if !self.integer_names_trusted {
+            return None;
+        }
         self.baseline
             .get_or_init(|| {
                 let baseline = self.current.replacen(&self.after, &self.before, 1);
@@ -511,6 +524,9 @@ impl PointerReturnChange {
     /// (#15414, #17347) counts when the fold reads both payloads: that
     /// reading already compares the two payloads at the asserted call.
     pub(in crate::analysis) fn folds_both_versions(&self) -> bool {
+        if !self.integer_names_trusted {
+            return false;
+        }
         if self.folded_baseline().is_some() {
             return true;
         }
@@ -605,6 +621,7 @@ pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
     tests: &[&TestSummary],
     file_source: impl FnOnce() -> Option<&'s str>,
     changed_new_lines: &[usize],
+    integer_names_trusted: bool,
 ) -> Option<InvisibilityReason> {
     let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
         owner,
@@ -613,7 +630,7 @@ pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
         file_source,
         changed_new_lines,
     )?;
-    change_is_invisible_to_every_assertion(&inlined, &before, &after, tests)
+    change_is_invisible_to_every_assertion(&inlined, &before, &after, tests, integer_names_trusted)
 }
 
 /// Whether the changed expression is invisible to every call the related
@@ -646,8 +663,16 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     before: &str,
     after: &str,
     tests: &[&TestSummary],
+    integer_names_trusted: bool,
 ) -> Option<InvisibilityReason> {
-    change_is_invisible_at_receiver(owner, before, after, tests, ReceiverReadings::default())
+    change_is_invisible_at_receiver(
+        owner,
+        before,
+        after,
+        tests,
+        ReceiverReadings::default(),
+        integer_names_trusted,
+    )
 }
 
 /// What the owner's file establishes about its receiver, for reading a call
@@ -676,7 +701,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
         discriminants,
         constructors: None,
     };
-    change_is_invisible_at_receiver(owner, before, after, tests, receiver)
+    change_is_invisible_at_receiver(owner, before, after, tests, receiver, true)
 }
 
 /// [`change_is_invisible_at_receiver_discriminants`], also reading a call
@@ -688,6 +713,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     after: &str,
     tests: &[&TestSummary],
     receiver: ReceiverReadings<'_>,
+    integer_names_trusted: bool,
 ) -> Option<InvisibilityReason> {
     let ReceiverReadings {
         discriminants,
@@ -735,6 +761,12 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     // too, but "no input reaches a difference" would send the reader after a
     // test that cannot exist. The change must differ somewhere: a small input
     // grid has to find a call at which the two bodies fold to different values.
+    // #19786: the both-versions fold reads integer types by spelling; refuse
+    // when the owner's file may bind a primitive integer name or glob-import
+    // beyond its parent, as for the closed guard-return subset (#16447).
+    if !integer_names_trusted {
+        return None;
+    }
     // #15272: a method called on a record literal of its self type is read
     // through the receiver's fields, and a tuple tail per component.
     let (current_fold, baseline_fold) =

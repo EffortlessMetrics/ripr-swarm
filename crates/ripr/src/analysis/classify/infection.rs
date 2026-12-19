@@ -1384,6 +1384,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             discriminants: receiver_discriminants,
                             constructors: receiver_constructors,
                         },
+                        !integer_names_rebound,
                     )
                     .or_else(|| {
                         // #17347: the same reading once the module integer
@@ -1396,6 +1397,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             related_tests,
                             || file.source(),
                             file.changed_lines,
+                            !integer_names_rebound,
                         )
                     })
                 })

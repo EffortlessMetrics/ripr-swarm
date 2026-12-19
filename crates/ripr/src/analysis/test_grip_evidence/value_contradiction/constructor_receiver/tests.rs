@@ -306,7 +306,14 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
             constructors: constructors.as_ref(),
         };
         assert_eq!(
-            change_is_invisible_at_receiver(owner, "self.0 / 2", "self.0 / 4", &tests, receiver),
+            change_is_invisible_at_receiver(
+                owner,
+                "self.0 / 2",
+                "self.0 / 4",
+                &tests,
+                receiver,
+                true,
+            ),
             expected,
             "{body}"
         );
@@ -317,7 +324,8 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
                 "self.0 / 2",
                 "self.0 / 4",
                 &tests,
-                ReceiverReadings::default()
+                ReceiverReadings::default(),
+                true,
             ),
             None,
             "{body}"
