@@ -375,3 +375,15 @@ Updated:
 - `expected/human.txt`
 - `expected/sarif.json`
 - `expected/github.txt`
+
+## Pending — typescript_infection_shapes (32)
+
+Reason:
+RIPR-SPEC-0027: a TypeScript branch skipped by every related test input names the missing input in the safe next action and suggested assertion shape (#10705); github.txt titles follow #17913
+
+Command:
+`cargo xtask goldens bless typescript_infection_shapes --reason "..."`
+
+Updated:
+
+- `expected/github.txt`
