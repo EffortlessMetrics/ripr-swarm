@@ -328,6 +328,16 @@ pub(crate) fn build_diff_report(
                         advisory,
                         &output.root,
                     );
+                    let (nested_packages, nested_packages_with_changes, suggested_check_root) =
+                        if let Some(disclosure) = nested {
+                            (
+                                disclosure.packages,
+                                disclosure.packages_with_changes,
+                                disclosure.suggested_check_root,
+                            )
+                        } else {
+                            (Vec::new(), Vec::new(), None)
+                        };
                     DiffPreviewLanguageAdvisory {
                         language: advisory.language.clone(),
                         file_count: advisory.file_count,
@@ -340,12 +350,9 @@ pub(crate) fn build_diff_report(
                         } else {
                             advisory.unaudited_why(&output.language_runs)
                         },
-                        nested_packages: nested.as_ref().map(|d| d.packages.clone()).unwrap_or_default(),
-                        nested_packages_with_changes: nested
-                            .as_ref()
-                            .map(|d| d.packages_with_changes.clone())
-                            .unwrap_or_default(),
-                        suggested_check_root: nested.and_then(|d| d.suggested_check_root),
+                        nested_packages,
+                        nested_packages_with_changes,
+                        suggested_check_root,
                     }
                 }
             })

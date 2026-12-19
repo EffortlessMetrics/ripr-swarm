@@ -68,6 +68,23 @@ fn advisory_projection_ignores_enabled_python() {
 }
 
 #[test]
+fn absolute_path_strips_relative_root_against_current_dir() -> Result<(), String> {
+    let workspace = std::env::temp_dir().join(format!("ripr-rel-root-{}", std::process::id()));
+    std::fs::create_dir_all(workspace.join("mono/libs"))
+        .map_err(|error| format!("create fixture dirs: {error}"))?;
+    std::fs::write(workspace.join("mono/libs/a.py"), "")
+        .map_err(|error| format!("write fixture file: {error}"))?;
+    let absolute = workspace.join("mono/libs/a.py");
+    let prior_cwd = std::env::current_dir().map_err(|error| format!("read cwd: {error}"))?;
+    std::env::set_current_dir(&workspace).map_err(|error| format!("chdir fixture: {error}"))?;
+    let relative = relative_path_under_root(Path::new("mono"), &absolute);
+    std::env::set_current_dir(&prior_cwd).map_err(|error| format!("restore cwd: {error}"))?;
+    let _ = std::fs::remove_dir_all(&workspace);
+    assert_eq!(relative.as_deref(), Some("libs/a.py"));
+    Ok(())
+}
+
+#[test]
 fn unmatched_changes_list_packages_without_root() -> Result<(), String> {
     let disclosure = disclosure_from_parts(
         Path::new("."),

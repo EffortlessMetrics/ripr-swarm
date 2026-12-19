@@ -112,15 +112,8 @@ pub(crate) fn disclosure_from_parts(
     changed_paths: &[String],
 ) -> NestedPythonDisclosure {
     let packages_with_changes = packages_containing_paths(packages, changed_paths);
-    let suggested_check_root = packages_with_changes
-        .len()
-        .eq(&1)
-        .then(|| {
-            packages_with_changes
-                .first()
-                .map(|package| absolute_check_root_display(root, package))
-        })
-        .flatten();
+    let suggested_check_root = (packages_with_changes.len() == 1)
+        .then(|| absolute_check_root_display(root, &packages_with_changes[0]));
     NestedPythonDisclosure {
         packages: packages.to_vec(),
         packages_with_changes,
@@ -176,7 +169,14 @@ fn quoted_package_names(packages: &[String]) -> String {
 
 pub(crate) fn relative_path_under_root(root: &Path, path: &Path) -> Option<String> {
     let relative = if path.is_absolute() {
-        path.strip_prefix(root).ok()?
+        if let Ok(relative) = path.strip_prefix(root) {
+            relative
+        } else if root.is_relative() {
+            let resolved_root = std::env::current_dir().ok()?.join(root);
+            path.strip_prefix(&resolved_root).ok()?
+        } else {
+            return None;
+        }
     } else {
         path
     };
