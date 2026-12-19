@@ -215,6 +215,27 @@ fn static_method_helper_requires_the_unchanged_class_method_and_import() -> Resu
     ] {
         assert_no_static_path(label, &cases(CLASS, &test))?;
     }
+    // An alias taken through a barrel is the same class: its escape reaches
+    // the call through the alias imported from the declaring module.
+    let barrel_alias = TEST.replace(
+        "test('decode'",
+        "import { Codec as Alias } from '../src/api';\ntest('decode'",
+    );
+    let barrel = |test: &str| {
+        with(
+            cases(CLASS, test),
+            "src/api.ts",
+            "export { Codec } from './b';".to_owned(),
+        )
+    };
+    assert_related("barrel-alias-stable", &barrel(&barrel_alias))?;
+    assert_no_static_path(
+        "barrel-alias-escape",
+        &barrel(&barrel_alias.replace(
+            "test('decode'",
+            "beforeEach(() => Object.assign(Alias, { normalize: fake }));\ntest('decode'",
+        )),
+    )?;
     let wrong = cases(CLASS, &TEST.replace("../src/b", "../src/other"));
     assert_no_static_path(
         "same-class-other-module",

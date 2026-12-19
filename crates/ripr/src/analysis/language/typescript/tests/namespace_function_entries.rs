@@ -183,5 +183,27 @@ fn unsupported_namespaces_and_unbound_calls_do_not_relate_the_helper() -> Result
     ] {
         assert_no_static_path(label, &namespace_files(&namespace, &test))?;
     }
+    // Two aliases of one exported namespace share its object, whether both
+    // come from one import or one comes through the barrel: a member replaced
+    // through either means the call through the other never runs the helper.
+    let same_import = TEST.replace("{ Codec as C }", "{ Codec as C, Codec as M }");
+    let split_import = TEST.replace(
+        "test('decodes'",
+        "import { Codec as M } from '../src/b';\ntest('decodes'",
+    );
+    for (label, test) in [("same-import", same_import), ("barrel-split", split_import)] {
+        assert_related(
+            &format!("namespace-alias-stable-{label}"),
+            &namespace_files(NS, &test),
+        )?;
+        let replaced = test.replace(
+            "  expect",
+            "  (M as any).normalize = () => 'a/b';\n  expect",
+        );
+        assert_no_static_path(
+            &format!("namespace-alias-replaced-{label}"),
+            &namespace_files(NS, &replaced),
+        )?;
+    }
     Ok(())
 }
