@@ -456,9 +456,7 @@ fn package_name_from_manifest(text: &str) -> Result<String, String> {
         if line.starts_with('[') {
             in_package = false;
         }
-        if in_package
-            && let Some(rest) = line.strip_prefix("name = ")
-        {
+        if in_package && let Some(rest) = line.strip_prefix("name = ") {
             let name = rest.trim().trim_matches('"').trim_matches('\'').to_string();
             if !name.is_empty() {
                 return Ok(name);
@@ -880,7 +878,11 @@ impl Workspace {
     }
 
     fn clear_cache(&self) {
-        let _ = std::fs::remove_dir_all(self.root.join("cache"));
+        match std::fs::remove_dir_all(self.root.join("cache")) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => panic!("failed to clear cache directory: {err}"),
+        }
     }
 
     /// Stub `fakestd` so a refusal must name the intended indexed macro file.
@@ -894,15 +896,28 @@ impl Workspace {
         let saved = read_workspace_file(self, REL)?;
         self.write_file(REL, FAKESTD_STUB)?;
         self.clear_cache();
-        let outcome = self.finding().and_then(|finding| {
+        struct FakestdStubGuard<'a> {
+            workspace: &'a Workspace,
+            saved: String,
+        }
+        impl Drop for FakestdStubGuard<'_> {
+            fn drop(&mut self) {
+                if let Err(err) = self.workspace.write_file("fakestd/src/lib.rs", &self.saved) {
+                    panic!("failed to restore fakestd stub: {err}");
+                }
+                self.workspace.clear_cache();
+            }
+        }
+        let _guard = FakestdStubGuard {
+            workspace: self,
+            saved,
+        };
+        self.finding().and_then(|finding| {
             assert_owner_resolves_for_gap_control(&finding, label)?;
             assertion_not_credited_note(&finding).and_then(|note| {
                 assert_indexed_macro_premise_note(note, macro_path, label, named_import_at_a_lib)
             })
-        });
-        self.write_file(REL, &saved)?;
-        self.clear_cache();
-        outcome
+        })
     }
 }
 
