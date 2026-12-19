@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 //! Tests for the observed value a TypeScript repair shape is built from (#16502).
 
 use super::ObservedOwnerValue::{NotWholeOwnerCall, Text};

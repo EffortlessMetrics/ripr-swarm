@@ -718,10 +718,35 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// #14816: one `if` condition replaced by a bool literal, with the
     /// base-side owner text the diff establishes.
     pub(in crate::analysis) literal_condition: Option<&'a super::LiteralConditionChange>,
+    /// #17347: where the file holding the owner is indexed, read only for
+    /// the module integer consts its body names, with the new-side lines the
+    /// diff adds or removes in it. `None` when either is not at hand.
+    pub(in crate::analysis) owner_file_source: Option<OwnerFileSource<'a>>,
     /// #17347: the declared discriminants of the owner's fieldless self
     /// enum, when the owner casts its receiver and they are established.
     pub(in crate::analysis) receiver_discriminants:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverDiscriminants>,
+    /// #18865: the constructors of the owner's tuple-struct self type, when
+    /// the owner reads a receiver field and they are established.
+    pub(in crate::analysis) receiver_constructors:
+        Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+}
+
+/// #17347: the owner's indexed file, read lazily. The index read is traced
+/// and budgeted per probe (`check_work_budget`), so the module-const reading
+/// fetches the source only once the owner body names a candidate const.
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct OwnerFileSource<'a> {
+    pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
+    pub(in crate::analysis) path: &'a std::path::Path,
+    pub(in crate::analysis) changed_lines: &'a [usize],
+}
+
+impl<'a> OwnerFileSource<'a> {
+    fn source(self) -> Option<&'a str> {
+        let file = self.index.files().get(self.path)?;
+        Some(&*file.data().source)
+    }
 }
 
 const RSTEST_FIXTURE_INPUT: &str = "A related test passes the rstest fixture";
@@ -986,7 +1011,9 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         slice_counter_boundary,
         unary_tail,
         literal_condition,
+        owner_file_source,
         receiver_discriminants,
+        receiver_constructors,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1350,14 +1377,32 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         && !assertion_rebinding.after_module_resolution
                 })
                 .and_then(|(owner, before)| {
-                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver_discriminants(
+                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver(
                         owner,
                         before,
                         &probe.expression,
                         related_tests,
-                        receiver_discriminants,
+                        crate::analysis::test_grip_evidence::ReceiverReadings {
+                            discriminants: receiver_discriminants,
+                            constructors: receiver_constructors,
+                        },
+                        !integer_names_rebound,
                         index,
                     )
+                    .or_else(|| {
+                        // #17347: the same reading once the module integer
+                        // consts the owner names are read as their literals.
+                        let file = owner_file_source?;
+                        crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
+                            owner,
+                            (before, &probe.expression),
+                            related_tests,
+                            || file.source(),
+                            file.changed_lines,
+                            !integer_names_rebound,
+                            index,
+                        )
+                    })
                 })
             {
                 // #8659: every related test fails to tell the changed
@@ -1388,6 +1433,29 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         )
                     }
                 }
+            } else if owner.zip(probe.before.as_deref()).is_some_and(|(owner, before)| {
+                matches!(probe.family, ProbeFamily::ReturnValue)
+                    && !integer_names_rebound
+                    && !owner_has_other_callers
+                    && !assertion_rebinding.after_module_resolution
+                    && crate::analysis::test_grip_evidence::every_call_zeroes_a_factor_of_the_product(
+                        owner,
+                        before,
+                        &probe.expression,
+                        related_tests,
+                    )
+            }) {
+                // #19699: a two-factor product is zero at a zero factor on
+                // both versions, whatever the other factor is. The same-value
+                // fold above keeps the credit for an equivalent rewrite
+                // (`unit * qty` to `qty * unit`) because no input separates
+                // the versions; here the missing input is one that shows how
+                // the factors combine at all.
+                StageEvidence::new(
+                    StageState::Weak,
+                    Confidence::Medium,
+                    "Every related test calls the owner with a literal zero for one factor of the changed product, so the product is zero whatever the other factor is; no test input shows how the factors combine",
+                )
             } else if let Some((owner, change)) = owner
                 .zip(unary_tail)
                 .filter(|_| matches!(probe.family, ProbeFamily::ReturnValue))

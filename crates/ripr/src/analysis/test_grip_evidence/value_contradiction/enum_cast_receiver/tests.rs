@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::super::{InvisibilityReason, change_is_invisible_at_receiver_discriminants};
 use super::{ReceiverDiscriminants, discriminant_function};
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
@@ -45,7 +46,6 @@ fn reading(
             after,
             &tests,
             discriminants.as_ref(),
-            None,
         ),
     ))
 }
