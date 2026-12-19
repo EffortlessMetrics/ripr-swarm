@@ -97,6 +97,8 @@ pub(super) struct RowMissChange<'a> {
     /// The joined enclosing literal (new, old) of a multi-line literal element
     /// change, so a row is rechecked against the same element gate as the finding.
     pub(super) literal_pair: Option<&'a (String, String)>,
+    /// Names the owner declares `global` (#17644).
+    pub(super) module_globals: &'a [String],
     pub(super) result_selectors: Option<&'a [String]>,
     /// The changed line is a `self` field store the returned value cannot carry (#19409).
     pub(super) unreturned_field_store: bool,
@@ -290,6 +292,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            module_globals: change.module_globals,
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
         },
@@ -320,6 +323,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            module_globals: change.module_globals,
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
         },

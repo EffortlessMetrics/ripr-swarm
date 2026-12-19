@@ -3189,7 +3189,7 @@ pub(crate) fn ts_returned_expression_unexercised(
                 if !nullish_param_guard::arguments_skip_guards(&arguments, &guarded_params) {
                     return false;
                 }
-                match literal_eval::return_expressions_agree(
+                match literal_eval::return_expressions_agree_over_arrays(
                     &owner.file,
                     &old_expression,
                     &new_expression,
@@ -5959,6 +5959,57 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
     // own name is the declaration's export, not a second use.
     let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
     word_occurrences(&source, &owner.name) == 1 + exported
+}
+
+/// #17978: [`owner_module_names_owner_once`] for an owner that shares its
+/// name with a property: `price(item)` that reads `item.price`, typed
+/// `item: { price: number }`. A property key in an object literal or object
+/// type, and a member read off one of the owner's own stable parameters
+/// inside the owner, are not uses of the owner. Every other mention still
+/// counts, in literals and comments too.
+fn owner_module_names_owner_once_beside_properties(
+    owner: &TypeScriptOwner,
+    root: &Path,
+    params: &[String],
+) -> bool {
+    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)
+        .map(super::bounded_read::normalize_crlf)
+    else {
+        return false;
+    };
+    let Some(owner_source) = owner.source_text.as_deref() else {
+        return false;
+    };
+    // The owner's text must be found once, so its span is the declaration's.
+    let mut spans = source.match_indices(owner_source);
+    let (Some((start, _)), None) = (spans.next(), spans.next()) else {
+        return false;
+    };
+    let masked = ts_mask_literals_and_comments(&source);
+    if !source.is_ascii() || masked.len() != source.len() {
+        return false;
+    }
+    let stable: Vec<&str> = params
+        .iter()
+        .map(String::as_str)
+        .filter(|param| ts_parameter_is_stable(owner_source, param))
+        .collect();
+    let end = start + owner_source.len();
+    let inside = super::guard_entry_guard::blank_parameter_members(
+        &masked[start..end],
+        &owner.name,
+        &stable,
+    );
+    let without_members = format!("{}{inside}{}", &masked[..start], &masked[end..]);
+    let without_properties =
+        super::guard_entry_guard::blank_object_keys(&without_members, &owner.name);
+    let properties = word_occurrences(&masked, &owner.name)
+        .saturating_sub(word_occurrences(&without_properties, &owner.name));
+    let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
+    properties > 0 && word_occurrences(&source, &owner.name) == 1 + exported + properties
 }
 
 /// Count of word-bounded occurrences of `name` in `text`.
@@ -10204,6 +10255,15 @@ pub(crate) fn ts_push_raw_eligible(
     })
 }
 
+/// The owner and the import context its test-side aliases are read in
+/// (#19528).
+#[derive(Clone, Copy)]
+pub(crate) struct OwnerImportScope<'a> {
+    pub(crate) owner: &'a TypeScriptOwner,
+    pub(crate) alias_map: Option<&'a TsAliasMap>,
+    pub(crate) workspace_root: Option<&'a Path>,
+}
+
 /// Compute the strongest oracle kind and strength that MATCHES the changed
 /// seam's probe family, by iterating assertions at the assertion level across
 /// oracle-eligible candidates (RIPR-SPEC-0104).
@@ -10232,7 +10292,7 @@ pub(crate) fn ts_push_raw_eligible(
 /// so a heuristic-only relation can never promote here.
 pub(crate) fn strongest_family_matching_oracle(
     probe_family: &ProbeFamily,
-    owner_name: &str,
+    scope: OwnerImportScope<'_>,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     error_facts: &ErrorChangeFacts,
     mock_facts: &MockCallFacts,
@@ -10252,6 +10312,24 @@ pub(crate) fn strongest_family_matching_oracle(
         if !candidate_observes_owner_call(candidate) {
             continue;
         }
+        let owner_name = scope.owner.name.as_str();
+        // #19528: the payload guard reads the owner's import aliases in
+        // this test whatever relation won, so a direct call elsewhere in
+        // the test does not hide `parseHeader(...)` in the payload.
+        // A named import binds a module export, never a class method.
+        let owner_aliases = if matches!(
+            scope.owner.owner_kind,
+            OwnerKind::Method | OwnerKind::ClassMethod
+        ) {
+            Vec::new()
+        } else {
+            import_alias_owner_locals(
+                candidate.test,
+                scope.owner,
+                scope.alias_map,
+                scope.workspace_root,
+            )
+        };
         let mock_counts =
             if matches!(probe_family, ProbeFamily::SideEffect) && !mock_facts.line_added() {
                 mock_call_count_assertions(candidate.test)
@@ -10273,6 +10351,7 @@ pub(crate) fn strongest_family_matching_oracle(
                             &candidate.test.body_text,
                             assertion.observed_expression.as_deref(),
                             owner_name,
+                            &owner_aliases,
                         ) =>
                 {
                     (OracleKind::ExactValue, OracleStrength::Strong)
@@ -10287,6 +10366,7 @@ pub(crate) fn strongest_family_matching_oracle(
                                 &candidate.test.body_text,
                                 assertion.observed_expression.as_deref(),
                                 owner_name,
+                                &owner_aliases,
                             )) =>
                 {
                     (OracleKind::BroadError, OracleStrength::Weak)
@@ -11574,7 +11654,11 @@ fn classify_resolved_owner_once(
         ts_push_raw_eligible(related_candidates, &push_facts, &probe_shape.family);
     let (strongest_strength, strongest_kind) = strongest_family_matching_oracle(
         &probe_shape.family,
-        &owner.name,
+        OwnerImportScope {
+            owner,
+            alias_map,
+            workspace_root,
+        },
         related_candidates,
         &error_facts,
         &mock_facts,
@@ -14194,6 +14278,7 @@ fn ts_excluded_guard_inputs(
     // A recursive or re-exported owner can be re-entered with another input.
     if let Some(root) = context.workspace_root
         && !owner_module_names_owner_once(owner, root)
+        && !owner_module_names_owner_once_beside_properties(owner, root, &params)
     {
         return None;
     }
@@ -14284,6 +14369,9 @@ fn ts_excluded_guard_inputs(
         }
         let mut calls = 0usize;
         for name in names {
+            // An object key spelled like the owner (`name({ name: "bo" })`)
+            // is not a reference to it.
+            let masked_body = super::guard_entry_guard::blank_object_keys(&masked_body, name);
             if local_identifier_declared_in_test_body(&test.body_text, name)
                 || !every_owner_reference_is_a_call(&masked_body, name, &receivers)
             {
@@ -17492,7 +17580,11 @@ fn ts_rule8_mocked_changed_callee(
             .all(|candidate| candidate.relation == TypeScriptRelationKind::ModuleEntryCall);
         let (strength, _) = strongest_family_matching_oracle(
             &probe_shape.family,
-            &owner.name,
+            OwnerImportScope {
+                owner,
+                alias_map,
+                workspace_root,
+            },
             &subset,
             error_facts,
             mock_facts,

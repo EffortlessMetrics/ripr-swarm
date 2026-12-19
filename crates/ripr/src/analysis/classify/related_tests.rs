@@ -7935,8 +7935,9 @@ fn inherent_receiver_call_resolves_with(
         // the test file neither aliases nor renames that spelling. With no
         // index there is no file to read, and the annotation stands.
         if ty == root_rebinding::ANNOTATION_REQUEST {
-            return index
-                .is_none_or(|index| !root_rebinding::file_respells_type(index, &test.file, name));
+            return index.is_none_or(|index| {
+                !root_rebinding::file_respells_type(index, &test.file, name, test)
+            });
         }
         index.is_some_and(|index| {
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
@@ -8617,7 +8618,7 @@ fn deref_wrapper_call_resolves(
     };
     let constructor = |ty: &str, name: &str| {
         if ty == root_rebinding::ANNOTATION_REQUEST {
-            return !root_rebinding::file_respells_type(index, &test.file, name);
+            return !root_rebinding::file_respells_type(index, &test.file, name, test);
         }
         ty.is_empty()
             && name == wrapper

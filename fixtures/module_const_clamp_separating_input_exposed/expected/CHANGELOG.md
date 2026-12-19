@@ -35,3 +35,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — module_const_clamp_separating_input_exposed (4)
+
+Reason:
+RIPR-SPEC-0197: the owner pin reads the module const, so the separating input is exposed again (#19662)
+
+Command:
+`cargo xtask goldens bless module_const_clamp_separating_input_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

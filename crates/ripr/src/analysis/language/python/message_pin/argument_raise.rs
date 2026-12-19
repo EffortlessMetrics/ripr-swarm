@@ -14,10 +14,16 @@
 //! that literal, outside any `try` / `with`; the pattern matches none of
 //! them; and the assertion's body passes a call result as an argument of
 //! another call. Any other shape keeps the existing verdict.
+//!
+//! A changed `raise` line (#19721) reads the same way, with one more message:
+//! the new source holds only the new message, but a pattern that matches the
+//! old one does discriminate (the test fails after the edit), so the old
+//! line must itself be `raise Builtin("literal")` and its message counts as
+//! one the owner raises.
 
 use super::{
     MessagePinGap, builtin_str_is_message, is_strong_error_variant, literal_message_pattern,
-    pattern_is_literal, pattern_matches, related_tests_may_rebind,
+    pattern_is_literal, pattern_matches, related_tests_may_rebind, single_raise_message,
 };
 use crate::analysis::language::python::admission::nested_blocks;
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
@@ -29,18 +35,50 @@ use crate::analysis::language::python::{PythonAssertion, PythonOwner, expr_full_
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::path::Path;
 
+/// Which line of the owner the edit changed.
+#[derive(Clone, Copy)]
+pub(in crate::analysis::language::python) enum ChangedLine<'a> {
+    /// The header of an `if` / `elif` guard (#18850).
+    Guard,
+    /// A `raise` statement, with the text it had before the edit (#19721).
+    Raise { old_line_text: &'a str },
+}
+
 /// Evidence that every strong error-variant assertion expects a message no
 /// raise of `owner` carries while its body evaluates an argument call that
 /// can raise first. `None` when any part is unreadable or any assertion's
-/// pattern matches one of the owner's messages.
+/// pattern matches one of the owner's messages, including the old message of
+/// a changed `raise` line.
 pub(in crate::analysis::language::python) fn python_argument_raise_gap(
     owner: &PythonOwner,
     owner_source: Option<&str>,
     line: usize,
+    changed: ChangedLine<'_>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<MessagePinGap> {
-    let OwnerRaises { raises, guarded } = owner_literal_raises(owner, owner_source, line)?;
+    let OwnerRaises {
+        mut raises,
+        guarded,
+        on_line,
+    } = owner_literal_raises(owner, owner_source, line)?;
+    let named = match changed {
+        ChangedLine::Guard => guarded,
+        ChangedLine::Raise { old_line_text } => {
+            // The new source holds only the new message. The old one is
+            // also a message the owner raised: a pattern that matches it
+            // fails after the edit, so it discriminates.
+            let (_, new_message) = on_line?;
+            // Only a plain literal reads here: an f-string or template old
+            // message has no fixed text to match a pattern against.
+            let (exception, message) = single_raise_message(old_line_text)?;
+            if !message.holes.is_empty() {
+                return None;
+            }
+            raises.push((exception, message.text));
+            Some(new_message)
+        }
+    };
     let mut patterns: Vec<String> = Vec::new();
     for candidate in related_candidates
         .iter()
@@ -77,9 +115,10 @@ pub(in crate::analysis::language::python) fn python_argument_raise_gap(
         .map(|pattern| format!("`{pattern}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    // Only the raise the changed guard controls is named. Another guard's
-    // message would point the repair at a branch the edit never touched.
-    let discriminator = match guarded {
+    // Only the raise the changed guard controls, or the changed raise itself,
+    // is named. Another guard's message would point the repair at a branch
+    // the edit never touched.
+    let discriminator = match named {
         Some(message) => format!("message {message:?}"),
         None => format!("an error `{}` raises itself", owner.name),
     };
@@ -99,6 +138,9 @@ struct OwnerRaises {
     raises: Vec<(String, String)>,
     /// The message of the one raise the changed guard controls, if any.
     guarded: Option<String>,
+    /// The `(exception, message)` of the raise that starts on the changed
+    /// line, if any.
+    on_line: Option<(String, String)>,
 }
 
 /// The `(exception, message)` of every `raise` in the owner when each is
@@ -107,7 +149,8 @@ struct OwnerRaises {
 /// without a raise, or an owner that cannot be found. The second value is
 /// the message of the raise the changed guard controls: the one `raise`
 /// that is a statement of the body of the `if` / `elif` whose header starts
-/// on one-based `line`, when there is exactly one.
+/// on one-based `line`, when there is exactly one. The third is the raise
+/// that starts on `line`.
 fn owner_literal_raises(
     owner: &PythonOwner,
     owner_source: Option<&str>,
@@ -132,6 +175,7 @@ fn owner_literal_raises(
     })?;
     let mut raises = Vec::new();
     let mut guarded: Option<String> = None;
+    let mut on_line: Option<(String, String)> = None;
     let mut pending = vec![function.body.as_slice()];
     while let Some(block) = pending.pop() {
         for stmt in block {
@@ -148,7 +192,13 @@ fn owner_literal_raises(
                 };
             }
             match stmt {
-                Stmt::Raise(raise) => raises.push(literal_raise(raise)?),
+                Stmt::Raise(raise) => {
+                    let read = literal_raise(raise)?;
+                    if line_for_range_start(&text, raise.range) == line {
+                        on_line = Some(read.clone());
+                    }
+                    raises.push(read);
+                }
                 Stmt::Try(_) | Stmt::TryStar(_) | Stmt::With(_) | Stmt::AsyncWith(_) => {
                     return None;
                 }
@@ -157,7 +207,11 @@ fn owner_literal_raises(
             }
         }
     }
-    (!raises.is_empty()).then_some(OwnerRaises { raises, guarded })
+    (!raises.is_empty()).then_some(OwnerRaises {
+        raises,
+        guarded,
+        on_line,
+    })
 }
 
 /// The exception name and message of `raise Exc("literal")`.
