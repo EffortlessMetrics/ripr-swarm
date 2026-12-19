@@ -80,6 +80,45 @@ fn decomposed_identifiers_never_read_as_a_bare_call() {
     assert!(call_qualifiers("fn t() { assert_eq!(x\u{203F}dulo(), 2); }", "dulo").is_empty());
 }
 
+fn settle_raw_named_owner(index: &RustIndex, test_name: &str) -> Option<CallTarget> {
+    let owner = index.functions().iter().find(|function| {
+        function.file == Path::new("src/lib.rs")
+            && crate::analysis::syntax::unraw_identifier(&function.name) == "weight"
+    })?;
+    let test = index.tests().iter().find(|test| test.name == test_name)?;
+    let identity = super::OwnerCallIdentity::new(owner, index.functions().iter(), index)?;
+    Some(identity.resolve_test(test, index))
+}
+
+/// #19605: a raw-declared owner resolves plain bare calls through scope keys.
+#[test]
+fn raw_declared_owner_resolves_plain_bare_calls() {
+    let lib = "\
+pub fn r#weight(x: u32) -> u32 {
+    x + 2
+}
+
+pub mod m {
+    pub fn weight(x: u32) -> u32 {
+        x + 1
+    }
+}
+";
+    let owner_only = "#[test]\nfn owner_only() {\n    assert_eq!(weight(4), 6);\n}\n";
+    let with_rival =
+        "use globs::m::weight;\n#[test]\nfn with_rival() {\n    assert_eq!(weight(4), 6);\n}\n";
+    let index_owner = index(&[("src/lib.rs", lib), ("tests/owner.rs", owner_only)]);
+    let index_rival = index(&[("src/lib.rs", lib), ("tests/rival.rs", with_rival)]);
+    assert_eq!(
+        settle_raw_named_owner(&index_owner, "owner_only"),
+        Some(CallTarget::Owner)
+    );
+    assert_eq!(
+        settle_raw_named_owner(&index_rival, "with_rival"),
+        Some(CallTarget::Other)
+    );
+}
+
 /// A raw identifier names the plain one (#14087): `r#render(..)` is a bare
 /// call of `render`, and raw path segments read as their plain names.
 #[test]
