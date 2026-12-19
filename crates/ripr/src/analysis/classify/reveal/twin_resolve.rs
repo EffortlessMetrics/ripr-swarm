@@ -205,6 +205,18 @@ pub(super) fn twin_body_for_literal_args(body: &str, args: &[String]) -> String 
 
 fn twin_fn_first_param(body: &str) -> Option<String> {
     let open = body.find('(')?;
+    // Bodies without a signature (local fn extraction) may contain unrelated
+    // call parentheses; only trust a real `fn` parameter list.
+    let prefix = &body[..open];
+    if prefix.contains('{') || prefix.contains(';') || prefix.contains('=') {
+        return None;
+    }
+    let has_fn_keyword = prefix
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|token| token == "fn");
+    if !has_fn_keyword {
+        return None;
+    }
     let close = body[open + 1..].find(')')? + open + 1;
     let params = body[open + 1..close].trim();
     let name = params
@@ -216,7 +228,7 @@ fn twin_fn_first_param(body: &str) -> Option<String> {
         .next()
         .unwrap_or_default()
         .trim();
-    if name.is_empty() || name == "mut" || name == "ref" {
+    if name.is_empty() || name == "mut" || name == "ref" || name.contains("self") {
         return None;
     }
     Some(name.to_string())

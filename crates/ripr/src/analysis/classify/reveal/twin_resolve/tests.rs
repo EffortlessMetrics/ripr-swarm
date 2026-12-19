@@ -29,6 +29,15 @@ fn literal_args_keeps_else_arm_for_tail_if_without_dropping_prefix() {
 }
 
 #[test]
+fn literal_args_skips_branch_narrow_without_fn_signature() {
+    let body = "let n = compute(m); if m > 100 { owner() } else { raw() }";
+    assert_eq!(
+        twin_body_for_literal_args(body, &[String::from("20")]),
+        body
+    );
+}
+
+#[test]
 fn literal_args_refuses_if_else_with_owner_before_branch() {
     let body = "fn f(x: i32) -> Bag { let mut b = Bag::new(); b.add(x); if x > 100 { raw_bag(x as u32) } else { raw_bag(x as u32) } b }";
     let args = vec![String::from("20")];
