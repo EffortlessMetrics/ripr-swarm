@@ -397,18 +397,18 @@ fn mark_rebound_declarations(
     if rebound.slots.is_empty() {
         return;
     }
-    let slots: Vec<String> = rebound.slots.iter().cloned().collect();
-    let aliased = rebound.aliased_locals;
+    let slots_vec: Vec<String> = rebound.slots.iter().cloned().collect();
     for (owner, _, (statement, _)) in owners.iter_mut() {
-        owner.rebound_export_slots.clone_from(&slots);
+        owner.rebound_export_slots.clone_from(&slots_vec);
         let declaration = matches!(
             body.get(*statement),
             Some(Statement::FunctionDeclaration(_) | Statement::VariableDeclaration(_))
         );
-        if declaration && owner.class_name.is_none() && aliased.contains(&owner.name) {
+        if declaration && owner.class_name.is_none() && rebound.aliased_locals.contains(&owner.name)
+        {
             continue;
         }
-        if declaration && owner.class_name.is_none() && slots.contains(&owner.name) {
+        if declaration && owner.class_name.is_none() && rebound.slots.contains(&owner.name) {
             owner.commonjs_whole_function = true;
         }
     }
