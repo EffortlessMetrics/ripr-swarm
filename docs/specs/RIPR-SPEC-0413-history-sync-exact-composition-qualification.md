@@ -42,8 +42,18 @@ product-qualification shortcut.
 - **H**: reviewed same-repository PR head. H may be a repair descendant of an
   actual source-history merge, not necessarily a two-parent commit itself.
 - **G**: the exact tested GitHub merge composition with ordered parents
-  [current base, H], whose tree and source reachability are checked. A
-  historical PR synthetic merge or a changed base is not G.
+  [admitted base, H], whose tree and source reachability are checked. The
+  admitted base is the PR base the request carried; it must be live main or an
+  ancestor of live main at admission and again before the terminal result. A
+  historical PR synthetic merge, a recomposed merge on another base, or a base
+  that live main no longer contains is not G. Commits that reach main after
+  the admitted base are outside the tested tree.
+- **M**: the live main commit at landing. Because M may be past the admitted
+  base, a landing requires a passing local composition check of [M, H]
+  (compile, goldens, architecture) that names M. Immediately before the merge
+  a guard requires live main to be that M, or a descendant at most 10 commits
+  past it that still merges with H without conflict. Those later commits are
+  not compiled with H. These are operator preconditions, not hosted proof.
 
 The history-sync exception requires a `pull_request` request, an explicitly
 selected `merge-ready` candidate, a matching `history-sync` label and exactly
@@ -99,7 +109,9 @@ lock; those remain separate protected integration controls.
   exact typed result; all implementation lanes skipped → refusal.
 - Ordinary docs-only PR → unchanged docs gate, with no typed sync claim.
 - Wrong typed receipt or H, missing hosted shard, changed authorization event,
-  changed actor permission, changed G parent/tree, or base movement → refusal.
+  changed actor permission, changed G parent/tree, a changed PR base, or a
+  live main that does not contain the admitted base → refusal. Main advancing
+  past the admitted base during the run → same witness, no refusal.
 - Native runner/permission API and branch-protection checks remain required
   hosted acceptance beyond controlled local fixtures.
 
@@ -109,6 +121,12 @@ lock; those remain separate protected integration controls.
   source/base/head, label and ancestry admission.
 - `test_history_sync_scope.py` executes the routed workflow's real Bash
   scope/result blocks with positive and falsifying negative inputs.
+- `test_history_sync_landing.py` runs the landing composition check against
+  real Git repositories with injected gates: judged parents [M, H], every gate
+  required, conflict and unread identities refused, no ref moved; and the
+  guard at 0, 10 and 11 commits, on a conflicting, diverged or behind main,
+  and through the command line against a moved remote. Its Rust
+  entry point is `history_sync_landing_composition_controls_pass`.
 - `test_history_sync_live.py` executes the continuity helper against an
   injected API/validator and checks invalidation of event/actor/H/B/G.
 - `xtask/tests/hard_cut_admission_selftest.rs` owns the Rust test entry points
@@ -126,6 +144,8 @@ lock; those remain separate protected integration controls.
 
 - `.github/actions/pr-candidate-admission/candidate_admission.py`:
   canonical history-sync admission from the earlier candidate.
+- `.github/actions/pr-candidate-admission/history_sync_landing.py`:
+  local pre-landing compile/golden/architecture check of [live main, H].
 - `.github/actions/pr-candidate-admission/history_sync_live.py`:
   read-only final event/actor/graph/currentness witness.
 - `.github/workflows/routed-rust.yml`: effective docs-only scope,
