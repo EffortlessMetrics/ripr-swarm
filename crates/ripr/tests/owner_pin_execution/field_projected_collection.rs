@@ -632,3 +632,78 @@ fn inert_attributes_elsewhere_keep_projected_collection_credit() -> Result<(), S
     }
     Ok(())
 }
+
+/// #18863 audit case `18221-derive-attr-equal-payload`. Before #18073 the
+/// `#[derive]` on `Bag` withheld the projected-collection credit by accident;
+/// now only payload separation can. `x * 2` -> `x + 2` pushes the same value
+/// at the tested input 2, the test passes on both versions, and the changed
+/// payload must stay below `exposed` with or without the attribute. Input 3
+/// separates the versions and keeps the credit.
+#[test]
+fn derive_attribute_does_not_restore_unseparated_payload_credit() -> Result<(), String> {
+    const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    const DERIVE: &str = "#[derive(Debug, Clone, Default)]\n";
+    for attribute in [DERIVE, ""] {
+        for (input, expected, separates) in [(2, 4, false), (3, 5, true)] {
+            let source = format!(
+                "{attribute}pub struct Bag(pub Vec<u32>);\npub fn add(v: &mut Vec<u32>, x: u32) {{\n    v.push(x + 2);\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn records_into_the_bag() {{\n        let mut b = Bag(Vec::new());\n        add(&mut b.0, {input});\n        assert_eq!(b.0, vec![{expected}]);\n    }}\n}}\n"
+            );
+            let first = if attribute.is_empty() { 1 } else { 2 };
+            let diff = format!(
+                "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{first},4 +{first},4 @@\n pub struct Bag(pub Vec<u32>);\n pub fn add(v: &mut Vec<u32>, x: u32) {{\n-    v.push(x * 2);\n+    v.push(x + 2);\n }}\n"
+            );
+            let label = format!(
+                "{} derive, input {input}",
+                if attribute.is_empty() { "no" } else { "with" }
+            );
+            let scratch = Scratch::create()?;
+            let src = scratch.0.join("src");
+            std::fs::create_dir(&src).map_err(|error| error.to_string())?;
+            std::fs::write(src.join("lib.rs"), &source).map_err(|error| error.to_string())?;
+            std::fs::write(scratch.0.join("Cargo.toml"), MANIFEST)
+                .map_err(|error| error.to_string())?;
+            let patch = scratch.0.join("diff.patch");
+            std::fs::write(&patch, diff).map_err(|error| error.to_string())?;
+            let report = check_workspace(CheckInput {
+                root: scratch.0.clone(),
+                diff_file: Some(patch),
+                mode: Mode::Fast,
+                include_unchanged_tests: true,
+                ..CheckInput::default()
+            })?;
+            let mut payload_findings = 0;
+            for finding in &report.findings {
+                match finding.probe.family {
+                    ProbeFamily::SideEffect => {
+                        payload_findings += 1;
+                        assert_eq!(
+                            finding.class == ExposureClass::Exposed,
+                            separates,
+                            "{label}: {finding:?}"
+                        );
+                    }
+                    // Deleting the push empties the bag, which the exact
+                    // assertion sees at either input.
+                    ProbeFamily::CallDeletion => {
+                        assert_eq!(finding.class, ExposureClass::Exposed, "{label}")
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{label}: unexpected probe {:?}",
+                            finding.probe.family
+                        ));
+                    }
+                }
+            }
+            assert_eq!(payload_findings, 1, "{label}: intended payload probe");
+            for (phase, version, fails) in [
+                ("current", source.clone(), false),
+                ("baseline", source.replace("x + 2", "x * 2"), separates),
+                ("deleted", source.replace("    v.push(x + 2);\n", ""), true),
+            ] {
+                super::source_runtime_control(&version, &format!("{label}, {phase}"), 1, fails)?;
+            }
+        }
+    }
+    Ok(())
+}

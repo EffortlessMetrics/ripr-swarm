@@ -616,8 +616,10 @@ fn inert_attributes_elsewhere_keep_slice_table_reading() -> Result<(), String> {
             assert_eq!(findings.len(), 1, "{case}/{variant}");
             assert_eq!(
                 findings[0].class,
+                // #17577: the bounded reading no longer credits the same-file
+                // test's oracle, so it reads `reachable_unrevealed`.
                 if bounded {
-                    ExposureClass::WeaklyExposed
+                    ExposureClass::ReachableUnrevealed
                 } else {
                     ExposureClass::InfectionUnknown
                 },
