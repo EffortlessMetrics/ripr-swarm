@@ -1029,6 +1029,16 @@ fn a_module_level_local_fn_of_the_owner_name_does_not_supply_a_separating_input(
 }
 
 #[test]
+fn a_root_rival_import_after_the_first_test_does_not_supply_a_separating_input()
+-> Result<(), String> {
+    let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\npub mod rival {\n    pub fn sum_to(_n: u32) -> u32 {\n        6\n    }\n}\n";
+    let test = "use ranges::*;\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(3), 6);\n}\n\nuse ranges::rival::sum_to;\n";
+    let findings = findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", test)?;
+    assert_ne!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
 fn a_root_rival_import_behind_cfg_test_mod_does_not_supply_a_separating_input() -> Result<(), String>
 {
     let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\npub mod rival {\n    pub fn sum_to(_n: u32) -> u32 {\n        6\n    }\n}\n";
