@@ -77,6 +77,79 @@ fn rehearsal_plan_round_trip_is_deterministic_and_legacy_stays_compatible() -> R
     Ok(())
 }
 
+/// Published-schema authority for the plan producer: the schema-producer
+/// sweep binds `readiness-rehearsal-plan.schema.json` to this test, because
+/// `readiness-rehearsal --plan --json` writes only to stdout and names the
+/// host and the planned commit, so no committed document is its output.
+#[test]
+fn rehearsal_plan_producer_output_conforms_to_the_published_schema() -> Result<(), String> {
+    let schema_path = repo_root().join("schemas/ripr/readiness-rehearsal-plan.schema.json");
+    let schema = crate::exact_schema_json::parse(
+        &fs::read(&schema_path).map_err(|e| format!("read {}: {e}", schema_path.display()))?,
+    )?;
+    let violations = |document: &str| -> Result<Vec<String>, String> {
+        let value = crate::exact_schema_json::parse(document.as_bytes())?;
+        let mut found = Vec::new();
+        crate::verification_contracts::validate_exact_value_against_schema(
+            &value,
+            &schema,
+            &schema,
+            "$".to_string(),
+            &mut found,
+        );
+        Ok(found)
+    };
+    let legacy = fixture_receipt("rehearsal-receipt.complete.json")?;
+    let produced = super::rehearsal_plan::plan_receipt(
+        legacy.source_sha.clone(),
+        "1".repeat(40),
+        IdentityInputs {
+            cargo_lock_digest: Some(legacy.identity.cargo_lock_digest.clone()),
+            package_lock_digest: legacy.identity.package_lock_digest.clone(),
+            rust_toolchain_digest: Some(legacy.identity.rust_toolchain_digest.clone()),
+            crate_version: Some(legacy.identity.crate_version.clone()),
+            extension_version: legacy.identity.extension_version.clone(),
+        },
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )?;
+    // The encoder `readiness-rehearsal --plan --json` prints with.
+    let text = serde_json::to_string_pretty(&produced).map_err(|e| e.to_string())?;
+    assert_eq!(violations(&text)?, Vec::<String>::new());
+
+    // Negative experiments: the schema must refuse what the plan contract
+    // forbids, or the conformance above would hold for any document.
+    let document: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    type Mutation = (&'static str, fn(&mut serde_json::Value));
+    let mutations: [Mutation; 4] = [
+        ("an executing profile", |d| {
+            d["plan"]["profile"] = serde_json::json!("execute")
+        }),
+        ("a recorded write", |d| {
+            d["plan"]["writes"] = serde_json::json!(["target/"])
+        }),
+        ("a claimed release cut", |d| {
+            d["plan"]["release_cut"] = serde_json::json!(true)
+        }),
+        ("the legacy schema version", |d| {
+            d["schema_version"] = serde_json::json!("1.0")
+        }),
+    ];
+    for (label, mutate) in mutations {
+        let mut forged = document.clone();
+        mutate(&mut forged);
+        if violations(&forged.to_string())?.is_empty() {
+            return Err(format!("the published schema accepted {label}"));
+        }
+    }
+    let legacy_text = fs::read_to_string(fixture("rehearsal-receipt.complete.json"))
+        .map_err(|e| e.to_string())?;
+    if violations(&legacy_text)?.is_empty() {
+        return Err("the plan schema accepted a 1.0 receipt with no plan block".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn rehearsal_plan_rejects_mutation_execution_and_unknown_metadata() -> Result<(), String> {
     let _cwd_guard = crate::acquire_test_cwd_read_guard();
