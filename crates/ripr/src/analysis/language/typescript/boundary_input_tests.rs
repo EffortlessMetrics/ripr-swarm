@@ -1004,7 +1004,9 @@ fn signed_integer_operands_resolve_and_credit_boundary_calls() {
     let minus_one = owners
         .iter()
         .find(|owner| owner.name == "below")
-        .and_then(|owner| ts_boundary_input_in_source(source.as_str(), 2, "  if (n < -1) {", owner));
+        .and_then(|owner| {
+            ts_boundary_input_in_source(source.as_str(), 2, "  if (n < -1) {", owner)
+        });
     assert_eq!(
         minus_one,
         Some(TypeScriptBoundaryInput {
@@ -1026,9 +1028,12 @@ fn signed_integer_operands_resolve_and_credit_boundary_calls() {
 
     let zero_source = below_source("  if (n < -0) {");
     let owners = extract_owners(Path::new("src/below.ts"), &zero_source);
-    let zero_input = owners.iter().find(|owner| owner.name == "below").and_then(|owner| {
-        ts_boundary_input_in_source(zero_source.as_str(), 2, "  if (n < -0) {", owner)
-    });
+    let zero_input = owners
+        .iter()
+        .find(|owner| owner.name == "below")
+        .and_then(|owner| {
+            ts_boundary_input_in_source(zero_source.as_str(), 2, "  if (n < -0) {", owner)
+        });
     assert_eq!(
         zero_input,
         Some(TypeScriptBoundaryInput {
