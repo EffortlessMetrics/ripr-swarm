@@ -268,6 +268,23 @@ pub(crate) enum RepairPacketIneligibility {
     NamedStaticLimitation,
 }
 
+impl RepairPacketIneligibility {
+    /// The stable machine token for this gate, for structured output that
+    /// states why a seam has no automatic repair start (#11977). Human
+    /// surfaces word the same gate in sentences of their own.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::ClassNotHeadlineEligible => "class_not_headline_eligible",
+            Self::CrossLanguageOracleVisibilityUnresolved => {
+                "cross_language_oracle_visibility_unresolved"
+            }
+            Self::CrossLanguageTestTargetUnresolved => "cross_language_test_target_unresolved",
+            Self::RouteNotReady => "route_not_ready",
+            Self::NamedStaticLimitation => "named_static_limitation",
+        }
+    }
+}
+
 /// Producer-owned repair-packet eligibility: the single authority for the
 /// safe-for-repair-packet flip. Computed once from analyzer facts so no
 /// output surface hand-conjoins readiness, class, and cross-language
@@ -854,6 +871,7 @@ fn direct_owner_related_test_with_target(evidence: &TestGripEvidence) -> Option<
         .find(|test| {
             test.relation_reason == crate::domain::RelationReason::DirectOwnerCall
                 && test.test_target.is_some()
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .map(Arc::as_ref)
 }
@@ -900,6 +918,7 @@ fn existing_test_target(
             (!require_direct_owner
                 || test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)
                 && test.test_target.is_some()
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .and_then(|test| test.test_target.clone())
 }
@@ -916,6 +935,7 @@ fn current_oracle(
             (!require_direct_owner
                 || test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)
                 && (!require_test_target || test.test_target.is_some())
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .map(|test| test.oracle_kind.clone())
 }

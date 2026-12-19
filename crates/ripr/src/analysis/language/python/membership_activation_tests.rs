@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Pins for the literal-collection membership member rule (#15632).
 //!
 //! An edit to the members of `val in (...)` credits `exposed` only when a
@@ -69,6 +70,123 @@ fn truthy_cases(cases: &str) -> String {
     format!(
         "@pytest.mark.parametrize(\"val\", [{cases}])\ndef test_truthy(val):\n    assert to_bool(val) == True\n"
     )
+}
+
+/// Exercise the production classifier and its run memo. A table row looks
+/// like a membership element until the enclosing comparison is checked.
+#[test]
+fn changed_rows_share_the_module_parse_but_keep_individual_edits() -> Result<(), String> {
+    use super::membership_activation::SITE_PARSES;
+
+    let tests = extract_tests(
+        Path::new(TEST_FILE),
+        &format!("{IMPORTS}\n\n{}", truthy_cases("11")),
+    );
+    assert!(!tests.is_empty());
+    for (source, membership) in [
+        (
+            "def to_bool(val):\n    rows = [\n        11,\n        12,\n        13,\n    ]\n    return val in rows\n",
+            false,
+        ),
+        (
+            "def to_bool(val):\n    return val in (\n        11,\n        12,\n        13,\n    )\n",
+            true,
+        ),
+    ] {
+        let file = Path::new(OWNER_FILE);
+        let owners = extract_owners(file, source);
+        let mut origins = crate::value_origins::ValueOrigins::default();
+        let mut memo = related_tests::RelatedCandidateMemo::default();
+        SITE_PARSES.with(|count| count.set(0));
+        for (line, new, old) in [(3, 11, 21), (4, 12, 22), (5, 13, 23)] {
+            let finding = classify_change_with_value_origins(
+                file,
+                line,
+                &format!("        {new},"),
+                Some(&format!("        {old},")),
+                &owners,
+                &tests,
+                PythonNoBehaviorContext::default(),
+                Some(source),
+                &mut origins,
+                Some(&mut memo),
+            )
+            .ok_or_else(|| format!("line {line} should classify"))?;
+            if membership {
+                assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+                assert_eq!(discriminators(&finding), vec![format!("val == {old}")]);
+            }
+        }
+        assert_eq!(SITE_PARSES.with(std::cell::Cell::get), 1, "{source}");
+    }
+    Ok(())
+}
+
+/// A cached parse error must neither trigger repeated work nor mask a
+/// comparison at the same coordinates in the next file (#19109).
+#[test]
+fn membership_parse_failures_stay_with_their_file() -> Result<(), String> {
+    use super::membership_activation::{SITE_PARSES, python_membership_member_gap};
+
+    let valid = "def to_bool(val):\n    return val in (\n        11,\n        12,\n    )\n";
+    let invalid = valid.replace("val):", "val)");
+    let owners = extract_owners(Path::new(OWNER_FILE), valid);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "to_bool")
+        .ok_or_else(|| "missing to_bool".to_string())?;
+    let mut memo = related_tests::RelatedCandidateMemo::default();
+    SITE_PARSES.with(|count| count.set(0));
+    for (line, new, old) in [
+        (3, "        11,", "        21,"),
+        (4, "        12,", "        22,"),
+    ] {
+        let focus = assertion_selection::PythonAssertionFocus::for_change(
+            crate::domain::ProbeFamily::Predicate,
+            new,
+            Some(old),
+        );
+        for (path, source, expected) in [
+            ("src/broken.py", invalid.as_str(), false),
+            (OWNER_FILE, valid, true),
+        ] {
+            let sites = memo.membership_sites(Path::new(path));
+            let gap =
+                python_membership_member_gap(&sites, owner, source, line, new, old, &[], &focus);
+            assert_eq!(gap.is_some(), expected, "{path}:{line}");
+        }
+    }
+    assert_eq!(SITE_PARSES.with(std::cell::Cell::get), 2);
+    Ok(())
+}
+
+#[test]
+fn deleted_members_share_one_parse_per_revision() -> Result<(), String> {
+    use super::membership_activation::{
+        MembershipSites, SITE_PARSES, python_membership_deleted_gap,
+    };
+
+    let old = "def to_bool(val):\n    return val in (\n        1,\n        2,\n        3,\n        4,\n    )\n";
+    let new = "def to_bool(val):\n    return val in (\n        1,\n        4,\n    )\n";
+    let owners = extract_owners(Path::new(OWNER_FILE), new);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "to_bool")
+        .ok_or_else(|| "fixture should have a function owner".to_string())?;
+    let sites = MembershipSites::default();
+    SITE_PARSES.with(|count| count.set(0));
+    for (line, removed) in [(4, "        2,"), (5, "        3,")] {
+        let focus = assertion_selection::PythonAssertionFocus::for_change(
+            crate::domain::ProbeFamily::Predicate,
+            removed,
+            None,
+        );
+        let gap =
+            python_membership_deleted_gap(&sites, owner, old, line, new, 4, removed, &[], &focus);
+        assert!(gap.is_some(), "missing gap on old line {line}");
+    }
+    assert_eq!(SITE_PARSES.with(std::cell::Cell::get), 2);
+    Ok(())
 }
 
 #[test]
@@ -503,6 +621,237 @@ fn a_walrus_or_while_body_rebinding_withholds_credit_even_when_a_row_passes_the_
     let plain = "def to_bool(val):\n    while val in (True, \"yes\", \"on\"):\n        return True\n    return False\n";
     assert_eq!(
         class_at(plain, 2, looped_old, &truthy_cases(CASES.1))?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+/// #18094: the humanize `ordinal` shape, a computed left operand.
+const ORDINAL: &str = "def ordinal(value):\n    if value % 100 in (11, 12, 13):\n        return f\"{value}th\"\n    return str(value)\n";
+const ORDINAL_OLD: &str = "    if value % 100 in (11, 12):";
+
+fn ordinal_tests(inputs: &[&str]) -> String {
+    let asserts: String = inputs
+        .iter()
+        .map(|input| format!("    assert ordinal({input}) == \"x\"\n"))
+        .collect();
+    format!("from src.conv import ordinal\n\n\ndef test_ordinal():\n{asserts}")
+}
+
+#[test]
+fn a_computed_operand_no_input_reaches_does_not_credit() -> Result<(), String> {
+    let finding = finding_at(ORDINAL, 2, ORDINAL_OLD, &ordinal_tests(&["1", "22", "11"]))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(
+        discriminators(&finding),
+        vec!["value%100 == 13".to_string()]
+    );
+    // A test input that evaluates to the added member credits the edit,
+    // directly or through the modulus.
+    for input in ["13", "113", "-87"] {
+        assert_eq!(
+            class_at(ORDINAL, 2, ORDINAL_OLD, &ordinal_tests(&["1", input]))?,
+            ExposureClass::Exposed,
+            "{input}"
+        );
+    }
+    // 12 is a kept member: passing it does not discriminate the edit.
+    assert_eq!(
+        class_at(ORDINAL, 2, ORDINAL_OLD, &ordinal_tests(&["12", "112"]))?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn a_computed_operand_evaluates_with_python_floor_semantics() -> Result<(), String> {
+    // Python: -13 % 100 == 87 (not -13), and -113 // 100 == -2.
+    let negative = ordinal_tests(&["-13"]);
+    assert_eq!(
+        class_at(ORDINAL, 2, ORDINAL_OLD, &negative)?,
+        ExposureClass::WeaklyExposed
+    );
+    let floor = "def band(value):\n    if value // 100 in (-2, 5):\n        return True\n    return False\n";
+    let floor_old = "    if value // 100 in (5,):";
+    let body = |input: &str| {
+        format!(
+            "from src.conv import band\n\n\ndef test_band():\n    assert band({input}) is True\n"
+        )
+    };
+    assert_eq!(
+        class_at(floor, 2, floor_old, &body("-113"))?,
+        ExposureClass::Exposed
+    );
+    // Truncating division would also give -1 for -113; -200 is exactly -2.
+    assert_eq!(
+        class_at(floor, 2, floor_old, &body("-200"))?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        class_at(floor, 2, floor_old, &body("-99"))?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        class_at(floor, 2, floor_old, &body("-199"))?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
+#[test]
+fn simple_integer_arithmetic_subjects_evaluate_through_the_expression() -> Result<(), String> {
+    for (expr, hit, miss) in [
+        ("value + 1", "12", "13"),
+        ("value - 1", "14", "12"),
+        ("value * 2 + 1", "6", "7"),
+        ("abs(value)", "-13", "-12"),
+        ("-value", "-13", "13"),
+    ] {
+        let owner = format!(
+            "def f(value):\n    if {expr} in (11, 12, 13):\n        return True\n    return False\n"
+        );
+        let old = format!("    if {expr} in (11, 12):");
+        let body = |input: &str| {
+            format!("from src.conv import f\n\n\ndef test_f():\n    assert f({input}) is True\n")
+        };
+        assert_eq!(
+            class_at(&owner, 2, &old, &body(hit))?,
+            ExposureClass::Exposed,
+            "{expr}"
+        );
+        assert_eq!(
+            class_at(&owner, 2, &old, &body(miss))?,
+            ExposureClass::WeaklyExposed,
+            "{expr}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unevaluable_computed_operand_withholds_credit() -> Result<(), String> {
+    // Even a row passing the added member's own value is not credited when
+    // the expression is not integer arithmetic, divides by zero, reads a
+    // constant name, or the parameter is rebound before the comparison.
+    for (setup, expr) in [
+        ("", "len(value)"),
+        ("", "value ** 2"),
+        ("", "value % 0"),
+        ("", "value % MOD"),
+        ("", "value / 100"),
+        ("    value = int(value)\n", "value % 100"),
+    ] {
+        let owner = format!(
+            "def f(value):\n{setup}    if {expr} in (11, 12, 13):\n        return True\n    return False\n"
+        );
+        let line = 2 + setup.lines().count();
+        let old = format!("    if {expr} in (11, 12):");
+        let body = "from src.conv import f\n\n\ndef test_f():\n    assert f(13) is True\n    assert f(11) is True\n";
+        let finding = finding_at(&owner, line, &old, body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{expr}");
+        assert_eq!(
+            discriminators(&finding),
+            vec![format!("{} == 13", expr.replace(' ', ""))]
+        );
+    }
+    Ok(())
+}
+
+/// The whole finding as text, to read the reason wording.
+fn finding_text(finding: &Finding) -> String {
+    format!("{finding:?}")
+}
+
+#[test]
+fn a_computed_operand_over_two_parameters_withholds_credit() -> Result<(), String> {
+    // #18094 review: several parameters feed the operand, so no input is
+    // placed on it; a row passing the added member's own value must not
+    // credit the edit, and the altered member is named.
+    for (expr, args) in [
+        ("value % step", "13, 100"),
+        ("(value + step) % 100", "13, 0"),
+        ("(value + step) % 100", "6, 7"),
+    ] {
+        let owner = format!(
+            "def f(value, step):\n    if {expr} in (11, 12, 13):\n        return True\n    return False\n"
+        );
+        let old = format!("    if {expr} in (11, 12):");
+        let body =
+            format!("from src.conv import f\n\n\ndef test_f():\n    assert f({args}) is True\n");
+        let finding = finding_at(&owner, 2, &old, &body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{expr}");
+        assert_eq!(
+            discriminators(&finding),
+            vec![format!("{} == 13", expr.replace(' ', ""))],
+            "{expr}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unevaluable_operand_reason_says_it_could_not_be_evaluated() -> Result<(), String> {
+    for (expr, params) in [
+        ("len(value)", "value"),
+        ("value & 3", "value"),
+        ("value ** 2", "value"),
+        ("value / 2", "value"),
+        ("int(value) % 10", "value"),
+        ("value % MOD", "value"),
+        ("(value + step) % 100", "value, step"),
+    ] {
+        let owner = format!(
+            "def f({params}):\n    if {expr} in (11, 12, 13):\n        return True\n    return False\n"
+        );
+        let old = format!("    if {expr} in (11, 12):");
+        let call = if params == "value" { "13" } else { "13, 0" };
+        let body =
+            format!("from src.conv import f\n\n\ndef test_f():\n    assert f({call}) is True\n");
+        let finding = finding_at(&owner, 2, &old, &body)?;
+        let text = finding_text(&finding);
+        let compact = expr.replace(' ', "");
+        assert!(
+            text.contains(&format!(
+                "ripr cannot evaluate `{compact}` for the tested inputs"
+            )),
+            "{expr}: {text}"
+        );
+        assert!(!text.contains("a value that evaluates to it"), "{expr}");
+        assert!(text.contains(&format!("{compact} == 13")), "{expr}");
+    }
+    // An evaluable operand keeps the evaluated-input wording.
+    let finding = finding_at(ORDINAL, 2, ORDINAL_OLD, &ordinal_tests(&["1", "22"]))?;
+    assert!(
+        finding_text(&finding).contains("a value that evaluates to it"),
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_float_input_places_only_an_exactly_representable_integer() -> Result<(), String> {
+    let owner = "def f(value):\n    if value % 100 in (91, 92, 93):\n        return True\n    return False\n";
+    let old = "    if value % 100 in (91, 92):";
+    let body = |input: &str| {
+        format!("from src.conv import f\n\n\ndef test_f():\n    assert f({input}) is True\n")
+    };
+    // 9007199254740993.0 is the double ...992 (92), not ...993 (93).
+    assert_eq!(
+        class_at(owner, 2, old, &body("9007199254740993.0"))?,
+        ExposureClass::WeaklyExposed
+    );
+    // An exactly representable float at or below 2^53 still places.
+    assert_eq!(
+        class_at(owner, 2, old, &body("9007199254740893.0"))?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        class_at(owner, 2, old, &body("93.0"))?,
+        ExposureClass::Exposed
+    );
+    // An integer spelling above 2^53 stays exact.
+    assert_eq!(
+        class_at(owner, 2, old, &body("9007199254740993"))?,
         ExposureClass::Exposed
     );
     Ok(())

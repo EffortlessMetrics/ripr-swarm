@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "repair_guidance"))]
 use super::*;
 use crate::domain::DiscriminatorShape;
 use std::fmt::{Debug, Display};
