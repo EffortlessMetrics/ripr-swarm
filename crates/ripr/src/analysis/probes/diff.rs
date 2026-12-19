@@ -427,6 +427,8 @@ pub(crate) fn probes_for_file_with_relations(
         .map(|facts| use_continuation_lines(&facts.source))
         .unwrap_or_default();
     let removed_use_lines = old_source.map(use_continuation_lines).unwrap_or_default();
+    let reconstructed_old_index =
+        super::classify::reconstructed_old_index(root, registrations, old_source, changed);
     let removed_bounds = removed_type_bounds(root, registrations, old_source, changed);
     let old_test_module_ranges = removed_bounds
         .old_index
@@ -483,29 +485,27 @@ pub(crate) fn probes_for_file_with_relations(
     // (one visible `static_unknown` each) and are never grouped away; parsed
     // lazily, only when a line sits in a wrapped signature (#8999).
     let signature_cx = SignatureContext::default();
-    // #17366: function headers judged against base source, built only when an
-    // added line sits in a function header.
-    let function_headers = std::cell::OnceCell::new();
+    // #17366/#17432: function headers judged against base source (new file
+    // versus base or reconstructed old), built once per changed file.
+    let file_function_headers = find_file_facts(index, &changed.path)
+        .filter(|facts| !facts.used_lexical_fallback)
+        .map(|facts| {
+            let reconstructed = match old_source {
+                None => crate::analysis::diff::reconstruct_old_source(&facts.source, changed),
+                Some(_) => None,
+            };
+            super::function_header::FunctionHeaders::of(
+                Some(&facts.source),
+                old_source.or(reconstructed.as_deref()),
+            )
+        })
+        .unwrap_or_default();
     let function_headers_for = |line: usize| {
         let function = find_owner_function(index, &changed.path, line)?;
         let open_line = signature_open_line(index, &changed.path, function, line, &signature_cx)?;
-        (function.start_line..=open_line).contains(&line).then(|| {
-            function_headers.get_or_init(|| {
-                let new = find_file_facts(index, &changed.path)
-                    .filter(|facts| !facts.used_lexical_fallback);
-                let new_source = new.as_ref().map(|facts| -> &str { &facts.source });
-                let reconstructed = match (old_source, new_source) {
-                    (None, Some(source)) => {
-                        crate::analysis::diff::reconstruct_old_source(source, changed)
-                    }
-                    _ => None,
-                };
-                super::function_header::FunctionHeaders::of(
-                    new_source,
-                    old_source.or(reconstructed.as_deref()),
-                )
-            })
-        })
+        (function.start_line..=open_line)
+            .contains(&line)
+            .then_some(&file_function_headers)
     };
     for (added_index, added) in changed.added_lines.iter().enumerate() {
         // #11439: a cancelled run stops seeding. The result is discarded by
@@ -558,6 +558,13 @@ pub(crate) fn probes_for_file_with_relations(
             || added_use_lines.contains(&added.new_side_line)
             || is_item_level_closing_brace(index, &changed.path, added.new_side_line, text)
             || is_slid_function_closer(index, changed, added_index)
+            || added_line_is_new_function_closer(
+                index,
+                &changed.path,
+                added.new_side_line,
+                text,
+                &file_function_headers,
+            )
         {
             continue;
         }
@@ -1255,6 +1262,19 @@ pub(crate) fn probes_for_file_with_relations(
         if equal_constant_counterparts.contains(&removed.line) {
             continue;
         }
+        if file_function_headers.removed_line_is_moved_header(text) {
+            continue;
+        }
+        if removed_line_is_preserved_function_closer(
+            removed,
+            text,
+            index,
+            changed,
+            &file_function_headers,
+            reconstructed_old_index.as_ref(),
+        ) {
+            continue;
+        }
         if let Some(definition) = removed_macros
             .as_ref()
             .and_then(|map| map.owner_of_line(removed.line))
@@ -1354,6 +1374,19 @@ pub(crate) fn probes_for_file_with_relations(
             // `call_deletion`) is a weaker model, so the twin stays.
             if family == ProbeFamily::StaticUnknown
                 && represented_value_lines.contains(&removed.line)
+            {
+                continue;
+            }
+            if family == ProbeFamily::StaticUnknown
+                && removed_expression_relocated_to_new_helper_call(
+                    removed,
+                    text,
+                    changed,
+                    index,
+                    &file_function_headers,
+                    reconstructed_old_index.as_ref(),
+                    &probes,
+                )
             {
                 continue;
             }
@@ -2831,6 +2864,11 @@ fn opens_new_function_with_added_body(
             .iter()
             .any(|added| added.new_side_line == function.start_line)
         && !changed.removed_lines.iter().any(|removed| {
+            // #17432: git can pair a removed header of a function that still
+            // exists unchanged; that is a move, not a rename beside this header.
+            if headers.is_some_and(|headers| headers.removed_line_is_moved_header(&removed.text)) {
+                return false;
+            }
             let in_span = if absent_at_base {
                 (function.start_line.saturating_sub(1)..=open_line + 1)
                     .contains(&removed.new_side_line)
@@ -2911,6 +2949,221 @@ fn is_signature_type_bound(
         .get(added_index)
         .copied()
         .unwrap_or(true)
+}
+
+/// #17432: the closing `}` of a function base source did not hold carries no
+/// behavior once the function body is probed elsewhere.
+fn added_line_is_new_function_closer(
+    index: &RustIndex,
+    path: &Path,
+    line: usize,
+    text: &str,
+    headers: &super::function_header::FunctionHeaders,
+) -> bool {
+    if !is_closers_only(text) {
+        return false;
+    }
+    find_owner_function(index, path, line)
+        .is_some_and(|owner| owner.end_line == line && headers.is_absent_at_base_named(&owner.name))
+}
+
+/// #17432: a removed closing brace of a new helper whose body still ends on
+/// this line in the new file is diff alignment only, not deleted behavior.
+fn removed_line_is_preserved_function_closer(
+    removed: &ChangedLine,
+    text: &str,
+    index: &RustIndex,
+    changed: &ChangedFile,
+    headers: &super::function_header::FunctionHeaders,
+    old_index: Option<&RustIndex>,
+) -> bool {
+    if !is_closers_only(text) {
+        return false;
+    }
+    if let Some(unchanged_owner) = old_index
+        .and_then(|old| find_owner_function(old, &changed.path, removed.line))
+        .filter(|owner| {
+            owner.end_line == removed.line && headers.has_unchanged_header_named(&owner.name)
+        })
+    {
+        return find_file_facts(index, &changed.path)
+            .and_then(|facts| {
+                facts
+                    .functions
+                    .iter()
+                    .find(|function| function.name == unchanged_owner.name)
+            })
+            .is_some_and(|function| {
+                find_file_facts(index, &changed.path).is_some_and(|facts| {
+                    facts
+                        .source
+                        .lines()
+                        .nth(function.end_line - 1)
+                        .is_some_and(|line| line.trim() == text.trim())
+                })
+            });
+    }
+    // A new helper's closer may read as removed on a new-file line that still
+    // closes that helper after alignment.
+    let Some(owner) = find_owner_function(index, &changed.path, removed.new_side_line) else {
+        return false;
+    };
+    if !headers.is_absent_at_base_named(&owner.name) || owner.end_line != removed.new_side_line {
+        return false;
+    }
+    find_file_facts(index, &changed.path).is_some_and(|facts| {
+        facts
+            .source
+            .lines()
+            .nth(owner.end_line - 1)
+            .is_some_and(|line| line.trim() == text.trim())
+    })
+}
+
+/// #17432: a tail expression extracted into a call on a function that still
+/// has its unchanged header, when the call targets a new helper and still
+/// carries a modeled probe. Literals from the removed expression must appear
+/// among the call's arguments (fail closed when none match).
+fn removed_expression_relocated_to_new_helper_call(
+    removed: &ChangedLine,
+    text: &str,
+    changed: &ChangedFile,
+    index: &RustIndex,
+    headers: &super::function_header::FunctionHeaders,
+    old_index: Option<&RustIndex>,
+    probes: &[SeededProbe],
+) -> bool {
+    if !super::binding_return::is_single_statement(text) {
+        return false;
+    }
+    let caller_name = old_index
+        .and_then(|old| find_owner_function(old, &changed.path, removed.line))
+        .filter(|owner| headers.has_unchanged_header_named(&owner.name))
+        .map(|owner| owner.name.clone());
+    let Some(caller_name) = caller_name else {
+        return false;
+    };
+    let removed_body = text.trim().strip_suffix(';').unwrap_or(text).trim();
+    let literals = expression_significant_literals(removed_body);
+    if literals.is_empty() {
+        return false;
+    }
+    changed.added_lines.iter().any(|added| {
+        let line = added.new_side_line;
+        let Some(caller) = find_owner_function(index, &changed.path, line) else {
+            return false;
+        };
+        if caller.name != caller_name {
+            return false;
+        }
+        let call_text = added.text.trim();
+        headers.absent_at_base_names_iter().any(|helper| {
+            helper_call_argument_literals_include_all(call_text, helper, &literals)
+                && probes.iter().any(|seeded| {
+                    seeded.probe.location.line == line
+                        && seeded.probe.family != ProbeFamily::StaticUnknown
+                })
+        })
+    })
+}
+
+/// Every significant literal from the removed expression must match a whole
+/// literal token parsed from the helper call's balanced argument list.
+fn helper_call_argument_literals_include_all(
+    call: &str,
+    helper: &str,
+    required: &[String],
+) -> bool {
+    let Some(arg_literals) = significant_literals_in_helper_call_arguments(call, helper) else {
+        return false;
+    };
+    required
+        .iter()
+        .all(|literal| arg_literals.iter().any(|parsed| parsed == literal))
+}
+
+fn significant_literals_in_helper_call_arguments(call: &str, helper: &str) -> Option<Vec<String>> {
+    let open_paren = helper_call_open_paren_index(call, helper)?;
+    let paren_slice = call.get(open_paren..)?;
+    let close = balanced_close_paren_index(paren_slice)?;
+    let args = paren_slice.get(1..close)?;
+    Some(expression_significant_literals(args))
+}
+
+/// Byte index of `(` starting a call to `helper`, or `None` when no invocation
+/// has a non-identifier boundary before the callee name.
+fn helper_call_open_paren_index(call: &str, helper: &str) -> Option<usize> {
+    if helper.is_empty() {
+        return None;
+    }
+    let suffix = format!("{helper}(");
+    let mut search_from = 0;
+    while let Some(rel) = call[search_from..].find(&suffix) {
+        let start = search_from + rel;
+        let valid_callee = start == 0
+            || (!call.as_bytes()[start - 1].is_ascii_alphanumeric()
+                && call.as_bytes()[start - 1] != b'_');
+        if valid_callee {
+            return Some(start + helper.len());
+        }
+        search_from = start.saturating_add(1);
+    }
+    None
+}
+
+/// Index within `paren_slice` (which must start with `(`) of the closing `)`
+/// that balances the opening parenthesis.
+fn balanced_close_paren_index(paren_slice: &str) -> Option<usize> {
+    if !paren_slice.starts_with('(') {
+        return None;
+    }
+    let masked = mask_comments_and_strings(paren_slice);
+    let mut depth = 0usize;
+    for (index, character) in masked.char_indices() {
+        match character {
+            '(' => depth = depth.saturating_add(1),
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Bare literals and numeric tokens in an expression (not identifiers).
+fn expression_significant_literals(expression: &str) -> Vec<String> {
+    let masked = mask_comments_and_strings(expression);
+    let mut out = Vec::new();
+    let mut token = String::new();
+    for character in masked.chars() {
+        if character.is_ascii_alphanumeric() || character == '_' || character == '.' {
+            token.push(character);
+        } else {
+            push_literal_token(&token, &mut out);
+            token.clear();
+        }
+    }
+    push_literal_token(&token, &mut out);
+    out
+}
+
+fn push_literal_token(token: &str, out: &mut Vec<String>) {
+    if token.is_empty() {
+        return;
+    }
+    if token == "true" || token == "false" {
+        out.push(token.to_string());
+        return;
+    }
+    if token.chars().next().is_some_and(|ch| ch.is_ascii_digit())
+        || (token.starts_with("0x") || token.starts_with("0b") || token.starts_with("0o"))
+    {
+        out.push(token.to_string());
+    }
 }
 
 /// Whether `text` holds `fn <name>` (raw `r#` spelling included).
