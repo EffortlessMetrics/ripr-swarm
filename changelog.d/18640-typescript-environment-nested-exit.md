@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: an assertion after an environment-conditioned `return` nested in a block, an `if` arm, a loop, a `switch` arm or a `try` (`if (data) { if (process.env.CI) return; }`) no longer reads `exposed`, and an environment `if` or `switch` whose arm can skip its assertion (`else if (x) { expect(...) }`, `else { if (x) expect(...) }`) no longer counts as asserting on every arm; both name the site with `typescript_conditional_assertion_withheld` (#18640).

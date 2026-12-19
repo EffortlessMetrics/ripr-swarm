@@ -3946,6 +3946,23 @@ keys); do not take the next number.
     by an assertion, and bodies asserting through `node:assert` or chai
     bindings. An AVA receiver assertion (`t.is`) under an environment
     condition is withheld without the named site.
+    Nested forms (#18640): the environment `return` also withholds when
+    it sits at any statement depth inside the statement before the
+    assertion (`if (data) { if (process.env.CI) return; }`, a block, a
+    loop body, a `switch` arm, `try`/`catch`/`finally`, or a data
+    `return` under an environment `if`); a `return` in a callback or a
+    nested function, a nested guard that throws, and a guard in a branch
+    a constant condition never runs do not. An arm of an environment `if`
+    or `switch` counts as asserting only when every path through it runs
+    an assertion: `else if (x) { expect(...) }`,
+    `else { if (x) expect(...) }`, an arm that returns on the test's data
+    before its assertion, and an arm whose assertion sits in a loop, a
+    `switch` or the body of a `try` that has a `catch` are withheld; an
+    `if`/`else` whose arms both assert, a `try` body without a `catch`
+    and a loop over a non-empty array literal whose body asserts on
+    every path still count. Not
+    read: environment values reached through an alias or a helper, and an
+    environment loop condition.
     A `try` is an unconditional exit too (#9138) when its finalizer
     exits, or when its block exits and it has no `catch` or its `catch`
     exits as well (`try { return; } finally { cleanup(); }`,
