@@ -954,6 +954,10 @@ struct PythonTest {
     /// How the test and its module can rebind names and attributes; guards
     /// module-constant boundary resolution (`boundary.rs`, #4227).
     constant_rebinding: module_constants::PythonTestRebinding,
+    /// The early exit the body always takes, when assertions sit after it
+    /// and so never run (#19498). Named by the repair card and next step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    taken_exit: Option<oracles::taken_exit::TakenExit>,
 }
 
 impl PythonTest {

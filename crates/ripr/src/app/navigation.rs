@@ -591,6 +591,18 @@ impl RepairRouteRefusal {
                  finding ({reason}); add or strengthen the test by hand as the Next step above \
                  says, then rerun `ripr check`"
             ),
+            // #17401: TypeScript, JavaScript and Python can start from a gap
+            // (`ripr agent repair --gap-id`), so the Rust-only spot list is
+            // not why this finding has no start; say what is missing.
+            Self::NoSeamInventory { language, .. }
+                if matches!(language.as_str(), "TypeScript" | "JavaScript" | "Python") =>
+            {
+                format!(
+                    "no repair start offered: ripr has no startable repair packet for this \
+                     {language} finding yet; add the missing check by hand as the steps above \
+                     say, then rerun `ripr check`"
+                )
+            }
             Self::NoSeamInventory { language, file } => format!(
                 "no repair start offered: {}",
                 super::task_first::no_seam_inventory_reason_plain(language, file)
