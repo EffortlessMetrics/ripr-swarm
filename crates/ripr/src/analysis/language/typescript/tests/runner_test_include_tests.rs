@@ -114,6 +114,58 @@ fn a_project_dir_narrows_its_patterns_and_jest_test_match_is_read() {
     );
 }
 
+/// #17404: date-fns `test.tp.ts` registers no test itself; it mocks the
+/// implementation and re-runs `test.ts`. A matched file that imports a test
+/// file is a test; one that imports only production code, a package, or a
+/// file that merely matches the pattern is not.
+#[test]
+fn a_matched_file_that_re_runs_a_test_file_is_a_test() {
+    let config = (
+        "vitest.config.ts",
+        "export default { test: { projects: [{ test: { dir: 'src', include: ['**/test.tp.ts'] } }] } };",
+    );
+    let rerun = "import { vi } from 'vitest';\n\
+                 import { tpyIsWeekend } from './index.tp.ts';\n\
+                 vi.mock(import('./index.ts'), () => ({ isWeekend: tpyIsWeekend }));\n\
+                 await import('./test.ts');\n";
+    assert_eq!(
+        added(
+            config,
+            &[
+                ("src/isWeekend/test.tp.ts", rerun),
+                ("src/isWeekend/test.ts", TEST_SOURCE),
+                ("src/isWeekend/index.ts", PRODUCT_SOURCE),
+                ("src/isWeekend/index.tp.ts", PRODUCT_SOURCE),
+                // Static import without an extension, of a convention test.
+                ("src/b/test.tp.ts", "import './test';\n"),
+                ("src/b/test.ts", TEST_SOURCE),
+                // Imports production code only (dynamic and static).
+                (
+                    "src/c/test.tp.ts",
+                    "import { x } from './index';\nawait import('./index.ts');\n",
+                ),
+                ("src/c/index.ts", PRODUCT_SOURCE),
+                // A package specifier that happens to end in `test`.
+                (
+                    "src/d/test.tp.ts",
+                    "import 'node:test';\nimport './nope/test';\n"
+                ),
+                // Imports a file that matches the pattern but registers
+                // nothing, so neither is a test.
+                ("src/e/test.tp.ts", "await import('../f/test.tp.ts');\n"),
+                ("src/f/test.tp.ts", PRODUCT_SOURCE),
+                // Imports a test, but the pattern does not name it.
+                ("other/test.tp.ts", "await import('./test.ts');\n"),
+                ("other/test.ts", TEST_SOURCE),
+            ],
+        ),
+        vec![
+            "src/b/test.tp.ts".to_string(),
+            "src/isWeekend/test.tp.ts".to_string(),
+        ]
+    );
+}
+
 #[test]
 fn configs_whose_matching_cannot_be_bounded_add_nothing() {
     for config in [

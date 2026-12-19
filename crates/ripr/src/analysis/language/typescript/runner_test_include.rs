@@ -45,7 +45,9 @@
 //!   the latter;
 //! - a matched file must look like a test file (it calls `test(`, `it(` or
 //!   `describe(`), so a broad pattern does not turn production code into
-//!   tests.
+//!   tests. A matched file that only imports a test file (by a relative
+//!   static or dynamic import) also counts: it re-runs that file's tests,
+//!   as date-fns' `test.tp.ts` does under a module mock (#17404).
 //!
 //! A pattern only adds test files. It never removes a file the conventions
 //! already recognize.
@@ -156,6 +158,7 @@ pub(crate) fn runner_included_test_files_with<'s>(
         return BTreeSet::new();
     }
     let mut out = BTreeSet::new();
+    let mut matched_without_registration: Vec<(String, String)> = Vec::new();
     for file in workspace_files {
         if is_convention_test(file) || is_runner_config_source(file) {
             continue;
@@ -172,11 +175,109 @@ pub(crate) fn runner_included_test_files_with<'s>(
             };
             path_glob_matches(pattern, relative)
         });
-        if matched && source(file).is_some_and(|source| registers_tests(file, &source)) {
+        if !matched {
+            continue;
+        }
+        let Some(file_source) = source(file) else {
+            continue;
+        };
+        if registers_tests(file, &file_source) {
+            out.insert(normalized);
+        } else {
+            matched_without_registration.push((normalized, file_source.into_owned()));
+        }
+    }
+    if matched_without_registration.is_empty() {
+        return out;
+    }
+    // #17404: a matched file that registers nothing itself but imports a
+    // test file re-runs that file's tests (date-fns `test.tp.ts` mocks the
+    // implementation, then `await import("./test.ts")`). The imported file
+    // must already be a test, by convention or by a registering match, so a
+    // broad pattern still cannot turn production code into tests.
+    let known_tests: BTreeSet<String> = workspace_files
+        .iter()
+        .filter(|file| is_convention_test(file))
+        .map(|file| normalized_path(file))
+        .chain(out.iter().cloned())
+        .collect();
+    for (normalized, file_source) in matched_without_registration {
+        if imports_test_file(&normalized, &file_source, &known_tests) {
             out.insert(normalized);
         }
     }
     out
+}
+
+/// Extensions tried, in order, for a relative import without one.
+const IMPORT_EXTENSIONS: [&str; 8] = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+
+/// Whether `file` statically or dynamically imports, by a relative string
+/// specifier, a file in `known_tests`. Bare package specifiers and computed
+/// specifiers never count. A file that does not parse imports nothing.
+fn imports_test_file(file: &str, source: &str, known_tests: &BTreeSet<String>) -> bool {
+    if !source.contains("import") {
+        return false;
+    }
+    let specifiers = parse_on_worker(Path::new(file), source, |path, source, allocator| {
+        use oxc_ast_visit::Visit;
+        let ret = Parser::new(allocator, source, source_type_for(path)).parse();
+        if !ret.errors.is_empty() {
+            return Vec::new();
+        }
+        let mut finder = ImportFinder::default();
+        finder.visit_program(&ret.program);
+        finder.specifiers
+    })
+    .unwrap_or_default();
+    let dir = parent_dir(file);
+    specifiers
+        .iter()
+        .any(|specifier| resolves_to_known_test(dir, specifier, known_tests))
+}
+
+/// Whether a relative specifier from `dir` names a file in `known_tests`,
+/// as written or with one of [`IMPORT_EXTENSIONS`] added.
+fn resolves_to_known_test(dir: &str, specifier: &str, known_tests: &BTreeSet<String>) -> bool {
+    if !(specifier.starts_with("./") || specifier.starts_with("../")) {
+        return false;
+    }
+    let Some(joined) = join_normalized(dir, specifier) else {
+        return false;
+    };
+    known_tests.contains(&joined)
+        || IMPORT_EXTENSIONS
+            .iter()
+            .any(|extension| known_tests.contains(&format!("{joined}{extension}")))
+}
+
+/// Relative and package specifiers of static imports, re-exports and
+/// `import("...")` expressions with a string-literal source.
+#[derive(Default)]
+struct ImportFinder {
+    specifiers: Vec<String>,
+}
+
+impl<'a> oxc_ast_visit::Visit<'a> for ImportFinder {
+    fn visit_import_declaration(&mut self, declaration: &oxc_ast::ast::ImportDeclaration<'a>) {
+        self.specifiers
+            .push(declaration.source.value.as_str().to_string());
+    }
+
+    fn visit_export_all_declaration(
+        &mut self,
+        declaration: &oxc_ast::ast::ExportAllDeclaration<'a>,
+    ) {
+        self.specifiers
+            .push(declaration.source.value.as_str().to_string());
+    }
+
+    fn visit_import_expression(&mut self, expression: &oxc_ast::ast::ImportExpression<'a>) {
+        if let Expression::StringLiteral(literal) = &expression.source {
+            self.specifiers.push(literal.value.as_str().to_string());
+        }
+        oxc_ast_visit::walk::walk_import_expression(self, expression);
+    }
 }
 
 /// Whether `file` is `<stem>.<extension>` (`vite.config.ts` for
