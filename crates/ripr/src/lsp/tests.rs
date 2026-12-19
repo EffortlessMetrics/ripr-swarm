@@ -30451,6 +30451,10 @@ fn incomplete_analysis_marker_count(params: &serde_json::Value) -> Option<usize>
 /// A file-mode flip (#17359) or an asset no adapter routes, such as a
 /// `logo.png` (#17362), is no longer such a fixture: neither changes a source
 /// byte, so each is an empty scope.
+// Every caller is a unix-only test, so the helper is unix-only too: an
+// ungated helper is dead code on Windows and `cargo clippy --all-targets
+// -- -D warnings` fails there while the Linux-only gate stays green (#5427).
+#[cfg(unix)]
 fn incomplete_binary_only_push_root(name: &str) -> Result<TempLspRoot, String> {
     let temp = boundary_gap_git_fixture_root(name)?;
     commit_and_edit_binary_asset(temp.path())?;
