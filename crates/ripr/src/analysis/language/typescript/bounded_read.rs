@@ -262,14 +262,12 @@ pub(crate) fn read_config_capped(
     workspace_root: &Path,
     path: &Path,
 ) -> Result<String, CappedReadError> {
-    let relative = path
-        .strip_prefix(workspace_root)
-        .map_err(|prefix_err| {
-            CappedReadError::Io(format!(
-                "config path escapes workspace root {}: {prefix_err}",
-                path.display()
-            ))
-        })?;
+    let relative = path.strip_prefix(workspace_root).map_err(|prefix_err| {
+        CappedReadError::Io(format!(
+            "config path escapes workspace root {}: {prefix_err}",
+            path.display()
+        ))
+    })?;
     if crate::analysis::committed_source::unsupported_head_object(workspace_root, relative) {
         return Err(CappedReadError::Io(format!(
             "unsupported committed config object: {}",
