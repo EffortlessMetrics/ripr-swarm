@@ -877,6 +877,82 @@ fn predicate_that_is_the_owner_tail_flows_to_the_returned_value() {
     assert_eq!(sinks[0].line, 2);
 }
 
+/// #16006 item 1: a comparison in a returned tuple tail reaches the tuple
+/// return sink, including an explicit `return` of the same shape.
+#[test]
+fn predicate_in_a_returned_tuple_tail_reaches_the_tuple_return() {
+    let body = "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}";
+    let owner = tail_owner(body);
+    let mut pair_probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    pair_probe.before = Some("a > 0".to_string());
+    pair_probe.owner = Some(owner.id.clone());
+    pair_probe.location.file = owner.file.clone();
+
+    let sinks = local_flow_sinks(&pair_probe, Some(&owner));
+    assert_eq!(sinks.len(), 1, "{sinks:?}");
+    assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
+    assert_eq!(sinks[0].text, "(a, a >= 0)");
+    assert_eq!(sinks[0].line, 2);
+
+    let return_body = "pub fn pair(a: i32) -> (i32, bool) {\n    return (a, a >= 0);\n}";
+    let return_owner = tail_owner(return_body);
+    let mut return_probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    return_probe.before = Some("a > 0".to_string());
+    return_probe.owner = Some(return_owner.id.clone());
+    return_probe.location.file = return_owner.file.clone();
+    let return_sinks = local_flow_sinks(&return_probe, Some(&return_owner));
+    assert_eq!(return_sinks.len(), 1, "{return_sinks:?}");
+    assert_eq!(return_sinks[0].kind, FlowSinkKind::ReturnValue);
+    assert_eq!(return_sinks[0].text, "(a, a >= 0)");
+}
+
+#[test]
+fn predicate_tuple_tail_negative_controls_refuse_unreturned_or_mismatched_shapes() {
+    for (body, expression, line) in [
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0);\n    false\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    let _ = (a, a >= 0);\n    (a, true)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> bool {\n    (a, a >= 0)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0, 0u8)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || { return (a, a >= 0); };\n    (a, true)\n}",
+            "a >= 0",
+            2,
+        ),
+    ] {
+        let owner = tail_owner(body);
+        let mut case_probe = probe(ProbeFamily::Predicate, expression, line);
+        case_probe.before = Some("a > 0".to_string());
+        case_probe.owner = Some(owner.id.clone());
+        case_probe.location.file = owner.file.clone();
+        let sinks = local_flow_sinks(&case_probe, Some(&owner));
+        assert!(
+            sinks.is_empty() || sinks[0].kind == FlowSinkKind::Unknown,
+            "{body}: {sinks:?}"
+        );
+    }
+}
+
 #[test]
 fn tail_if_with_inline_literal_branches_flows_to_the_returned_value() {
     let owner = tail_owner(

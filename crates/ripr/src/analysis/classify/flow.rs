@@ -302,6 +302,14 @@ fn predicate_flow_sinks(
             owner,
         )];
     }
+    if let Some(tail) = predicate_in_returned_tuple_tail(probe, owner_fn) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&tail.text),
+            tail.line,
+            owner,
+        )];
+    }
     if let Some(branch) = tail_if_branch_value(probe, owner_fn) {
         return vec![flow_sink(
             FlowSinkKind::ReturnValue,
@@ -1104,41 +1112,221 @@ fn predicate_as_owner_tail(
     while let ast::Expr::ParenExpr(parenthesized) = comparison.clone() {
         comparison = parenthesized.expr()?;
     }
-    let ast::Expr::BinExpr(binary) = &comparison else {
-        return None;
-    };
-    // #15027: an `||` chain carries the predicate's value to the return only
-    // when the edit appends one equality arm on the same parameter
-    // (`n == 1` to `n == 1 || n == 2`). Any input equal to the new literal
-    // then flips the whole chain, so the chain's change is the returned
-    // change. Every other connective tail keeps no sink: a changed operand
-    // of `x > 1 || y` may be masked by `y`.
-    let op = binary.op_kind();
-    let appended_arm = matches!(op, Some(ast::BinaryOp::LogicOp(ast::LogicOp::Or)))
-        && super::infection::appended_equality_arm(probe, owner).is_some();
-    if !matches!(op, Some(ast::BinaryOp::CmpOp(_))) && !appended_arm {
-        return None;
-    }
-    let actual = comparison.syntax().text().to_string();
-    // Raw expression bytes retain literal identity; only trailing trivia may
-    // be absent from the parser node. Masking alone could equate two strings.
-    let matches_actual = |text: &str| {
-        text.trim()
-            .strip_prefix(actual.trim())
-            .is_some_and(|rest| code(rest).is_empty())
-    };
-    if !matches_actual(&probe.expression) || !matches_actual(probe.after.as_deref()?) {
-        return None;
-    }
-    let offset = line.checked_sub(owner.start_line)?;
-    let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
-    if masked.lines().nth(offset)?.matches(&expression).count() != 1 {
+    if !predicate_comparison_matches_probe(probe, &comparison, owner, line, &expression, &code) {
         return None;
     }
     Some(LocalTextFact {
         line,
         text: expression,
     })
+}
+
+/// A comparison that is one component of the owner's returned tuple tail, or
+/// of a same-line `return (.., ..)` tuple. The sink is the whole tuple, which
+/// is what a related `assert_eq!(owner(..), (..))` observes (#16006 item 1).
+fn predicate_in_returned_tuple_tail(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+) -> Option<LocalTextFact> {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasName},
+    };
+
+    let owner = owner_fn?;
+    if probe.owner.as_ref() != Some(&owner.id) || !probe.location.file.ends_with(&owner.file) {
+        return None;
+    }
+    let code = |text: &str| {
+        crate::analysis::language::mask_rust_comments_and_strings(text)
+            .trim()
+            .to_string()
+    };
+    let expression = code(&probe.expression);
+    if expression.is_empty()
+        || probe.after.as_deref().map(code).as_deref() != Some(expression.as_str())
+    {
+        return None;
+    }
+    let parse = parse_clean_source_file(&owner.body)?;
+    let tree = parse.tree();
+    let mut items = tree.syntax().children().filter_map(ast::Item::cast);
+    let Some(ast::Item::Fn(function)) = items.next() else {
+        return None;
+    };
+    let ret_type = function.ret_type()?.ty()?;
+    if items.next().is_some()
+        || function.name()?.text() != owner.name
+        || code(&ret_type.syntax().text().to_string()) == "()"
+    {
+        return None;
+    }
+    let ast::Type::TupleType(declared) = ret_type else {
+        return None;
+    };
+    let declared_fields: Vec<ast::Type> = declared.fields().collect();
+    let (tuple, line) = returned_tuple_on_probe_line(&function, owner, probe.location.line)?;
+    if tuple.fields().count() < 2 || tuple.fields().count() != declared_fields.len() {
+        return None;
+    }
+    let tuple_text = tuple.syntax().text().to_string();
+    if tuple_text.contains('\n') {
+        return None;
+    }
+    if !tuple.fields().any(|field| {
+        predicate_comparison_matches_probe(probe, &field, owner, line, &expression, &code)
+    }) {
+        return None;
+    }
+    Some(LocalTextFact {
+        line,
+        text: tuple_text,
+    })
+}
+
+fn returned_tuple_line(owner: &FunctionSummary, node: &ra_ap_syntax::SyntaxNode) -> Option<usize> {
+    let start = usize::from(node.text_range().start());
+    Some(
+        owner.start_line
+            + owner
+                .body
+                .get(..start)?
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count(),
+    )
+}
+
+fn returned_tuple_on_probe_line(
+    function: &ra_ap_syntax::ast::Fn,
+    owner: &FunctionSummary,
+    probe_line: usize,
+) -> Option<(ra_ap_syntax::ast::TupleExpr, usize)> {
+    use ra_ap_syntax::{AstNode, ast};
+
+    fn peel_to_tuple(expr: ast::Expr) -> Option<ast::TupleExpr> {
+        let mut current = expr;
+        while let ast::Expr::ParenExpr(parenthesized) = current.clone() {
+            current = parenthesized.expr()?;
+        }
+        match current {
+            ast::Expr::TupleExpr(tuple) => Some(tuple),
+            _ => None,
+        }
+    }
+
+    let body = function.body()?;
+    if let Some(tail) = body.tail_expr() {
+        let line = returned_tuple_line(owner, tail.syntax())?;
+        if line == probe_line
+            && let Some(tuple) = peel_to_tuple(tail)
+        {
+            return Some((tuple, line));
+        }
+    }
+    for return_expr in body
+        .syntax()
+        .descendants()
+        .filter_map(ast::ReturnExpr::cast)
+    {
+        if !return_expr_reaches_owner_body(&return_expr, &body) {
+            continue;
+        }
+        let line = returned_tuple_line(owner, return_expr.syntax())?;
+        if line != probe_line {
+            continue;
+        }
+        let Some(value) = return_expr.expr() else {
+            continue;
+        };
+        if let Some(tuple) = peel_to_tuple(value) {
+            return Some((tuple, line));
+        }
+    }
+    None
+}
+
+/// The `return` leaves the owner's body itself, not a nested closure, `async`
+/// block or inner `fn` item (#16006 review).
+fn return_expr_reaches_owner_body(
+    return_expr: &ra_ap_syntax::ast::ReturnExpr,
+    body: &ra_ap_syntax::ast::BlockExpr,
+) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+
+    let body_node = body.syntax();
+    let Some(mut node) = return_expr.syntax().parent() else {
+        return false;
+    };
+    while node != *body_node {
+        if ast::ClosureExpr::can_cast(node.kind()) || ast::Fn::can_cast(node.kind()) {
+            return false;
+        }
+        if let Some(block) = ast::BlockExpr::cast(node.clone())
+            && block.async_token().is_some()
+        {
+            return false;
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        node = parent;
+    }
+    true
+}
+
+/// Whether `comparison` is the probe's changed comparison on `line`.
+fn predicate_comparison_matches_probe(
+    probe: &Probe,
+    comparison: &ra_ap_syntax::ast::Expr,
+    owner: &FunctionSummary,
+    line: usize,
+    expression: &str,
+    code: &dyn Fn(&str) -> String,
+) -> bool {
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, BinaryOp, LogicOp},
+    };
+
+    let mut comparison = comparison.clone();
+    while let ast::Expr::ParenExpr(parenthesized) = comparison.clone() {
+        let Some(inner) = parenthesized.expr() else {
+            return false;
+        };
+        comparison = inner;
+    }
+    let ast::Expr::BinExpr(binary) = &comparison else {
+        return false;
+    };
+    let op = binary.op_kind();
+    let appended_arm = matches!(op, Some(BinaryOp::LogicOp(LogicOp::Or)))
+        && super::infection::appended_equality_arm(probe, owner).is_some();
+    if !matches!(op, Some(BinaryOp::CmpOp(_))) && !appended_arm {
+        return false;
+    }
+    let actual = binary.syntax().text().to_string();
+    let matches_actual = |text: &str| {
+        text.trim()
+            .strip_prefix(actual.trim())
+            .is_some_and(|rest| code(rest).is_empty())
+    };
+    let Some(after) = probe.after.as_deref() else {
+        return false;
+    };
+    if !matches_actual(&probe.expression) || !matches_actual(after) {
+        return false;
+    }
+    let offset = match line.checked_sub(owner.start_line) {
+        Some(offset) => offset,
+        None => return false,
+    };
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
+    masked
+        .lines()
+        .nth(offset)
+        .is_some_and(|owner_line| owner_line.matches(expression).count() == 1)
 }
 
 /// #13037: the probe as a bare name in a position whose value the owner
