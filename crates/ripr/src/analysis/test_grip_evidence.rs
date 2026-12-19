@@ -5267,6 +5267,31 @@ fn guarded_boundary_unheld(
     let mut saw_guard_holding = false;
     let mut all_guard_holding_resolved_away = true;
     for indexed in tests {
+        let guard_literals = |argument: &str, call: &CallFact| {
+            let trimmed = argument.trim();
+            let mut literals = Vec::new();
+            if matches!(trimmed, "true" | "false") {
+                literals.push(trimmed.to_string());
+            }
+            literals.extend(
+                stable_local_values(seam, indexed, index, trimmed, call)
+                    .into_iter()
+                    .filter(|resolved| resolved == "true" || resolved == "false"),
+            );
+            literals
+        };
+        let guard_holds = |argument: &str, required: bool, call: &CallFact| {
+            let wanted = if required { "true" } else { "false" };
+            guard_literals(argument, call)
+                .iter()
+                .any(|resolved| resolved == wanted)
+        };
+        let guard_provably_fails = |argument: &str, required: bool, call: &CallFact| {
+            let wanted = if required { "false" } else { "true" };
+            guard_literals(argument, call)
+                .iter()
+                .any(|resolved| resolved == wanted)
+        };
         for call in &indexed.test.calls {
             let Some(expr) = (call.name == owner_fn.name
                 && super::classify::qualified_owner_calls_resolve(
@@ -5289,15 +5314,19 @@ fn guarded_boundary_unheld(
                     .iter()
                     .position(|parameter| parameter == guard)
                     .and_then(|at| arguments.get(at))
-                    .is_some_and(|argument| {
-                        let wanted = if *required { "true" } else { "false" };
-                        argument.trim() == wanted
-                            || stable_local_values(seam, indexed, index, argument.trim(), call)
-                                .iter()
-                                .any(|resolved| resolved == wanted)
-                    })
+                    .is_some_and(|argument| guard_holds(argument, *required, call))
             });
             if !guards_hold {
+                let provably_fails = guards.iter().any(|(guard, required)| {
+                    parameters
+                        .iter()
+                        .position(|parameter| parameter == guard)
+                        .and_then(|at| arguments.get(at))
+                        .is_some_and(|argument| guard_provably_fails(argument, *required, call))
+                });
+                if !provably_fails {
+                    all_guard_holding_resolved_away = false;
+                }
                 continue;
             }
             saw_guard_holding = true;
@@ -5305,24 +5334,34 @@ fn guarded_boundary_unheld(
                 all_guard_holding_resolved_away = false;
                 break;
             };
-            let values: Vec<String> = std::iter::once(argument.trim().to_string())
-                .chain(stable_local_values(
-                    seam,
-                    indexed,
-                    index,
-                    argument.trim(),
-                    call,
-                ))
-                .collect();
-            if !values.iter().all(|resolved| {
-                super::classify::guarded_boundary_argument_resolved(
-                    owner_fn,
-                    compared,
-                    &boundary.token,
-                    index,
-                    resolved,
-                ) && comparable_value(resolved) != comparable_value(value)
-            }) {
+            let values: Vec<String> = if super::classify::guarded_boundary_argument_resolved(
+                owner_fn,
+                compared,
+                &boundary.token,
+                index,
+                argument.trim(),
+            ) {
+                vec![argument.trim().to_string()]
+            } else {
+                stable_local_values(seam, indexed, index, argument.trim(), call)
+            };
+            if values.is_empty()
+                || !values.iter().all(|resolved| {
+                    super::classify::guarded_boundary_argument_resolved(
+                        owner_fn,
+                        compared,
+                        &boundary.token,
+                        index,
+                        resolved,
+                    ) && !super::classify::guarded_boundary_argument_on_boundary(
+                        owner_fn,
+                        &boundary.token,
+                        value,
+                        index,
+                        resolved,
+                    )
+                })
+            {
                 all_guard_holding_resolved_away = false;
                 break;
             }

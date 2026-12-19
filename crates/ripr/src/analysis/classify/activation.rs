@@ -1252,6 +1252,27 @@ pub(in crate::analysis) fn guarded_boundary_argument_resolved(
     })
 }
 
+/// Whether a related-test argument names or spells the guarded boundary value
+/// (#18044 review): a constant passed by name must not read as away-from-boundary.
+pub(in crate::analysis) fn guarded_boundary_argument_on_boundary(
+    owner: &FunctionSummary,
+    boundary: &str,
+    boundary_value: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+    value: &str,
+) -> bool {
+    let trimmed = value.trim();
+    if comparable_value(trimmed) == comparable_value(boundary_value) {
+        return true;
+    }
+    if crate::analysis::value_resolution::argument_names_constant(trimmed, boundary) {
+        return true;
+    }
+    boundary_constant(owner, boundary, index).is_some_and(|constant| {
+        crate::analysis::value_resolution::argument_names_constant(trimmed, &constant.name)
+    })
+}
+
 /// One operand of an equality fact: its source text, its exact value in the
 /// row, and whether it is a plain owner parameter or a resolved local.
 struct EqualitySide<'a> {
@@ -4051,6 +4072,16 @@ impl GuardedComparison {
                     &boundary_value.value,
                 ));
             }
+            for row in &rows {
+                if self.holds(row) || self.row_has_provably_failing_guard(row) {
+                    continue;
+                }
+                return GuardedReading::Unreached(self.unreached_reason(
+                    &parameter,
+                    &boundary,
+                    &boundary_value.value,
+                ));
+            }
             let mut observed: Vec<String> = Vec::new();
             for row in guarded {
                 let Some(cell) = parameter_value(row, &parameter) else {
@@ -4073,7 +4104,13 @@ impl GuardedComparison {
                         &boundary_value.value,
                     ));
                 }
-                if comparable_value(cell.value.trim()) == comparable_value(&boundary_value.value) {
+                if guarded_boundary_argument_on_boundary(
+                    owner,
+                    &boundary,
+                    &boundary_value.value,
+                    index,
+                    cell.value.trim(),
+                ) {
                     return GuardedReading::Unreached(self.unreached_reason(
                         &parameter,
                         &boundary,
@@ -4247,6 +4284,20 @@ impl GuardedComparison {
         self.guards.iter().all(|(parameter, value)| {
             parameter_value(row, parameter)
                 .is_some_and(|cell| cell.value.trim() == if *value { "true" } else { "false" })
+        })
+    }
+
+    /// A non-guard-holding row must spell at least one guard as the literal
+    /// that leaves it outside the guarded region; unresolved-only guard inputs
+    /// on such a row cannot support the away-from-boundary weak reading.
+    fn row_has_provably_failing_guard(&self, row: &[ParameterValue]) -> bool {
+        self.guards.iter().any(|(parameter, required)| {
+            parameter_value(row, parameter).is_some_and(|cell| {
+                matches!(
+                    (cell.value.trim(), *required),
+                    ("false", true) | ("true", false)
+                )
+            })
         })
     }
 }

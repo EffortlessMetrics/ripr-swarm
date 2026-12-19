@@ -168,6 +168,125 @@ fn boundary_row_that_misses_a_guard_does_not_witness() -> Result<(), String> {
 }
 
 #[test]
+fn unresolved_boundary_operand_with_held_guard_stays_infection_unknown() -> Result<(), String> {
+    let tests = test_fn(
+        "from_helper",
+        "assert_eq!(discount(helper_total(), true), 180);",
+    );
+    let lib = format!(
+        "fn helper_total() -> i32 {{ 200 }}\n{SOURCE}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}\n}}\n"
+    );
+    let root = write_custom_lib(&lib)?;
+    let output = check_in(root)?;
+    let compound = predicate_for_owner(&output, "::discount")?;
+    assert_eq!(
+        compound.class,
+        ExposureClass::InfectionUnknown,
+        "{compound:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn mixed_resolved_and_unresolved_boundary_rows_stay_infection_unknown() -> Result<(), String> {
+    let tests = test_fn(
+        "mixed",
+        "assert_eq!(discount(200, true), 180);\n        assert_eq!(discount(helper_total(), true), 80);",
+    );
+    let lib = format!(
+        "fn helper_total() -> i32 {{ 100 }}\n{SOURCE}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}\n}}\n"
+    );
+    let root = write_custom_lib(&lib)?;
+    let output = check_in(root)?;
+    let compound = predicate_for_owner(&output, "::discount")?;
+    assert_eq!(
+        compound.class,
+        ExposureClass::InfectionUnknown,
+        "{compound:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn mixed_resolved_and_unresolved_guard_rows_stay_infection_unknown() -> Result<(), String> {
+    let source = SOURCE
+        .replace("is_member: bool", "flag: bool")
+        .replace("is_member", "flag");
+    let patch = PATCH.replace("is_member", "flag");
+    let tests = test_fn(
+        "mixed",
+        "assert_eq!(discount(200, true), 180);\n        assert_eq!(discount(100, helper_flag()), 100);",
+    );
+    let lib = format!(
+        "fn helper_flag() -> bool {{ true }}\n{source}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n{tests}\n}}\n"
+    );
+    let root = write_custom_lib_and_patch(&lib, &patch)?;
+    let output = check_in(root)?;
+    let compound = predicate_for_owner(&output, "::discount")?;
+    assert_eq!(
+        compound.class,
+        ExposureClass::InfectionUnknown,
+        "{compound:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn local_bound_boundary_literal_reads_weakly_exposed() -> Result<(), String> {
+    let tests = test_fn(
+        "local",
+        "let total = 200;\n        assert_eq!(discount(total, true), 180);",
+    );
+    let findings = TempRepo::create(&tests)?.check()?;
+    let compound = predicate_for_owner(&findings, "::discount")?;
+    assert_eq!(compound.class, ExposureClass::WeaklyExposed, "{compound:?}");
+    assert!(
+        compound
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value == "total == 100"),
+        "{compound:?}"
+    );
+    Ok(())
+}
+
+fn write_custom_lib(lib: &str) -> Result<PathBuf, String> {
+    write_custom_lib_and_patch(lib, PATCH)
+}
+
+fn write_custom_lib_and_patch(lib: &str, patch: &str) -> Result<PathBuf, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-guarded-boundary-18044-custom-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"guarded-18044\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("change.diff"), patch).map_err(|error| error.to_string())?;
+    Ok(root)
+}
+
+fn check_in(root: PathBuf) -> Result<Vec<ripr::Finding>, String> {
+    let output = check_workspace(CheckInput {
+        root: root.clone(),
+        diff_file: Some(root.join("change.diff")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let _ = std::fs::remove_dir_all(root);
+    Ok(output.findings)
+}
+
+#[test]
 fn unresolved_guard_operand_stays_infection_unknown() -> Result<(), String> {
     let source = SOURCE
         .replace("is_member: bool", "flag: bool")
