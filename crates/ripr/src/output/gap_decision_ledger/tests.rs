@@ -189,9 +189,10 @@ fn merge_legacy_python_repair_card_rows(
     }
     for (fixture, rows) in by_fixture {
         let entry = if files.contains_key(&fixture) {
-            Err(format!(
+            Err(
                 "the fixture also has a legacy row in python_repair_card_inventory.rs; delete that row"
-            ))
+                    .to_string(),
+            )
         } else {
             Ok(rows)
         };
