@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
-use super::validate_preflight;
+use super::{validate_preflight, validate_start_here_packet};
 use serde_json::{Value, json};
 
 fn preflight_with(recovery: Value) -> Value {
@@ -68,4 +68,49 @@ fn preflight_rejects_non_string_recovery_guidance() {
             .any(|violation| violation.contains("recovery_guidance")),
         "{violations:?}"
     );
+}
+
+/// A FIFO at `start-here.json` must fail validation without blocking (#19218).
+#[cfg(unix)]
+#[test]
+fn validate_start_here_packet_refuses_fifo_without_blocking() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = std::env::temp_dir().join(format!(
+        "ripr-validate-start-here-fifo-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let json = dir.join("start-here.json");
+    let markdown = dir.join("start-here.md");
+    std::fs::write(&markdown, "# x\n").map_err(|err| err.to_string())?;
+    let made = std::process::Command::new("mkfifo")
+        .arg(&json)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    let (tx, rx) = mpsc::channel();
+    let probe_json = json.clone();
+    let probe_markdown = markdown.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(validate_start_here_packet(
+            &probe_json,
+            &probe_markdown,
+            "ripr first-pr",
+        ));
+    });
+    let outcome = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("validate_start_here_packet blocked on fifo: {err}"))?;
+    assert!(outcome.is_err(), "fifo start-here must be refused");
+    std::fs::remove_file(&json).map_err(|err| err.to_string())?;
+    std::fs::write(
+        &json,
+        r#"{"schema_version":"0.1","tool":"ripr","kind":"first_pr_start_here","status":"blocked","posture":"advisory","selected":{"state":"no_action"}}"#,
+    )
+    .map_err(|err| err.to_string())?;
+    assert!(validate_start_here_packet(&json, &markdown, "ripr first-pr").is_ok());
+    std::fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
+    Ok(())
 }

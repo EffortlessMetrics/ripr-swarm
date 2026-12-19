@@ -1894,3 +1894,46 @@ fn receipt_entry_ids_stay_distinct_for_punctuation_collisions() -> Result<(), St
     );
     Ok(())
 }
+
+/// A FIFO or symlink at a declared spec path is not credited as available (#19218).
+#[cfg(unix)]
+#[test]
+fn non_regular_declared_artifact_specs_fail_closed_without_blocking() -> Result<(), String> {
+    let root = temp_root("non-regular-spec")?;
+    write(
+        &root.join("target/ripr/reports/first-useful-action.md"),
+        "Status: pass\n",
+    )?;
+    write(&root.join("target/ripr/review/comments.md"), "comments\n")?;
+    write(
+        &root.join("target/ripr/reports/test-oracle-assistant-proof.md"),
+        "Status: pass\n",
+    )?;
+    let check = root.join("target/ripr/pr/check.json");
+    let comments = root.join("target/ripr/review/comments.json");
+    std::fs::create_dir_all(check.parent().unwrap()).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(comments.parent().unwrap()).map_err(|err| err.to_string())?;
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&check)
+            .status()
+            .map_err(|err| format!("mkfifo check: {err}"))?
+            .success()
+    );
+    std::os::unix::fs::symlink("/dev/zero", &comments)
+        .map_err(|err| format!("symlink comments: {err}"))?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let input = input_for_root(&root);
+    std::thread::spawn(move || {
+        let _ = tx.send(build_report_packet_index_report(input));
+    });
+    let report = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|err| format!("index blocked on non-regular specs: {err}"))?;
+    let json = render_report_packet_index_json(&report)?;
+    assert!(
+        !json.contains("\"id\": \"check\", \"label\": \"check artifact\""),
+        "fifo check must not be credited as available: {json}"
+    );
+    Ok(())
+}

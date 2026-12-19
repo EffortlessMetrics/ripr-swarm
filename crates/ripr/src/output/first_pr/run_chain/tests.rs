@@ -144,6 +144,38 @@ fn output_problem_fails_closed_on_an_exit_zero_that_left_nothing_usable() -> Res
     std::fs::remove_dir_all(&dir).map_err(|err| err.to_string())
 }
 
+/// A FIFO at an expected chain artifact must be refused without blocking.
+#[cfg(unix)]
+#[test]
+fn output_problem_refuses_fifo_expected_artifact_without_blocking() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("ripr-run-chain-fifo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+    let json = dir.join("a.json");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&json)
+        .status()
+        .map_err(|err| format!("mkfifo: {err}"))?;
+    assert!(made.success(), "mkfifo failed");
+    let step = step_expecting(&json, Vec::new());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(output_problem(&step));
+    });
+    let problem = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .map_err(|err| format!("output_problem blocked on fifo: {err}"))?;
+    assert!(
+        problem
+            .as_ref()
+            .is_some_and(|text| text.contains("cannot be read")),
+        "{problem:?}"
+    );
+    std::fs::remove_file(&json).map_err(|err| err.to_string())?;
+    std::fs::write(&json, "{}").map_err(|err| err.to_string())?;
+    assert_eq!(output_problem(&step_expecting(&json, Vec::new())), None);
+    std::fs::remove_dir_all(&dir).map_err(|err| err.to_string())
+}
+
 #[cfg(unix)]
 fn sh_step(script: &str, stdout_to: Option<&Path>, expected: &Path) -> ChainStep {
     ChainStep {

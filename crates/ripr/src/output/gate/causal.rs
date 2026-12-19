@@ -1,7 +1,6 @@
 use crate::domain::DeltaAttribution;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 
 pub(super) const DEFAULT_CANONICAL_DELTA: &str = "target/ripr/pr/canonical-delta.json";
@@ -22,7 +21,7 @@ pub(super) struct CausalDeltaAuthority {
 impl CausalDeltaAuthority {
     pub(super) fn load(root: &Path) -> Result<Option<Self>, String> {
         let path = root.join(DEFAULT_CANONICAL_DELTA);
-        let text = match fs::read_to_string(&path) {
+        let text = match crate::bounded_input::read_repository_artifact(&path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {

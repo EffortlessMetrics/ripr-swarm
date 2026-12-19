@@ -1,0 +1,1 @@
+cli/output: refuse FIFOs and device links when reading `target/ripr` artifacts through the bounded repository readers (#19218).

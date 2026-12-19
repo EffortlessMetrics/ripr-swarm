@@ -2458,3 +2458,64 @@ fn a_compact_page_prints_one_repair_command_when_the_headline_names_one() -> Tes
     assert!(!compact.contains("- Start repair: "), "{compact}");
     Ok(())
 }
+
+/// A FIFO or a link to `/dev/zero` at a summary artifact path must fail closed
+/// without blocking render (#19218).
+#[cfg(unix)]
+#[test]
+fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let fixture = Fixture::new("non-regular-artifacts")?;
+    let empty = fixture.render(&[])?;
+    for (path, plant) in [
+        ("target/ripr/pr/check.json", "fifo"),
+        ("target/ripr/review/comments.json", "fifo"),
+        ("target/ripr/reports/gate-decision.json", "zero"),
+    ] {
+        let target = fixture.root.join(path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let _ = fs::remove_file(&target);
+        if plant == "fifo" {
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&target)
+                    .status()?
+                    .success()
+            );
+        } else {
+            std::os::unix::fs::symlink("/dev/zero", &target)?;
+        }
+        let (tx, rx) = mpsc::channel();
+        let input = CiSummaryInput {
+            root: fixture.root.clone(),
+            base_ref: "main".to_string(),
+            event_name: "pull_request".to_string(),
+            upload_sarif: false,
+            pull_request: true,
+            gate_baseline: false,
+            gate_configured: false,
+            gate_mode: String::new(),
+            comment_mode: "off".to_string(),
+            configured_languages: Vec::new(),
+        };
+        std::thread::spawn(move || {
+            let rendered = render_ci_summary(&input, true);
+            let _ = tx.send(rendered);
+        });
+        let rendered = rx
+            .recv_timeout(Duration::from_secs(10))
+            .map_err(|err| format!("render blocked on {path}: {err}"))?;
+        let rendered = String::from_utf8(rendered)?;
+        assert_eq!(
+            rendered.lines().next(),
+            empty.lines().next(),
+            "unexpected headline change for {path}"
+        );
+        let _ = fs::remove_file(&target);
+    }
+    Ok(())
+}
