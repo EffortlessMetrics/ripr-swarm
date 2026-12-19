@@ -2595,6 +2595,28 @@ fn unavailable_adapter_incomplete_listing_fail_closes_by_language() -> Result<()
 }
 
 #[test]
+fn unavailable_adapter_nested_python_disclosure_uses_session_root() -> Result<(), String> {
+    let coverage =
+        UnavailableAdapterCoverage::from_preview_advisories(&[PreviewLanguageAdvisory {
+            language: "python".to_string(),
+            file_count: 1,
+            sample_paths: vec!["libs/b/x.py".to_string()],
+            javascript_file_count: 0,
+            enabled: false,
+            nested_packages: vec!["libs/a".to_string(), "libs/b".to_string()],
+        }]);
+    let disclosure = coverage
+        .nested_python_disclosure(Path::new("/work/mono"))
+        .ok_or_else(|| "expected nested python disclosure".to_string())?;
+    assert_eq!(
+        disclosure.suggested_check_root.as_deref(),
+        Some("/work/mono/libs/b")
+    );
+    assert!(disclosure.lsp_notice_suffix().contains("libs/b"));
+    Ok(())
+}
+
+#[test]
 fn unavailable_adapter_from_preview_advisories_skips_enabled_runs() {
     let coverage = UnavailableAdapterCoverage::from_preview_advisories(&[
         PreviewLanguageAdvisory {

@@ -1,0 +1,9 @@
+# Nested Python packages in JSON, agent, pilot and LSP (#13761).
+[[extend]]
+id = "RIPR-SPEC-0082"
+tests = [
+  "crates/ripr/tests/python_nested_packages_parity.rs::json_agent_and_pilot_agree_on_single_nested_package_root",
+  "crates/ripr/tests/python_nested_packages_parity.rs::multi_package_changes_omit_suggested_root_in_json_and_agent",
+  "crates/ripr/src/output/nested_python_preview/tests.rs::single_changed_package_suggests_absolute_check_root",
+  "crates/ripr/src/lsp/state/tests.rs::unavailable_adapter_nested_python_disclosure_uses_session_root",
+]
