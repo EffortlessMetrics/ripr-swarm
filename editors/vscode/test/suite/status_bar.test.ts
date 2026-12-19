@@ -15,7 +15,7 @@ import {
   attemptStatusBarColors,
 } from '../../src/statusBar';
 import { statusText, type RiprStatusKind } from '../../src/statusRender';
-import { promises as fs } from 'fs';
+import fs from 'fs/promises';
 import * as path from 'path';
 
 interface StatusBarHarness {
