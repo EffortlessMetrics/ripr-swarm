@@ -393,6 +393,14 @@ one changed raise only (#12952); the general class-only table row stays weak.
    single-line `raise Exc("literal")` and its message counts as one of the
    owner's: a pattern that matches the old message fails after the edit, so
    it keeps its credit. Any other old line keeps the existing verdict.
+   The class-build credit (`strong_oracle_observes_constructor_call`,
+   RIPR-SPEC-0028) also requires the exception body to be that one
+   construction, bare or bound to a plain name. Any other statement or
+   expression around it (`check_retries(-1); Config(retries=-1)`,
+   `[int("x"), Config(retries=-1)]`) can raise the expected error before
+   the class is built, or after a constructor that no longer raises, so the
+   assertion passes with either version and the credit is withheld
+   (#19746).
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
@@ -2005,7 +2013,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     read for a class another class of the file subclasses or a mixin member,
     where a subclass may rebind it; a write from another file is not seen
     (`python_class_flag_early_return_weak`,
-    `python_class_flag_early_return_exposed`).
+    `python_class_flag_early_return_exposed`). When such an exit hides an
+    assertion of the test the repair card suggests, the card's current test
+    evidence, its recommended test shape and the next step name the exit
+    (`path:line` and its `if` condition) and say the assertions after it
+    never run, instead of asking to strengthen an assertion that already
+    exists (#19498). The class is unchanged.
 24. **A test the collector skips is activation-controlled.** A parametrize
     decorator over an empty literal table (`[]` or `()`) and an
     unconditional module-level `pytest.importorskip(...)`,
