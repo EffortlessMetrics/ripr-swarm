@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use crate::analysis::language::python::classify::classify_change;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
@@ -225,13 +226,16 @@ class Factory:
         "tests/test_factory.py",
         "        if True:",
     )?;
-    assert_named_limitation(&finding);
+    // The `cls.` edge relates the test that calls `Factory.create` through
+    // the same-class caller relation (#18332), so the limitation does not
+    // attach.
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     assert!(
         finding
             .evidence
             .iter()
-            .any(|line| line.contains("entry `create`")),
-        "classmethod call should be the entry, not mere construction: {:?}",
+            .any(|line| line.starts_with("helper_owner_call: Factory.create calls")),
+        "classmethod call should be the caller, not mere construction: {:?}",
         finding.evidence
     );
     Ok(())
@@ -353,7 +357,7 @@ class Table:
 }
 
 #[test]
-fn depth_five_names_limitation_and_depth_six_stays_silent() -> Result<(), String> {
+fn depth_eight_relates_and_depth_nine_stays_silent() -> Result<(), String> {
     let chain = |hops: usize| {
         let mut body = String::from(
             "class Box:\n    @classmethod\n    def m0(cls):\n        return cls.m1()\n",
@@ -372,23 +376,36 @@ fn depth_five_names_limitation_and_depth_six_stays_silent() -> Result<(), String
     // Call the classmethod entry without constructing `Box(`, so the depth
     // bound is measured from `m0` rather than from a shorter suffix.
     let tests = "from src.box import Box\n\ndef test_box():\n    assert Box.m0() == 1\n";
-    let depth_five = classify_owner(
-        &chain(5),
+    let depth_eight = classify_owner(
+        &chain(8),
         tests,
         "src/box.py",
         "tests/test_box.py",
         "        if True:",
     )?;
-    assert_named_limitation(&depth_five);
+    // Eight `cls.` hops relate the test through `Box.m0` (#18332, bound #18366).
+    assert_eq!(
+        depth_eight.class,
+        ExposureClass::WeaklyExposed,
+        "{depth_eight:?}"
+    );
+    assert!(
+        depth_eight
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("helper_owner_call: Box.m0 calls")),
+        "{:?}",
+        depth_eight.evidence
+    );
 
-    let depth_six = classify_owner(
-        &chain(6),
+    let depth_nine = classify_owner(
+        &chain(9),
         tests,
         "src/box.py",
         "tests/test_box.py",
         "        if True:",
     )?;
-    assert_silent(&depth_six);
+    assert_silent(&depth_nine);
     Ok(())
 }
 
@@ -537,6 +554,258 @@ class Table:
     );
 }
 
+// #18171: a function used as a value by a reached same-module function.
+
+const CONV_SOURCE: &str = r#"from functools import partial
+
+
+def percentage(text):
+    return float(text[:-1]) / 100.0
+
+
+def scaled(text, factor):
+    return int(text) * factor
+
+
+CONVERTERS = {"pct": percentage}
+
+
+def convert(kind, text):
+    if kind == "x10":
+        fn = partial(scaled, factor=10)
+    else:
+        fn = CONVERTERS[kind]
+    return fn(text)
+"#;
+
+const CONV_TESTS: &str = "from pkg.conv import convert\n\n\ndef test_convert_pct():\n    assert convert(\"pct\", \"50%\") == 0.5\n\n\ndef test_convert_scaled():\n    assert convert(\"x10\", \"3\") == 30\n";
+
+fn conv_finding(source: &str, tests: &str, line_text: &str) -> Result<Finding, String> {
+    classify_owner(
+        source,
+        tests,
+        "pkg/conv.py",
+        "tests/test_conv.py",
+        line_text,
+    )
+}
+
+fn assert_value_reference_limitation(finding: &Finding, referrer: &str) {
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert!(finding.related_tests.is_empty());
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == PYTHON_VALUE_REFERENCE_MESSAGE)
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains(&format!("`{referrer}` -> owner"))),
+        "{:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|line| !line.contains("No Python test references")),
+        "{:?}",
+        finding.missing
+    );
+}
+
+#[test]
+fn partial_argument_of_a_reached_function_names_limitation() -> Result<(), String> {
+    let finding = conv_finding(CONV_SOURCE, CONV_TESTS, "    return int(text) * factor")?;
+    assert_value_reference_limitation(&finding, "convert");
+    Ok(())
+}
+
+#[test]
+fn dispatch_table_read_by_a_reached_function_names_limitation() -> Result<(), String> {
+    let finding = conv_finding(
+        CONV_SOURCE,
+        CONV_TESTS,
+        "    return float(text[:-1]) / 100.0",
+    )?;
+    assert_value_reference_limitation(&finding, "convert");
+    Ok(())
+}
+
+#[test]
+fn value_reference_in_an_unreached_function_stays_silent() -> Result<(), String> {
+    let finding = conv_finding(
+        CONV_SOURCE,
+        "from pkg.conv import scaled\n\n\ndef test_unrelated():\n    assert scaled(\"1\", 2) == 2\n",
+        "    return float(text[:-1]) / 100.0",
+    )?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn table_no_reached_function_reads_stays_silent() -> Result<(), String> {
+    let source = CONV_SOURCE.replace("fn = CONVERTERS[kind]", "fn = scaled");
+    let finding = conv_finding(&source, CONV_TESTS, "    return float(text[:-1]) / 100.0")?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn local_binding_or_parameter_shadowing_the_name_stays_silent() -> Result<(), String> {
+    let local = CONV_SOURCE.replace(
+        "        fn = CONVERTERS[kind]\n",
+        "        percentage = len\n        fn = CONVERTERS[kind]\n",
+    );
+    let line = "    return float(text[:-1]) / 100.0";
+    let local = conv_finding(
+        &local.replace("{\"pct\": percentage}", "{\"pct\": len}"),
+        CONV_TESTS,
+        line,
+    )?;
+    assert_silent(&local);
+    let parameter = "def percentage(text):\n    return float(text[:-1]) / 100.0\n\n\ndef convert(kind, text, percentage=None):\n    fn = partial(percentage, factor=10)\n    return fn(text)\n";
+    let parameter = conv_finding(
+        &format!("from functools import partial\n\n\n{parameter}"),
+        CONV_TESTS,
+        line,
+    )?;
+    assert_silent(&parameter);
+    Ok(())
+}
+
+#[test]
+fn attribute_comment_and_string_mentions_stay_silent() -> Result<(), String> {
+    let source = "def percentage(text):\n    return float(text[:-1]) / 100.0\n\n\ndef convert(kind, text):\n    # percentage is not used here\n    note = \"percentage\"\n    return text.percentage + len(note)\n";
+    let finding = conv_finding(
+        source,
+        "from pkg.conv import convert\n\n\ndef test_convert():\n    assert convert(\"a\", \"b\") == 1\n",
+        "    return float(text[:-1]) / 100.0",
+    )?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn a_direct_call_is_not_a_value_reference() -> Result<(), String> {
+    let source = "def percentage(text):\n    return float(text[:-1]) / 100.0\n\n\ndef convert(text):\n    return 1 + percentage(text)\n";
+    let owners = extract_owners(Path::new("pkg/conv.py"), source);
+    assert_eq!(
+        owners
+            .iter()
+            .find(|owner| owner.name == "convert")
+            .map(|owner| owner.value_refs.clone()),
+        Some(Vec::new())
+    );
+    Ok(())
+}
+
+/// `pkg/m.py` holding `target` and one `holder` a test calls; the edit is to
+/// `target`'s body. Returns the finding for that edit.
+fn holder_finding(holder: &str) -> Result<Finding, String> {
+    let source = format!("def target(x):\n    return x + 2\n\n\n{holder}");
+    classify_owner(
+        &source,
+        "from pkg.m import holder\n\n\ndef test_holder():\n    assert holder([1]) == 5\n",
+        "pkg/m.py",
+        "tests/test_m.py",
+        "    return x + 2",
+    )
+}
+
+#[test]
+fn names_that_cannot_run_the_owner_stay_silent() -> Result<(), String> {
+    for (label, holder) in [
+        (
+            "unused alias",
+            "def holder():\n    fn = target\n    return 5\n",
+        ),
+        (
+            "attribute base",
+            "def holder():\n    return target.__name__\n",
+        ),
+        (
+            "is comparison",
+            "def holder(cb):\n    return cb is target\n",
+        ),
+        (
+            "lambda parameter",
+            "def holder(v):\n    f = lambda target: target * 2\n    return f(v)\n",
+        ),
+        (
+            "comprehension target",
+            "def holder(items):\n    return [target for target in items]\n",
+        ),
+    ] {
+        let finding = holder_finding(holder)?;
+        assert!(
+            finding.static_limit_kind.is_none(),
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert_silent(&finding);
+    }
+    Ok(())
+}
+
+#[test]
+fn escaping_positions_name_the_limitation() -> Result<(), String> {
+    for holder in [
+        "def holder(v):\n    return {\"k\": target}[\"k\"](v)\n",
+        "def holder(v):\n    return register(target)\n",
+        "def holder(v):\n    return call(cb=target)\n",
+        "def holder(v):\n    return target\n",
+        "def holder(v):\n    return [target, 1]\n",
+        "def holder(v):\n    fn = target\n    return [fn, 1]\n",
+        "def holder(v):\n    return (lambda: target)()(v)\n",
+    ] {
+        let finding = holder_finding(holder)?;
+        assert_value_reference_limitation(&finding, "holder");
+    }
+    Ok(())
+}
+
+/// #19035: an alias the holder binds and then calls is followed by the
+/// caller walk like a bare call, so the test is related (reach-only) and no
+/// value-reference limitation is needed.
+#[test]
+fn an_alias_the_holder_calls_relates_the_test() -> Result<(), String> {
+    let finding = holder_finding("def holder(v):\n    fn = target\n    return fn(v)\n")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.related_tests.len(), 1);
+    assert_eq!(finding.related_tests[0].name, "test_holder");
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+#[test]
+fn same_named_function_in_another_module_is_not_the_owner() -> Result<(), String> {
+    // The reached `convert` lives in `pkg/other.py`; its value reference to its
+    // own `percentage` says nothing about `pkg/conv.py::percentage`.
+    let file = Path::new("pkg/conv.py");
+    let source = "def percentage(text):\n    return float(text[:-1]) / 100.0\n";
+    let other = "def percentage(text):\n    return 1\n\n\ndef convert(text):\n    fn = percentage\n    return fn(text)\n";
+    let mut owners = extract_owners(file, source);
+    owners.extend(extract_owners(Path::new("pkg/other.py"), other));
+    apply_class_facts(&mut owners);
+    let tests = extract_tests(
+        Path::new("tests/test_other.py"),
+        "from pkg.other import convert\n\n\ndef test_convert():\n    assert convert(\"1\") == 1\n",
+    );
+    let line_text = "    return float(text[:-1]) / 100.0";
+    let finding = classify_change(file, 2, line_text, &owners, &tests)
+        .ok_or_else(|| "fixture must produce a finding".to_string())?;
+    assert_silent(&finding);
+    Ok(())
+}
+
 const SETUP_TABLE_TESTS: &str = "import unittest\nfrom src.table import Table\n\n\nclass TestTable(unittest.TestCase):\n    def setUp(self):\n        self.table = Table()\n\n    def test_render(self):\n        self.assertEqual(self.table.__rich_console__(None, None), 1)\n";
 
 /// #18160: a unittest `setUp` that builds the owner's class constructs it for
@@ -654,6 +923,50 @@ class Version:
 }
 
 #[test]
+fn classmethod_type_of_cls_names_the_metaclass_not_the_class() {
+    // #17472 review: in a `@classmethod`, `type(cls)` and `cls.__class__` are
+    // the metaclass. When the class and its metaclass both define `helper`,
+    // `meta.helper()` calls the metaclass's, so the class's `helper` is not a
+    // same-class callee. The plain `cls.helper()` call still is.
+    let owners = extract_owners(
+        Path::new("src/version.py"),
+        r#"
+class Meta(type):
+    def helper(cls):
+        return "meta"
+
+class Version(metaclass=Meta):
+    @staticmethod
+    def helper():
+        return "class"
+
+    @classmethod
+    def through_type(cls):
+        meta = type(cls)
+        return meta.helper()
+
+    @classmethod
+    def through_dunder(cls):
+        meta = cls.__class__
+        return meta.helper()
+
+    @classmethod
+    def direct(cls):
+        return cls.helper()
+"#,
+    );
+    let callees = |name: &str| {
+        owners
+            .iter()
+            .find(|owner| owner.name == name)
+            .map(|owner| owner.same_class_callees.clone())
+    };
+    assert_eq!(callees("through_type"), Some(Vec::new()));
+    assert_eq!(callees("through_dunder"), Some(Vec::new()));
+    assert_eq!(callees("direct"), Some(vec!["helper".to_string()]));
+}
+
+#[test]
 fn staticmethod_reached_through_a_type_self_alias_names_limitation() -> Result<(), String> {
     // #17472: the changed staticmethod is reached from `bump` through
     // `cls = type(self)`, and the test constructs the class.
@@ -679,6 +992,19 @@ class Version:
         "tests/test_version.py",
         "            return token + \".2\"",
     )?;
-    assert_named_limitation(&finding);
+    // The name predates RIPR-SPEC-0201 slice 2, which now relates the test
+    // through the same-class caller `bump` as a reach-only
+    // `helper_owner_call` row, so the limitation no longer attaches; the row
+    // carries no oracle credit (fixture
+    // `python_staticmethod_type_self_alias_names_limitation`).
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.starts_with("helper_owner_call: Version.bump calls _increment")),
+        "the caller should be the same-class method `bump`: {:?}",
+        finding.evidence
+    );
     Ok(())
 }

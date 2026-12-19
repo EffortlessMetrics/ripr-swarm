@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: an assertion that runs only under a process-environment condition (`if (process.env.X) { ... }`, `if (process.platform === "win32") { ... }`, `if (!process.env.X) return;` before it, a `switch (process.platform)` arm) or in a loop over an empty array literal no longer reads `exposed`; the run names the site with `typescript_conditional_assertion_withheld`. Conditions on the test's own data keep their credit, and the existing disclosure now also covers an early `return` guard and `node:assert` bodies (#17987).

@@ -1547,6 +1547,15 @@ fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
     {
         findings.push("shards: nextest must remain pinned to 0.9.149".to_owned());
     }
+    // The pinned prebuilt archive or nothing: install-action otherwise falls
+    // back to cargo-binstall for a version it cannot serve (#17611 review).
+    let install = shards
+        .split("\n      - ")
+        .filter(|step| step.contains("\n          tool: nextest@0.9.149\n"))
+        .collect::<Vec<_>>();
+    if install.len() != 1 || !install[0].contains("\n          fallback: none\n") {
+        findings.push("shards: the nextest install must not fall back (fallback: none)".to_owned());
+    }
     if !dependency_seed_error_scope_is_closed(shards) {
         findings.push("shards: only exact dependency seed steps may continue on error".to_owned());
     }

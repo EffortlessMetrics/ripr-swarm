@@ -297,9 +297,18 @@ rejected alternative. Any can be reversed later without touching the rest.
    (`use E::Name as Other;`, #17873), because `Other { .. }` then builds
    the variant with no `Name {` head and a test that never reaches the
    owner's literal can still match the pattern;
-   code the index never reads (`include!`, derive or build-script output)
-   and a macro that takes the variant name as a fragment (`$v { .. }`) are
-   outside this rule's evidence. A literal pattern compares by value
+   a macro that builds `Enum::$v { .. }` or `Enum::$v(..)` from an
+   identifier parameter counts one more head for each non-assertion macro call
+   that passes the bare variant name (`bad!(Name)`, #18242); the reading is
+   textual, so a macro building another enum's same-named variant also
+   refuses, and a macro never called with the name changes nothing;
+   the builder may be path-qualified (`Enum::$v`, whatever follows it) or
+   a whole `$v:path`/`$v:ty` fragment followed by its fields, whitespace
+   between the tokens does not matter, a call in a test body counts like a
+   test-side literal, and only the std assertion macros are excluded by
+   exact name; code the index never reads (`include!`, derive, proc-macro
+   or build-script output) and identifiers glued by `paste!` are outside
+   this rule's evidence. A literal pattern compares by value
    without `PartialEq`, so rules 3 and 4 do not apply. A wildcard
    (`f: _`), a binding (`f: p`), a range (`f: 0..5`), `..` without `f`, a
    guard, an alternative,
@@ -566,6 +575,53 @@ rejected alternative. Any can be reversed later without touching the rest.
     keep their earlier reading. Rejected: following a `let` binding of the
     result here, which today reads `weakly_exposed` without this gate.
     Known limit: a free function returning a tuple struct is not read.
+14. **The old initializer reads its `let`s from the old owner (2026-12-11,
+    #19190).** The closed-owner check that refuses a pinned literal neither
+    version computes (decision 6, #12394 item 5) read the changed field's
+    old initializer from the diff but the straight-line `let`s above it from
+    the new owner. When one diff also changed such a `let`, the old value was
+    a mixture of versions: `let k = 1; minor: k + 1` to `let k = 2; minor: k`
+    (2 on both sides) read old 3, so a pin of 3 neither version computes
+    looked like the old value and read `exposed`; `let k = 5; minor: k` to
+    `let k = 2; minor: k + 1` (5 then 3) read old 2, so the honest pin of 5
+    matched neither and was refused.
+
+    Adopted: the exact old reading only adds refusals; every refusal main's
+    mixed reading gives is kept. When the field line is not the owner's only
+    changed line, the old `let`s are also read from the old owner, rebuilt by
+    putting every changed line up to the field line back to the removed line
+    it replaces (the reader never reads past the field line), and a pin is
+    refused when either reading refuses it. When that old prefix is not
+    shown (an added or removed line in it with no positional replacement, a
+    paired old line outside the owner, a removed line in it left unpaired)
+    and the new field line reads in the closed subset, the pin is refused for
+    every pinned value; the same holds when the old owner is shown but does
+    not read where the mixed reading did, or its field line does not hold
+    the whole old initializer (a wrapped `minor: k` over `+ 4,`). These
+    refusals do not depend on the mixed reading existing (an old field line
+    naming a `let` only the old owner has reads nothing mixed). An exact old
+    owner that cannot run the test's call (a parameter count the call does
+    not fit, a step or a straight-line `let` above the field that leaves the
+    integer range) refuses a pin the new version provably misses. Diff
+    shapes read by meaning: a block that removes one line and whose first
+    added line is the field line (a comment added directly under the field)
+    pairs that line with the field, and an unpaired removal the diff places
+    at the owner's first line (a comment deleted over the signature) is not
+    counted.
+
+    Rejected (review round 12): crediting a pin main's mixed reading refuses
+    because the exact old field value equals it (the issue's honest pin of
+    5). The exact reading checks only the changed field, so such a credit
+    needs a proof that the whole old version passes the test. Rounds 8 to 11
+    built one (shorthand siblings pinned to the call's arguments, every old
+    `let` provably running, prefix lines equal to the new ones, the literal
+    holding the field, no change after it), and each round still found a
+    pin that fails on both versions (a chain of literal-only `let`s that
+    overflows `i32`, `MIN % -1`, a statement on the literal's opener line).
+    The honest old-value pin therefore stays `weakly_exposed`, as on main: a
+    missed credit, the safe direction. This also over-refuses: an unshown
+    old prefix refuses an honest pin, as do an old last field without a
+    trailing comma and an old field line carrying a comment.
 
 ## Required Evidence
 
@@ -694,6 +750,26 @@ The diff changes `retries: n + 2` to `retries: n + 1` in `build`; `Config` deriv
   `fixtures/rust_tuple_struct_unchanged_operand_read` and its credited
   control `fixtures/rust_tuple_struct_changed_operand_read_exposed`, with
   their honesty-corpus cases.
+- Decision 14: `crates/ripr/tests/closed_reader_mixed_versions.rs` (nineteen
+  public-path tests: main's refusal of an old-value pin kept whatever the
+  siblings, old `let`s or literal shape, refused unpinned values, the
+  equal-valued rewrite's class, unshown old owners including an old-only
+  `let` and a pure deletion above the field, a wrapped old initializer (also
+  over a renamed `let`), an old signature the call does not fit and an old
+  version that panics on the call (also in a `let` the field does not
+  name), and lines inserted after the field, directly under it, or deleted
+  above the signature keeping the exact reading; disabling the kept mixed
+  refusal makes five of them fail, and each other mechanism was shown to fail
+  its own test when disabled in the review round that added it, before the
+  mixed refusal was kept, which may now also cover some of those cases),
+  `an_old_field_line_reads_through_the_old_let` in
+  `crates/ripr/src/analysis/classify/owner_value/tests.rs`, and fixtures
+  `fixtures/whole_value_earlier_let_mixed_pin`,
+  `fixtures/whole_value_earlier_let_unshown_old_pin`,
+  `fixtures/whole_value_earlier_let_old_only_let`,
+  `fixtures/whole_value_wrapped_old_renamed_let` and
+  `fixtures/whole_value_earlier_let_old_pin` (the recorded missed credit),
+  all must not promote, with their honesty-corpus rows.
 - Planned: oracle classifier unit tests for braces outside struct-literal
   operands.
 

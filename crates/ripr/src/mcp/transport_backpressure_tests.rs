@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::super::server::McpServer;
 use super::*;
 use rmcp::model::ErrorData;
