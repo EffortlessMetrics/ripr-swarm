@@ -2509,6 +2509,22 @@ fn namespace_member_replaced(body: &str, local: &str) -> bool {
     false
 }
 
+/// Whether a named import of `imported` may reach the owner's declaration.
+/// `commonjs_whole_function` and matching rebound export slots both block the
+/// same-named declaration; slots are tracked separately so an ESM local that
+/// is also exported under another name stays reachable through that alias
+/// (#19408).
+pub(crate) fn import_of_owner_name_reaches_declaration(
+    imported: &str,
+    owner: &TypeScriptOwner,
+) -> bool {
+    !owner.commonjs_whole_function
+        && !owner
+            .rebound_export_slots
+            .iter()
+            .any(|slot| slot == imported)
+}
+
 /// Whether an export resolved to `(target_module, target_name)` is `owner`:
 /// the owner's own named export, or the default export when the owner is it.
 /// A CommonJS whole-function module exports the function as its value, not as
@@ -2520,7 +2536,8 @@ fn lands_on_owner(
     owner: &TypeScriptOwner,
 ) -> bool {
     target_module == owner_module
-        && ((target_name == owner.name && !owner.commonjs_whole_function)
+        && ((target_name == owner.name
+            && import_of_owner_name_reaches_declaration(target_name, owner))
             || (target_name == "default" && owner.exported_as_default))
 }
 
@@ -4085,6 +4102,7 @@ pub(crate) fn module_entry_owner(
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
+            rebound_export_slots: Vec::new(),
             constructor_callback: false,
             method_kind: member.method_kind,
             module_entries: Vec::new(),
@@ -4127,6 +4145,7 @@ pub(crate) fn module_entry_owner(
         // A CommonJS whole export is bound by `require(...)` itself (#16369).
         commonjs_default_export: entry.commonjs_whole,
         commonjs_whole_function: entry.commonjs_whole,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         method_kind: TypeScriptMethodKind::Ordinary,
         module_entries: Vec::new(),
@@ -4225,7 +4244,7 @@ fn module_value_use_relation(
                     ));
         }
         import.imported.as_deref().is_some_and(|imported| {
-            (imported == owner.name && !owner.commonjs_whole_function)
+            (imported == owner.name && import_of_owner_name_reaches_declaration(imported, owner))
                 || (imported == "default"
                     && owner.exported_as_default
                     && !owner.commonjs_whole_function)
@@ -6884,7 +6903,7 @@ pub(crate) fn named_import_owner_locals<'t>(
             !import.namespace
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && import.imported.as_deref() == Some(owner.name.as_str())
-                && !owner.commonjs_whole_function
+                && import_of_owner_name_reaches_declaration(owner.name.as_str(), owner)
                 && contains_call_name(test.execution_body(), &import.local)
                 && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
                 && !local_destructured_in_test_body(&test.body_text, &import.local)
@@ -7115,7 +7134,9 @@ fn direct_owner_call_has_declaration_anchor(
                 // RIPR-SPEC-0243 rule 5: a default binding anchors the bare
                 // call only when the owner IS the module's default export.
                 Some("default") => owner.exported_as_default,
-                Some(name) => name == owner.name,
+                Some(name) => {
+                    name == owner.name && import_of_owner_name_reaches_declaration(name, owner)
+                }
                 // A bare namespace binding without a default/name record is
                 // not an anchor for a bare call.
                 None => false,
@@ -7325,7 +7346,7 @@ fn test_references_owner(
         // a default import binds the owner only when the owner is the
         // module's default export.
         import.imported.as_deref().is_some_and(|imported| {
-            (imported == owner.name && !owner.commonjs_whole_function)
+            (imported == owner.name && import_of_owner_name_reaches_declaration(imported, owner))
                 || (imported == "default"
                     && owner.exported_as_default
                     && !owner.commonjs_whole_function)
@@ -8074,7 +8095,8 @@ fn owner_name_import_binding_mismatch(
                         } else {
                             // A named binding of a CommonJS function export is
                             // a property of the function, not the owner.
-                            imported != owner.name.as_str() || owner.commonjs_whole_function
+                            imported != owner.name.as_str()
+                                || !import_of_owner_name_reaches_declaration(imported, owner)
                         }
                     })
                     .then_some(OwnerBindingMismatch::Unrelated),
@@ -8318,7 +8340,7 @@ fn import_references_owner_call(
     // local when the owner IS that default export. An anonymous default
     // already matches via `owner.name == "default"`.
     import.imported.as_deref().is_some_and(|imported| {
-        (imported == owner.name && !owner.commonjs_whole_function)
+        (imported == owner.name && import_of_owner_name_reaches_declaration(imported, owner))
             || (imported == "default"
                 && owner.exported_as_default
                 && !owner.commonjs_whole_function)

@@ -393,16 +393,22 @@ fn mark_rebound_declarations(
     {
         return;
     }
-    let rebound = super::rebound_export_names::rebound_export_names(body);
-    if rebound.is_empty() {
+    let rebound = super::rebound_export_names::module_rebound_exports(body);
+    if rebound.slots.is_empty() {
         return;
     }
+    let slots: Vec<String> = rebound.slots.iter().cloned().collect();
+    let aliased = rebound.aliased_locals;
     for (owner, _, (statement, _)) in owners.iter_mut() {
+        owner.rebound_export_slots.clone_from(&slots);
         let declaration = matches!(
             body.get(*statement),
             Some(Statement::FunctionDeclaration(_) | Statement::VariableDeclaration(_))
         );
-        if declaration && owner.class_name.is_none() && rebound.contains(&owner.name) {
+        if declaration && owner.class_name.is_none() && aliased.contains(&owner.name) {
+            continue;
+        }
+        if declaration && owner.class_name.is_none() && slots.contains(&owner.name) {
             owner.commonjs_whole_function = true;
         }
     }
@@ -1741,6 +1747,7 @@ pub(crate) fn owner_from_variable_declarator(
             default_object_unsafe_siblings: Vec::new(),
             commonjs_default_export: false,
             commonjs_whole_function: false,
+            rebound_export_slots: Vec::new(),
             constructor_callback: initializer_is_call_with_function_argument(init),
             module_entries: Vec::new(),
             // Non-function initializers carry no resolvable signature facts:
@@ -1858,6 +1865,7 @@ pub(crate) fn owner_from_function(
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         params,
@@ -1892,6 +1900,7 @@ pub(crate) fn owner_from_arrow(
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         params,
@@ -2067,6 +2076,7 @@ pub(crate) fn owner_from_method(
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         params,
