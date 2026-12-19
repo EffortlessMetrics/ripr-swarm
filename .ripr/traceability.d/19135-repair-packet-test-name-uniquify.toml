@@ -6,7 +6,8 @@ tests = [
   "crates/ripr/src/output/agent_seam_packets_tests.rs::recommended_test_name_keeps_base_when_target_file_has_no_collision",
   "crates/ripr/src/output/agent_seam_packets_tests.rs::recommended_test_name_skips_second_and_third_suffixes_from_target_file_names",
   "crates/ripr/src/output/agent_seam_packets_tests.rs::recommended_test_name_avoids_existing_test_in_target_file",
-  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::recommended_test_name_suffixes_from_producer_indexed_target_file_names",
+  "crates/ripr/src/analysis/test_grip_evidence/tests.rs::evidence_for_seam_populates_repair_target_spelled_function_names",
+  "crates/ripr/src/output/agent_seam_packets_tests.rs::recommended_test_name_suffixes_from_producer_indexed_target_file_names",
 ]
 code = [
   "crates/ripr/src/analysis/test_grip_evidence.rs",

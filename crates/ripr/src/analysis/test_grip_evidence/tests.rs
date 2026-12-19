@@ -142,9 +142,15 @@ impl Drop for AuthorityFixtureRoot {
     }
 }
 
-struct FixtureIndex {
+pub(crate) struct FixtureIndex {
     index: RustIndex,
     _fixture_root: AuthorityFixtureRoot,
+}
+
+pub(crate) fn workspace_index_from_files(
+    files: &[(PathBuf, &str)],
+) -> Result<FixtureIndex, String> {
+    index_from_files(files)
 }
 
 impl std::ops::Deref for FixtureIndex {
@@ -1518,13 +1524,9 @@ fn far_above_threshold_discounts() {
     Ok(())
 }
 
-/// #19135: producer-populated target-file function names must suffix packet
-/// recommendations; clearing the map regresses to related-test-only uniquify.
+/// #19135: `evidence_for_seam` must index every spelled function name in repair-target files.
 #[test]
-fn recommended_test_name_suffixes_from_producer_indexed_target_file_names() -> Result<(), String> {
-    use crate::analysis::repair_route::is_safe_for_repair_packet;
-    use crate::output::agent_seam_packets::recommended_test_for;
-
+fn evidence_for_seam_populates_repair_target_spelled_function_names() -> Result<(), String> {
     let prod = PathBuf::from("src/pricing.rs");
     let prod_src = r#"
 pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
@@ -1561,30 +1563,12 @@ fn far_above_threshold_discounts() {
         spelled.contains("discounted_total_boundary_test"),
         "unrelated helper must appear in producer-carried names"
     );
-    let class = classify_seam(&seam, &evidence);
-    let entry = ClassifiedSeam {
-        seam,
-        evidence,
-        class,
-    };
-    if !is_safe_for_repair_packet(&entry) {
-        return Err("expected weak boundary fixture to be repair-packet ready".to_string());
-    }
-    let base = "discounted_total_boundary_test";
-    assert_eq!(
-        recommended_test_for(&entry).name,
-        format!("{base}_2"),
-        "packet must suffix using producer-owned target-file names"
-    );
-    let mut stripped = entry;
-    stripped
-        .evidence
-        .repair_target_spelled_function_names
-        .clear();
-    assert_eq!(
-        recommended_test_for(&stripped).name,
-        base,
-        "without producer map uniquify regresses to related-test-only names"
+    assert!(
+        evidence
+            .repair_target_spelled_function_names
+            .get(&prod)
+            .is_some_and(|names| names.contains("discounted_total")),
+        "seam.file must be indexed even when related tests live elsewhere"
     );
     Ok(())
 }
