@@ -39,7 +39,7 @@ Preview actionability
   category: complete_repair_packet
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == Math.trunc(value)` in the related test, shaped like `expect(clamp(5, 0, 10)).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == Math.trunc(value)` in the related test, shaped like `assert.strictEqual(clamp(5, 0, 10), expected)`
   raw evidence: src/clamp.js:4 (typescript_preview_probe) source=probe:src_clamp.js:typescript_preview:9bf8297c owner=clamp
 
 Static exposure
@@ -72,7 +72,7 @@ JavaScript preview card (advisory)
   verify: node --test tests/clamp.test.js
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == Math.trunc(value)` in the related test, shaped like `expect(clamp(5, 0, 10)).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == Math.trunc(value)` in the related test, shaped like `assert.strictEqual(clamp(5, 0, 10), expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -82,7 +82,7 @@ JavaScript repair packet (advisory)
   canonical gap: gap:typescript:typescript_preview:9bf8297c
   source: clamp at src/clamp.js:4
   related test: tests/clamp.test.js::passes through
-  oracle: expect(clamp(5, 0, 10)).toBe(expected)
+  oracle: assert.strictEqual(clamp(5, 0, 10), expected)
   edit surface: tests/clamp.test.js
   verify: node --test tests/clamp.test.js
   receipt: ripr receipt write --gap gap:typescript:typescript_preview:9bf8297c --verify-command 'node --test tests/clamp.test.js' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-9bf8297c.json
