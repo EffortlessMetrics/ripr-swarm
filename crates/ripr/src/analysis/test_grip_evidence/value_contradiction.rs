@@ -432,10 +432,6 @@ pub(in crate::analysis) struct PointerReturnChange {
     /// The owner body the unchanged version folds, when it differs from a
     /// one-line swap on the new body (#19793).
     baseline_text: String,
-    #[expect(dead_code, reason = "policy:19793-fold-baseline: kept beside baseline_text for the paired diff text")]
-    before: String,
-    #[expect(dead_code, reason = "policy:19793-fold-baseline: kept beside baseline_text for the paired diff text")]
-    after: String,
     baseline: OnceLock<Option<String>>,
     /// #19786: the fold evaluates each integer type in the built-in range of
     /// its spelling. When the owner's file may rebind a primitive integer
@@ -476,8 +472,6 @@ impl PointerReturnChange {
             .unwrap_or_else(|| current.replacen(after, before, 1));
         Some(Self {
             current,
-            before: before.to_string(),
-            after: after.to_string(),
             baseline_text,
             baseline: OnceLock::new(),
             integer_names_trusted,
