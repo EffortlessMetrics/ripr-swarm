@@ -1213,16 +1213,22 @@ impl ClosedChange {
         siblings: &[(String, String)],
     ) -> bool {
         call_arguments(call, name).is_some_and(|arguments| {
-            prefix_lets_all_run(old_definition, name, changed_line, field_ty, &arguments)
-                && shorthand_siblings_match(
-                    new_definition,
-                    old_definition,
-                    name,
-                    changed_line,
-                    &self.before.parameters,
-                    &arguments,
-                    siblings,
-                )
+            prefix_lets_all_run(
+                old_definition,
+                name,
+                changed_line,
+                field_ty,
+                &self.before.parameters,
+                &arguments,
+            ) && shorthand_siblings_match(
+                new_definition,
+                old_definition,
+                name,
+                changed_line,
+                &self.before.parameters,
+                &arguments,
+                siblings,
+            )
         })
     }
 
@@ -1253,7 +1259,14 @@ impl ClosedChange {
         };
         self.after.run(&arguments).is_some()
             && (self.before.run(&arguments).is_none()
-                || prefix_let_fails(old_definition, name, changed_line, field_ty, &arguments))
+                || prefix_let_fails(
+                    old_definition,
+                    name,
+                    changed_line,
+                    field_ty,
+                    &self.before.parameters,
+                    &arguments,
+                ))
             && self.after.provably_differs(name, call, expected)
     }
 }
@@ -1364,10 +1377,18 @@ fn prefix_let_fails(
     name: &str,
     changed_line: usize,
     field_ty: &str,
+    parameters: &[String],
     arguments: &[i128],
 ) -> bool {
-    prefix_let_runs(definition, name, changed_line, field_ty, arguments)
-        .is_some_and(|runs| runs.contains(&Some(false)))
+    prefix_let_runs(
+        definition,
+        name,
+        changed_line,
+        field_ty,
+        parameters,
+        arguments,
+    )
+    .is_some_and(|runs| runs.contains(&Some(false)))
 }
 
 /// #19572: every straight-line `let` above `changed_line` provably runs for
@@ -1377,10 +1398,18 @@ fn prefix_lets_all_run(
     name: &str,
     changed_line: usize,
     field_ty: &str,
+    parameters: &[String],
     arguments: &[i128],
 ) -> bool {
-    prefix_let_runs(definition, name, changed_line, field_ty, arguments)
-        .is_some_and(|runs| runs.iter().all(|run| *run == Some(true)))
+    prefix_let_runs(
+        definition,
+        name,
+        changed_line,
+        field_ty,
+        parameters,
+        arguments,
+    )
+    .is_some_and(|runs| runs.iter().all(|run| *run == Some(true)))
 }
 
 fn prefix_let_runs(
@@ -1388,11 +1417,13 @@ fn prefix_let_runs(
     name: &str,
     changed_line: usize,
     field_ty: &str,
+    parameters: &[String],
     arguments: &[i128],
 ) -> Option<Vec<Option<bool>>> {
     let masked = crate::analysis::extract::mask_comments_and_strings(definition);
     let item = masked.find(&format!("fn {name}"))?;
     let signature_end = masked[item..].find(')').map(|at| at + item)?;
+    let signature_prefix = masked[item..signature_end].trim_end();
     let lines: Vec<&str> = masked.lines().collect();
     let signature_line = masked[..item].matches('\n').count();
     let open_line = (signature_line..lines.len()).find(|at| lines[*at].contains('{'))?;
@@ -1417,16 +1448,19 @@ fn prefix_let_runs(
             runs.push(None);
             break;
         }
-        let literal_only = !expr.chars().any(|c| c.is_ascii_alphabetic() || c == '_');
         let small_literal = expr
             .parse::<i128>()
             .is_ok_and(|value| (0..=i128::from(i32::MAX)).contains(&value));
         let expr = substitute(expr, &bindings);
-        let source = format!(
-            "{} ) -> {field_ty} {{ {expr} }}",
-            masked[item..signature_end].trim_end()
+        let literal_only = !expr.chars().any(|c| c.is_ascii_alphabetic() || c == '_');
+        let run = prefix_let_contextual_run(
+            name,
+            signature_prefix,
+            field_ty,
+            &expr,
+            parameters,
+            arguments,
         );
-        let run = ClosedOwner::read(&source, name).map(|owner| owner.run(arguments).is_some());
         runs.push(if literal_only && !small_literal && run == Some(true) {
             None
         } else {
@@ -1536,6 +1570,56 @@ fn is_identifier(text: &str) -> bool {
 
 /// `text` with each identifier a binding names replaced, once and in one pass,
 /// by that binding's parenthesized expression.
+fn expr_names_parameter(expr: &str, parameters: &[String]) -> bool {
+    parameters.iter().any(|parameter| {
+        let bytes = expr.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
+                let start = at;
+                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                    at += 1;
+                }
+                if &expr[start..at] == parameter.as_str() {
+                    return true;
+                }
+            } else {
+                at += 1;
+            }
+        }
+        false
+    })
+}
+
+/// A prefix `let` runs in the owner's parameter type when the initializer
+/// names a parameter; otherwise it is typed by context (`i32` literals),
+/// so execution is proved in `i32` (#19572 review).
+fn prefix_let_contextual_run(
+    name: &str,
+    signature_prefix: &str,
+    field_ty: &str,
+    expr: &str,
+    parameters: &[String],
+    arguments: &[i128],
+) -> Option<bool> {
+    let (source, read_name, arguments) = if expr_names_parameter(expr, parameters) {
+        (
+            format!("{signature_prefix} ) -> {field_ty} {{ {expr} }}"),
+            name,
+            arguments,
+        )
+    } else {
+        // Context-typed literals need a one-parameter shell: the closed
+        // reader requires at least one typed parameter to establish range.
+        (
+            format!("fn ripr_prefix_let_check(_: i32) -> i32 {{ {expr} }}"),
+            "ripr_prefix_let_check",
+            &[0_i128][..],
+        )
+    };
+    ClosedOwner::read(&source, read_name).map(|owner| owner.run(arguments).is_some())
+}
+
 fn substitute(text: &str, bindings: &[(String, String)]) -> String {
     let mut out = String::new();
     let bytes = text.as_bytes();

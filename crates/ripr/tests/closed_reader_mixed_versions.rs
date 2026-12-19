@@ -905,3 +905,34 @@ index 1111111..2222222 100644
     );
     Ok(())
 }
+
+/// #19572 / review round 12: a prefix `let` chain typed by context (`i32`)
+/// that reaches `MIN % -1` is not proof every old `let` provably runs, even
+/// when the alias text names identifiers.
+#[test]
+fn an_old_literal_alias_chain_to_min_remainder_by_minus_one_stays_refused() -> Result<(), String> {
+    let lib = source("let k = 5;", "k", &pin(2));
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,12 +8,7 @@ pub struct Version {
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+-    let a = 1;
+-    let b = a - 2147483647 - 2;
+-    let j = b % (a - 2);
+-    let k = 1;
++    let k = 5;
+     Version {
+         major,
+-        minor: k + 1,
++        minor: k,
+         patch,
+     }
+";
+    assert_eq!(
+        class_of(&lib, patch, 12, "minor: k")?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
