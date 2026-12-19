@@ -333,7 +333,11 @@ fn render_config_show_json(
     });
     serde_json::to_string_pretty(&document)
         .map(crate::terminal_text::json_terminal_safe)
-        .map_err(|err| format!("failed to render config show JSON: {err}"))
+        .map_err(|err| {
+            format!(
+                "failed to render config show JSON: {err}. Run `ripr config show` without `--json` to read the same settings."
+            )
+        })
 }
 
 fn parse_validate_root(args: &[String]) -> Result<PathBuf, String> {
