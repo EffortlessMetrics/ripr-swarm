@@ -28,6 +28,10 @@ fn fixture_command(root: &Path, role: &str) -> Result<Command, String> {
 
 fn fixture(role: &str) -> Result<(), String> {
     let root = PathBuf::from(std::env::var_os(FIXTURE_ROOT).ok_or("fixture root missing")?);
+    if role == "answer" {
+        println!("answered");
+        return Ok(());
+    }
     if role == "stall_always" {
         std::thread::sleep(Duration::from_secs(25));
         return Ok(());
@@ -820,4 +824,46 @@ fn guide_prepared_help_handoff_requires_fresh_source_and_product() -> Result<(),
     assert!(stderr.contains("Ran 21 tests in"), "{stderr}");
     assert!(stderr.contains("\nOK\n"), "{stderr}");
     Ok(())
+}
+
+/// #19806: one total budget across a test's child steps. A stalled step
+/// fails within what is left of the total, naming itself and the steps
+/// before it, and a step after the budget is spent never starts.
+#[test]
+fn a_step_deadline_names_the_stalled_step_and_the_steps_before_it() -> Result<(), String> {
+    let scratch = ripr_help::Scratch::new("help-step-deadline")?;
+    let mut deadline = ripr_help::StepDeadline::new(Duration::from_secs(4));
+    ripr_help::require_success(
+        deadline.run("quick step", fixture_command(&scratch.0, "answer")?)?,
+        "quick step",
+    )?;
+    let started = Instant::now();
+    let error = match deadline.run("slow step", fixture_command(&scratch.0, "stall_always")?) {
+        Ok(_) => {
+            return Err(format!(
+                "the stalled step finished instead of timing out after {:?}",
+                started.elapsed()
+            ));
+        }
+        Err(error) => error,
+    };
+    if started.elapsed() >= Duration::from_secs(20) {
+        return Err(format!(
+            "the total budget did not bound the stalled step ({:?})",
+            started.elapsed()
+        ));
+    }
+    if !error.starts_with("slow step: help proof command exceeded")
+        || !error.contains("steps so far: quick step ")
+        || !error.contains(", slow step ")
+        || !error.contains("of the 4s total used")
+    {
+        return Err(format!("stall error lacks the step timeline: {error}"));
+    }
+    match deadline.run("late step", fixture_command(&scratch.0, "answer")?) {
+        Err(error) if error.starts_with("late step: the 4s total budget was spent") => Ok(()),
+        other => Err(format!(
+            "a step after the spent budget still ran: {other:?}"
+        )),
+    }
 }
