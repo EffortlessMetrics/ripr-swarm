@@ -58,40 +58,29 @@ The two phases use the same required context and native Actions job lifetime:
 
 | Subject | Phase | Required work |
 | --- | --- | --- |
-| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then the gates' repository policy preflight (`xtask ci-policy`) on the admitted PR preview. No product build, test, docs-gate or extension jobs. |
+| Ordinary labelled H, with protected-base `native-h-admission-v1` | `admission` | Exact-head candidate/cut/scope admission, current source review, live PR/review/thread checks and same-run/attempt/succession checks, then product-independent workflow and agent-skill source policy (`cargo policy preflight`) on the admitted PR preview. Full native policy and product proof remain pending on G. No product build, test, docs-gate or extension jobs. |
 | H based on a trusted bundle without the capability | `qualification` | Existing full selected PR qualification. This includes the enabling PR itself. |
 | Actual native G | `qualification` | Existing selected hosted gates and both test shards, or the docs gate, plus applicable extension proof and final constituent currentness checks. |
 | History-sync H or allowed manual main request | `qualification` | Existing full qualification and all route-specific authorization/composition checks. |
 
-**H policy preflight (#17438).** A policy finding is PR-local and
-deterministic, but before this job it was first found in the queue. There,
-every deeper composition that contained the PR failed the same way while GitHub
-held the failed entry behind a still-running front. From 2026-12-07 22:00Z to
-2026-12-08 22:00Z, 17 of 66 failed or cancelled merge-group runs stopped in
-`Repository policy preflight`, and 12 of those were one PR's `check-file-policy`
-finding ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17438#issuecomment-7532659307)).
-The H request therefore runs the same `cargo run -p xtask -- ci-policy` on the
-admitted preview (`github.sha`, whose second parent must be the admitted head)
-in the separate `Repository policy preflight for the admitted head` job, with
-`RIPR_CI_POLICY_COVERAGE=deferred-to-merge-queue`. Every path, declaration and
-architecture check runs; only `check-file-policy`'s test-valued `covered_by`
-build and listing is deferred to G, and the report discloses it as not
-enumerated. G keeps the existing rule (#13705): the Rust route's `ci-policy`
-enumerates in full, and the docs-only route's precommit skips the listing only
-when the change set touches no Rust source, manifest, workspace-wide Rust
-control file or `policy/` path and deletes or renames no path. Rust reads
-tracked documents at compile time (`include_str!`), so removing one can break a
-test binary without any Rust path changing; any deletion or rename therefore
-enumerates (#17698 review). `include_str!` also needs valid UTF-8, so a changed
-file that is not valid UTF-8 enumerates too. A change that only edits or adds
-valid UTF-8 text cannot alter any listing, so its listings are the already-landed base's, which an
-earlier G enumerated. This is a
-deliberate scope: a selector that is already broken on main is not re-detected
-by a docs-only entry. A cold H run without the deferral took
-about 20 minutes, about 12 of them those nested builds; the deferral removes
-them, and the remaining whole-job time is measured on #17438. The Result requires it to succeed on H and to be
-skipped on every qualification. G still runs the full gates, so this job proves
-nothing about G and authorizes nothing.
+**Product-independent H source policy (#17709).** The H request runs
+`cargo run --locked -p repo-policy -- preflight` on the admitted preview
+(`github.sha`, whose second parent must be the admitted head), in the existing
+`Repository policy preflight for the admitted head` job. This checks workflow
+and agent-skill source policy. It neither compiles RIPR/native tests nor fetches
+their fixture dependencies. Result requires this job to succeed on H and to be
+skipped on every qualification.
+
+The earlier #17438 mitigation ran full `xtask ci-policy` here after repeated
+queue failures ([measurement](https://github.com/EffortlessMetrics/ripr-swarm/issues/17438#issuecomment-7532659307)).
+That default feature graph reaches RIPR, and its policy coverage check enumerates
+native test binaries. The replacement keeps those complete obligations on G.
+Consequently H catches fewer policy classes before enqueue; a green H source
+check never claims native file-policy coverage or G qualification. A Docs change that deletes or renames a path,
+or changes a file that cannot be read as UTF-8, forfeits the unaffected-change-set
+listing skip. The report discloses when the run produced no fresh listing. This is an
+enabling slice of the [CI replacement](ci/CI_REPLACEMENT.md), not its complete
+planner, product sharing, retirement or cost acceptance.
 
 The capability is an output of the existing hash-verified admission action,
 checked out from P's immutable first parent for PRs and G's base for queue runs.
