@@ -1155,13 +1155,14 @@ fn predicate_in_returned_tuple_tail(
     let Some(ast::Item::Fn(function)) = items.next() else {
         return None;
     };
+    let ret_type = function.ret_type()?.ty()?;
     if items.next().is_some()
         || function.name()?.text() != owner.name
-        || code(&function.ret_type()?.ty()?.syntax().text().to_string()) == "()"
+        || code(&ret_type.syntax().text().to_string()) == "()"
     {
         return None;
     }
-    let ast::Type::TupleType(declared) = function.ret_type()?.ty()? else {
+    let ast::Type::TupleType(declared) = ret_type else {
         return None;
     };
     let declared_fields: Vec<ast::Type> = declared.fields().collect();
@@ -1229,6 +1230,9 @@ fn returned_tuple_on_probe_line(
         .descendants()
         .filter_map(ast::ReturnExpr::cast)
     {
+        if !return_expr_reaches_owner_body(&return_expr, &body) {
+            continue;
+        }
         let line = returned_tuple_line(owner, return_expr.syntax())?;
         if line != probe_line {
             continue;
@@ -1241,6 +1245,35 @@ fn returned_tuple_on_probe_line(
         }
     }
     None
+}
+
+/// The `return` leaves the owner's body itself, not a nested closure, `async`
+/// block or inner `fn` item (#16006 review).
+fn return_expr_reaches_owner_body(
+    return_expr: &ra_ap_syntax::ast::ReturnExpr,
+    body: &ra_ap_syntax::ast::BlockExpr,
+) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+
+    let body_node = body.syntax();
+    let Some(mut node) = return_expr.syntax().parent() else {
+        return false;
+    };
+    while node != *body_node {
+        if ast::ClosureExpr::can_cast(node.kind()) || ast::Fn::can_cast(node.kind()) {
+            return false;
+        }
+        if let Some(block) = ast::BlockExpr::cast(node.clone())
+            && block.async_token().is_some()
+        {
+            return false;
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        node = parent;
+    }
+    true
 }
 
 /// Whether `comparison` is the probe's changed comparison on `line`.
@@ -1279,7 +1312,10 @@ fn predicate_comparison_matches_probe(
             .strip_prefix(actual.trim())
             .is_some_and(|rest| code(rest).is_empty())
     };
-    if !matches_actual(&probe.expression) || !matches_actual(probe.after.as_deref().unwrap_or("")) {
+    let Some(after) = probe.after.as_deref() else {
+        return false;
+    };
+    if !matches_actual(&probe.expression) || !matches_actual(after) {
         return false;
     }
     let offset = match line.checked_sub(owner.start_line) {
