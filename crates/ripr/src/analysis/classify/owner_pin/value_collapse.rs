@@ -115,6 +115,7 @@ pub(super) fn both_versions_change(
 
 /// #17872: whether a collapsing step around the changed part leaves the fold
 /// unproven on both versions (#19786: untrusted integer spellings included).
+#[cfg(test)]
 fn change_may_collapse_unproven(
     owner: &FunctionSummary,
     expression: &str,
