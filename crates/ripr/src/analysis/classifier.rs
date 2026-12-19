@@ -465,7 +465,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));
     // #19067: a moved comparison threshold reads its boundary at an input
-    // that separates the old and the new line.
+    // that separates the old and the new line, for a predicate and for a
+    // bare returned comparison alike.
     context.moved_threshold_probe = owner_fn
         .zip(changed_file)
         .zip(context.owner_sole_change.as_deref())
@@ -475,13 +476,22 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
                 .iter()
                 .find(|added| added.new_side_line == probe.location.line)?;
             let tests = context.related_test_summaries();
-            super::classify::moved_threshold_boundary_probe(
-                probe,
+            // #19799: a bare returned comparison is its predicate (#16114),
+            // so its moved threshold reads the same stand-in, kept in the
+            // `return_value` family.
+            let returned = super::classify::returned_comparison_view(probe).map(|mut view| {
+                view.family = ProbeFamily::Predicate;
+                view
+            });
+            let mut stand_in = super::classify::moved_threshold_boundary_probe(
+                returned.as_ref().unwrap_or(probe),
                 owner,
                 &tests,
                 old_line,
                 &new_line.text,
-            )
+            )?;
+            stand_in.family = probe.family.clone();
+            Some(stand_in)
         });
     context.owner_file_changed_lines = changed_file.map(|changed| {
         changed
