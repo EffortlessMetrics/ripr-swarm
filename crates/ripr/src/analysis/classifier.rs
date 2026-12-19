@@ -1141,7 +1141,12 @@ fn definition_sites(index: &RustIndex, name: &str) -> String {
     let mut sites: Vec<(String, usize)> = index
         .functions()
         .iter()
-        .filter(|function| function.name == name)
+        // A raw spelling (`r#weight`) declares the same name, so it is one of
+        // the clashing definitions.
+        .filter(|function| {
+            crate::analysis::syntax::unraw_identifier(&function.name)
+                == crate::analysis::syntax::unraw_identifier(name)
+        })
         .map(|function| (super::normalize_path(&function.file), function.start_line))
         .collect();
     sites.sort_unstable();

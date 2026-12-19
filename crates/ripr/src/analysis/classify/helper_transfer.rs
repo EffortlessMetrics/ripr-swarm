@@ -821,25 +821,31 @@ pub(crate) fn production_chain_callee<'a>(
     callee_name: &str,
     index: &'a RustIndex,
 ) -> Option<&'a FunctionSummary> {
-    if callee_name.is_empty() {
+    // A raw spelling declares the same Rust name (`r#weight` is `weight`), so
+    // either spelling competes here as it does in [`callee_is_unique`]. The
+    // chain resolves its callee by the recorded spelling, so the one
+    // definition must also carry `callee_name` as written.
+    let name = unraw_identifier(callee_name);
+    if name.is_empty() {
         return None;
     }
     let mut named = index
         .functions()
         .iter()
-        .filter(|function| function.name == callee_name);
+        .filter(|function| unraw_identifier(&function.name) == name);
     let first = named.next()?;
     if named.next().is_none() {
-        return Some(first);
+        return (first.name == callee_name).then_some(first);
     }
     let mut outside_test_targets = index.functions().iter().filter(|function| {
-        function.name == callee_name
+        unraw_identifier(&function.name) == name
             && !super::call_identity::is_plain_integration_test_file(index, &function.file)
     });
     let (Some(only), None) = (outside_test_targets.next(), outside_test_targets.next()) else {
         return None;
     };
-    super::call_identity::owner_is_private_to_its_crate(index, only).then_some(only)
+    (only.name == callee_name && super::call_identity::owner_is_private_to_its_crate(index, only))
+        .then_some(only)
 }
 
 /// The callee a by-name lookup on the chain path reads: the production
