@@ -711,6 +711,9 @@ fn classify_change_for_owner_inner<'a>(
                 related_candidates.push(PythonRelatedCandidate {
                     test,
                     relation: PythonRelationKind::RunModuleAsMain,
+                    // The test runs the module as `__main__`; it calls no
+                    // forwarder of the owner.
+                    forwarder: None,
                 });
             }
         }
