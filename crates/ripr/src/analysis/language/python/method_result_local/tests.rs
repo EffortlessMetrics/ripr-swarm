@@ -228,6 +228,79 @@ fn a_decimal_dict_key_is_an_integer_selector() -> Result<(), String> {
     Ok(())
 }
 
+/// #19558: a condition whose closing `):` sits on the next line at the
+/// header's indentation still credits branch stores.
+#[test]
+fn a_continued_condition_header_selects_its_branch_stores() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self, status):\n        out = {\"stable\": 1}\n        if (status >= 500\n        ):\n            out[\"a\"] = 1\n        else:\n            out[\"b\"] = 2\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            4,
+            OWNER.lines().nth(3).ok_or("line")?,
+            Some("        if (status > 500\n        ):")
+        ),
+        Some(vec!["a".to_string(), "b".to_string()])
+    );
+    Ok(())
+}
+
+/// #19558: a later store whose value reads a changed name on a continuation
+/// line selects that store.
+#[test]
+fn a_continued_store_value_reads_the_changed_name() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            mode\n        )\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["policy".to_string()])
+    );
+    Ok(())
+}
+
+/// #19558: a continuation line must not extend into the next statement.
+#[test]
+fn a_continued_store_does_not_read_a_later_plain_name() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            \"fixed\"\n        )\n        out[\"other\"] = mode\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["other".to_string()])
+    );
+    assert!(!oracle_reads_result_local(
+        "assert response[\"policy\"] == \"strict\"",
+        "response",
+        Some(&["other".to_string()])
+    ));
+    Ok(())
+}
+
 #[test]
 fn line_selectors_read_stores_keys_and_keywords() {
     assert_eq!(line_selectors("    out[\"a\"] = 1"), vec!["a"]);

@@ -153,10 +153,10 @@ pub(super) fn changed_result_selectors(
                 {
                     push_unique(&mut selectors, branch_selectors(text, &later[offset + 1..]));
                 }
-                for (selector, value) in scan_line(text, at_start).0 {
-                    if super::module_constants::mentions_identifier(&value, name)
-                        && !selectors.contains(&selector)
-                    {
+                for selector in
+                    selectors_whose_value_reads_name(text, at_start, &later[offset + 1..], name)
+                {
+                    if !selectors.contains(&selector) {
                         selectors.push(selector);
                     }
                 }
@@ -390,6 +390,7 @@ fn plain_store(line: &str, base: &str) -> Option<String> {
 /// (its `elif` and `else` branches included), from the lines after it.
 fn branch_selectors(header: &str, after: &[(&str, Nesting)]) -> Vec<String> {
     let indent = indentation(header);
+    let after = after_condition_header(header, after, indent);
     let mut selectors = Vec::new();
     for (text, at_start) in after {
         let code = text.trim_start();
@@ -430,6 +431,108 @@ fn branch_selectors(header: &str, after: &[(&str, Nesting)]) -> Vec<String> {
         selectors.retain(|selector| !overwritten.contains(selector));
     }
     selectors
+}
+
+/// Lines after a compound condition header, skipping header continuations
+/// (`if (status >= 500` / `):`, #19558).
+fn after_condition_header<'a>(
+    header: &str,
+    after: &'a [(&str, Nesting)],
+    indent: usize,
+) -> &'a [(&'a str, Nesting)] {
+    if condition_header_suite(header).is_some() {
+        return after;
+    }
+    let mut index = 0usize;
+    while index < after.len() {
+        let (text, _) = after[index];
+        let code = text.trim_start();
+        if code.is_empty() || code.starts_with('#') {
+            index += 1;
+            continue;
+        }
+        let depth = indentation(text);
+        if depth < indent {
+            break;
+        }
+        if depth == indent
+            && (code.starts_with("elif ") || code.starts_with("else:") || code.starts_with("else "))
+        {
+            break;
+        }
+        index += 1;
+        if condition_header_suite(text).is_some() {
+            break;
+        }
+    }
+    &after[index..]
+}
+
+/// Text after a compound header's top-level `:`, or `None` when the header
+/// continues on a later line (same reading as `guard_activation::inline_suite`).
+fn condition_header_suite(line: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, ch) in line.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ':' if depth == 0 && !line[..at].contains("lambda") => {
+                let suite = line[at + 1..].trim();
+                return Some(if suite.starts_with('#') { "" } else { suite });
+            }
+            '#' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Selectors one line writes whose stored value names `name`, including
+/// continuation lines of a wrapped right-hand side (#19558).
+fn selectors_whose_value_reads_name(
+    line: &str,
+    at_start: &Nesting,
+    following: &[(&str, Nesting)],
+    name: &str,
+) -> Vec<String> {
+    let (writes, after_line) = scan_line(line, at_start);
+    let mut found = Vec::new();
+    for (selector, value) in writes {
+        let mut value = value;
+        let mut nesting = after_line.clone();
+        let mut rest = following;
+        while nesting.len() > at_start.len() {
+            let Some((next, next_at)) = rest.first() else {
+                break;
+            };
+            if next_at != &nesting {
+                break;
+            }
+            let (code, _) = code_and_blank(next);
+            value.push(' ');
+            value.push_str(code.trim());
+            nesting = scan_line(next, &nesting).1;
+            rest = &rest[1..];
+        }
+        if super::module_constants::mentions_identifier(&value, name) && !found.contains(&selector)
+        {
+            found.push(selector);
+        }
+    }
+    found
 }
 
 /// The single name a plain `name = value` line binds.

@@ -293,6 +293,16 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     (
+        "python_method_result_local_continued_condition_sibling_weak",
+        Orthogonal,
+        1,
+    ),
+    (
+        "python_method_result_local_continued_store_fixed_weak",
+        Orthogonal,
+        1,
+    ),
+    (
         "python_method_result_local_duplicate_key_weak",
         Orthogonal,
         1,
