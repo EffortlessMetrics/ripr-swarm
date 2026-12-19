@@ -139,6 +139,72 @@ fn wrapper_tests_fill_the_window_before_file_only_neighbours() -> Result<(), Str
     Ok(())
 }
 
+/// #17225: adding a comparison leaves no single boundary. The literal
+/// return values differ at five years, even though both tests expect 20.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_exact_return_headline_follows_the_asserted_call() -> Result<(), String> {
+    use ripr::ExposureClass::{Exposed, WeaklyExposed};
+
+    let scratch = Scratch::create()?;
+    scratch.write("package.json", r#"{"type":"module"}"#)?;
+    scratch.write(
+        "src/pricing.ts",
+        "export function discount(years: number): number {\n  return years > 5 ? 20 : years === 5 ? 15 : 0;\n}\n",
+    )?;
+    scratch.write(
+        "change.diff",
+        "diff --git a/src/pricing.ts b/src/pricing.ts\n--- a/src/pricing.ts\n+++ b/src/pricing.ts\n@@ -2 +2 @@\n-  return years >= 5 ? 20 : 0;\n+  return years > 5 ? 20 : years === 5 ? 15 : 0;\n",
+    )?;
+    let observed = "expect(discount(5)).toBe(20);";
+    let ordinary = "expect(discount(6)).toBe(20);";
+    for (first, second, separator, class, expected) in [
+        (ordinary, observed, "\n", Exposed, Some(("second", 4))),
+        (observed, ordinary, "\n", Exposed, Some(("first", 3))),
+        // Two tests starting on one line have no unique observer location.
+        (ordinary, observed, " ", Exposed, None),
+        // Reaching the input outside the assertion does not read its result.
+        (
+            ordinary,
+            "discount(5); expect(discount(6)).toBe(20);",
+            "\n",
+            WeaklyExposed,
+            None,
+        ),
+        (
+            ordinary,
+            "expect(discount(5)).toBe(99);",
+            "\n",
+            WeaklyExposed,
+            None,
+        ),
+    ] {
+        scratch.write(
+            "test/years.test.ts",
+            &format!(
+                r#"import {{ expect, it }} from 'vitest';
+import {{ discount }} from '../src/pricing';
+it('first', () => {{ {first} }});{separator}it('second', () => {{ {second} }});
+"#
+            ),
+        )?;
+        let output = analyze_change(&scratch, LanguageId::TypeScript)?;
+        let [finding] = output.findings.as_slice() else {
+            return Err(format!("expected one change for {first} / {second}"));
+        };
+        assert_eq!(finding.related_tests.len(), 2);
+        assert_eq!(finding.class, class, "{first} / {second}");
+        assert_eq!(
+            finding
+                .headline_related_test()
+                .map(|row| (row.name.as_str(), row.line)),
+            expected,
+            "{first} / {second}"
+        );
+    }
+    Ok(())
+}
+
 /// Only the named caller link changes between the two runs. All five neighbours
 /// have the same relation and oracle strength in both public projections.
 #[test]
@@ -288,6 +354,9 @@ fn python_headline_uses_the_credited_count_call() -> Result<(), String> {
 
 /// Calling the threshold and asserting another input in the same test does
 /// not observe the change. The raw row still retains its exact-value grade.
+/// The threshold call's result is discarded, so it places no boundary input
+/// and the finding reads weakly exposed (#18243): no row is named as the
+/// observer of the change.
 #[cfg(feature = "lang-python")]
 #[test]
 fn python_headline_pairs_the_assertion_with_its_boundary_call() -> Result<(), String> {
@@ -316,12 +385,12 @@ fn python_headline_pairs_the_assertion_with_its_boundary_call() -> Result<(), St
             .iter()
             .all(|row| row.oracle_strength == ripr::domain::OracleStrength::Strong)
     );
-    assert!(finding.headline_related_test().is_none());
+    assert_eq!(finding.class, ripr::ExposureClass::WeaklyExposed);
     assert!(
-        finding
+        !finding
             .evidence
             .iter()
-            .any(|s| s.starts_with("related_test_observer_missing: "))
+            .any(|s| s.starts_with("related_test_observer: "))
     );
     Ok(())
 }
@@ -359,11 +428,15 @@ fn python_parameter_cases_preserve_one_call_without_borrowing_another() -> Resul
         ),
         ("10, 20", "eligible(n); assert eligible(20) == True", None),
         ("10, 10", "assert eligible(n) == True", Some("test_target")),
+        // The discarded `eligible(n)` places no boundary input (#18243):
+        // the case reads like `assert eligible(20) == True` alone, weakly
+        // exposed, with the test named as the nearest row to strengthen.
         (
             "10, 20",
             "eligible(n)\n    assert eligible(20) == True",
-            None,
+            Some("test_target"),
         ),
+        ("10, 20", "assert eligible(20) == True", Some("test_target")),
         (
             "10, 20",
             "assert eligible(n) == True and eligible(20) == True",
@@ -408,13 +481,26 @@ fn python_single_boundary_test_must_assert_on_the_call() -> Result<(), String> {
             "eligible(10); eligible(15)\n    assert eligible(20) == True",
             None,
         ),
+        // A discarded boundary call places no input (#18243): these read
+        // like the off-boundary assertion alone, weakly exposed, with the
+        // test named as the nearest row to strengthen.
         (
             "eligible(10)\n    result = eligible(20)\n    assert result == True",
-            None,
+            Some("test_split"),
         ),
-        ("eligible(10)\n    assert eligible(20) == True", None),
+        (
+            "eligible(10)\n    assert eligible(20) == True",
+            Some("test_split"),
+        ),
+        ("assert eligible(20) == True", Some("test_split")),
     ] {
         let finding = python_boundary_finding(&format!("def test_split():\n    {body}\n"), None)?;
+        let discards = body.starts_with("eligible(10)\n") || body == "assert eligible(20) == True";
+        assert_eq!(
+            finding.class == ripr::ExposureClass::WeaklyExposed,
+            discards,
+            "{body}"
+        );
         assert_eq!(finding.related_tests.len(), 1);
         assert_eq!(
             finding
@@ -434,7 +520,13 @@ fn python_uncertain_namesake_does_not_veto_a_located_observer() -> Result<(), St
         "from src.score import eligible\ndef test_eligible():\n    assert eligible is not None\n";
     for (body, expected) in [
         ("assert eligible(10) == True", Some("tests/test_score.py")),
-        ("eligible(10)\n    assert eligible(20) == True", None),
+        ("eligible(10); assert eligible(20) == True", None),
+        // A discarded boundary call reads weakly exposed (#18243); the
+        // nearest row stays the located test, not the namesake.
+        (
+            "eligible(10)\n    assert eligible(20) == True",
+            Some("tests/test_score.py"),
+        ),
     ] {
         let finding =
             python_boundary_finding(&format!("def test_eligible():\n    {body}\n"), Some(other))?;

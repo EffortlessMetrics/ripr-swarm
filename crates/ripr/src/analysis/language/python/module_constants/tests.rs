@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Named module-constant resolution for Python predicate boundaries (#4227):
 //! which names resolve, which stay unresolved because something can rebind
 //! them, and what the boundary classification does with each.
@@ -216,6 +217,17 @@ fn rebound_constant_names_no_repair_target() -> Result<(), String> {
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert!(discriminators(&finding).is_empty());
+    assert!(
+        finding
+            .confidence_basis
+            .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|reason| reason.contains("cannot bind `DISCOUNT_THRESHOLD` to a test input"))
+    );
     Ok(())
 }
 

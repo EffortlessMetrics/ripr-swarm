@@ -45,8 +45,7 @@ fn separated_with(
         None,
         &RelationIndex::empty(),
     );
-    let separated = !ts_changed_return_separating_pins(
-        &ProbeFamily::Predicate,
+    let separated = ts_changed_return_observer_index(
         line,
         new_line,
         Some(old_line),
@@ -55,10 +54,9 @@ fn separated_with(
         &candidates,
         None,
         Some(&root),
-    )
-    .is_empty();
+    );
     let _ = std::fs::remove_dir_all(&root);
-    Ok(separated)
+    Ok(separated.is_some())
 }
 
 fn separated(label: &str, body: &str) -> Result<bool, String> {
