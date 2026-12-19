@@ -1,7 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::super::{
-    InvisibilityReason, RangeChangeVisibility, ReceiverReadings, change_is_invisible_at_receiver,
-    owner_change_visibility_at_receiver,
+    BothVersionsBaselineContext, InvisibilityReason, RangeChangeVisibility, ReceiverReadings,
+    change_is_invisible_at_receiver, owner_change_visibility_at_receiver,
 };
 use super::ReceiverConstructors;
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
