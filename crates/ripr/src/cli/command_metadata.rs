@@ -523,7 +523,9 @@ const METADATA: &[CommandMetadata] = &[
         workflows: &["setup"],
         operation: CommandOperation::ReadOnly,
         cost: CommandCost::Small,
-        effects: READS_ONLY,
+        // Without `--root` it resolves the implicit workspace root as
+        // `ripr check` does, which may start one bounded Git child process.
+        effects: TOOL_PROBES,
         primary_inputs: &["ripr.toml (optional)"],
         outputs: CommandOutputs {
             default: None,

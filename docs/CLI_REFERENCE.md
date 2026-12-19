@@ -2018,8 +2018,8 @@ selects: a configured [suppressions] path that does not exist fails, and a
 present manifest (default .ripr/suppressions.toml) must parse.
 Exact-path keys (analysis.production_like_targets, analysis.test_harnesses
 target, languages.*.handwritten_files) must each name a file under the root.
-Use `ripr config show --help` to inspect the resolved root, active languages,
-and effective settings.
+Use `ripr config show` to inspect the resolved root, active languages, and
+effective settings.
 
 Examples:
   ripr config validate --root PATH
