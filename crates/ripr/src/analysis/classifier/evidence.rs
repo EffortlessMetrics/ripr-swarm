@@ -2889,9 +2889,13 @@ impl ClassifiedProbeEvidence {
         // unresolved input diagnosis: the narrower legacy activation view
         // cannot establish infection in that case. This withholds credit;
         // it never supplies an oracle or combines assertions across tests.
+        // A newly added comparison has no old line whose boundary an input
+        // could separate, so it keeps the ordinary activation reading
+        // (#17327, #17328).
         let infect = returned_comparison
             .as_ref()
             .zip(returned_boundary_input.as_ref())
+            .filter(|_| context.probe.before.is_some())
             .filter(|(_, input)| input.unresolved_boundary.is_some())
             .map_or(infect, |(probe, input)| {
                 infection_evidence_for_owner(
@@ -2937,9 +2941,15 @@ impl ClassifiedProbeEvidence {
             .as_ref()
             .or(returned_comparison_pairing.as_ref())
             .unwrap_or(context.probe);
+        // Main's #16114 ruling reaches the imported view too: an owner pin
+        // does not exempt a changed returned comparison from the same-test
+        // pairing, it only counts as that test's oracle (#19481). A newly
+        // added comparison has no old line to tell apart, so its owner pin
+        // keeps the credit main gives it (#18943 control).
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
-            || (returned_comparison.is_some() && !reveal.owner_pin_credited))
+            || (returned_comparison.is_some()
+                && (!reveal.owner_pin_credited || context.probe.before.is_some())))
             && infect.state == StageState::Yes
             && discriminate.state == StageState::Yes
             && !guard_side_flip_paired
