@@ -1518,6 +1518,77 @@ fn far_above_threshold_discounts() {
     Ok(())
 }
 
+/// #19135: producer-populated target-file function names must suffix packet
+/// recommendations; clearing the map regresses to related-test-only uniquify.
+#[test]
+fn recommended_test_name_suffixes_from_producer_indexed_target_file_names() -> Result<(), String> {
+    use crate::analysis::repair_route::is_safe_for_repair_packet;
+    use crate::output::agent_seam_packets::recommended_test_for;
+
+    let prod = PathBuf::from("src/pricing.rs");
+    let prod_src = r#"
+pub fn discounted_total(amount: i32, threshold: i32) -> i32 {
+    if amount >= threshold { amount - 10 } else { amount }
+}
+"#;
+    let tests = PathBuf::from("tests/pricing.rs");
+    let tests_src = r#"
+fn discounted_total_boundary_test() {}
+
+#[test]
+fn below_threshold_has_no_discount() {
+    assert_eq!(discounted_total(50, 100), 50);
+}
+
+#[test]
+fn far_above_threshold_discounts() {
+    assert_eq!(discounted_total(10_000, 100), 9_990);
+}
+"#;
+    let index = index_from_files(&[(prod.clone(), prod_src), (tests.clone(), tests_src)])?;
+    let seam = inventory_seams_from_index(std::slice::from_ref(&prod), &index)
+        .into_iter()
+        .find(|candidate| candidate.kind() == SeamKind::PredicateBoundary)
+        .ok_or_else(|| "expected predicate boundary seam".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    let spelled = evidence
+        .repair_target_spelled_function_names
+        .get(&tests)
+        .ok_or_else(|| {
+            "producer must index repair-target spellings for the related-test file".to_string()
+        })?;
+    assert!(
+        spelled.contains("discounted_total_boundary_test"),
+        "unrelated helper must appear in producer-carried names"
+    );
+    let class = classify_seam(&seam, &evidence);
+    let entry = ClassifiedSeam {
+        seam,
+        evidence,
+        class,
+    };
+    if !is_safe_for_repair_packet(&entry) {
+        return Err("expected weak boundary fixture to be repair-packet ready".to_string());
+    }
+    let base = "discounted_total_boundary_test";
+    assert_eq!(
+        recommended_test_for(&entry).name,
+        format!("{base}_2"),
+        "packet must suffix using producer-owned target-file names"
+    );
+    let mut stripped = entry;
+    stripped
+        .evidence
+        .repair_target_spelled_function_names
+        .clear();
+    assert_eq!(
+        recommended_test_for(&stripped).name,
+        base,
+        "without producer map uniquify regresses to related-test-only names"
+    );
+    Ok(())
+}
+
 /// #4214: grip must name the equality boundary for strict predicates too.
 /// `amount > 100` and `amount >= 100` differ only at `amount == 100`, so
 /// tests at 50 and 200 cannot tell the operators apart. `check` already

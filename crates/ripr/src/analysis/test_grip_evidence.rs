@@ -1639,7 +1639,7 @@ fn evidence_for_seam_with_context<'a>(
             .map(|(indexed, _)| indexed.test),
     );
     withhold_unverified_property_provider(&mut evidence, owner_fn, context);
-    populate_repair_target_spelled_function_names(&mut evidence, context.index);
+    populate_repair_target_spelled_function_names(&mut evidence, seam, context.index);
     evidence
 }
 
@@ -1647,9 +1647,11 @@ fn evidence_for_seam_with_context<'a>(
 /// repair-target file a seam may name for stub or packet routing.
 fn populate_repair_target_spelled_function_names(
     evidence: &mut TestGripEvidence,
+    seam: &RepoSeam,
     index: &RustIndex,
 ) {
     let mut files = BTreeSet::<PathBuf>::new();
+    files.insert(seam.file().to_path_buf());
     for grip in &evidence.related_tests {
         files.insert(grip.file.clone());
     }
@@ -3416,6 +3418,7 @@ pub(crate) fn compact_evidence_for_seam(
             .map(|(indexed, _)| indexed.test),
     );
     withhold_unverified_property_provider(&mut evidence, owner_fn, context);
+    populate_repair_target_spelled_function_names(&mut evidence, seam, context.index);
     evidence
 }
 

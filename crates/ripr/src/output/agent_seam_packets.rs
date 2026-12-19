@@ -3319,16 +3319,16 @@ fn recommended_test_taken_names(
     entry: &ClassifiedSeam,
     target_file: &str,
 ) -> std::collections::BTreeSet<String> {
-    let file_names = entry
+    let mut taken = BTreeSet::new();
+    if let Some(names) = entry
         .evidence
         .repair_target_spelled_function_names
         .iter()
         .find(|(path, _)| display_path(path) == target_file)
-        .map(|(_, names)| names);
-    if let Some(names) = file_names {
-        return names.clone();
+        .map(|(_, names)| names)
+    {
+        taken.extend(names.iter().cloned());
     }
-    let mut taken = BTreeSet::new();
     for test in entry
         .evidence
         .related_tests
