@@ -92,3 +92,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — rust_generic_trait_sibling_impl_named_operator (9)
+
+Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless rust_generic_trait_sibling_impl_named_operator --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -197,6 +197,15 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // `ripr pr-ledger record` (`--out` and each `--out-jsonl` line).
+        "pr-evidence-ledger",
+        &[producer(
+            "crates/ripr/src/output/pr_evidence_ledger.rs",
+            "const SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // `ripr agent receipt --json` and the receipt the after phase of
         // `ripr agent repair` writes to target/ripr/reports/agent-receipt.json.
         "agent-receipt",
@@ -213,6 +222,16 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         &[producer(
             "crates/ripr/src/cli/commands/cache.rs",
             "const CACHE_STATUS_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // `ripr check --format repo-exposure-summary-json`, the bounded
+        // repository summary, and its refusal form.
+        "repo-exposure-summary",
+        &[producer(
+            "crates/ripr/src/output/repo_exposure.rs",
+            "pub(crate) const REPO_EXPOSURE_SUMMARY_SCHEMA_VERSION: &str = \"",
             1,
         )],
     ),
@@ -391,6 +410,37 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         &[producer(
             "crates/ripr-contract/src/domain/intervention_study.rs",
             "pub const RIPR_INTERVENTION_STUDY_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // `ripr check --format repo-seams-json`, the repository seam
+        // inventory, and its refusal form.
+        "repo-seams",
+        &[producer(
+            "crates/ripr/src/output/repo_seams.rs",
+            "pub(crate) const REPO_SEAMS_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // `ripr check --format repo-exposure-json`, the `repo-exposure.json`
+        // that `ripr pilot` writes, and the refusal form.
+        "repo-exposure",
+        &[producer(
+            "crates/ripr/src/output/repo_exposure.rs",
+            "pub(crate) const REPO_EXPOSURE_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // `ripr reports gap-ledger` from records, a repo-exposure ledger or
+        // check output, the ledger `ripr first-pr` writes, and the blocked
+        // forms.
+        "gap-decision-ledger",
+        &[producer(
+            "crates/ripr/src/output/gap_decision_ledger.rs",
+            "const SCHEMA_VERSION: &str = \"",
             1,
         )],
     ),
@@ -819,6 +869,21 @@ const CONTRACTS: &[VerificationContract] = &[
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["repair_attempts", "missing_commands"],
     },
+    // PR evidence ledger (#17458). The fixture is a real record over the
+    // committed `pr-evidence-ledger/mixed` inputs; the producer-byte
+    // authority is `pr_evidence_ledger_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/pr-evidence-ledger.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/pr-evidence-ledger.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &[
+            "movement.count_source",
+            "coverage_grip_frontier.status",
+            "top_repair_route",
+        ],
+    },
     // Agent receipt (#17458). The fixture is a real receipt from a seam
     // repair attempt with the host's absolute root replaced by
     // `/workspace/repo`; the producer-byte authority is
@@ -845,6 +910,21 @@ const CONTRACTS: &[VerificationContract] = &[
         subject: ContractSubject::Document,
         doc_path: "docs/OUTPUT_SCHEMA.md",
         doc_markers: &["classified_entries", "logical_file_bytes"],
+    },
+    // `ripr check --format repo-exposure-summary-json` (#17458, #17932). The
+    // fixture is a real capture over a 30-file package: truncated top files
+    // and an owner opt-out disclosure. The producer-byte authority is
+    // `repo_exposure_summary_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/repo-exposure-summary.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/repo-exposure-summary.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &[
+            "limits.top_files_truncated",
+            "metrics.raw_actionable_seam_records",
+        ],
     },
     // Native badge JSON (#17458). The fixture is a real `repo-badge-json`
     // capture; its public projection carries the wall-clock `generated_at`.
@@ -1096,6 +1176,41 @@ const CONTRACTS: &[VerificationContract] = &[
             "protocol_digest",
             "non_claims",
         ],
+    },
+    // `ripr check --format repo-seams-json` (#17458, #17932). The fixture is
+    // a real capture with a portable root: every seam kind, span-less `match`
+    // keyword seam and an owner opt-out disclosure. The producer-byte authority is
+    // `repo_seams_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/repo-seams.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/repo-seams.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["required_discriminator.kind", "expected_sink.kind"],
+    },
+    // `ripr check --format repo-exposure-json` and `ripr pilot`'s
+    // `repo-exposure.json` (#17458, #17932). The fixture is a real capture
+    // with a portable root; the producer-byte authority is
+    // `repo_exposure_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/repo-exposure.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/repo-exposure.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["metrics.headline_eligible", "seams[].evidence_record"],
+    },
+    // `ripr reports gap-ledger` and the ledger `ripr first-pr` writes
+    // (#17458). The fixture is a real capture with a portable root; the
+    // producer-byte authority is `gap_decision_ledger_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/gap-decision-ledger.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/gap-decision-ledger.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["inputs.source_kind", "records[].projection_eligibility"],
     },
 ];
 
@@ -1753,6 +1868,21 @@ fn supported_numeric_input(value: &ExactValue, remaining: &mut usize) -> bool {
 const MAX_SCHEMA_DEPTH: usize = 128;
 const MAX_SCHEMA_STEPS: usize = 50_000;
 const MAX_INPUT_NODES: usize = crate::exact_schema_json::MAX_JSON_NODES;
+/// Evaluation steps allowed per input node once a document outgrows
+/// [`MAX_SCHEMA_STEPS`] (#19520). The fixed budget stops a runaway schema; it
+/// should not refuse a large valid document. The committed producer corpora
+/// and a 2,000-seam `repo-seams` inventory use about 12 steps a node, so 32
+/// leaves headroom, and [`MAX_INPUT_NODES`] keeps the total bounded
+/// (3.2 million steps at most).
+const SCHEMA_STEPS_PER_INPUT_NODE: usize = 32;
+
+/// The evaluation budget for a document of `input_nodes` nodes: the fixed
+/// floor for ordinary documents, growing with size for large ones, so a schema
+/// that does more than [`SCHEMA_STEPS_PER_INPUT_NODE`] steps a node still runs
+/// out on any input.
+fn schema_steps_for_input(input_nodes: usize) -> usize {
+    MAX_SCHEMA_STEPS.max(input_nodes.saturating_mul(SCHEMA_STEPS_PER_INPUT_NODE))
+}
 
 /// Reference state for the numeric-bounds preflight. Recursion that descends
 /// into the instance (through `properties`, `items`, `additionalProperties` or
@@ -2034,7 +2164,7 @@ pub(crate) fn validate_exact_value_against_schema(
         return;
     }
     let mut budget = ValidationBudget {
-        remaining: MAX_SCHEMA_STEPS,
+        remaining: schema_steps_for_input(MAX_INPUT_NODES - input_remaining),
         depth: 0,
         exhausted: false,
     };
@@ -2377,6 +2507,57 @@ fn validate_object(
                     return;
                 }
                 violations.push(format!("{location}: missing required field `{field}`"));
+            }
+        }
+    }
+
+    if let Some(min_properties) = schema.get("minProperties").and_then(ExactValue::as_u64)
+        && (object.len() as u64) < min_properties
+    {
+        if !charge_validation_work(budget, 1 + location.len() / 1024) {
+            return;
+        }
+        violations.push(format!(
+            "{location}: object has fewer than minProperties {min_properties}"
+        ));
+    }
+
+    // `dependentRequired`: a present trigger field requires each listed
+    // field. Published schemas pair fields this way (a refusal's
+    // `run_status` with its `limitations`), so ignoring the keyword let a
+    // capture that dropped one half pass (#17458).
+    if let Some(dependencies) = schema
+        .get("dependentRequired")
+        .and_then(ExactValue::as_object)
+    {
+        for (trigger, needed) in dependencies {
+            if !charge_validation_work(budget, 1 + trigger.len() / 1024) {
+                return;
+            }
+            if !object.contains_key(trigger) {
+                continue;
+            }
+            let Some(needed) = needed.as_array() else {
+                continue;
+            };
+            for entry in needed {
+                let Some(field) = entry.as_str() else {
+                    continue;
+                };
+                if !charge_validation_work(budget, 1 + field.len() / 1024) {
+                    return;
+                }
+                if !object.contains_key(field) {
+                    if !charge_validation_work(
+                        budget,
+                        1 + location.len() / 1024 + trigger.len() / 1024 + field.len() / 1024,
+                    ) {
+                        return;
+                    }
+                    violations.push(format!(
+                        "{location}: field `{trigger}` requires field `{field}`"
+                    ));
+                }
             }
         }
     }
@@ -2793,6 +2974,9 @@ fn compact_json(value: &Value) -> String {
 }
 
 #[cfg(test)]
+mod large_document_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2814,6 +2998,93 @@ mod tests {
 
     fn parse_exact_text(text: &str) -> Result<ExactValue, String> {
         crate::exact_schema_json::parse(text.as_bytes())
+    }
+
+    /// The registered repo-exposure summary captures pass the exact
+    /// validator, and lose that once a `minProperties` or
+    /// `dependentRequired` rule is broken (CodeRabbit on #18288).
+    #[test]
+    fn registered_summary_captures_fail_once_a_keyword_rule_breaks() -> Result<(), String> {
+        let root = crate::repo_root()?;
+        let schema = read_exact_json(root.join("schemas/ripr/repo-exposure-summary.schema.json"))?;
+        let violations_of = |document: &Value| -> Result<Vec<String>, String> {
+            let text = serde_json::to_string(document).map_err(|error| error.to_string())?;
+            let value = parse_exact_text(&text)?;
+            let mut violations = Vec::new();
+            validate_exact_value_against_schema(
+                &value,
+                &schema,
+                &schema,
+                "summary".into(),
+                &mut violations,
+            );
+            Ok(violations)
+        };
+        let summary = read_json(
+            root.join("tests/fixtures/verification/ripr/repo-exposure-summary.valid.json"),
+        )?;
+        let refusal = read_json(
+            root.join("tests/fixtures/verification/ripr/repo-exposure-summary-refusal.valid.json"),
+        )?;
+        assert_eq!(violations_of(&summary)?, Vec::<String>::new());
+        assert_eq!(violations_of(&refusal)?, Vec::<String>::new());
+
+        let mut empty_grip = summary.clone();
+        empty_grip["top_files"][0]["reason_breakdown"]["grip_class"] = serde_json::json!({});
+        assert_eq!(
+            violations_of(&empty_grip)?,
+            vec![
+                "summary.top_files[0].reason_breakdown.grip_class: object has fewer than minProperties 1"
+                    .to_string()
+            ]
+        );
+
+        let mut no_limitations = refusal.clone();
+        if let Some(object) = no_limitations.as_object_mut() {
+            object.remove("limitations");
+        }
+        assert_eq!(
+            violations_of(&no_limitations)?,
+            vec!["summary: field `run_status` requires field `limitations`".to_string()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn exact_validator_enforces_min_properties_and_dependent_required() -> Result<(), String> {
+        let schema = parse_exact_text(
+            r#"{"type":"object","properties":{"run_status":{},"limitations":{},"counts":{"type":"object","minProperties":1}},"dependentRequired":{"run_status":["limitations"],"limitations":["run_status"]}}"#,
+        )?;
+        let check = |text: &str| -> Result<Vec<String>, String> {
+            let value = parse_exact_text(text)?;
+            let mut violations = Vec::new();
+            validate_exact_value_against_schema(
+                &value,
+                &schema,
+                &schema,
+                "value".into(),
+                &mut violations,
+            );
+            Ok(violations)
+        };
+        assert_eq!(check(r#"{"counts":{"a":1}}"#)?, Vec::<String>::new());
+        assert_eq!(
+            check(r#"{"run_status":"refused","limitations":[],"counts":{"a":1}}"#)?,
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            check(r#"{"counts":{}}"#)?,
+            vec!["value.counts: object has fewer than minProperties 1".to_string()]
+        );
+        assert_eq!(
+            check(r#"{"run_status":"refused"}"#)?,
+            vec!["value: field `run_status` requires field `limitations`".to_string()]
+        );
+        assert_eq!(
+            check(r#"{"limitations":[]}"#)?,
+            vec!["value: field `limitations` requires field `run_status`".to_string()]
+        );
+        Ok(())
     }
 
     #[test]
@@ -3353,7 +3624,12 @@ mod tests {
 
     #[test]
     fn evaluation_budget_exhaustion_cannot_be_inverted() -> Result<(), String> {
-        let schema = parse_exact_text(r#"{"not":{"items":{}}}"#)?;
+        // #19520: the budget grows with the input, so the schema does more
+        // than `SCHEMA_STEPS_PER_INPUT_NODE` steps for every item.
+        let schema = parse_exact_text(&format!(
+            r#"{{"not":{{"items":{{"allOf":[{}{{}}]}}}}}}"#,
+            "{},".repeat(2 * SCHEMA_STEPS_PER_INPUT_NODE)
+        ))?;
         let input = format!("[{}1]", "1,".repeat(MAX_SCHEMA_STEPS));
         let value = parse_exact_text(&input)?;
         let mut violations = Vec::new();

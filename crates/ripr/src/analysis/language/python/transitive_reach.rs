@@ -17,8 +17,9 @@
 
 use super::related_tests::{
     body_calls_method_on_owner_bound_receiver, contains_attribute_call, contains_call_name,
-    import_source_module_matches_owner, module_name_identifies_owner_for, owner_class_locals,
-    owner_module_paths,
+    helper_owner_call_candidates, import_source_module_matches_owner,
+    module_name_identifies_owner_for, owner_class_locals, owner_module_paths,
+    related_test_relation,
 };
 use super::setup_receivers::rebinds_path;
 use super::{PythonOwner, PythonTest};
@@ -65,6 +66,7 @@ pub(super) fn apply_python_no_static_path_limit(
         return;
     }
     let Some(witness) = find_python_transitive_witness(owner, owners, tests) else {
+        apply_value_reference_limit(finding, owner, owners, tests);
         return;
     };
     finding.static_limit_kind = Some(StaticLimitKind::PythonTransitiveReachUnresolved);
@@ -83,6 +85,134 @@ pub(super) fn apply_python_no_static_path_limit(
     finding
         .evidence
         .extend(limitation_detail_lines(&witness, &owner.name));
+}
+
+const VALUE_REFERENCE_ROUTE: &str = "analysis/python-value-reference-reach";
+
+pub(super) const PYTHON_VALUE_REFERENCE_MESSAGE: &str = "ripr saw a Python test that reaches a same-module function which references this owner as a value \
+(a dispatch table entry, a `functools.partial` argument or a callback) without calling it; \
+the callable may run it, but the preview adapter does not trace that. This is not a \
+coverage assessment — ripr cannot confirm or deny that the change is observed.";
+
+/// Attach the value-reference limitation (#18171): a same-module function a
+/// test reaches loads the owner's name as a value, so the test may run the
+/// owner through a callable ripr does not trace. Same fail-closed shape as the
+/// class witness: class and `related_tests` stay as they are.
+fn apply_value_reference_limit(
+    finding: &mut Finding,
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    tests: &[PythonTest],
+) {
+    let Some((referrer, witness)) = find_value_reference_witness(owner, owners, tests) else {
+        return;
+    };
+    finding.static_limit_kind = Some(StaticLimitKind::PythonTransitiveReachUnresolved);
+    finding
+        .stop_reasons
+        .push(StopReason::TransitiveReachUnresolved);
+    for line in &mut finding.missing {
+        if line.starts_with("No Python test references") {
+            *line = NO_STATICALLY_REACHABLE_PYTHON_PATH_VALUE.to_string();
+        }
+    }
+    finding
+        .evidence
+        .push(PYTHON_VALUE_REFERENCE_MESSAGE.to_string());
+    finding.evidence.push(witness_pointer(&witness));
+    let location = format!(
+        "{}:{}",
+        witness.test_file.display().to_string().replace('\\', "/"),
+        witness.test_line
+    );
+    finding.evidence.extend([
+        format!(
+            "{}test `{}` ({}) -> entry `{}`",
+            LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX,
+            witness.test_name,
+            location,
+            witness.entry_symbol
+        ),
+        format!(
+            "{}`{}` -> owner `{}` through a value reference (dispatch table, partial or callback) that is not a call",
+            LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX, referrer, owner.name
+        ),
+        format!("{}{VALUE_REFERENCE_ROUTE}", LIMITATION_ANALYZER_ROUTE_PREFIX),
+        format!(
+            "{}named limitation only; ripr cannot confirm or deny that this path observes the change",
+            LIMITATION_NON_CLAIM_PREFIX
+        ),
+    ]);
+}
+
+const NO_STATICALLY_REACHABLE_PYTHON_PATH_VALUE: &str = "No statically reachable Python test path was found; a test may reach a function that holds this owner as a value (dispatch table, partial or callback) and run it through a call ripr does not trace.";
+
+/// The same-module function that loads the owner's name as a value and that a
+/// test reaches, with the witness for that reach. The owner must be the
+/// file's only top-level binding of its name, so the loaded name is the owner.
+fn find_value_reference_witness(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    tests: &[PythonTest],
+) -> Option<(String, PythonTransitiveWitness)> {
+    if !super::related_tests::helper_owner_is_unique_top_level_function(owner, owners) {
+        return None;
+    }
+    let mut referrers: Vec<&PythonOwner> = owners
+        .iter()
+        .filter(|other| {
+            other.file == owner.file
+                && other.qualified_name != owner.qualified_name
+                && matches!(
+                    other.owner_kind,
+                    Some(OwnerKind::Function | OwnerKind::Method | OwnerKind::ClassMethod)
+                )
+                && other.value_refs.iter().any(|name| name == &owner.name)
+        })
+        .collect();
+    referrers.sort_by(|left, right| left.qualified_name.cmp(&right.qualified_name));
+    for referrer in referrers {
+        let witness = direct_reach_witness(referrer, tests)
+            .or_else(|| caller_reach_witness(referrer, owners, tests))
+            .or_else(|| find_python_transitive_witness(referrer, owners, tests));
+        if let Some(witness) = witness {
+            return Some((referrer.qualified_name.clone(), witness));
+        }
+    }
+    None
+}
+
+fn direct_reach_witness(
+    referrer: &PythonOwner,
+    tests: &[PythonTest],
+) -> Option<PythonTransitiveWitness> {
+    tests
+        .iter()
+        .find(|test| related_test_relation(test, referrer).is_some())
+        .map(|test| PythonTransitiveWitness {
+            test_name: test.name.clone(),
+            test_file: test.file.clone(),
+            test_line: test.line,
+            entry_symbol: referrer.qualified_name.clone(),
+            other_test_count: 0,
+        })
+}
+
+fn caller_reach_witness(
+    referrer: &PythonOwner,
+    owners: &[PythonOwner],
+    tests: &[PythonTest],
+) -> Option<PythonTransitiveWitness> {
+    helper_owner_call_candidates(referrer, owners, tests)
+        .into_iter()
+        .next()
+        .map(|found| PythonTransitiveWitness {
+            test_name: found.candidate.test.name.clone(),
+            test_file: found.candidate.test.file.clone(),
+            test_line: found.candidate.test.line,
+            entry_symbol: found.caller,
+            other_test_count: 0,
+        })
 }
 
 fn find_python_transitive_witness(

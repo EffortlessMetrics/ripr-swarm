@@ -38,6 +38,7 @@ INDIRECT_COMPILER = (
     "CARGO_BUILD_RUSTC", "CARGO_BUILD_RUSTC_WRAPPER",
     "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
 )
+COMMAND_TIMEOUT = 10
 FLAGS = ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_BUILD_RUSTFLAGS")
 
 
@@ -55,10 +56,19 @@ def command(root, *args):
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
     for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         env.pop(name, None)
-    return subprocess.run(
-        args, cwd=root, env=env, check=True, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, timeout=10,
-    ).stdout
+    started = time.monotonic()
+    try:
+        return subprocess.run(
+            args, cwd=root, env=env, check=True, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, timeout=COMMAND_TIMEOUT,
+        ).stdout
+    except subprocess.TimeoutExpired:
+        # Name the stalled command so a receipt separates runner load on one
+        # git call from a hang elsewhere (#19637). Arguments are fixed tokens.
+        name = " ".join(arg for arg in args[:3] if not arg.startswith("-"))
+        elapsed = time.monotonic() - started
+        raise Refusal(f"{name} exceeded {COMMAND_TIMEOUT}s (observed {elapsed:.1f}s); "
+                      "rerun the shard, or time this command on the runner if it repeats")
 
 
 def sha256(path):

@@ -92,7 +92,7 @@ Example:
 ```text
 Seam: fixtures/boundary_gap/input/src/lib.rs:2
 Missing discriminator: discount_threshold (equality boundary)
-Suggested test: discounted_total_boundary_discriminator
+Suggested test: discounted_total_boundary_test
 Related test: tests/pricing.rs::below_threshold_has_no_discount
 ```
 
