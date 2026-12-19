@@ -1571,9 +1571,6 @@ fn owner_call_activates_boundary(
         && activation_marks_boundary_call(activation, call, &test.file)
 }
 
-/// Eager helper call statements in the test itself. Keep the syntax node
-/// with its complete arguments so both the values and the observation
-/// position belong to this call, even when the invocation spans lines.
 /// A same-file assertion helper credited onto the test pairs only when its
 /// admitted assertion observes an argument whose call activates the boundary
 /// (`#15777`). The observation mapping matches test-helper credit in
@@ -1707,6 +1704,9 @@ fn compared_helper_arguments<'arg>(
     routed
 }
 
+/// Eager helper call statements in the test itself. Keep the syntax node
+/// with its complete arguments so both the values and the observation
+/// position belong to this call, even when the invocation spans lines.
 pub(in crate::analysis) fn test_helper_call_arguments(
     test: &TestSummary,
     helper: &str,
