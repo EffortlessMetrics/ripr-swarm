@@ -661,7 +661,22 @@ fn a_later_store_some_path_skips_does_not_replace_the_key() -> Result<(), String
 #[test]
 fn a_store_the_scan_cannot_fully_read_does_not_replace_the_key() -> Result<(), String> {
     let kept = Some(vec!["k".to_string()]);
-    let cases: [(&str, usize, &str); 7] = [
+    let cases: [(&str, usize, &str); 10] = [
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = f\"\"\"\n{r['k']}\n\"\"\"\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = Box()\n        r.k = [7, 8]\n        r.k = f\"{r.k}\"\n        return r\n",
+            4,
+            "        r.k = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self):\n        return {\n            'k': (v := [7, 8]),\n            'k': v,\n        }\n",
+            4,
+            "            'k': (v := [8, 7]),",
+        ),
         (
             "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = (\n            r['k'] + [9]\n        )\n        return r\n",
             3,
@@ -701,6 +716,15 @@ fn a_store_the_scan_cannot_fully_read_does_not_replace_the_key() -> Result<(), S
     for (source, line, old) in cases {
         assert_eq!(selectors_in(source, line, old)?, kept, "{source}");
     }
+    // Control: a later plain attribute store replaces the attribute.
+    assert_eq!(
+        selectors_in(
+            "class View:\n    def build(self):\n        r = Box()\n        r.k = [7, 8]\n        r.k = [9]\n        return r\n",
+            4,
+            "        r.k = [8, 7]",
+        )?,
+        Some(vec![])
+    );
     // Controls: a one-line constant f-string and a plain store outside any
     // `try` still replace the key.
     for source in [

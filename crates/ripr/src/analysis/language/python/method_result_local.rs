@@ -356,8 +356,11 @@ fn plain_store(line: &str, base: &str) -> Option<String> {
     // bracket or a trailing backslash) may read `base` further down. The
     // read check uses the unblanked text, since an f-string interpolation
     // (`f"{r['k']}"`) reads `base` inside quotes (#19808 review).
-    let continues =
-        !scan_line(code, &Nesting::new()).1.is_empty() || code.trim_end().ends_with('\\');
+    // A triple-quoted string may also continue past the line.
+    let continues = !scan_line(code, &Nesting::new()).1.is_empty()
+        || code.trim_end().ends_with('\\')
+        || line.contains("\"\"\"")
+        || line.contains("'''");
     if selector.is_empty()
         || value.starts_with('=')
         || continues
