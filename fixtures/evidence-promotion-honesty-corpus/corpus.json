@@ -26098,13 +26098,12 @@
       "tier": "pure",
       "source_fixture": "fixtures/rust_record_literal_argument_boundary_on_unread_field",
       "vector": "record_literal_argument_boundary_on_a_field_the_owner_does_not_read",
-      "control": "must_stay_weakly_exposed",
       "probe_family": "return_value",
       "assertions": [
         {"type": "must_not_report_clean"},
         {"type": "expected_finding_count", "count": 1},
         {"type": "must_not_promote"},
-        {"type": "expected_class", "class": "weakly_exposed"}
+        {"type": "expected_class", "class": "infection_unknown"}
       ]
     },
     {

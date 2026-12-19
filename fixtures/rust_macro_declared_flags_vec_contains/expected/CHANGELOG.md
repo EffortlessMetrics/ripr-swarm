@@ -100,3 +100,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_macro_declared_flags_vec_contains (10)
+
+Reason:
+RIPR-SPEC-0108: history-sync join of main 22dd87bf; the joined reading is recorded, intended reading tracked in #17712
+
+Command:
+`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/human.txt`

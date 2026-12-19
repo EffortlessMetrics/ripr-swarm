@@ -24,3 +24,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_tuple_guard_literal_first (3)
+
+Reason:
+RIPR-SPEC-0443: history-sync join of main 22dd87bf; the joined reading is recorded, intended reading tracked in #17712
+
+Command:
+`cargo xtask goldens bless rust_tuple_guard_literal_first --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

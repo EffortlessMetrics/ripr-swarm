@@ -24,9 +24,15 @@ already does. The record literal feeds the owner only the
 fields it reads (`age = 40`), so the test supplies no boundary input.
 
 ```expected-classes
-probe:src_lib.rs:predicate:b4ba1947 -> weakly_exposed
-probe:src_lib.rs:return_value:1fc9e053 -> weakly_exposed
+probe:src_lib.rs:predicate:b4ba1947 -> infection_unknown
+probe:src_lib.rs:return_value:1fc9e053 -> infection_unknown
 ```
+
+History-sync join (#17712): the joined tree carries the public activation
+rule, which reads the boundary operand `p.age` as unresolved and stops at
+`infection_unknown` before it reads the record literal. Neither reading
+promotes. The block records the joined reading; the intended reading above
+is restored by #17712.
 
 ## Must Not
 

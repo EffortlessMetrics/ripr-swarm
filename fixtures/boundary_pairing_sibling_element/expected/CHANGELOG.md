@@ -306,3 +306,16 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — boundary_pairing_sibling_element (24)
+
+Reason:
+RIPR-SPEC-0186: history-sync join of main 22dd87bf; the joined reading is recorded, intended reading tracked in #17712
+
+Command:
+`cargo xtask goldens bless boundary_pairing_sibling_element --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

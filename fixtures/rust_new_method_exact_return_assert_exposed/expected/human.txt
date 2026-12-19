@@ -6,39 +6,6 @@ Summary: 3 changed behaviors checked on 2 candidate lines: 1 appear noticed by t
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 6 changed line(s), 2 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
-
-Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
-  File: ./src/lib.rs:14
-  Static exposure: unknown (severity: warning, confidence 0.66)
-  Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
-  Gap ID (for scripts): gap:rust:src/lib.rs:impl Version::is_stable:predicate_boundary:predicate:self.major==1
-  Changed behavior: self.major >= 1
-  Missing check (1 of 2): Changed boundary input is unresolved: boundary operand `self.major` is a
-    local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which
-    side of the boundary a test reaches; activation/infection is unknown; a related test that passes
-    literal inputs on each side of the boundary would let ripr decide
-  Related test (1 of 2 matched rows): src/lib.rs:23 stable
-  Next step: Open the related test, check whether it reaches the changed code, and inspect other
-    existing tests. Trace their inputs through the local or computed operand (including default and
-    empty cases) to see which side of the changed condition they exercise, then name an input that
-    would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or
-    tighten a test only if this finds a gap; compare old and new code with the project's configured
-    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
-  Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach is_stable: stable
-    - propagation yes: Changed behavior appears to influence returned value: self.major >= 1
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_new_method_exact_return_assert_exposed/input --diff <cwd>/fixtures/rust_new_method_exact_return_assert_exposed/diff.patch --mode fast probe:src_lib.rs:predicate:75d963e4
-  ripr context --root <cwd>/fixtures/rust_new_method_exact_return_assert_exposed/input --diff <cwd>/fixtures/rust_new_method_exact_return_assert_exposed/diff.patch --mode fast --at probe:src_lib.rs:predicate:75d963e4
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/rust_new_method_exact_return_assert_exposed/input --at src/lib.rs:14 --kind predicate
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -51,6 +18,39 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Safe next action: look at the reason below before adding a test
+  File: ./src/lib.rs:14
+  Static exposure: unknown (severity: warning, confidence 0.66)
+  Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
+  Gap ID (for scripts): gap:rust:src/lib.rs:impl Version::is_stable:predicate_boundary:predicate:self.major==1
+  Changed behavior: self.major >= 1
+  Missing check (1 of 2): Changed boundary input is unresolved: boundary operand `self.major` is a
+    local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which
+    side of the boundary a test reaches; activation/infection is unknown; inspect how existing test
+    inputs reach this operand; literal inputs do not guarantee that ripr can trace the required
+    value mapping
+  Related test (1 of 2 matched rows): src/lib.rs:23 stable
+  Next step: Open the related test, check whether it reaches the changed code, and inspect other
+    existing tests. Trace their inputs through the local or computed operand (including default and
+    empty cases) to see which side of the changed condition they exercise, then name an input that
+    would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or
+    tighten a test only if this finds a gap; compare old and new code with the project's configured
+    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+  Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
+    - reach yes: Related tests appear to reach is_stable: stable
+    - propagation yes: Changed behavior appears to influence returned value: self.major >= 1
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_new_method_exact_return_assert_exposed/input --diff <cwd>/fixtures/rust_new_method_exact_return_assert_exposed/diff.patch --mode fast probe:src_lib.rs:predicate:75d963e4
+  ripr context --root <cwd>/fixtures/rust_new_method_exact_return_assert_exposed/input --diff <cwd>/fixtures/rust_new_method_exact_return_assert_exposed/diff.patch --mode fast --at probe:src_lib.rs:predicate:75d963e4
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/rust_new_method_exact_return_assert_exposed/input --at src/lib.rs:14 --kind predicate
 
 Hidden:
   2 lower-priority finding(s) omitted from default human output.
