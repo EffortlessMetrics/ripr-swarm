@@ -169,6 +169,7 @@ use crate::repair_guidance::{
     ObserverKind,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -230,6 +231,7 @@ fn classified(line: usize) -> ClassifiedSeam {
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
     }
 }
@@ -314,6 +316,7 @@ fn cross_language_classified_with_external_observer() -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
     }
 }
@@ -360,6 +363,7 @@ fn markdown_object_classified_with_external_observer() -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
     }
 }
