@@ -411,7 +411,7 @@ fn merge_unary_minus_integer_tokens(tokens: &mut Vec<String>) {
             merged.push(format!("-{}", tokens[index + 1]));
             index += 2;
         } else {
-            merged.push(std::mem::take(&mut tokens[index]));
+            merged.push(tokens[index].clone());
             index += 1;
         }
     }

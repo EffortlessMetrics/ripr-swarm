@@ -993,6 +993,20 @@ fn parameter_pairs_the_module_rules_reject_stay_unresolved() {
 }
 
 #[test]
+fn whole_sides_merge_unary_minus_with_the_following_digits() {
+    assert!(super::boundary_input::comparison_has_whole_sides(
+        "  if (n < -1) {",
+        "n",
+        "-1",
+    ));
+    assert!(!super::boundary_input::comparison_has_whole_sides(
+        "  if (n < b - 1) {",
+        "n",
+        "-1",
+    ));
+}
+
+#[test]
 fn signed_integer_operands_resolve_and_credit_boundary_calls() {
     let below_source = |guard: &str| {
         format!(
