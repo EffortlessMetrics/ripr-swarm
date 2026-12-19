@@ -1239,12 +1239,13 @@ pub(super) fn enclosing_function_shadows_bare_name(
     owners: &[PythonOwner],
 ) -> bool {
     let mut scope = caller.qualified_name.as_str();
-    while let Some(enclosing) = owners.iter().find(|owner| {
-        owner.file == caller.file
-            && owner.owner_kind == Some(OwnerKind::Function)
-            && owner.qualified_name == scope
-    }) {
-        if enclosing_function_scope_binds_name(enclosing, name, owners) {
+    loop {
+        if let Some(enclosing) = owners.iter().find(|owner| {
+            owner.file == caller.file
+                && owner.owner_kind == Some(OwnerKind::Function)
+                && owner.qualified_name == scope
+        }) && enclosing_function_scope_binds_name(enclosing, name, owners)
+        {
             return true;
         }
         let Some((parent, _)) = scope.rsplit_once('.') else {

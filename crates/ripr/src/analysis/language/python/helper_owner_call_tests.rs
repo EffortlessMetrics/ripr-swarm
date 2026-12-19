@@ -1802,6 +1802,12 @@ fn given_a_shadowed_local_leaf_behind_an_opaque_decorated_caller_then_no_limit_i
                 "{helper}def outer(x):\n    def middle():\n        def leaf(y):\n            return y > 0\n\n        @validator\n        def entry(z):\n            return leaf(z)\n\n        return entry\n\n    return middle()(x)\n"
             ),
         ),
+        (
+            "class method in shadowing outer",
+            format!(
+                "{helper}def outer(x):\n    def leaf(y):\n        return y > 0\n\n    class Holder:\n        @validator\n        def entry(self, y):\n            return leaf(y)\n\n    return Holder().entry(x)\n"
+            ),
+        ),
     ];
     let tests = "from src.version import outer\n\n\ndef test_outer():\n    assert outer(1)\n";
     for (label, source) in cases {
