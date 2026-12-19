@@ -36,6 +36,24 @@ where
 }
 ";
 
+/// #17432: git aligns the old `scaled` header with the new helper when the
+/// helper is inserted above the original function.
+const EXTRACTED_ABOVE: &str = "pub fn scaled_by<T>(value: T, factor: u64) -> u64
+where
+    T: Into<u64>,
+{
+    let v: u64 = value.into();
+    v * factor
+}
+
+pub fn scaled<T>(value: T) -> u64
+where
+    T: Into<u64>,
+{
+    scaled_by(value, 2)
+}
+";
+
 const EXTRACTED: &str = "pub fn scaled<T>(value: T) -> u64
 where
     T: Into<u64>,
@@ -146,6 +164,15 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn extracting_a_helper_above_the_original_fn_reaches_verify_complete() -> Result<(), String> {
+    let (header, verify, unknown) = Scratch::create(EXTRACTED_ABOVE)?.check()?;
+    assert_eq!(unknown, Vec::new(), "{header}");
+    assert!(header.contains("findings=2 gaps=0 exposed=2"), "{header}");
+    assert!(verify.starts_with("verify=complete|"), "{verify}");
+    Ok(())
+}
+
+#[test]
 fn extracting_a_helper_from_a_generic_fn_reaches_verify_complete() -> Result<(), String> {
     let (header, verify, unknown) = Scratch::create(EXTRACTED)?.check()?;
     assert_eq!(unknown, Vec::new(), "{header}");
@@ -179,6 +206,41 @@ fn a_changed_signature_of_a_function_that_exists_at_base_keeps_its_probe() -> Re
         "{unknown:?}"
     );
     assert!(verify.starts_with("verify=refused|"), "{header}\n{verify}");
+    Ok(())
+}
+
+#[test]
+fn a_genuinely_deleted_literal_not_passed_to_the_helper_keeps_its_probe() -> Result<(), String> {
+    let after = EXTRACTED_ABOVE.replace("scaled_by(value, 2)", "scaled_by(value, factor)");
+    let (_, verify, unknown) = Scratch::create(&after)?.check()?;
+    assert!(
+        unknown.iter().any(|(_, text)| text.contains("v * 2")),
+        "{unknown:?}"
+    );
+    assert!(verify.starts_with("verify=refused|"), "{verify}");
+    Ok(())
+}
+
+#[test]
+fn ambiguous_duplicate_function_names_keep_header_probes() -> Result<(), String> {
+    let after = format!(
+        "{EXTRACTED_ABOVE}
+pub fn scaled_by<T>(value: T, factor: u64) -> u64
+where
+    T: Into<u64>,
+{{
+    value.into().saturating_mul(factor)
+}}
+"
+    );
+    let (_, verify, unknown) = Scratch::create(&after)?.check()?;
+    assert!(
+        unknown
+            .iter()
+            .any(|(line, text)| *line == 1 && text.contains("scaled_by")),
+        "{unknown:?}"
+    );
+    assert!(verify.starts_with("verify=refused|"), "{verify}");
     Ok(())
 }
 
