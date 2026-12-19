@@ -237,6 +237,31 @@ fn literal_raise(raise: &ast::StmtRaise) -> Option<(String, String)> {
 pub(in crate::analysis::language::python) fn body_passes_a_call_result(
     assertion: &PythonAssertion,
 ) -> Option<bool> {
+    let body = exception_body_statements(assertion)?;
+    let mut found = false;
+    visit_exprs_in_statements(&body, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let arguments = call
+            .args
+            .iter()
+            .chain(call.keywords.iter().map(|keyword| &keyword.value));
+        for argument in arguments {
+            walk_expr(argument, &mut |inner| {
+                found |= matches!(inner, Expr::Call(_));
+            });
+        }
+    });
+    Some(found)
+}
+
+/// The parsed statements of the exception body of `assertion`. `None` when
+/// the body cannot be read: no body, a comparison joined after it, or text
+/// that does not parse.
+pub(in crate::analysis::language::python) fn exception_body_statements(
+    assertion: &PythonAssertion,
+) -> Option<Vec<Stmt>> {
     let rest = assertion
         .gate_text
         .strip_prefix(assertion.text.as_str())?
@@ -255,20 +280,8 @@ pub(in crate::analysis::language::python) fn body_passes_a_call_result(
     else {
         return None;
     };
-    let mut found = false;
-    visit_exprs_in_statements(&module.body, &mut |expr| {
-        let Expr::Call(call) = expr else {
-            return;
-        };
-        let arguments = call
-            .args
-            .iter()
-            .chain(call.keywords.iter().map(|keyword| &keyword.value));
-        for argument in arguments {
-            walk_expr(argument, &mut |inner| {
-                found |= matches!(inner, Expr::Call(_));
-            });
-        }
-    });
-    Some(found)
+    match module.body.into_iter().next()? {
+        Stmt::If(header) => Some(header.body),
+        _ => None,
+    }
 }

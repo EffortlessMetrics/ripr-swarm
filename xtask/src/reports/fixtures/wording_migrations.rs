@@ -77,13 +77,16 @@ pub(super) struct LineMigration {
 /// Active line rules, oldest first.
 pub(super) const LINE_MIGRATIONS: &[LineMigration] = &[
     // #17363: a startable Python finding read from a bare `--diff` names the
-    // missing base instead of the Rust-only spot-list reason.
+    // missing base instead of the Rust-only spot-list reason. #17401 (PR
+    // #17605): every other Python finding with no start says ripr has no
+    // startable repair packet for it yet, also without the Rust-only reason.
     LineMigration {
         issue: 17363,
         old_prefix: "no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `",
         old_suffix: "` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command",
         new: &[
             "no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this Python finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints",
+            "no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`",
         ],
     },
 ];

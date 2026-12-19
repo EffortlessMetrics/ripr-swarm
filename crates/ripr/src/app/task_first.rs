@@ -4581,7 +4581,9 @@ pub(crate) fn no_seam_inventory_reason(language: &str, file: &str) -> String {
 /// The same terminal reason in the plain words the default `ripr check`
 /// screen uses (RIPR-SPEC-0122, glossary: seam to spot, discriminator to
 /// missing check). Only the human check triage renders this; repair, agent
-/// and JSON surfaces keep `no_seam_inventory_reason` (#11619).
+/// and JSON surfaces keep `no_seam_inventory_reason` (#11619). TypeScript and
+/// Python findings get their own gap-start wording on the check screen
+/// instead (#17401), since they can start from a gap.
 pub(crate) fn no_seam_inventory_reason_plain(language: &str, file: &str) -> String {
     render_no_seam_inventory_reason(language, file, true)
 }
