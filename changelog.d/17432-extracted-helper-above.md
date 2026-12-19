@@ -1,2 +1,2 @@
-### Fixed
+<!-- section: Fixed -->
 - Extracting a helper above the original function no longer leaves immovable `static_unknown` findings when git pairs the old function header with the new helper and treats the old body as removed (#17432).

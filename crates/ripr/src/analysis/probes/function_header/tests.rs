@@ -90,3 +90,10 @@ fn a_line_shared_with_body_code_or_another_item_is_not_a_header_line() {
     let headers = FunctionHeaders::of(Some(new), Some(base));
     assert!(!headers.is_unchanged_header_line(1));
 }
+
+#[test]
+fn removed_lines_that_only_embed_fn_as_a_token_are_not_moved_headers() {
+    let headers = FunctionHeaders::of(Some(EXTRACTED), Some(BASE));
+    assert!(!headers.removed_line_is_moved_header("let x = fnv_hash(value);"));
+    assert!(!headers.removed_line_is_moved_header("// fn scaled helper"));
+}

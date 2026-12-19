@@ -118,6 +118,9 @@ pub(super) fn function_name_declared_on_header_line(text: &str) -> Option<String
 
 /// Parses `fn name` from one header line (raw `r#` spelling included).
 fn declared_fn_name(text: &str) -> Option<String> {
+    if text.trim_start().starts_with("//") {
+        return None;
+    }
     text.match_indices("fn").find_map(|(start, _)| {
         let keyword_starts = start == 0
             || !text.as_bytes()[start - 1].is_ascii_alphanumeric()
@@ -126,6 +129,9 @@ fn declared_fn_name(text: &str) -> Option<String> {
             return None;
         }
         let rest = &text[start + 2..];
+        if !rest.starts_with(char::is_whitespace) {
+            return None;
+        }
         let declared = rest
             .trim_start()
             .strip_prefix("r#")
