@@ -2467,11 +2467,45 @@ fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
     use std::sync::mpsc;
     use std::time::Duration;
 
+    let refusal = || {
+        json!({
+            "analysis_scope": {
+                "scope": "diff",
+                "run_status": "diff_scope_oversized",
+                "downstream_consumable": false,
+                "repair_route": "analysis/diff-scope-budget"
+            },
+            "run_limitations": [{
+                "category": "diff_scope_oversized",
+                "run_status": "diff_scope_oversized",
+                "downstream_consumable": false,
+                "message": "diff_scope_oversized: 2878 changed Rust lines exceed the limit (2000); analysis was not run.",
+                "repair_route": "analysis/diff-scope-budget"
+            }]
+        })
+    };
+
+    let render_for_fixture = |root: &PathBuf| -> Result<String, String> {
+        let input = CiSummaryInput {
+            root: root.clone(),
+            base_ref: "main".to_string(),
+            event_name: "pull_request".to_string(),
+            upload_sarif: false,
+            pull_request: true,
+            gate_baseline: false,
+            gate_configured: false,
+            gate_mode: String::new(),
+            comment_mode: "off".to_string(),
+            configured_languages: Vec::new(),
+        };
+        String::from_utf8(render_ci_summary(&input, true))
+            .map_err(|err| format!("ci summary render is not utf-8: {err}"))
+    };
+
     let fixture = Fixture::new("non-regular-artifacts")?;
-    let empty = fixture.render(&[])?;
+    let absent_baseline = render_for_fixture(&fixture.root)?;
     for (path, plant) in [
         ("target/ripr/pr/check.json", "fifo"),
-        ("target/ripr/review/comments.json", "fifo"),
         ("target/ripr/reports/gate-decision.json", "zero"),
     ] {
         let target = fixture.root.join(path);
@@ -2490,32 +2524,68 @@ fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
             std::os::unix::fs::symlink("/dev/zero", &target)?;
         }
         let (tx, rx) = mpsc::channel();
-        let input = CiSummaryInput {
-            root: fixture.root.clone(),
-            base_ref: "main".to_string(),
-            event_name: "pull_request".to_string(),
-            upload_sarif: false,
-            pull_request: true,
-            gate_baseline: false,
-            gate_configured: false,
-            gate_mode: String::new(),
-            comment_mode: "off".to_string(),
-            configured_languages: Vec::new(),
-        };
+        let root = fixture.root.clone();
         std::thread::spawn(move || {
-            let rendered = render_ci_summary(&input, true);
+            let rendered = render_for_fixture(&root);
             let _ = tx.send(rendered);
         });
-        let rendered = rx
+        let with_non_regular = rx
             .recv_timeout(Duration::from_secs(10))
-            .map_err(|err| format!("render blocked on {path}: {err}"))?;
-        let rendered = String::from_utf8(rendered)?;
+            .map_err(|err| format!("render blocked on {path}: {err}"))?
+            .map_err(|err| format!("render failed on {path}: {err}"))?;
         assert_eq!(
-            rendered.lines().next(),
-            empty.lines().next(),
-            "unexpected headline change for {path}"
+            with_non_regular, absent_baseline,
+            "non-regular {path} must match the absent-artifact baseline"
         );
         let _ = fs::remove_file(&target);
     }
+
+    let comments = fixture.root.join("target/ripr/review/comments.json");
+    if let Some(parent) = comments.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let _ = fs::remove_file(&comments);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&comments)
+            .status()?
+            .success()
+    );
+    let (tx, rx) = mpsc::channel();
+    let root = fixture.root.clone();
+    std::thread::spawn(move || {
+        let rendered = render_for_fixture(&root);
+        let _ = tx.send(rendered);
+    });
+    let with_fifo_comments = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("render blocked on comments.json fifo: {err}"))?
+        .map_err(|err| format!("render failed on comments.json fifo: {err}"))?;
+    assert_eq!(
+        block(&with_fifo_comments, "### PR guidance annotations"),
+        block(&absent_baseline, "### PR guidance annotations"),
+        "fifo comments.json must fail closed like a missing guidance report"
+    );
+    assert!(
+        !with_fifo_comments.contains(HEADLINE),
+        "fifo comments.json must not credit parseable guidance:\n{with_fifo_comments}"
+    );
+    let _ = fs::remove_file(&comments);
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({"summary": {"comments": 1}, "comments": [card()]}),
+    )?;
+    assert!(
+        fixture.render(&[])?.contains(HEADLINE),
+        "regular comments.json must drive the PR findings headline"
+    );
+
+    // A readable refusal envelope must change the summary; a non-regular path must not.
+    fixture.json("target/ripr/pr/check.json", &refusal())?;
+    let with_refusal = fixture.render(&[])?;
+    assert!(
+        with_refusal.contains("#### PR analysis did not run"),
+        "producer refusal must surface in the summary:\n{with_refusal}"
+    );
     Ok(())
 }

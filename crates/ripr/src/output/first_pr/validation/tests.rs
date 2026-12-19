@@ -107,7 +107,20 @@ fn validate_start_here_packet_refuses_fifo_without_blocking() -> Result<(), Stri
     std::fs::remove_file(&json).map_err(|err| err.to_string())?;
     std::fs::write(
         &json,
-        r#"{"schema_version":"0.1","tool":"ripr","kind":"first_pr_start_here","status":"blocked","posture":"advisory","selected":{"state":"no_action"}}"#,
+        r#"{
+  "schema_version": "0.1",
+  "tool": "ripr",
+  "kind": "first_pr_start_here",
+  "status": "no_action",
+  "posture": "advisory",
+  "selected": {
+    "state": "no_action",
+    "output_state": "no_actionable_gap",
+    "reason": "No repairable PR-local Rust gap was selected."
+  },
+  "commands": {},
+  "artifacts": []
+}"#,
     )
     .map_err(|err| err.to_string())?;
     validate_start_here_packet(&json, &markdown, "ripr first-pr")

@@ -1926,6 +1926,7 @@ fn badge_plus_refuses_non_regular_test_efficiency_report_without_blocking() -> R
         ));
     };
     std::fs::create_dir_all(report_parent).map_err(|err| err.to_string())?;
+    let _ = std::fs::remove_file(&report);
     assert!(
         std::process::Command::new("mkfifo")
             .arg(&report)

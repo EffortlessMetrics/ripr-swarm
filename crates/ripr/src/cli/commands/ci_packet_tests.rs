@@ -559,10 +559,11 @@ fn pilot_summary_fifo_does_not_block_ci_packet_agent_loop_step() -> Result<(), S
     assert!(made.success(), "mkfifo failed");
     fs::create_dir_all(root.join("target/ripr/workflow")).map_err(|err| err.to_string())?;
     fs::write(root.join(WORKFLOW_AGENT_BRIEF_ARTIFACT), "brief").map_err(|err| err.to_string())?;
+    let root_for_cleanup = root.clone();
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut run = PacketRun {
-            root: root.clone(),
+            root,
             exe: PathBuf::from("ripr"),
             settings: CiSettings::default(),
             only: args(&["Generate RIPR agent loop artifacts"]),
@@ -586,6 +587,7 @@ fn pilot_summary_fifo_does_not_block_ci_packet_agent_loop_step() -> Result<(), S
             .any(|line| line.starts_with("ripr agent start --root . --seam-id")),
         "{commands:?}"
     );
+    let _ = fs::remove_dir_all(&root_for_cleanup);
     Ok(())
 }
 

@@ -1895,6 +1895,14 @@ fn receipt_entry_ids_stay_distinct_for_punctuation_collisions() -> Result<(), St
     Ok(())
 }
 
+fn index_entry<'a>(report: &'a ReportPacketIndexReport, id: &str) -> Option<&'a IndexEntry> {
+    report
+        .groups
+        .iter()
+        .flat_map(|group| group.entries.iter())
+        .find(|entry| entry.id == id)
+}
+
 /// A FIFO or symlink at a declared spec path is not credited as available (#19218).
 #[cfg(unix)]
 #[test]
@@ -1904,33 +1912,37 @@ fn non_regular_declared_artifact_specs_fail_closed_without_blocking() -> Result<
         &root.join("target/ripr/reports/first-useful-action.md"),
         "Status: pass\n",
     )?;
-    write(&root.join("target/ripr/review/comments.md"), "comments\n")?;
     write(
         &root.join("target/ripr/reports/test-oracle-assistant-proof.md"),
         "Status: pass\n",
     )?;
-    let check = root.join("target/ripr/pr/check.json");
-    let comments = root.join("target/ripr/review/comments.json");
-    let Some(check_parent) = check.parent() else {
-        return Err(format!("check path {} has no parent", check.display()));
+    let check_pr = root.join("target/ripr/reports/check-pr.md");
+    let review_comments = root.join("target/ripr/review/comments.md");
+    let Some(check_parent) = check_pr.parent() else {
+        return Err(format!(
+            "check-pr path {} has no parent",
+            check_pr.display()
+        ));
     };
-    let Some(comments_parent) = comments.parent() else {
+    let Some(comments_parent) = review_comments.parent() else {
         return Err(format!(
             "comments path {} has no parent",
-            comments.display()
+            review_comments.display()
         ));
     };
     std::fs::create_dir_all(check_parent).map_err(|err| err.to_string())?;
     std::fs::create_dir_all(comments_parent).map_err(|err| err.to_string())?;
+    let _ = std::fs::remove_file(&check_pr);
     assert!(
         std::process::Command::new("mkfifo")
-            .arg(&check)
+            .arg(&check_pr)
             .status()
-            .map_err(|err| format!("mkfifo check: {err}"))?
+            .map_err(|err| format!("mkfifo check-pr: {err}"))?
             .success()
     );
-    std::os::unix::fs::symlink("/dev/zero", &comments)
-        .map_err(|err| format!("symlink comments: {err}"))?;
+    let _ = std::fs::remove_file(&review_comments);
+    std::os::unix::fs::symlink("/dev/zero", &review_comments)
+        .map_err(|err| format!("symlink review guidance: {err}"))?;
     let (tx, rx) = std::sync::mpsc::channel();
     let input = input_for_root(&root);
     std::thread::spawn(move || {
@@ -1939,10 +1951,29 @@ fn non_regular_declared_artifact_specs_fail_closed_without_blocking() -> Result<
     let report = rx
         .recv_timeout(std::time::Duration::from_secs(10))
         .map_err(|err| format!("index blocked on non-regular specs: {err}"))?;
-    let json = render_report_packet_index_json(&report)?;
     assert!(
-        !json.contains("\"id\": \"check\", \"label\": \"check artifact\""),
-        "fifo check must not be credited as available: {json}"
+        index_entry(&report, "check_pr").is_none_or(|entry| !entry.available),
+        "fifo check-pr.md must not be credited available: {:?}",
+        index_entry(&report, "check_pr")
     );
+    assert!(
+        index_entry(&report, "review_comments").is_none_or(|entry| !entry.available),
+        "device symlink comments.md must not be credited available: {:?}",
+        index_entry(&report, "review_comments")
+    );
+
+    let _ = std::fs::remove_file(&check_pr);
+    let _ = std::fs::remove_file(&review_comments);
+    write(&check_pr, "Status: pass\nReview-ready gate receipt.\n")?;
+    write(&review_comments, "Status: pass\nGuidance comments.\n")?;
+    let report = build_report_packet_index_report(input_for_root(&root));
+    let check_pr_entry = index_entry(&report, "check_pr")
+        .ok_or_else(|| "expected check_pr entry for regular control".to_string())?;
+    assert!(
+        check_pr_entry.available,
+        "regular check-pr.md must be available: {:?}",
+        check_pr_entry
+    );
+    let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

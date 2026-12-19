@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use serde_json::json;
+use std::path::PathBuf;
 
 fn parsed(text: &str) -> Doc {
     let doc = Doc::parse(text.as_bytes());
@@ -40,6 +41,13 @@ fn non_regular_artifact_reads_as_broken_without_blocking() -> Result<(), Box<dyn
 {
     let dir = std::env::temp_dir().join(format!("ripr-jq-fifo-{}", std::process::id()));
     std::fs::create_dir_all(&dir)?;
+    struct RemoveDirOnDrop(PathBuf);
+    impl Drop for RemoveDirOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = RemoveDirOnDrop(dir.clone());
     let fifo = dir.join("artifact.json");
     let made = std::process::Command::new("mkfifo").arg(&fifo).status()?;
     assert!(made.success(), "mkfifo failed");
@@ -61,7 +69,6 @@ fn non_regular_artifact_reads_as_broken_without_blocking() -> Result<(), Box<dyn
     let control = dir.join("control.json");
     std::fs::write(&control, "{\"ok\":true}")?;
     let read = Doc::read(&control);
-    std::fs::remove_dir_all(&dir)?;
     assert_eq!(read.values, vec![json!({"ok": true})]);
     assert!(!read.broken);
     Ok(())

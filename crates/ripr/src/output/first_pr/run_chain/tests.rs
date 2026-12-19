@@ -167,7 +167,7 @@ fn output_problem_refuses_fifo_expected_artifact_without_blocking() -> Result<()
     assert!(
         problem
             .as_ref()
-            .is_some_and(|text| text.contains("cannot be read")),
+            .is_some_and(|text| text.contains("did not produce")),
         "{problem:?}"
     );
     std::fs::remove_file(&json).map_err(|err| err.to_string())?;
