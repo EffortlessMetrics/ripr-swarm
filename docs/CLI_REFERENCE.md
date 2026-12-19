@@ -1753,18 +1753,22 @@ Options:
                            Apply a suppressions TOML (same schema as
                            .ripr/suppressions.toml) to the findings-based
                            formats (human, human-full, json, json-compact,
-                           github, missed-txt) and to sarif and
+                           github, missed-txt, agent) and to sarif and
                            sarif-compact. exposure_gap entries select
                            findings by finding_id, by path + function, or by
                            a path glob (with optional static_class
                            narrowing). Suppressed findings stay visible in
                            JSON with suppressed: true and in SARIF with a
                            suppressions entry; per-class summary counts cover
-                           unsuppressed findings only. Relative PATH
-                           resolves against --root; a missing or malformed
-                           policy fails the run. Every other format (agent,
-                           json-terse, badge and repo formats) refuses the
-                           flag as a usage error. Without the flag, sarif,
+                           unsuppressed findings only. `--format agent`
+                           keeps unsuppressed findings in the bounded body
+                           and records the explicit policy on `policy=`,
+                           `suppressed=` and `policy_warning=` lines.
+                           Relative PATH resolves against --root; a missing
+                           or malformed policy fails the run. Every other
+                           format (json-terse, badge and repo formats)
+                           refuses the flag as a usage error. Without the
+                           flag, sarif,
                            sarif-compact, badge-json, badge-shields and the
                            badge-plus formats read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
