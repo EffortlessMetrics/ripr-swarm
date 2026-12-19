@@ -1,0 +1,21 @@
+# RIPR-SPEC-0260: closed integer arithmetic in a guard bound or a call argument (#17965).
+[[extend]]
+id = "RIPR-SPEC-0260"
+code = [
+  "crates/ripr/src/analysis/language/python/integer_expression.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::closed_integer_expressions_fold_to_their_value",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::anything_else_is_not_folded",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::deep_nesting_is_refused_rather_than_followed",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::a_comparison_keeps_its_grouping_around_a_folded_operand",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::an_input_below_a_computed_bound_does_not_credit",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::a_computed_argument_below_the_bound_does_not_credit",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::an_input_that_enters_the_arm_keeps_credit",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::an_unreadable_bound_or_argument_keeps_credit",
+  "crates/ripr/src/analysis/language/python/integer_expression_tests.rs::a_literal_guard_ahead_of_an_unread_one_still_excludes_its_row",
+]
+fixtures = [
+  "fixtures/python_guard_integer_expression_below_weakly_exposed",
+  "fixtures/python_guard_integer_expression_reached_control",
+]

@@ -65,6 +65,8 @@ fixtures/blind_journey_installed_python/**/pyproject.toml|fixture_input|analysis
 fixtures/first_successful_pr/python-preview-gap/pyproject.toml|fixture_input|analysis-fixtures|First successful PR Python preview fixture needs a project marker as analyzed input.
 fixtures/python/basic/pyproject.toml|fixture_input|analysis-fixtures|Python project detection fixture needs a project marker as analyzed input.
 fixtures/python_coarse_sign/input/pyproject.toml|fixture_input|analysis-fixtures|Python coarse-projection honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#12126).
+fixtures/python_forwarded_param_bound/input/pyproject.toml|fixture_input|analysis-fixtures|Python forwarded-parameter honesty fixture keeps a minimal pytest project marker as analyzed input (#17976).
+fixtures/python_forwarded_param_dropped/input/pyproject.toml|fixture_input|analysis-fixtures|Python forwarded-parameter honesty fixture keeps a minimal pytest project marker as analyzed input (#17976).
 fixtures/python_swallowed_assert/input/pyproject.toml|fixture_input|analysis-fixtures|Python swallowed-assertion honesty fixture needs a dependency-free project marker as analyzed input (#17971).
 fixtures/python_swallowed_assert_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python swallowed-assertion honesty fixture needs a dependency-free project marker as analyzed input (#17971).
 fixtures/python_membership_removed_member/input/pyproject.toml|fixture_input|analysis-fixtures|Python membership-member honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#15632).
@@ -76,6 +78,8 @@ fixtures/python_package_alias_nested_root/input/pyproject.toml|fixture_input|ana
 fixtures/python_property_based_sibling_exact_table/input/pyproject.toml|fixture_input|analysis-fixtures|Python property-based sibling exact-table honesty control needs a dependency-free project marker as analyzed input (#17646).
 fixtures/python_coarse_residue/input/pyproject.toml|fixture_input|analysis-fixtures|Python coarse-projection honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#12126).
 fixtures/python_coarse_text_length/input/pyproject.toml|fixture_input|analysis-fixtures|Python coarse-projection honesty control retains the original dependency-free verdict-corpus project marker as analyzed input (#12126).
+fixtures/python_installed_package_path_rival_weak/input/svc/*/pyproject.toml|fixture_input|analysis-fixtures|Python installed-package path-rival honesty witness needs dependency-free project markers so svc/a reads as installable (#17879).
+fixtures/python_installed_package_unique_name_exposed/input/svc/*/pyproject.toml|fixture_input|analysis-fixtures|Python installed-package unique-name control needs dependency-free project markers so svc/a reads as installable (#17879).
 fixtures/python_no_config_repair_gap/input/pyproject.toml|fixture_input|analysis-fixtures|Python no-config repair-routing fixture needs a project marker as analyzed input.
 fixtures/python_empty_sink_module_comparison/input/pyproject.toml|fixture_input|analysis-fixtures|Python empty-token module comparison honesty control needs the original project marker as analyzed input (#7526).
 fixtures/python_operator_method_helper_reach/input/pyproject.toml|fixture_input|analysis-fixtures|Python operator-method helper-reach honesty control needs a dependency-free project marker as analyzed input (#17472).

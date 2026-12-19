@@ -18,6 +18,9 @@ use crate::analysis::canonical_gap::{
 use crate::analysis::repair_route::{
     RepairPacketIneligibility, humanize_evidence, repair_packet_eligibility,
 };
+use crate::analysis::test_stub::{
+    SAME_BOUNDARY_OUTPUT_GUIDANCE, TestStubRefusal, rust_test_stub_for_selected_classified_seam,
+};
 use crate::app::agent_brief::AgentBriefPolicy;
 use crate::app::agent_status::{AgentAttemptStatusReport, build_agent_attempt_status};
 use crate::app::repair_attempt::{
@@ -540,7 +543,12 @@ fn route_not_ready_reason(
     if boundary_route && entry.seam.kind() == crate::analysis::seams::SeamKind::PredicateBoundary {
         // The stub command refuses some owners: name the stub's own refusal
         // instead of offering a command that would refuse (#11111 burn-down).
-        if let Some(why) = stub_refusal_reason(entry, root) {
+        if let Some(refusal) = stub_refusal(entry, root) {
+            let why = refusal.reason();
+            if refusal == TestStubRefusal::SameBoundaryOutput {
+                label.push_str(&format!(": {why}. {SAME_BOUNDARY_OUTPUT_GUIDANCE}"));
+                return label;
+            }
             label.push_str(&format!(
                 ": write the boundary test by hand; ripr cannot write a fill-in skeleton here because {why}"
             ));
@@ -592,7 +600,8 @@ fn route_not_ready_reason(
         // The stub command refuses some owners (async, generic, ...): name
         // the stub's own refusal reason instead of offering a command that
         // would refuse (#11111 burn-down).
-        if let Some(why) = stub_refusal_reason(entry, root) {
+        if let Some(refusal) = stub_refusal(entry, root) {
+            let why = refusal.reason();
             label.push_str(&format!(
                 ": write the test by hand; ripr cannot write a fill-in skeleton here because {why}"
             ));
@@ -697,15 +706,13 @@ fn reaching_test_guidance(
 /// Why `ripr agent stub` would refuse this seam, read through the stub's own
 /// owner, or `None` when it would write one or the source cannot be read
 /// (the existing route text then stands).
-fn stub_refusal_reason(
+fn stub_refusal(
     entry: &crate::analysis::ClassifiedSeam,
     root: RefusalRoot<'_>,
-) -> Option<&'static str> {
+) -> Option<TestStubRefusal> {
     let root = root.source?;
     let source = std::fs::read_to_string(root.join(entry.seam.file())).ok()?;
-    crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, &source)
-        .err()
-        .map(|refusal| refusal.reason())
+    crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, &source).err()
 }
 
 /// The most common refusal on real crates: no test calls the changed owner
@@ -2199,7 +2206,8 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
 /// The two-sentence refusal for a seam whose repair has no test file ripr can
 /// edit (#10978): where the change is, why ripr cannot pick a place for the
 /// test, and what to do next, with the stub command pre-filled. `source` is
-/// the seam's file text, read only to name its inline test modules.
+/// the seam's file text, used to name inline test modules and check whether
+/// the proposed predicate input can distinguish the change.
 pub(crate) fn no_test_route_refusal(
     root: &Path,
     seam_id: &str,
@@ -2214,9 +2222,6 @@ pub(crate) fn no_test_route_refusal(
     };
     let file = crate::analysis::stable_path_text(entry.seam.file());
     let line = entry.seam.display_line();
-    let family = crate::analysis::probe_family_for_seam_kind(entry.seam.kind());
-    let selector = super::test_stub::stub_selector_args(Some(root), &entry.seam, family);
-    let stub = format!("ripr agent stub --root {root_arg} {selector}");
     let inline: Vec<String> = source
         .and_then(crate::analysis::governed_cfg_test_modules)
         .map(|modules| {
@@ -2289,6 +2294,23 @@ pub(crate) fn no_test_route_refusal(
             "a file in `tests/`".to_string(),
         ),
     };
+    if entry.seam.kind() == crate::analysis::seams::SeamKind::PredicateBoundary
+        && weak_oracle_guidance(entry).is_none()
+        && source.is_some_and(|text| {
+            matches!(
+                rust_test_stub_for_selected_classified_seam(root, entry, text),
+                Err(TestStubRefusal::SameBoundaryOutput)
+            )
+        })
+    {
+        let refusal = TestStubRefusal::SameBoundaryOutput.reason();
+        return format!(
+            "ripr did not start a repair for the change at `{file}:{line}`: {why}. A starter test would not help because {refusal}. {SAME_BOUNDARY_OUTPUT_GUIDANCE}"
+        );
+    }
+    let family = crate::analysis::probe_family_for_seam_kind(entry.seam.kind());
+    let selector = super::test_stub::stub_selector_args(Some(root), &entry.seam, family);
+    let stub = format!("ripr agent stub --root {root_arg} {selector}");
     format!(
         "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand in {place}, or run `{stub}` to preview a starter test; no repair attempt was started."
     )
@@ -3560,6 +3582,11 @@ fn gap_bound_route(
 ) -> Result<Option<crate::app::GapRepairRoute>, super::navigation::RepairRouteRefusal> {
     use super::navigation::RepairRouteRefusal::{AnalysisIncomplete, GapRouteUnavailable};
     let Some((base, record)) = gap_bound_record(output, check_config, finding) else {
+        if let Some(language) = patch_only_gap_bound_language(output, check_config, finding) {
+            return Err(super::navigation::RepairRouteRefusal::PatchNeedsBase {
+                language: language.to_string(),
+            });
+        }
         return Ok(None);
     };
     // #11136: the after phase refuses a before artifact whose analysis is
@@ -3667,16 +3694,45 @@ fn gap_bound_record<'a>(
         return None;
     }
     let base = output.base.as_deref()?;
-    let record = match non_rust_language(&finding.probe.location.file)? {
+    let record = startable_gap_bound_record(output, check_config, finding)?;
+    Some((base, record))
+}
+
+/// The startable gap-bound record for a TypeScript or Python finding,
+/// independent of whether the run analyzed a Git base.
+fn startable_gap_bound_record(
+    output: &super::CheckOutput,
+    check_config: &crate::config::RiprConfig,
+    finding: &crate::domain::Finding,
+) -> Option<crate::output::gap_decision_ledger::GapRecord> {
+    match non_rust_language(&finding.probe.location.file)? {
         "TypeScript" | "JavaScript" => {
-            super::gap_bound_repair::startable_typescript_gap_record(finding)?
+            super::gap_bound_repair::startable_typescript_gap_record(finding)
         }
         "Python" => {
-            super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)?
+            super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)
         }
-        _ => return None,
-    };
-    Some((base, record))
+        _ => None,
+    }
+}
+
+/// #17363: a patch-only run (`--diff` without `--base`) has no base to bind
+/// a gap-bound start to. When the finding would otherwise be startable, name
+/// that cause instead of the Rust-only seam inventory or an incomplete
+/// packet, so the recovery is the Git-selected check that prints the start.
+fn patch_only_gap_bound_language(
+    output: &super::CheckOutput,
+    check_config: &crate::config::RiprConfig,
+    finding: &crate::domain::Finding,
+) -> Option<&'static str> {
+    if output.base.is_some()
+        || output.analyzed_revisions.is_some()
+        || super::gap_bound_repair::finding_is_static_limited(finding)
+    {
+        return None;
+    }
+    startable_gap_bound_record(output, check_config, finding)?;
+    non_rust_language(&finding.probe.location.file)
 }
 
 /// Dirty paths the gap-bound start would refuse to begin from (#10698),

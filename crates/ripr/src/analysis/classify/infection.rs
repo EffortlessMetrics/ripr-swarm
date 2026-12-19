@@ -725,6 +725,10 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// enum, when the owner casts its receiver and they are established.
     pub(in crate::analysis) receiver_discriminants:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverDiscriminants>,
+    /// #18865: the constructors of the owner's tuple-struct self type, when
+    /// the owner reads a receiver field and they are established.
+    pub(in crate::analysis) receiver_constructors:
+        Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
 }
 
 /// #17347: the owner's indexed file, read lazily. The index read is traced
@@ -1007,6 +1011,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         literal_condition,
         owner_file_source,
         receiver_discriminants,
+        receiver_constructors,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1370,12 +1375,15 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         && !assertion_rebinding.after_module_resolution
                 })
                 .and_then(|(owner, before)| {
-                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver_discriminants(
+                    crate::analysis::test_grip_evidence::change_is_invisible_at_receiver(
                         owner,
                         before,
                         &probe.expression,
                         related_tests,
-                        receiver_discriminants,
+                        crate::analysis::test_grip_evidence::ReceiverReadings {
+                            discriminants: receiver_discriminants,
+                            constructors: receiver_constructors,
+                        },
                     )
                     .or_else(|| {
                         // #17347: the same reading once the module integer
@@ -1417,6 +1425,29 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         )
                     }
                 }
+            } else if owner.zip(probe.before.as_deref()).is_some_and(|(owner, before)| {
+                matches!(probe.family, ProbeFamily::ReturnValue)
+                    && !integer_names_rebound
+                    && !owner_has_other_callers
+                    && !assertion_rebinding.after_module_resolution
+                    && crate::analysis::test_grip_evidence::every_call_zeroes_a_factor_of_the_product(
+                        owner,
+                        before,
+                        &probe.expression,
+                        related_tests,
+                    )
+            }) {
+                // #19699: a two-factor product is zero at a zero factor on
+                // both versions, whatever the other factor is. The same-value
+                // fold above keeps the credit for an equivalent rewrite
+                // (`unit * qty` to `qty * unit`) because no input separates
+                // the versions; here the missing input is one that shows how
+                // the factors combine at all.
+                StageEvidence::new(
+                    StageState::Weak,
+                    Confidence::Medium,
+                    "Every related test calls the owner with a literal zero for one factor of the changed product, so the product is zero whatever the other factor is; no test input shows how the factors combine",
+                )
             } else if let Some((owner, change)) = owner
                 .zip(unary_tail)
                 .filter(|_| matches!(probe.family, ProbeFamily::ReturnValue))

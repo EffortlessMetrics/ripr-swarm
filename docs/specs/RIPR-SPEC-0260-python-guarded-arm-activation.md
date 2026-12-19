@@ -82,8 +82,8 @@ bind:
   says the line sits in the else arm, which is entered only when none of the
   chain conditions hold, and each strong related test input is kept off it by
   this chain or an enclosing guard. A call that fails every chain condition enters the arm and keeps the
-  existing verdict, as do a chain condition containing `or`/`not` or a conditional expression
-  (`a if b else c`), an
+  existing verdict, as do a chain condition the guard-form reader below cannot read
+  (an operand outside its list, a conditional expression `a if b else c`), an
   unreadable row, and an `else` that closes a `for`/`while`/`try`.
 - Other statements in the arm (#15970): whether a line runs does not depend
   on its shape. A local assignment (`m = 2 * months`), a call statement
@@ -171,6 +171,23 @@ an `and` chain (split outside quotes and brackets) may be:
 - `not` over any one of the forms here (`not flag`, `not x is None`);
 - `NAME in <literal display>` / `NAME not in <literal display>`, where the
   display is a list, set or multi-element tuple of scalar literals;
+- `NAME in CONSTANT` / `NAME not in CONSTANT`, where `CONSTANT` is a
+  module-level tuple of scalar literals that the module binds once, at top
+  level, and never rebinds (`membership_constant.rs`, #17965). It is read as
+  the display it names. The owner must not shadow the name (a parameter, a
+  binding before the guard, a `global`/`nonlocal`/`del` of it, or any nested
+  `def`, `class` or `lambda`), and no related test or fixture it requests may
+  name the constant or assign it as an attribute. A list, set or dict
+  constant can be changed in place and is not read, so it keeps the credit;
+- a comparison whose operand is closed integer arithmetic
+  (`integer_expression.rs`, #17965): `size < 1024**3` reads as
+  `size < 1073741824`, and a call argument or parametrize row `1024 * 1024`
+  binds `1048576`. The expression holds only decimal integer literals, unary
+  `+`/`-`, binary `+`, `-`, `*`, `**` and parentheses, a `**` exponent is
+  non-negative, and every intermediate value fits the reader's integer range.
+  A name, call, float, division, floor division, modulo, shift or bit
+  operator is not modelled: the operand stays unread and the row keeps its
+  credit;
 - `isinstance(NAME, C)` where `C` is `int`, `float`, `str`, `bool` or a tuple
   of them and none of those builtins is rebound (`isinstance(True, int)`
   holds). A rebinding includes a module-level shadow and a patch through the
@@ -192,12 +209,30 @@ an `and` chain (split outside quotes and brackets) may be:
   (`to_bool([])` never enters `if isinstance(val, str):`, #17393); a class
   outside the list (`list`, a user class) is still not read;
 - a `for TARGET in NAME:` header, read as `len(NAME) > 0` over a literal
-  display or string, so a loop body never runs for `total([])`.
+  display or string, so a loop body never runs for `total([])`;
+- `len(NAME) <op> N` (#17965) for `==`, `!=`, `<`, `<=`, `>` and `>=` against
+  a non-negative integer literal, while `len` is not rebound. The length is
+  the character count of an escape-free string literal or the element count
+  of a literal display whose elements are distinct strings or distinct
+  integers (a set display drops equal elements, and `1`, `1.0` and `True`
+  are equal), so `if len(x) > 5:` never runs for `size("abc")`;
+- `isinstance(NAME, C)` (#17965) also reads `bytes`, `bytearray`, `complex`,
+  `list`, `tuple`, `dict`, `set` and `frozenset` for a scalar literal, which
+  is an instance of none of them. A bytes literal, a display and a project
+  class stay undecided;
+- a top-level `or` (#17965). `or` binds looser than `and`, so the condition
+  is read as a disjunction of conjunctions of the forms here. It is false
+  when every operand is provably false, and true at the first provably true
+  operand when every operand before it was read. An operand the reader
+  cannot read ends the read with no answer: it may hold, and it may raise
+  before a later operand runs. A condition holding a call other than the
+  two call-shaped forms, a walrus, a conditional expression or an `or`
+  inside brackets is not read.
 
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a
 guard outside this list (`callable(x)`, `x.attr`, a call, a computed operand),
-`or`, a name the owner rebinds before the guard, a container the owner may have
+an `or` with an operand outside this list, a name the owner rebinds before the guard, a container the owner may have
 changed before the guard (any earlier mention other than a pure condition
 test), a non-literal or unbound argument, and an `except` arm. Whether a test
 raises is not a literal input, so `except ValueError: return -1` is not
@@ -289,6 +324,49 @@ the schema package all 123 `exposed` real mutants inside a handler or
 `try ... else` were caught by the suite, so only a proof that no observed
 input enters withholds credit. `for ... else`, a `return` after a loop and
 unreadable `if` guards are not covered and still read `exposed`.
+
+## Callers outside the row set (#19203)
+
+Every reading above draws its rows from owner calls in related tests. A test
+that reaches the owner only through a caller (the bounded `helper_owner_call`
+scan of #4568 and #12955) is not a related test, so its input is not a row and
+may be the very input the reading tells the user to add.
+
+When the caller is a pure forwarder, its calls are read as owner rows. A pure
+forwarder is an undecorated top-level function in the owner's module whose
+one-line header has no defaults, `*args`, `**kwargs` or `/` and `*` markers,
+whose body is the single statement `return owner(p1, .., pn)`, and whose
+parameters `p1 .. pn` are the owner's first parameters by name (any owner
+parameter after them has a default). Its result is the owner's result for the
+same arguments, so `assert parse("x") == -2` observes `to_int("x")` exactly.
+The reading is then evaluated over the owner rows and the forwarded rows
+together: a forwarded input that enters the changed arm refuses it, and one
+that misses the arm (`parse("4")`) leaves it in place. A forwarder imported
+under an alias is read through the alias.
+
+Any other caller is not read and leaves the reading in place, as before this
+rule: a caller that replaces or transforms its input (`return to_int("y")`,
+`to_int(s.lower())`), one with its own guard, one in another module (ungraded
+reach), or one reached through further hops. Its test's input says nothing
+certain about the owner's input, and refusing the reading for it credited
+changed arms no observed input enters (review of #19443). The cost is advice
+that can ask for an input such a caller test already supplies, a missed
+advisory rather than a wrong credit.
+
+Only a forwarder test that can run and whose strong assertion calls the
+forwarder itself counts. A test with a recognized execution control (a skip, a
+`skipif` or an empty table) may never run, so its input is not observed. An
+exact assertion about another function in the same test (`assert len("abc") ==
+3` beside `assert parse("x") is not None`) says nothing about the forwarder's
+inputs. A chained receiver reading is about what the assertion reads, not
+which inputs run, and is unaffected.
+
+The predicate boundary reading (`boundary.rs`, "no strong related call places
+`x` equal to N") reads forwarded rows the same way (#19441). When the owner
+rows alone place no input on the boundary, it is read again with the pure
+forwarder tests added: a forwarded call on the boundary (`check(10)` for a
+changed `x > 10` in `big`, where `check(x)` returns `big(x)`) withdraws the
+reading, and a forwarded call off the boundary leaves it in place.
 
 ## Literal match alternative edits (#15691)
 
@@ -536,6 +614,15 @@ text is display only and never feeds a decision:
 
 - `analysis::language::python::guard_atoms_tests` covers each understood guard
   form, its positive control, and the fail-open shapes.
+
+- `analysis::language::python::guard_or_len_tests` (#17965) covers a
+  top-level `or` as a guard, an early exit and a chain condition, the
+  `len(NAME) <op> N` comparisons, the wider `isinstance` classes, and the
+  shapes each leaves undecided. Fixtures
+  `python_or_guard_unentered_weakly_exposed`,
+  `python_or_guard_entered_control`,
+  `python_len_guard_unentered_weakly_exposed` and
+  `python_len_guard_entered_control` pin the pairs end to end.
 
 ## Implementation Mapping
 

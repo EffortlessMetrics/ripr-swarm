@@ -59,6 +59,7 @@ fn write_pilot_repo_exposure_json(
     context: Option<&crate::agent::artifact::RepoExposureArtifactContext>,
     byte_bound: Option<&output::repo_exposure::RepoExposureByteBound>,
     evidence_limitations: &[crate::analysis_outcome::AnalysisLimitation],
+    config: &RiprConfig,
 ) -> Result<(), String> {
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, classified);
     let python_guidance =
@@ -75,6 +76,7 @@ fn write_pilot_repo_exposure_json(
                 generated_skip,
                 byte_bound,
                 evidence_limitations,
+                Some(config),
             ),
         );
     };
@@ -534,6 +536,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         repo_exposure_byte_budget,
         |entry| current_change.keeps_past_budget(entry),
         &ranked_for_byte_bound,
+        Some(&config),
     );
     // The summary's disclosure counts from the outermost population: when
     // both caps fired, the pilot budget's total is the already-capped
@@ -636,6 +639,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         snapshot_context.as_ref(),
         repo_exposure_byte_bound.as_ref(),
         &inventory_evidence_limitations,
+        &config,
     )?;
     write_pilot_file(
         &artifacts.repo_exposure_md,
@@ -660,6 +664,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             &declined_rust_files,
             packet_bound,
             &inventory_evidence_limitations,
+            Some(&config),
         ),
     )?;
 

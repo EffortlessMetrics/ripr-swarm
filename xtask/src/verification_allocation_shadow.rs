@@ -5,14 +5,15 @@
 //! then retains both in one receipt. Does not admit rules, reduce work, or emit
 //! savings claims.
 //!
-//! Known limits (unwired slice; no caller). The journal is volatile, so the
-//! recommendation commitment is not durable or recoverable. Command authority is
+//! Known limits (unwired slice; no caller). Recommendation commitment is durable
+//! when `VerificationAllocationShadowRunOptionsV1::journal_path` is set; the
+//! in-memory sink remains for tests that do not need recovery. Command authority is
 //! checked inside the execution loop, not preflighted. Manifest, repository and
 //! tool identity are caller-declared, not bound to a trusted current authority.
 //! Terminal states are classified from free-text detail, and the receipt copies
 //! manifest cwd/tool/environment rather than observed values. The retry helper
 //! retries only the first subject (#13033). These must be repaired before the
-//! wiring leaf: #13527 (durable commit), #13528 (preflight), #13529 (trusted
+//! wiring leaf: #13528 (preflight), #13529 (trusted
 //! identity), #13530 (typed observations).
 
 #![cfg_attr(
@@ -22,6 +23,12 @@
         reason = "policy:4705: shadow runner surface lands before reporting leaf wiring"
     )
 )]
+
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -164,13 +171,100 @@ pub(crate) struct ShadowCommandObservationV1 {
     pub failure_kind: Option<ShadowExecutionFailureKindV1>,
 }
 
+pub(crate) const DURABLE_RECOMMENDATION_JOURNAL_SCHEMA_VERSION: &str =
+    "durable_recommendation_journal.v1";
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DurableRecommendationRecordV1 {
+    pub sequence: u64,
+    pub subject_id: String,
+    pub command_line: String,
+    pub decision: VerificationAllocationDecisionV1,
+    pub decision_digest: String,
+    pub commitment_digest: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DurableRecommendationJournalFileV1 {
+    pub schema_version: String,
+    pub records: Vec<DurableRecommendationRecordV1>,
+}
+
+#[derive(Serialize)]
+#[serde(deny_unknown_fields)]
+struct RecommendationCommitmentMaterialV1<'a> {
+    schema_version: &'static str,
+    decision_digest: &'a str,
+    subject_id: &'a str,
+    command_line: &'a str,
+    recommended_action: VerificationAllocationActionV1,
+}
+
+pub(crate) fn recommendation_commitment_digest(
+    decision_digest: &str,
+    decision: &VerificationAllocationDecisionV1,
+    command_line: &str,
+) -> String {
+    let material = RecommendationCommitmentMaterialV1 {
+        schema_version: "recommendation_commitment_material.v1",
+        decision_digest,
+        subject_id: &decision.subject_id,
+        command_line,
+        recommended_action: decision.recommended_action,
+    };
+    let bytes = serde_json::to_vec(&material).unwrap_or_default();
+    crate::verification_allocation_policy::sha256_hex(&bytes)
+}
+
+fn validate_durable_records(records: &[DurableRecommendationRecordV1]) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for record in records {
+        if record.subject_id != record.decision.subject_id {
+            return Err(format!(
+                "journal record sequence {} subject_id does not match embedded decision",
+                record.sequence
+            ));
+        }
+        let expected_decision_digest = decision_digest(&record.decision);
+        if record.decision_digest != expected_decision_digest {
+            return Err(format!(
+                "journal record sequence {} decision_digest does not match decision payload",
+                record.sequence
+            ));
+        }
+        let expected_commitment = recommendation_commitment_digest(
+            &record.decision_digest,
+            &record.decision,
+            &record.command_line,
+        );
+        if record.commitment_digest != expected_commitment {
+            return Err(format!(
+                "journal record sequence {} commitment_digest does not match bound identity",
+                record.sequence
+            ));
+        }
+        if !seen.insert(record.sequence) {
+            return Err(format!(
+                "journal record sequence {} is duplicated",
+                record.sequence
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) trait RecommendationCommitSink {
     fn commit_recommendation(
         &mut self,
         sequence: u64,
         decision: &VerificationAllocationDecisionV1,
         decision_digest: &str,
+        command_line: &str,
     ) -> Result<String, String>;
+
+    fn committed_count(&self) -> usize;
 }
 
 pub(crate) trait ShadowCleanupObserver {
@@ -188,13 +282,200 @@ impl RecommendationCommitSink for InMemoryRecommendationJournal {
         _sequence: u64,
         decision: &VerificationAllocationDecisionV1,
         decision_digest: &str,
+        command_line: &str,
     ) -> Result<String, String> {
-        let material = format!("{decision_digest}|{}", decision.subject_id);
         let commitment_digest =
-            crate::verification_allocation_policy::sha256_hex(material.as_bytes());
+            recommendation_commitment_digest(decision_digest, decision, command_line);
         self.committed_digests.push(commitment_digest.clone());
         Ok(commitment_digest)
     }
+
+    fn committed_count(&self) -> usize {
+        self.committed_digests.len()
+    }
+}
+
+pub(crate) struct DurableRecommendationJournal {
+    path: PathBuf,
+    records: Vec<DurableRecommendationRecordV1>,
+}
+
+impl DurableRecommendationJournal {
+    pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref().to_path_buf();
+        let records = if path.exists() {
+            let bytes = fs::read(&path).map_err(|error| {
+                format!("read recommendation journal `{}`: {error}", path.display())
+            })?;
+            let file: DurableRecommendationJournalFileV1 =
+                serde_json::from_slice(&bytes).map_err(|error| {
+                    format!("parse recommendation journal `{}`: {error}", path.display())
+                })?;
+            if file.schema_version != DURABLE_RECOMMENDATION_JOURNAL_SCHEMA_VERSION {
+                return Err(format!(
+                    "recommendation journal schema_version must be {DURABLE_RECOMMENDATION_JOURNAL_SCHEMA_VERSION}"
+                ));
+            }
+            validate_durable_records(&file.records)?;
+            file.records
+        } else {
+            Vec::new()
+        };
+        Ok(Self { path, records })
+    }
+
+    pub(crate) fn recover_record(&self, sequence: u64) -> Option<&DurableRecommendationRecordV1> {
+        self.records
+            .iter()
+            .find(|record| record.sequence == sequence)
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        let file = DurableRecommendationJournalFileV1 {
+            schema_version: DURABLE_RECOMMENDATION_JOURNAL_SCHEMA_VERSION.to_string(),
+            records: self.records.clone(),
+        };
+        let bytes = serde_json::to_vec(&file)
+            .map_err(|error| format!("serialize recommendation journal: {error}"))?;
+        durable_atomic_write(&self.path, &bytes)
+    }
+
+    fn record_matches_identity(
+        record: &DurableRecommendationRecordV1,
+        sequence: u64,
+        decision: &VerificationAllocationDecisionV1,
+        decision_digest: &str,
+        command_line: &str,
+        commitment_digest: &str,
+    ) -> bool {
+        record.sequence == sequence
+            && record.subject_id == decision.subject_id
+            && record.command_line == command_line
+            && record.decision_digest == decision_digest
+            && record.commitment_digest == commitment_digest
+    }
+}
+
+impl RecommendationCommitSink for DurableRecommendationJournal {
+    fn commit_recommendation(
+        &mut self,
+        sequence: u64,
+        decision: &VerificationAllocationDecisionV1,
+        decision_digest: &str,
+        command_line: &str,
+    ) -> Result<String, String> {
+        let commitment_digest =
+            recommendation_commitment_digest(decision_digest, decision, command_line);
+        if let Some(existing) = self.recover_record(sequence) {
+            if Self::record_matches_identity(
+                existing,
+                sequence,
+                decision,
+                decision_digest,
+                command_line,
+                &commitment_digest,
+            ) {
+                return Ok(existing.commitment_digest.clone());
+            }
+            return Err(format!(
+                "recommendation journal sequence {sequence} already bound to a different identity"
+            ));
+        }
+        self.records.push(DurableRecommendationRecordV1 {
+            sequence,
+            subject_id: decision.subject_id.clone(),
+            command_line: command_line.to_string(),
+            decision: decision.clone(),
+            decision_digest: decision_digest.to_string(),
+            commitment_digest: commitment_digest.clone(),
+        });
+        match self.persist() {
+            Ok(()) => Ok(commitment_digest),
+            Err(error) => {
+                self.records.pop();
+                Err(error)
+            }
+        }
+    }
+
+    fn committed_count(&self) -> usize {
+        self.records.len()
+    }
+}
+
+static DURABLE_ATOMIC_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn durable_atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "create recommendation journal directory `{}`: {error}",
+                parent.display()
+            )
+        })?;
+    }
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_nanos())
+        .unwrap_or(0);
+    let counter = DURABLE_ATOMIC_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = if let Some(parent) = path.parent() {
+        parent.join(format!(
+            ".{}.{}.{}.{}.tmp",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("journal"),
+            std::process::id(),
+            counter,
+            nonce
+        ))
+    } else {
+        PathBuf::from(format!(
+            ".{}.{}.{}.{}.tmp",
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("journal"),
+            std::process::id(),
+            counter,
+            nonce
+        ))
+    };
+    let write_result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|error| format!("create temp journal `{}`: {error}", temp.display()))?;
+        file.write_all(bytes)
+            .map_err(|error| format!("write temp journal `{}`: {error}", temp.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("sync temp journal `{}`: {error}", temp.display()))?;
+        fs::rename(&temp, path).map_err(|error| {
+            format!(
+                "publish recommendation journal `{}`: {error}",
+                path.display()
+            )
+        })
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+
+    #[cfg(unix)]
+    {
+        let sync_parent = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        if let Ok(dir) = fs::File::open(&sync_parent) {
+            let _ = dir.sync_all();
+        }
+    }
+
+    Ok(())
 }
 
 struct OptionsCleanupObserver<'a> {
@@ -228,6 +509,7 @@ pub(crate) struct VerificationAllocationShadowRunOptionsV1 {
     pub expected_tool_identity: String,
     pub cleanup_succeeds: bool,
     pub cleanup_residue: Vec<String>,
+    pub journal_path: Option<PathBuf>,
 }
 
 impl Default for VerificationAllocationShadowRunOptionsV1 {
@@ -236,6 +518,7 @@ impl Default for VerificationAllocationShadowRunOptionsV1 {
             expected_tool_identity: String::new(),
             cleanup_succeeds: true,
             cleanup_residue: Vec::new(),
+            journal_path: None,
         }
     }
 }
@@ -414,10 +697,11 @@ pub(crate) fn validate_recommendation_precedes_execution(
 pub(crate) fn execute_verification_allocation_shadow_with_parts<
     A: ShadowCommandAdapter,
     C: ShadowCleanupObserver,
+    S: RecommendationCommitSink,
 >(
     manifest: &VerificationAllocationShadowManifestV1,
     adapter: &A,
-    commit_sink: &mut InMemoryRecommendationJournal,
+    commit_sink: &mut S,
     cleanup: &C,
     options: &VerificationAllocationShadowRunOptionsV1,
 ) -> Result<VerificationAllocationShadowReceiptV1, String> {
@@ -431,6 +715,7 @@ pub(crate) fn execute_verification_allocation_shadow_with_parts<
     let manifest_digest = manifest_semantic_digest(manifest);
     let mut subject_rows = Vec::with_capacity(manifest.subjects.len());
     let mut sequence = 0_u64;
+    let mut commitments_this_run = 0_u64;
 
     for entry in &manifest.subjects {
         sequence += 1;
@@ -439,7 +724,10 @@ pub(crate) fn execute_verification_allocation_shadow_with_parts<
 
         let decision = recommend_action(&manifest.policy, &entry.evidence);
         let digest = decision_digest(&decision);
-        let commitment_digest = commit_sink.commit_recommendation(sequence, &decision, &digest)?;
+        let command_line = entry.full_verification_command.clone();
+        let commitment_digest =
+            commit_sink.commit_recommendation(sequence, &decision, &digest, &command_line)?;
+        commitments_this_run += 1;
         let recommendation = CommittedRecommendationV1 {
             sequence,
             decision,
@@ -449,7 +737,7 @@ pub(crate) fn execute_verification_allocation_shadow_with_parts<
         };
 
         let observation = adapter.run(
-            &entry.full_verification_command,
+            &command_line,
             &manifest.working_directory,
             &manifest.tool_identity,
         );
@@ -501,10 +789,26 @@ pub(crate) fn execute_verification_allocation_shadow_with_parts<
     for row in &receipt.subjects {
         validate_recommendation_precedes_execution(row)?;
     }
-    if commit_sink.committed_digests.len() != manifest.subjects.len() {
+    if commitments_this_run != manifest.subjects.len() as u64 {
         return Err("recommendation journal missing committed subjects".to_string());
     }
     Ok(receipt)
+}
+
+fn execute_verification_allocation_shadow_with_sink<S: RecommendationCommitSink>(
+    manifest: &VerificationAllocationShadowManifestV1,
+    adapter: &impl ShadowCommandAdapter,
+    commit_sink: &mut S,
+    options: &VerificationAllocationShadowRunOptionsV1,
+) -> Result<VerificationAllocationShadowReceiptV1, String> {
+    let cleanup = OptionsCleanupObserver { options };
+    execute_verification_allocation_shadow_with_parts(
+        manifest,
+        adapter,
+        commit_sink,
+        &cleanup,
+        options,
+    )
 }
 
 pub(crate) fn execute_verification_allocation_shadow<A: ShadowCommandAdapter>(
@@ -512,15 +816,17 @@ pub(crate) fn execute_verification_allocation_shadow<A: ShadowCommandAdapter>(
     adapter: &A,
     options: &VerificationAllocationShadowRunOptionsV1,
 ) -> Result<VerificationAllocationShadowReceiptV1, String> {
+    if let Some(path) = options.journal_path.as_ref() {
+        let mut commit_sink = DurableRecommendationJournal::open(path)?;
+        return execute_verification_allocation_shadow_with_sink(
+            manifest,
+            adapter,
+            &mut commit_sink,
+            options,
+        );
+    }
     let mut commit_sink = InMemoryRecommendationJournal::default();
-    let cleanup = OptionsCleanupObserver { options };
-    execute_verification_allocation_shadow_with_parts(
-        manifest,
-        adapter,
-        &mut commit_sink,
-        &cleanup,
-        options,
-    )
+    execute_verification_allocation_shadow_with_sink(manifest, adapter, &mut commit_sink, options)
 }
 
 pub(crate) fn execute_verification_allocation_shadow_with_retry<A: ShadowCommandAdapter>(
@@ -529,15 +835,26 @@ pub(crate) fn execute_verification_allocation_shadow_with_retry<A: ShadowCommand
     options: &VerificationAllocationShadowRunOptionsV1,
     retry_same_command: bool,
 ) -> Result<VerificationAllocationShadowReceiptV1, String> {
-    let mut commit_sink = InMemoryRecommendationJournal::default();
-    let cleanup = OptionsCleanupObserver { options };
-    let mut receipt = execute_verification_allocation_shadow_with_parts(
-        manifest,
-        adapter,
-        &mut commit_sink,
-        &cleanup,
-        options,
-    )?;
+    let mut receipt = match options.journal_path.as_ref() {
+        Some(path) => {
+            let mut commit_sink = DurableRecommendationJournal::open(path)?;
+            execute_verification_allocation_shadow_with_sink(
+                manifest,
+                adapter,
+                &mut commit_sink,
+                options,
+            )?
+        }
+        None => {
+            let mut commit_sink = InMemoryRecommendationJournal::default();
+            execute_verification_allocation_shadow_with_sink(
+                manifest,
+                adapter,
+                &mut commit_sink,
+                options,
+            )?
+        }
+    };
     if receipt.subjects.is_empty() {
         return Err("retry requires at least one subject".to_string());
     }
@@ -588,6 +905,8 @@ mod shadow_semantics {
         EvidenceStrengthV1, RuleAdmissionStatusV1, VERIFICATION_ALLOCATION_POLICY_SCHEMA_VERSION,
         VerificationAllocationRuleV1, policy_semantic_digest,
     };
+    use std::cell::Cell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct ScriptShadowAdapter {
         outcomes: std::collections::BTreeMap<String, ShadowCommandObservationV1>,
@@ -1016,6 +1335,7 @@ mod shadow_semantics {
             expected_tool_identity: manifest.tool_identity.clone(),
             cleanup_succeeds: false,
             cleanup_residue: vec!["tmp/shadow-artifact".to_string()],
+            ..Default::default()
         };
         let receipt = execute_verification_allocation_shadow(
             &manifest,
@@ -1151,6 +1471,315 @@ mod shadow_semantics {
         )?;
         assert_eq!(receipt.subjects[0].full_verification.exit_code, Some(127));
         assert_eq!(receipt.subjects[0].recommendation.sequence, 1_u64);
+        Ok(())
+    }
+
+    struct RunCountingAdapter {
+        runs: AtomicUsize,
+    }
+
+    impl RunCountingAdapter {
+        fn new() -> Self {
+            Self {
+                runs: AtomicUsize::new(0),
+            }
+        }
+
+        fn runs(&self) -> usize {
+            self.runs.load(Ordering::SeqCst)
+        }
+    }
+
+    impl ShadowCommandAdapter for RunCountingAdapter {
+        fn run(
+            &self,
+            _command: &str,
+            _cwd: &str,
+            _tool_identity: &str,
+        ) -> ShadowCommandObservationV1 {
+            self.runs.fetch_add(1, Ordering::SeqCst);
+            observation(0, "clean")
+        }
+    }
+
+    struct FailingCommitSink;
+
+    impl RecommendationCommitSink for FailingCommitSink {
+        fn commit_recommendation(
+            &mut self,
+            _sequence: u64,
+            _decision: &VerificationAllocationDecisionV1,
+            _decision_digest: &str,
+            _command_line: &str,
+        ) -> Result<String, String> {
+            Err("durable commit rejected".to_string())
+        }
+
+        fn committed_count(&self) -> usize {
+            0
+        }
+    }
+
+    struct JournalBeforeRunAdapter {
+        journal_path: PathBuf,
+        subject_sequence: u64,
+        saw_journal_before_run: Cell<bool>,
+    }
+
+    impl ShadowCommandAdapter for JournalBeforeRunAdapter {
+        fn run(
+            &self,
+            _command: &str,
+            _cwd: &str,
+            _tool_identity: &str,
+        ) -> ShadowCommandObservationV1 {
+            let committed = match DurableRecommendationJournal::open(&self.journal_path) {
+                Ok(journal) => journal
+                    .recover_record(self.subject_sequence)
+                    .is_some_and(|record| !record.commitment_digest.is_empty()),
+                Err(_) => false,
+            };
+            self.saw_journal_before_run.set(committed);
+            observation(0, "clean")
+        }
+    }
+
+    fn temp_journal_path(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "ripr-shadow-journal-{name}-{}.json",
+            std::process::id()
+        ))
+    }
+
+    fn durable_options(
+        manifest: &VerificationAllocationShadowManifestV1,
+        journal_path: PathBuf,
+    ) -> VerificationAllocationShadowRunOptionsV1 {
+        VerificationAllocationShadowRunOptionsV1 {
+            expected_tool_identity: manifest.tool_identity.clone(),
+            journal_path: Some(journal_path),
+            ..Default::default()
+        }
+    }
+
+    fn single_subject_manifest(command: &str) -> VerificationAllocationShadowManifestV1 {
+        sample_manifest(vec![entry_with_command("subject-a", command)])
+    }
+
+    #[test]
+    fn durable_commit_survives_restart_and_idempotent_recovery() -> Result<(), String> {
+        let journal_path = temp_journal_path("restart");
+        let _ = fs::remove_file(&journal_path);
+        let manifest = single_subject_manifest("cmd-a");
+        let options = durable_options(&manifest, journal_path.clone());
+        let adapter = RunCountingAdapter::new();
+        let receipt = execute_verification_allocation_shadow(&manifest, &adapter, &options)?;
+        let first_digest = receipt.subjects[0].recommendation.commitment_digest.clone();
+
+        let reopened = DurableRecommendationJournal::open(&journal_path)?;
+        assert_eq!(reopened.committed_count(), 1);
+        let recovered = reopened
+            .recover_record(1)
+            .ok_or_else(|| "expected recovered commitment".to_string())?;
+        assert_eq!(recovered.commitment_digest, first_digest);
+        assert_eq!(recovered.command_line, "cmd-a");
+
+        let mut sink = DurableRecommendationJournal::open(&journal_path)?;
+        let decision = recommend_action(&manifest.policy, &manifest.subjects[0].evidence);
+        let digest = decision_digest(&decision);
+        let again = sink.commit_recommendation(1, &decision, &digest, "cmd-a")?;
+        assert_eq!(again, first_digest);
+        assert_eq!(sink.committed_count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn durable_commit_persists_before_adapter_run() -> Result<(), String> {
+        let journal_path = temp_journal_path("before-run");
+        let _ = fs::remove_file(&journal_path);
+        let manifest = single_subject_manifest("cmd-a");
+        let adapter = JournalBeforeRunAdapter {
+            journal_path: journal_path.clone(),
+            subject_sequence: 1,
+            saw_journal_before_run: Cell::new(false),
+        };
+        let options = durable_options(&manifest, journal_path);
+        execute_verification_allocation_shadow(&manifest, &adapter, &options)?;
+        assert!(adapter.saw_journal_before_run.get());
+        Ok(())
+    }
+
+    #[test]
+    fn commit_failure_prevents_adapter_run() -> Result<(), String> {
+        let manifest = single_subject_manifest("cmd-a");
+        let adapter = RunCountingAdapter::new();
+        let cleanup = OptionsCleanupObserver {
+            options: &VerificationAllocationShadowRunOptionsV1::default(),
+        };
+        let mut sink = FailingCommitSink;
+        if execute_verification_allocation_shadow_with_parts(
+            &manifest,
+            &adapter,
+            &mut sink,
+            &cleanup,
+            &VerificationAllocationShadowRunOptionsV1 {
+                expected_tool_identity: manifest.tool_identity.clone(),
+                ..Default::default()
+            },
+        )
+        .is_ok()
+        {
+            return Err("expected commit failure to stop shadow execution".to_string());
+        }
+        assert_eq!(adapter.runs(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn commitment_digest_binds_decision_subject_and_command() -> Result<(), String> {
+        let manifest = single_subject_manifest("cmd-a");
+        let decision = recommend_action(&manifest.policy, &manifest.subjects[0].evidence);
+        let digest = decision_digest(&decision);
+        let first = recommendation_commitment_digest(&digest, &decision, "cmd-a");
+        let other_command = recommendation_commitment_digest(&digest, &decision, "cmd-b");
+        let mut other_subject = decision.clone();
+        other_subject.subject_id = "subject-b".to_string();
+        let other_subject_digest = decision_digest(&other_subject);
+        let other_subject_commitment =
+            recommendation_commitment_digest(&other_subject_digest, &other_subject, "cmd-a");
+        if first == other_command || first == other_subject_commitment {
+            return Err("commitment digest must bind decision, subject, and command".to_string());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn commitment_digest_avoids_pipe_delimiter_ambiguity() -> Result<(), String> {
+        let manifest = single_subject_manifest("cmd-a");
+        let decision = recommend_action(&manifest.policy, &manifest.subjects[0].evidence);
+        let digest = decision_digest(&decision);
+        let piped = recommendation_commitment_digest(&digest, &decision, "cargo test -p a|b");
+        let distinct = recommendation_commitment_digest(&digest, &decision, "cargo test -p a");
+        if piped == distinct {
+            return Err(
+                "pipe-containing command must not collapse commitment identity".to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn durable_journal_rejects_conflicting_identity_at_same_sequence() -> Result<(), String> {
+        let journal_path = temp_journal_path("conflict");
+        let _ = fs::remove_file(&journal_path);
+        let manifest = single_subject_manifest("cmd-a");
+        let decision = recommend_action(&manifest.policy, &manifest.subjects[0].evidence);
+        let digest = decision_digest(&decision);
+        let mut sink = DurableRecommendationJournal::open(&journal_path)?;
+        let _ = sink.commit_recommendation(1, &decision, &digest, "cmd-a")?;
+        if sink
+            .commit_recommendation(1, &decision, &digest, "cmd-b")
+            .is_ok()
+        {
+            return Err("expected conflicting command identity rejection".to_string());
+        }
+        Ok(())
+    }
+
+    fn journal_path_with_unwritable_parent(name: &str) -> PathBuf {
+        let parent = std::env::temp_dir().join(format!(
+            "ripr-shadow-journal-parent-{name}-{}.file",
+            std::process::id()
+        ));
+        let _ = fs::write(&parent, b"blocks-create-dir");
+        parent.join("journal.json")
+    }
+
+    #[test]
+    fn durable_commit_persist_failure_leaves_count_unchanged_and_retry_fails() -> Result<(), String>
+    {
+        let journal_path = journal_path_with_unwritable_parent("persist-fail");
+        let _ = fs::remove_file(&journal_path);
+        let manifest = single_subject_manifest("cmd-a");
+        let decision = recommend_action(&manifest.policy, &manifest.subjects[0].evidence);
+        let digest = decision_digest(&decision);
+        let mut sink = DurableRecommendationJournal::open(&journal_path)?;
+        if sink
+            .commit_recommendation(1, &decision, &digest, "cmd-a")
+            .is_ok()
+        {
+            return Err("expected persist failure for journal with unwritable parent".to_string());
+        }
+        assert_eq!(sink.committed_count(), 0);
+        if sink
+            .commit_recommendation(1, &decision, &digest, "cmd-a")
+            .is_ok()
+        {
+            return Err("retry after failed persist must not falsely succeed".to_string());
+        }
+        assert!(!journal_path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn durable_journal_rejects_tampered_record_on_reopen() -> Result<(), String> {
+        let journal_path = temp_journal_path("tampered");
+        let _ = fs::remove_file(&journal_path);
+        let manifest = single_subject_manifest("cmd-a");
+        let decision = recommend_action(&manifest.policy, &manifest.subjects[0].evidence);
+        let digest = decision_digest(&decision);
+        let mut sink = DurableRecommendationJournal::open(&journal_path)?;
+        let _ = sink.commit_recommendation(1, &decision, &digest, "cmd-a")?;
+        let mut bytes =
+            fs::read(&journal_path).map_err(|error| format!("read committed journal: {error}"))?;
+        let payload = String::from_utf8_lossy(&bytes);
+        let tampered = payload.replace(
+            &sink
+                .recover_record(1)
+                .ok_or_else(|| "missing committed record".to_string())?
+                .commitment_digest,
+            "sha256:tamperedcommitmentdigestdeadbeef00000000000000000000",
+        );
+        if tampered == payload {
+            return Err("expected tamper to rewrite commitment_digest".to_string());
+        }
+        bytes = tampered.into_bytes();
+        durable_atomic_write(&journal_path, &bytes)?;
+        if DurableRecommendationJournal::open(&journal_path).is_ok() {
+            return Err("expected tampered journal rejection on reopen".to_string());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn durable_journal_retains_all_commits_after_partial_shadow_run() -> Result<(), String> {
+        let journal_path = temp_journal_path("two-subject");
+        let _ = fs::remove_file(&journal_path);
+        let manifest = sample_manifest(vec![
+            entry_with_command("subject-a", "cmd-a"),
+            entry_with_command("subject-b", "cmd-b"),
+        ]);
+        let first_subject = single_subject_manifest("cmd-a");
+        let adapter = SequentialShadowAdapter::new(&[]);
+        let options = durable_options(&first_subject, journal_path.clone());
+        execute_verification_allocation_shadow(&first_subject, &adapter, &options)?;
+
+        let second = &manifest.subjects[1];
+        let decision = recommend_action(&manifest.policy, &second.evidence);
+        let digest = decision_digest(&decision);
+        let mut sink = DurableRecommendationJournal::open(&journal_path)?;
+        sink.commit_recommendation(2, &decision, &digest, "cmd-b")?;
+
+        let journal = DurableRecommendationJournal::open(&journal_path)?;
+        assert_eq!(journal.committed_count(), 2);
+        let first = journal
+            .recover_record(1)
+            .ok_or_else(|| "expected first subject commitment after partial run".to_string())?;
+        assert_eq!(first.command_line, "cmd-a");
+        let second_record = journal
+            .recover_record(2)
+            .ok_or_else(|| "expected second subject commitment after partial run".to_string())?;
+        assert_eq!(second_record.command_line, "cmd-b");
         Ok(())
     }
 }

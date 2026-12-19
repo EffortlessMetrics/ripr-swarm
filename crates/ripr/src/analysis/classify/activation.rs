@@ -98,6 +98,9 @@ pub(in crate::analysis) fn activation_and_boundary_input(
     workspace_complete: bool,
     value_facts: Option<&TestValueFacts>,
 ) -> ActivationWithBoundaryInput {
+    let settled = settled_owner_call_views(owner_fn, related_tests, index);
+    let settled_refs = settled.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    let related_tests = settled_refs.as_slice();
     let mut observed_values = related_tests
         .iter()
         .flat_map(|test| match value_facts {
@@ -155,6 +158,64 @@ pub(in crate::analysis) fn activation_and_boundary_input(
         literal_length_boundary: None,
         slice_counter_boundary: None,
     }
+}
+
+/// #19638: each related test as the activation readers see it. For an owner
+/// declared in an `impl` or `trait` block, a captured call of the owner's
+/// name counts as an owner call only where every spelling of that name on its
+/// line settles on the owner
+/// ([`text_calls_only_owner`](super::call_identity::text_calls_only_owner):
+/// a method call, or a type path that names the owner's self type). A bare `check(10)` of the test file's own `fn check`,
+/// or `L::check(10)` on another type, names another function, so its
+/// arguments are no input of the owner. Such calls are dropped from that
+/// test's view; a test with none is borrowed unchanged. Free and local owners
+/// keep today's reading (their bare and module-qualified spellings have their
+/// own identity rules), as does an owner whose container is not established.
+fn settled_owner_call_views<'t>(
+    owner_fn: Option<&FunctionSummary>,
+    related_tests: &[&'t TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Vec<std::borrow::Cow<'t, TestSummary>> {
+    use crate::analysis::facts::FunctionContainer;
+    let owner = owner_fn.filter(|owner| {
+        !owner.name.is_empty()
+            && matches!(
+                owner.item.container,
+                FunctionContainer::Inherent { .. }
+                    | FunctionContainer::TraitImpl { .. }
+                    | FunctionContainer::Trait { .. }
+            )
+    });
+    related_tests
+        .iter()
+        .map(|&test| {
+            let Some(owner) = owner else {
+                return std::borrow::Cow::Borrowed(test);
+            };
+            let unsettled = |call: &crate::analysis::facts::CallFact| {
+                call.name == owner.name
+                    && (!super::call_identity::text_calls_only_owner(
+                        index, owner, test, &call.text,
+                    ) || super::related_tests::method_calls_name_a_rival_receiver(
+                        index, owner, &call.text,
+                    ))
+            };
+            if !test.body_calls().any(unsettled) {
+                return std::borrow::Cow::Borrowed(test);
+            }
+            let mut view = test.clone();
+            view.calls = crate::analysis::facts::SharedFactSlice::from_vec(
+                test.calls
+                    .iter()
+                    .filter(|call| {
+                        !(test.start_line..=test.end_line).contains(&call.line) || !unsettled(call)
+                    })
+                    .cloned()
+                    .collect(),
+            );
+            std::borrow::Cow::Owned(view)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3665,6 +3726,101 @@ fn observed_input_separates_threshold_move(
     .any(separates)
 }
 
+/// The exact integer inputs of the compared parameter, read from unqualified
+/// owner calls in the related tests, that the old and the new comparison
+/// treat differently. Empty when the left operand is not an owner parameter
+/// or may be rebound before the comparison.
+fn observed_separating_inputs(
+    moved: &moved_threshold::ThresholdMove,
+    view: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+) -> Vec<i128> {
+    let new_left = moved.left.clone();
+    let parameters = function_parameters(owner);
+    if !parameters.contains(&new_left)
+        || parameter_may_be_rebound(owner, &new_left, view.location.line)
+    {
+        return Vec::new();
+    }
+    // Only unqualified owner calls count: `rival::thr(101)` or `x.thr(101)`
+    // may be another function, so a qualified call is never a separating
+    // input. Helper-transferred rows are not read.
+    let call_pattern = format!("{}(", owner.name);
+    owner_call_parameter_values_where(
+        related_tests,
+        &owner.name,
+        is_free(owner),
+        &parameters,
+        |_, call| {
+            call.text.match_indices(&call_pattern).all(|(start, _)| {
+                !call.text[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch == ':' || ch == '.')
+            })
+        },
+        &ReceiverParameters::none(),
+    )
+    .iter()
+    .filter_map(|row| parameter_value(row, &new_left))
+    .filter_map(|cell| moved_threshold::plain_integer(&cell.value))
+    .filter(|value| moved.separates(*value))
+    .collect()
+}
+
+/// The probe to read a moved threshold's boundary from (#19067): the new
+/// comparison with its threshold replaced by an input the old and the new
+/// line treat differently, so the equality reading asks for a row that
+/// tells them apart instead of a row at the new threshold. When a related
+/// test already calls the owner with a separating input, the smallest such
+/// input is the value read; otherwise it is the one
+/// [`moved_threshold::ThresholdMove::separating_input`] names.
+///
+/// `old_line` and `new_line` are the owner's only changed line as the diff
+/// gives it. The reading applies only when that line differs in the
+/// comparison alone: with any other edit on the line or in the owner
+/// (`if t > 200 { return t / 5; }`), the branches may agree on a separating
+/// input, so an input that separates the comparisons proves nothing.
+///
+/// None unless the probe is a predicate, the left operand is an owner
+/// parameter that is not rebound, and the edit is a moved threshold. An
+/// operator-only edit and a rewrite that agrees on every integer
+/// (`amount >= 100` -> `amount > 99`) keep the equality reading.
+pub(in crate::analysis) fn moved_threshold_boundary_probe(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    old_line: &str,
+    new_line: &str,
+) -> Option<Probe> {
+    if !matches!(probe.family, ProbeFamily::Predicate) {
+        return None;
+    }
+    let before = probe.before.as_deref()?;
+    let (old_comparison, new_comparison) = (before.trim(), probe.expression.trim());
+    if old_comparison.is_empty()
+        || old_line.matches(old_comparison).count() != 1
+        || old_line.replacen(old_comparison, new_comparison, 1) != new_line
+    {
+        return None;
+    }
+    let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
+    let named = moved.separating_input()?;
+    if !function_parameters(owner).contains(&moved.left)
+        || parameter_may_be_rebound(owner, &moved.left, probe.location.line)
+    {
+        return None;
+    }
+    let value = observed_separating_inputs(&moved, probe, owner, related_tests)
+        .into_iter()
+        .min()
+        .unwrap_or(named);
+    let mut stand_in = probe.clone();
+    stand_in.expression = moved.comparison_at(value);
+    Some(stand_in)
+}
+
 #[allow(
     clippy::too_many_arguments,
     reason = "the shared evidence inputs plus the unresolved-boundary reason computed on the same pass"
@@ -5771,6 +5927,9 @@ pub(in crate::analysis) struct UnenteredIfBlock {
     /// The literal inputs the tests pass at that parameter, sorted and
     /// deduplicated.
     pub(in crate::analysis) inputs: Vec<String>,
+    /// The seam follows an early-returning `if` that every input takes
+    /// (#18657), rather than sitting inside an unentered block.
+    pub(in crate::analysis) after_early_return: bool,
 }
 
 /// #18636: the `if` twin of [`repo_seam_enclosing_arms_selected`]. A seam on
@@ -5789,7 +5948,10 @@ pub(in crate::analysis) struct UnenteredIfBlock {
 /// reach the owner through a helper, an owner that may run again from inside
 /// its own call or is named outside the related tests' calls, or an unread
 /// block shape answers `None`: the seam keeps the activation the owner call
-/// gave it.
+/// gave it. #18657 reads a seam after `if <condition> { return ..; }` in the
+/// same block the same way, through
+/// [`super::arm_selection::GuardEntry::establish_after_early_return`]: every
+/// call input must take that return.
 pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
     file: &std::path::Path,
     line: usize,
@@ -5798,29 +5960,40 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<UnenteredIfBlock> {
     let probe = repo_seam_arm_probe(file, line, owner)?;
-    // The cheap text read first: most seams sit in no readable `if` block.
-    let guard =
-        super::arm_selection::GuardEntry::establish_enclosing_branch(&probe, owner, |name| {
-            super::arm_selection::named_integer_bound(index, owner, name)
-        })?;
+    // The cheap text reads first: most seams sit in no readable `if` block
+    // and follow no readable early return.
+    let resolve = |name: &str| super::arm_selection::named_integer_bound(index, owner, name);
+    let guards = [
+        super::arm_selection::GuardEntry::establish_enclosing_branch(&probe, owner, resolve),
+        // #18657: a seam after `if <condition> { return ..; }` in the same
+        // block runs only when the condition does not hold.
+        super::arm_selection::GuardEntry::establish_after_early_return(&probe, owner, resolve),
+    ];
+    if guards.iter().all(Option::is_none) {
+        return None;
+    }
     let unique = arm_reading_owner_identity(owner, index)?;
     let context =
         super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
-    let mut inputs = Vec::new();
-    let mut read_any = false;
-    for test in related_tests {
-        if test_may_be_ignored(test)
-            || test.attrs.iter().any(|attr| attr.contains("should_panic"))
-            || !arm_reading_test_names_owner(&context, index, owner, test, unique, false)
-        {
-            continue;
+    let read_guard = |guard: &super::arm_selection::GuardEntry| {
+        let mut inputs = Vec::new();
+        let mut read_any = false;
+        for test in related_tests {
+            if test_may_be_ignored(test)
+                || test.attrs.iter().any(|attr| attr.contains("should_panic"))
+                || !arm_reading_test_names_owner(&context, index, owner, test, unique, false)
+            {
+                continue;
+            }
+            inputs.extend(guard.unentered_inputs(test)?);
+            read_any = true;
         }
-        inputs.extend(guard.unentered_inputs(test)?);
-        read_any = true;
-    }
-    if !read_any || inputs.is_empty() {
-        return None;
-    }
+        (read_any && !inputs.is_empty()).then_some(inputs)
+    };
+    let (guard, mut inputs) = guards
+        .into_iter()
+        .flatten()
+        .find_map(|guard| read_guard(&guard).map(|inputs| (guard, inputs)))?;
     // The same indirect-entry refusals as `unselected_match_arm` (#18656
     // review): a related test that reaches the owner through a helper (or
     // an unread macro) may pass an entering input no read call shows, and
@@ -5848,6 +6021,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
         block: guard.block(),
         parameter: guard.parameter().to_string(),
         inputs,
+        after_early_return: guard.follows_early_return(),
     })
 }
 
@@ -13663,6 +13837,11 @@ mod earlier_exit;
 mod method_hop_rows;
 #[cfg(test)]
 mod receiver_boundary;
+
+mod moved_threshold;
+
+#[cfg(test)]
+mod moved_threshold_tests;
 
 #[cfg(test)]
 mod rebinding_scan;

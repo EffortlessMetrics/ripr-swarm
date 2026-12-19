@@ -1,0 +1,20 @@
+{
+  "id": "rust_moved_threshold_separating_row_control",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_moved_threshold_separating_row_control",
+  "vector": "moved_comparison_threshold_tested_at_a_separating_input_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
