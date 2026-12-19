@@ -766,6 +766,7 @@ impl ClassifiedProbeEvidence {
                     ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
                 receiver_constructors: receiver_constructors.as_ref(),
+                index: Some(context.index),
             },
             owner_has_other_callers,
             assertion_rebinding,
@@ -1289,8 +1290,17 @@ impl ClassifiedProbeEvidence {
         let sibling_exclusion_admitted = |test: &TestSummary, assertion: &OracleFact| {
             pin_syntax.admits_assertion_context(test, assertion, context.index)
         };
-        let owner_return_pin = context
+        let resolved_owner = context
             .owner_fn
+            .or_else(|| super::owner::resolve_owner_function(context.probe, context.index));
+        let tuple_rule6_withhold_pin = resolved_owner.and_then(|owner| {
+            OwnerReturnPin::establish_tuple_rule6_token_withhold(
+                context.probe,
+                owner,
+                context.index,
+            )
+        });
+        let owner_return_pin = resolved_owner
             .and_then(|owner| {
                 use crate::analysis::probes::WholeFunctionArm;
                 // A repeated arm value is placed by the parser's arm column
@@ -1308,7 +1318,8 @@ impl ClassifiedProbeEvidence {
                     context.index,
                     old,
                     context.owner_file_changed_lines.as_deref(),
-                )?;
+                );
+                let pin = pin?;
                 // #14387: a closed guard-return pin needs the actual old owner.
                 // A single paired replacement reconstructs it from the diff.
                 pin.with_closed_guard_old_owner(
@@ -1330,7 +1341,7 @@ impl ClassifiedProbeEvidence {
                 let sole_change = context
                     .owner_sole_change
                     .as_deref()
-                    .zip(context.owner_fn)
+                    .zip(resolved_owner)
                     .and_then(|(old, owner)| {
                         let line = context.probe.location.line.checked_sub(owner.start_line)?;
                         Some((old, owner.body.lines().nth(line)?))
@@ -1591,29 +1602,40 @@ impl ClassifiedProbeEvidence {
                     if witness.limitations.iter().any(|limit| limit == "result_map_callback_payload")
             );
         let direct_owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
-            owner_return_pin.as_ref().is_some_and(|pin| {
-                pin.admits(
-                    test,
-                    assertion,
-                    context.index,
-                    &|file, name| {
-                        context.index.files().get(file).is_some_and(|facts| {
-                            context.test_file_imports_foreign_callee_name(file, &facts.source, name)
-                        })
-                    },
-                    pin_syntax,
-                ) || pin.admits_claims_payload_eq(
-                    test,
-                    assertion,
-                    context.index,
-                    &|file, name| {
-                        context.index.files().get(file).is_some_and(|facts| {
-                            context.test_file_imports_foreign_callee_name(file, &facts.source, name)
-                        })
-                    },
-                    pin_syntax,
-                )
-            })
+            owner_return_pin
+                .as_ref()
+                .or(tuple_rule6_withhold_pin.as_ref())
+                .is_some_and(|pin| {
+                    pin.admits(
+                        test,
+                        assertion,
+                        context.index,
+                        &|file, name| {
+                            context.index.files().get(file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        pin_syntax,
+                    ) || pin.admits_claims_payload_eq(
+                        test,
+                        assertion,
+                        context.index,
+                        &|file, name| {
+                            context.index.files().get(file).is_some_and(|facts| {
+                                context.test_file_imports_foreign_callee_name(
+                                    file,
+                                    &facts.source,
+                                    name,
+                                )
+                            })
+                        },
+                        pin_syntax,
+                    )
+                })
         };
         let owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             // Refuses every owner-pin route, not only token overlap: none of them
@@ -1890,6 +1912,19 @@ impl ClassifiedProbeEvidence {
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             owner_pin_admits(test, assertion) || inline_arm_reached_pin(test, assertion)
         };
+        let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
+            [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|pin| {
+                    pin.agreeing_tuple_rule6_withholds_token(
+                        test,
+                        assertion,
+                        context.index,
+                        pin_syntax,
+                    )
+                })
+        };
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -1914,6 +1949,7 @@ impl ClassifiedProbeEvidence {
                     owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
                 }),
                 owner_return_pin: &owner_return_pin_admits,
+                agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
                 owner_return_pin_required: map_callback_pin_required,
                 wrapper_return_pin: &|test, assertion| {

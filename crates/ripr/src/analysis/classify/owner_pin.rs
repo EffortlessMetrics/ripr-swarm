@@ -118,6 +118,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::OnceLock;
 
+fn owner_pin_same_source_file(probe_file: &std::path::Path, owner_file: &std::path::Path) -> bool {
+    probe_file == owner_file
+        || probe_file.ends_with(owner_file)
+        || owner_file.ends_with(probe_file)
+        || owner_pin_source_path_suffix(probe_file) == owner_pin_source_path_suffix(owner_file)
+}
+
+fn owner_pin_source_path_suffix(path: &std::path::Path) -> Option<(String, String)> {
+    let file = path.file_name()?.to_string_lossy().into_owned();
+    let parent = path.parent()?.file_name()?.to_string_lossy().into_owned();
+    Some((parent, file))
+}
+
 /// The owner-side half of the pin, established once per probe.
 pub(in crate::analysis) struct OwnerReturnPin {
     name: String,
@@ -206,6 +219,26 @@ struct TupleChange {
     changed_line: usize,
     before: String,
     self_is_type: bool,
+}
+
+#[derive(Clone, Copy)]
+struct TupleRule6Assert<'a> {
+    test: &'a TestSummary,
+    assertion: &'a OracleFact,
+}
+
+/// The indexed owner body with the probe's changed tail on `changed_line`.
+fn tuple_owner_definition_with_probe_tail(
+    owner: &FunctionSummary,
+    probe: &Probe,
+    changed_line: usize,
+) -> String {
+    let new_line = probe.expression.trim().trim_end_matches(';').trim_end();
+    let mut lines: Vec<&str> = owner.body.lines().collect();
+    if let Some(line) = lines.get_mut(changed_line) {
+        *line = new_line;
+    }
+    lines.join("\n")
 }
 
 /// A file's `std`/`core`-rooted `assert_eq!` paths and, for the rooted
@@ -6259,6 +6292,78 @@ impl OwnerReturnPin {
         Self::establish_for_diff(probe, owner, index, None, None)
     }
 
+    /// #19602: a tuple-rule-6 token withhold pin when the full return pin
+    /// refuses to establish (for example the indexed owner body still
+    /// carries the base-side tail while the probe names the changed tail).
+    pub(in crate::analysis) fn establish_tuple_rule6_token_withhold(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        index: &RustIndex,
+    ) -> Option<Self> {
+        // #19602: a `*`→`+` rewrite inside `Money(a.0 * b.0)` is classified as
+        // `call_deletion` even though tuple rule 6 reads it as agreeing literal
+        // operands on the owner's one-field return.
+        if !matches!(
+            probe.family,
+            ProbeFamily::ReturnValue | ProbeFamily::ErrorPath | ProbeFamily::CallDeletion
+        ) {
+            return None;
+        }
+        let before = probe.before.as_deref()?;
+        let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+        let name = owner.name.as_str();
+        let call = pin_call(owner, index)?;
+        let tuple_projection = tuple_projection_type(owner, probe)?;
+        let type_name = tuple_projection.as_str();
+        let self_is_type = matches!(
+            &owner.item.container,
+            FunctionContainer::Inherent { self_ty } | FunctionContainer::TraitImpl { self_ty, .. }
+                if path_base_name(self_ty) == Some(type_name)
+        );
+        let tuple_change = TupleChange {
+            definition: tuple_owner_definition_with_probe_tail(owner, probe, changed_line),
+            changed_line,
+            before: before.to_string(),
+            self_is_type,
+        };
+        let identity = match call.kind() {
+            CallKind::Bare => super::call_identity::shared_owner_call_identity(index, owner),
+            CallKind::Method | CallKind::Associated => None,
+        };
+        Some(Self {
+            name: name.to_string(),
+            call,
+            path: ReturnPathGate::Any,
+            walked_positions: Vec::new(),
+            returns_bool: false,
+            returns_scalar: returns_primitive_scalar(owner, index),
+            returns_integer: returns_primitive_scalar(owner, index)
+                && declared_return_type(&owner.body)
+                    .is_some_and(|returned| INTEGER_TYPES.contains(&returned.as_str())),
+            pointer_mask_gate: super::mask_pin::PointerMaskGate::for_owner(
+                &probe.expression,
+                name,
+                &owner.body,
+                index,
+            ),
+            pointer_return_change: None,
+            tuple_projection: Some(tuple_projection),
+            tuple_change: Some(tuple_change),
+            awaited: false,
+            poll_helpers: BTreeSet::new(),
+            drop_plain: true,
+            owner_file: owner.file.clone(),
+            owner_start_line: owner.start_line,
+            trait_scope_by_file: SyncMemo::default(),
+            root_glob_trait: SyncMemo::default(),
+            identity,
+            closed_owner: None,
+            guard_operands: None,
+            skip_current_literal_check: Cell::new(false),
+            err_payload_line: false,
+        })
+    }
+
     /// `owner_file_changed_lines` are the new-side lines the diff adds or
     /// removes in the owner's file, when the diff is at hand (#19662).
     pub(in crate::analysis) fn establish_for_diff(
@@ -6297,7 +6402,10 @@ impl OwnerReturnPin {
         let parser_backed = index
             .files()
             .get(&owner.file)
-            .is_some_and(|facts| !facts.used_lexical_fallback);
+            .is_some_and(|facts| !facts.used_lexical_fallback)
+            || index.files().iter().any(|(path, facts)| {
+                owner_pin_same_source_file(path, &owner.file) && !facts.used_lexical_fallback
+            });
         if !parser_backed {
             return None;
         }
@@ -6532,7 +6640,7 @@ impl OwnerReturnPin {
             .as_deref()
             .zip(probe.before.as_deref())
             .map(|(type_name, before)| TupleChange {
-                definition: owner.body.to_string(),
+                definition: tuple_owner_definition_with_probe_tail(owner, probe, changed_line),
                 changed_line,
                 before: before.to_string(),
                 self_is_type: matches!(
@@ -7109,6 +7217,7 @@ impl OwnerReturnPin {
         projected: bool,
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
+        test: Option<&TestSummary>,
     ) -> bool {
         let (Some(type_name), Some(change)) =
             (self.tuple_projection.as_deref(), &self.tuple_change)
@@ -7116,13 +7225,15 @@ impl OwnerReturnPin {
             return false;
         };
         let Some(owner) = index.functions().iter().find(|function| {
-            function.file == self.owner_file
+            owner_pin_same_source_file(&self.owner_file, &function.file)
                 && function.name == self.name
                 && function.start_line == self.owner_start_line
         }) else {
             return false;
         };
-        let Some(inner) = field_builtin_integer_of(owner, type_name, "0", true, index, syntax)
+        let Some(inner) = field_builtin_integer_of(owner, type_name, "0", false, index, syntax)
+            .or_else(|| field_builtin_integer_of(owner, type_name, "0", true, index, syntax))
+            .or_else(|| lexical_tuple_one_field_builtin_integer(index, &owner.file, type_name))
         else {
             return false;
         };
@@ -7131,6 +7242,8 @@ impl OwnerReturnPin {
             inner,
             self_is_type: change.self_is_type,
         };
+        let lowered = super::owner_value::lower_tuple_call(call, &self.name, type_name)
+            .or_else(|| self.lower_tuple_call_once_bound_operands(call, type_name, test));
         let (Some(closed), Some(lowered)) = (
             super::owner_value::ClosedChange::read_tuple(
                 &change.definition,
@@ -7139,7 +7252,7 @@ impl OwnerReturnPin {
                 &change.before,
                 &tuple,
             ),
-            super::owner_value::lower_tuple_call(call, &self.name, type_name),
+            lowered,
         ) else {
             return false;
         };
@@ -7204,12 +7317,237 @@ impl OwnerReturnPin {
                     .then(|| owner_call_shape(future, name))
                     .flatten()
             }
-            (false, _) => owner_call_shape(operand, name).or_else(|| {
-                matches!(self.path, ReturnPathGate::FixtureReceiver(_))
-                    .then(|| fixture_receiver::FixtureReceiver::inline_call(operand, name))
-                    .flatten()
-            }),
+            (false, _) => owner_call_shape(operand, name)
+                .or_else(|| {
+                    matches!(self.path, ReturnPathGate::FixtureReceiver(_))
+                        .then(|| fixture_receiver::FixtureReceiver::inline_call(operand, name))
+                        .flatten()
+                })
+                .or_else(|| self.operator_tuple_call_shape(operand, name)),
         }
+    }
+
+    /// #19602: when tuple rule 6 would refuse the owner-return pin for this
+    /// assertion (agreeing literal operands on both versions, including
+    /// operator syntax), the shared constructor name must not confirm
+    /// observation through token match alone.
+    pub(in crate::analysis) fn agreeing_tuple_rule6_withholds_token(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        if self.tuple_change.is_none() {
+            return false;
+        }
+        let poll_context = (test.start_line..=test.end_line)
+            .contains(&assertion.line)
+            .then_some((test, index, syntax));
+        if let Some(operands) = assertion_comparison_operands(&assertion.text) {
+            let float_operand = operands.iter().any(|operand| {
+                let operand = operand.trim();
+                let unsigned = operand.strip_prefix('-').unwrap_or(operand).trim_start();
+                operand.ends_with(".0")
+                    && unsigned
+                        .bytes()
+                        .next()
+                        .is_some_and(|first| first.is_ascii_digit())
+            });
+            let (operands, tuple_projected) = match self.projected_operands(operands, index, syntax)
+            {
+                Some(stripped) if !float_operand => (stripped, true),
+                _ => (operands, false),
+            };
+            if self.tuple_rule6_withholds_operands(
+                TupleRule6Assert { test, assertion },
+                poll_context,
+                operands,
+                tuple_projected,
+                index,
+                syntax,
+            ) {
+                return true;
+            }
+        }
+        if let Some(operands) = matches_pin_condition(&assertion.text)
+            .as_deref()
+            .and_then(literal_matches_operands)
+        {
+            let call = operands[0].trim();
+            let expected = operands[1].trim();
+            if self
+                .awaited_call_shape(poll_context, call, &self.name)
+                .is_some()
+                && self.tuple_pin_cannot_notice(
+                    call,
+                    expected,
+                    false,
+                    index,
+                    syntax,
+                    poll_context.map(|(test, _, _)| test),
+                )
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn lower_tuple_call_once_bound_operands(
+        &self,
+        call: &str,
+        type_name: &str,
+        test: Option<&TestSummary>,
+    ) -> Option<String> {
+        let test = test?;
+        let masked = mask_comments_and_strings(call);
+        let prefix = format!("{}(", self.name);
+        let arguments = masked.strip_prefix(&prefix)?.strip_suffix(')')?;
+        let mut operands = Vec::new();
+        let (mut depth, mut start) = (0usize, 0usize);
+        for (at, byte) in arguments.bytes().enumerate() {
+            match byte {
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                b',' if depth == 0 => {
+                    operands.push(arguments[start..at].trim());
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        if !arguments[start..].trim().is_empty() {
+            operands.push(arguments[start..].trim());
+        }
+        let literals: Vec<String> = operands
+            .iter()
+            .map(|operand| {
+                operand
+                    .trim()
+                    .strip_prefix(type_name)
+                    .and_then(|rest| {
+                        rest.trim_start()
+                            .strip_prefix('(')?
+                            .strip_suffix(')')
+                            .map(str::trim)
+                    })
+                    .map(str::to_string)
+                    .or_else(|| {
+                        bound_owner_initializer(test, operand, &self.name)
+                            .or_else(|| {
+                                tuple_rule6_repeated_literal_binding(
+                                    test, operand, type_name, &self.name,
+                                )
+                            })
+                            .and_then(|init| {
+                                init.trim()
+                                    .strip_prefix(type_name)
+                                    .and_then(|rest| {
+                                        rest.trim_start()
+                                            .strip_prefix('(')?
+                                            .strip_suffix(')')
+                                            .map(str::trim)
+                                    })
+                                    .map(str::to_string)
+                            })
+                    })
+            })
+            .collect::<Option<_>>()?;
+        Some(format!("{}({})", self.name, literals.join(", ")))
+    }
+
+    fn tuple_rule6_withholds_operands(
+        &self,
+        context: TupleRule6Assert<'_>,
+        poll_context: Option<(&TestSummary, &RustIndex, &OwnerPinSyntax)>,
+        operands: [&str; 2],
+        tuple_projected: bool,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        [(0usize, 1usize), (1, 0)].into_iter().any(|(at, other)| {
+            let Some(call) =
+                self.tuple_rule6_call_operand_text(context, poll_context, operands[at].trim())
+            else {
+                return false;
+            };
+            self.tuple_pin_cannot_notice(
+                &call,
+                operands[other].trim(),
+                tuple_projected,
+                index,
+                syntax,
+                Some(context.test),
+            )
+        })
+    }
+
+    /// The owner-call text an agreeing-operand comparison reaches (#19602).
+    fn tuple_rule6_call_operand_text(
+        &self,
+        context: TupleRule6Assert<'_>,
+        poll_context: Option<(&TestSummary, &RustIndex, &OwnerPinSyntax)>,
+        operand: &str,
+    ) -> Option<String> {
+        let TupleRule6Assert { test, assertion } = context;
+        if self
+            .awaited_call_shape(poll_context, operand, &self.name)
+            .is_some()
+        {
+            return Some(operand.to_string());
+        }
+        let binding_name = operand
+            .trim()
+            .strip_suffix(".0")
+            .map(str::trim)
+            .unwrap_or(operand);
+        if let Some(initializer) =
+            tuple_rule6_bound_owner_initializer(test, binding_name, &self.name)
+            && self
+                .awaited_call_shape(poll_context, initializer, &self.name)
+                .is_some()
+        {
+            return Some(initializer.to_string());
+        }
+        for projection in ["", ".0"] {
+            if let Some(initializer) = let_bound_owner_call(
+                test, assertion, operand, projection, &self.name, false, false,
+            ) && self
+                .awaited_call_shape(poll_context, initializer, &self.name)
+                .is_some()
+            {
+                return Some(initializer.to_string());
+            }
+        }
+        None
+    }
+
+    fn operator_tuple_call_shape<'a>(&self, operand: &'a str, name: &str) -> Option<CallShape<'a>> {
+        let type_name = self.tuple_projection.as_deref()?;
+        let operand = peel_balanced_outer_parens(operand);
+        let token = super::binary_std_operator_token(name)?;
+        super::owner_value::lower_tuple_call(operand, name, type_name)?;
+        let masked = crate::analysis::extract::mask_comments_and_strings(operand);
+        let mut depth = 0i32;
+        let mut split_at = None;
+        for (at, ch) in masked.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ if depth == 0 && masked[at..].starts_with(token) => {
+                    split_at = Some(at);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let split_at = split_at?;
+        let left = operand[..split_at].trim();
+        let left = left.strip_suffix(".0").map(str::trim).unwrap_or(left);
+        let trimmed = left.trim();
+        (trimmed.starts_with(type_name) && trimmed.ends_with(')'))
+            .then_some(CallShape::Constructed(left))
     }
 
     /// #19142: `helper(owner(1, 2))` compared with a literal, where `helper`
@@ -8245,7 +8583,16 @@ impl OwnerReturnPin {
         if helper.is_none()
             && self.tuple_change.is_some()
             && let Some(call) = call_text
-            && self.tuple_pin_cannot_notice(call, expected, tuple_projected, index, syntax)
+            && self.tuple_pin_cannot_notice(
+                call,
+                expected,
+                tuple_projected,
+                index,
+                syntax,
+                (test.start_line..=test.end_line)
+                    .contains(&assertion.line)
+                    .then_some(test),
+            )
         {
             return false;
         }
@@ -10288,6 +10635,54 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
 /// and mentions nowhere else: any other use could borrow it mutably,
 /// shadow it, write through it or copy a field of it into the expected
 /// value. A macro that may bind the name refuses it too.
+/// #19602: a `let name = Money(lit);` operand the agreeing-operand rule may
+/// pass to the owner more than once (`plus(a, a)`), when every binding is an
+/// immutable literal tuple of the pinned struct type.
+/// #19602: the owner call a local binds (`let r = plus(..);`), without the
+/// pin admission rule that the compared assertion must be the very next
+/// statement after the `let`.
+fn tuple_rule6_bound_owner_initializer<'a>(
+    test: &'a TestSummary,
+    operand: &str,
+    owner: &str,
+) -> Option<&'a str> {
+    let name = operand.trim();
+    if !is_plain_identifier(name) || name == owner {
+        return None;
+    }
+    let bindings = receiver_let_bindings(test, name)?;
+    let [binding] = bindings.as_slice() else {
+        return None;
+    };
+    let init = let_initializer(binding)?;
+    init.trim().strip_prefix(&format!("{owner}(")).map(|_| init)
+}
+
+fn tuple_rule6_repeated_literal_binding<'a>(
+    test: &'a TestSummary,
+    operand: &str,
+    type_name: &str,
+    owner: &str,
+) -> Option<&'a str> {
+    let name = operand.trim();
+    if !is_plain_identifier(name) || name == owner {
+        return None;
+    }
+    let bindings = receiver_let_bindings(test, name)?;
+    let [initializer] = bindings.as_slice() else {
+        return None;
+    };
+    let init = let_initializer(initializer)?;
+    let literal = init
+        .strip_prefix(type_name)?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')?
+        .trim();
+    let digits = literal.strip_prefix('-').unwrap_or(literal);
+    (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())).then_some(init)
+}
+
 fn bound_owner_initializer<'a>(
     test: &'a TestSummary,
     operand: &str,
@@ -12555,6 +12950,36 @@ fn initialized_field_name(expression: &str) -> Option<&str> {
 
 /// How deep [`type_compares_by_value`] follows workspace field types.
 const EQUALITY_DEPTH_LIMIT: usize = 4;
+
+/// When parser-backed indexing refuses a field read, accept exactly
+/// `struct T(pub <builtin>)` in the owner's source (#19602).
+fn lexical_tuple_one_field_builtin_integer(
+    index: &RustIndex,
+    owner_file: &Path,
+    type_name: &str,
+) -> Option<&'static str> {
+    let source = index
+        .files()
+        .get(owner_file)
+        .map(|facts| facts.source.clone())
+        .or_else(|| {
+            index.files().iter().find_map(|(path, facts)| {
+                owner_pin_same_source_file(path, owner_file).then_some(facts.source.clone())
+            })
+        })?;
+    let masked = mask_comments_and_strings(&source);
+    let at = ["", "pub "]
+        .into_iter()
+        .map(|prefix| format!("{prefix}struct {type_name}("))
+        .find_map(|needle| masked.find(&needle).map(|at| (at, needle.len())))?;
+    let (at, needle_len) = at;
+    let rest = masked[at + needle_len..].trim_start();
+    let rest = rest.strip_prefix("pub ").unwrap_or(rest);
+    BUILTIN_INTEGERS.iter().copied().find(|integer| {
+        rest.strip_prefix(integer)
+            .is_some_and(|tail| tail.starts_with(')') || tail.starts_with(','))
+    })
+}
 
 /// RIPR-SPEC-0225 decision 9: the primitive integer type `field` of
 /// `type_name` is declared with, when `type_name` is the struct a record
@@ -21592,6 +22017,20 @@ fn literal_value_pattern(pattern: &str) -> Option<String> {
                     depth += 1;
                     at = next + 1;
                 }
+                // #19602: `matches!(owner(..), Money(4))` is a literal-only
+                // tuple-struct pattern the agreeing-operand rule reads like
+                // `assert_eq!(owner(..), Money(4))`.
+                (name, Some('('))
+                    if name
+                        .chars()
+                        .next()
+                        .is_some_and(|first| first.is_uppercase()) =>
+                {
+                    value.push_str(name);
+                    value.push('(');
+                    depth += 1;
+                    at = next + 1;
+                }
                 ("None" | "true" | "false", _) => {
                     value.push_str(&word);
                     expects_pattern = false;
@@ -21629,6 +22068,20 @@ fn literal_value_pattern(pattern: &str) -> Option<String> {
         at += 1;
     }
     (depth == 0 && !expects_pattern).then_some(value)
+}
+
+fn peel_balanced_outer_parens(text: &str) -> &str {
+    let mut text = text.trim();
+    while let Some(rest) = text.strip_prefix('(')
+        && let Some(without_close) = rest.strip_suffix(')')
+    {
+        let masked = mask_comments_and_strings(text);
+        if matching_close(&masked, 0, b'(', b')') != Some(text.len() - 1) {
+            break;
+        }
+        text = without_close.trim();
+    }
+    text
 }
 
 /// The offset of the bracket closing the one at `opening`, in masked text.

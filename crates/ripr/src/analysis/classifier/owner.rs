@@ -1,15 +1,43 @@
 use crate::analysis::rust_index::{FunctionSummary, RustIndex};
 use crate::domain::Probe;
+use std::path::Path;
 
 pub(in crate::analysis) fn resolve_owner_function<'index>(
     probe: &Probe,
     index: &'index RustIndex,
 ) -> Option<&'index FunctionSummary> {
-    let owner = probe.owner.as_ref()?;
-    index
-        .functions()
-        .iter()
-        .find(|function| same_symbol_id(&function.id.0, &owner.0))
+    probe
+        .owner
+        .as_ref()
+        .and_then(|owner| {
+            index
+                .functions()
+                .iter()
+                .find(|function| same_symbol_id(&function.id.0, &owner.0))
+        })
+        .or_else(|| {
+            index
+                .functions()
+                .iter()
+                .filter(|function| {
+                    same_source_file(&probe.location.file, &function.file)
+                        && (function.start_line..=function.end_line).contains(&probe.location.line)
+                })
+                .max_by_key(|function| function.start_line)
+        })
+}
+
+pub(in crate::analysis) fn same_source_file(probe_file: &Path, owner_file: &Path) -> bool {
+    probe_file == owner_file
+        || probe_file.ends_with(owner_file)
+        || owner_file.ends_with(probe_file)
+        || source_path_suffix(probe_file) == source_path_suffix(owner_file)
+}
+
+fn source_path_suffix(path: &Path) -> Option<(String, String)> {
+    let file = path.file_name()?.to_string_lossy().into_owned();
+    let parent = path.parent()?.file_name()?.to_string_lossy().into_owned();
+    Some((parent, file))
 }
 
 /// Symbol IDs begin with a source path. Include rebasing can produce the

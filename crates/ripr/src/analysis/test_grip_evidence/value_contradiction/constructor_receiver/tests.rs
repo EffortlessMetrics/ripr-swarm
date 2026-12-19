@@ -4,6 +4,7 @@ use super::super::{
     owner_change_visibility_at_receiver,
 };
 use super::ReceiverConstructors;
+use crate::analysis::facts::RustIndex;
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 
 const BEFORE: &str = "self.0 == 0";
@@ -313,6 +314,7 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
                 &tests,
                 receiver,
                 true,
+                None,
             ),
             expected,
             "{body}"
@@ -326,8 +328,67 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
                 &tests,
                 ReceiverReadings::default(),
                 true,
+                None,
             ),
             None,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn add_operator_syntax_with_agreeing_literals_is_invisible() -> Result<(), String> {
+    let production = r#"pub struct Money(pub i64);
+
+impl std::ops::Add for Money {
+    type Output = Money;
+    fn add(self, other: Money) -> Money {
+        Money(self.0 * other.0)
+    }
+}
+"#;
+    for (body, expected) in [
+        (
+            "        assert_eq!(Money(2) + Money(2), Money(4));",
+            Some(InvisibilityReason::SameValueAtEveryAssertedInput),
+        ),
+        (
+            "        assert_eq!((Money(2) + Money(2)).0, 4);",
+            Some(InvisibilityReason::SameValueAtEveryAssertedInput),
+        ),
+        ("        assert_eq!(Money(2) + Money(3), Money(5));", None),
+    ] {
+        let source = with_test(production, body);
+        let facts = RaRustSyntaxAdapter
+            .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+            .map_err(|error| format!("source summarizes: {error}"))?;
+        let file = std::path::Path::new("src/lib.rs").to_path_buf();
+        let mut index = RustIndex::default();
+        index.insert_file_only(file.clone(), facts);
+        let owner = index
+            .functions()
+            .iter()
+            .find(|function| function.name == "add")
+            .ok_or("add is indexed")?;
+        let tests: Vec<_> = index.tests().iter().collect();
+        let constructors = ReceiverConstructors::beside_owner(&source, owner);
+        assert!(constructors.is_some(), "{body}");
+        let receiver = ReceiverReadings {
+            discriminants: None,
+            constructors: constructors.as_ref(),
+        };
+        assert_eq!(
+            change_is_invisible_at_receiver(
+                owner,
+                "self.0 * other.0",
+                "self.0 + other.0",
+                &tests,
+                receiver,
+                true,
+                Some(&index),
+            ),
+            expected,
             "{body}"
         );
     }

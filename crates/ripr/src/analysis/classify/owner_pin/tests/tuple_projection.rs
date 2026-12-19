@@ -365,6 +365,117 @@ fn operands_the_subset_cannot_read_keep_the_pin() -> Result<(), String> {
 }
 
 #[test]
+fn plus_agreeing_matches_not_admitted() -> Result<(), String> {
+    let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\npub fn plus(a: Money, b: Money) -> Money {\n    Money(a.0 * b.0)\n}\n";
+    let tests = format!(
+        "use demo::Money;\n\n#[test]\nfn agreeing() {{\n    assert!(matches!(plus(Money(2), Money(2)), Money(4)));\n}}\n"
+    );
+    let admitted =
+        admitted_with_before(lib, "plus", "Money(a.0 + b.0)", "Money(a.0 * b.0)", &tests)?;
+    assert_eq!(admitted, 0);
+    Ok(())
+}
+
+#[test]
+fn rule6_withholds_repeated_literal_binding_operands() -> Result<(), String> {
+    let lib = PLUS_LIB.replace("Money(a.0 + b.0)", "Money(a.0 * b.0)");
+    let tests = "use demo::{Money, plus};\n\n#[test]\nfn agreeing() {\n    let a = Money(2);\n    assert_eq!(plus(a, a), Money(4));\n}\n";
+    let index = index(&[(LIB, &lib), (TESTS, tests)]);
+    let owner = owner(&index, "plus");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.family = ProbeFamily::CallDeletion;
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin = OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index)
+        .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "agreeing")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|fact| fact.text.contains("plus(a, a)"))
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax));
+    Ok(())
+}
+
+#[test]
+fn rule6_withholds_bound_result_operands() -> Result<(), String> {
+    let lib = PLUS_LIB.replace("Money(a.0 + b.0)", "Money(a.0 * b.0)");
+    let tests = "use demo::{Money, plus};\n\n#[test]\nfn agreeing() {\n    let r = plus(Money(2), Money(2));\n    assert_eq!(r, Money(4));\n}\n";
+    let index = index(&[(LIB, &lib), (TESTS, tests)]);
+    let owner = owner(&index, "plus");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.family = ProbeFamily::CallDeletion;
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin = OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index)
+        .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "agreeing")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|fact| fact.text.contains("assert_eq!(r, Money(4))"))
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax));
+    Ok(())
+}
+
+#[test]
+fn rule6_withholds_constructor_token_on_matches_agreeing_plus() -> Result<(), String> {
+    let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\npub fn plus(a: Money, b: Money) -> Money {\n    Money(a.0 * b.0)\n}\n";
+    let tests =
+        "#[test]\nfn agreeing() {\n    assert!(matches!(plus(Money(2), Money(2)), Money(4)));\n}\n";
+    let index = index(&[(LIB, lib), (TESTS, tests)]);
+    let owner = owner(&index, "plus");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin = OwnerReturnPin::establish(&probe, owner, &index)
+        .ok_or_else(|| "pin must establish".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "agreeing")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .iter()
+        .find(|fact| fact.text.contains("matches!"))
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax),
+        "agreeing matches should withhold the constructor token"
+    );
+    Ok(())
+}
+
+#[test]
+fn operator_syntax_withholds_when_mul_to_plus_agrees_on_literals() -> Result<(), String> {
+    let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\nimpl std::ops::Add for Money {\n    type Output = Money;\n    fn add(self, other: Money) -> Money {\n        Money(self.0 * other.0)\n    }\n}\n";
+    let tests = test_file(
+        "use std::ops::Add;\n",
+        "    assert_eq!(Money(2) + Money(2), Money(4));",
+    );
+    let admitted = admitted_with_before(
+        lib,
+        "add",
+        "Money(self.0 + other.0)",
+        "Money(self.0 * other.0)",
+        &tests,
+    )?;
+    assert_eq!(admitted, 0, "operator agreeing operands");
+    Ok(())
+}
+
+#[test]
 fn a_free_function_tuple_owner_withholds_the_agreeing_operands() -> Result<(), String> {
     let tests =
         |body: &str| format!("use demo::{{Money, plus}};\n#[test]\nfn adds() {{\n{body}\n}}\n");

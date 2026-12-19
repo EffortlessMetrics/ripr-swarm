@@ -569,6 +569,73 @@ pub(super) fn literal_receiver_call(
 /// [`literal_receiver_call`], also reading a receiver built by one of the
 /// self type's own `constructors` at literal arguments (`Type::new(2)`,
 /// #18865), whose fields are the constructor's folded at those arguments.
+/// Whether `operand` is one standard binary operator call of `owner` on
+/// literal `self_type` receivers (#19602). Invisibility only: it can withhold
+/// credit, not grant it.
+pub(super) fn operator_receiver_call(
+    operand: &str,
+    self_type: &str,
+    token: &str,
+    constructors: Option<&ReceiverConstructors>,
+) -> Option<(BTreeMap<String, i128>, Vec<String>)> {
+    let operand = peel_tuple_field_zero(operand);
+    let wrapped = format!("fn ripr_operand() {{ let _ = {operand}\n; }}");
+    let parse = parse_clean_source_file_memoized(&wrapped)?;
+    let initializer = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?
+        .initializer()?;
+    let ast::Expr::BinExpr(binary) = initializer else {
+        return None;
+    };
+    let op_token = binary.op_token()?;
+    let op = op_token.text();
+    if op != token {
+        return None;
+    }
+    let right = binary.rhs()?.syntax().text().to_string();
+    let ast::Expr::CallExpr(constructor) = strip_parens(binary.lhs()?)? else {
+        return None;
+    };
+    let fields = tuple_literal_fields(&constructor, self_type)
+        .or_else(|| constructors.and_then(|constructors| constructors.fields_at(&constructor)))?;
+    Some((fields, vec![right]))
+}
+
+fn peel_tuple_field_zero(operand: &str) -> String {
+    let mut text = operand.trim().to_string();
+    loop {
+        let peeled = text.strip_suffix(".0").map(str::trim).unwrap_or(&text);
+        let trimmed = peeled.trim();
+        if !(trimmed.starts_with('(') && trimmed.ends_with(')')) {
+            return peeled.to_string();
+        }
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let masked = crate::analysis::extract::mask_comments_and_strings(trimmed);
+        let mut depth = 0i32;
+        let mut closes_at = None;
+        for (at, byte) in masked.bytes().enumerate() {
+            match byte {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        closes_at = Some(at);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if closes_at != Some(trimmed.len() - 1) {
+            return peeled.to_string();
+        }
+        text = inner.to_string();
+    }
+}
+
 pub(super) fn receiver_call(
     operand: &str,
     self_type: &str,

@@ -729,6 +729,7 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// the owner reads a receiver field and they are established.
     pub(in crate::analysis) receiver_constructors:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+    pub(in crate::analysis) index: Option<&'a crate::analysis::RustIndex>,
 }
 
 /// #17347: the owner's indexed file, read lazily. The index read is traced
@@ -1012,6 +1013,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         owner_file_source,
         receiver_discriminants,
         receiver_constructors,
+        index,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1385,6 +1387,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             constructors: receiver_constructors,
                         },
                         !integer_names_rebound,
+                        index,
                     )
                     .or_else(|| {
                         // #17347: the same reading once the module integer
