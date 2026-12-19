@@ -1,0 +1,19 @@
+# Registers the #18171 value-reference reach limitation under RIPR-SPEC-0201.
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::partial_argument_of_a_reached_function_names_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::dispatch_table_read_by_a_reached_function_names_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::value_reference_in_an_unreached_function_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::table_no_reached_function_reads_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::local_binding_or_parameter_shadowing_the_name_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::attribute_comment_and_string_mentions_stay_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_direct_call_is_not_a_value_reference",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::names_that_cannot_run_the_owner_stay_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::escaping_positions_name_the_limitation",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_named_function_in_another_module_is_not_the_owner",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/transitive_reach.rs",
+  "crates/ripr/src/analysis/language/python/module_callees.rs",
+]

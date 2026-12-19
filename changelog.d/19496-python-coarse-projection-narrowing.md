@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: two edits that a test does catch no longer read `weakly_exposed` with advice to strengthen that test. Reordering a returned list of set or dict displays is still visible through `sorted(...)`, because sets order by subset. A letter-case edit inside a `%` format string, such as `'%s-a' % x` to `'%S-A' % x`, changes a format spec and is no longer read as hidden by `.lower()` (#19496).

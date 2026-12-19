@@ -92,9 +92,12 @@ this repository's license, one per test library or library feature:
   `TestClient`, with route owners whose request client is a conftest fixture
   over the owner's own app, a fixture over another module's `app` on the same
   path, a client built over a factory call, and a fixture built on a second
-  fixture. Each test only asserts the response is not `None`, so every mutant
-  survives and the cases score how the client's application is read, not the
-  oracle (run under Python 3.13.16 and pytest 9.1.1).
+  fixture. The original four cases use a weak response assertion. For
+  `/stock`, a differently named fixture constructs the client over the
+  route owner's app; `test_stock_route` uses an exact body assertion that
+  fails when the stock count changes from five to six. The other cases
+  still score how the client's application is read (run under Python 3.13.16
+  and pytest 9.1.1).
 - `authored-py-pytest-route-factory-exact` and `authored-py-pytest-route-routers`:
   #14144 and #14145. In the first (the framework-free registry), a `client`
   conftest fixture builds its client over `build_app()`, which returns the
@@ -105,6 +108,15 @@ this repository's license, one per test library or library feature:
   that `app`, with one exact assertion (discriminated) and one `is not None`
   assertion (not discriminated). Run under Python 3.13.18 and pytest 9.1.1;
   the second with FastAPI 0.141.1 and httpx 0.29.0.
+- `authored-py-pytest-route-client-patches`: #19385. A framework-free route
+  registry (the `mini.py` of `authored-py-pytest-route-clients`) whose client
+  fixtures are built over the route's own app, then changed before the test
+  reads them: `tests/decorated` stacks a second decorator that replaces the
+  registered client with a canned stub, and `tests/patched` imports an autouse
+  fixture from `support.patches` that swaps the client's `get`. Both exact
+  assertions pass after the edit, so the truth is `not_discriminated`, and
+  removing the decorator or the import makes both fail. Run under Python
+  3.13.18 and pytest 9.2.0.
 - `authored-py-pytest-fixture-patch`: RIPR-SPEC-0238's fixture-substitution
   read, one directory per case so a conftest reaches only its own test. An
   autouse conftest fixture, a requested module fixture and a `setUp`

@@ -12,11 +12,12 @@ mod owner_scopes;
 mod probe_shapes;
 mod property_macros;
 pub(crate) use closure_callbacks::{
-    ForwardedCallbackParam, InvokedCallbackParam, call_making_closure_positions,
+    ForwardedCallbackParam, InvokedCallbackParam, LendableNames, call_making_closure_positions,
     closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
-    invoked_callback_params, invoked_callback_params_many, macro_call_columns,
-    param_never_mentioned, passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions,
+    invoked_callback_params, invoked_callback_params_many, lendable_names, macro_call_columns,
+    opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
+    passes_call_making_closure_many, unconditionally_invoked_param_positions,
+    visible_module_static_names,
 };
 pub(crate) use owner_scopes::{EnclosingScopeKind, enclosing_scopes};
 use probe_shapes::extract_parser_probe_shapes;
@@ -1529,6 +1530,9 @@ fn function_item_fact(function: &ast::Fn) -> FunctionItemFact {
                     (Some(trait_ty), Some(self_ty)) => FunctionContainer::TraitImpl {
                         trait_path: compact_syntax_text(trait_ty.syntax().text().to_string()),
                         self_ty,
+                        impl_generics: impl_block
+                            .generic_param_list()
+                            .map(|list| compact_syntax_text(list.syntax().text().to_string())),
                     },
                 });
             }

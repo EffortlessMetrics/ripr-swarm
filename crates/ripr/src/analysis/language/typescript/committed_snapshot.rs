@@ -308,7 +308,7 @@ fn committed_snapshot_file(root: &Path, test_file: &Path) -> Option<CommittedSna
         return None;
     }
     let path = root.join(&snapshots).join(format!("{name}.snap"));
-    let text = read_config_capped(&path).ok()?;
+    let text = read_config_capped(root, &path).ok()?;
     let header = text.lines().next()?;
     let (separator, runner) = if header.starts_with("// Jest Snapshot v1") {
         (" ", SnapshotRunner::Jest)
@@ -891,9 +891,11 @@ fn root_inherits_unread_keys(text: &str) -> bool {
 /// not read. A Jest config whose only such key is a plain inline `projects`
 /// array (#10139) does not: the walk reads that array itself.
 fn delegates_beyond_plain_projects(file_name: &str, text: &str) -> bool {
-    let jest = file_name.split(['.', '-', '_']).any(|part| part == "jest");
-    if config_admission::exported_config_is_unread(text, jest) {
-        return true;
+    use config_admission::RootScan;
+    match config_admission::exported_config(text, file_name) {
+        RootScan::Refuse => return true,
+        RootScan::DeclarationsOnly => return false,
+        RootScan::Inspect => {}
     }
     if let Some(rest) = file_name
         .starts_with("jest")
@@ -1019,12 +1021,13 @@ fn passes_config_by_path(text: &str) -> bool {
 /// The verdict is memoized per analysis run (#7708): every test file under
 /// the same ancestors shares one read of each directory.
 fn scan_config_directory(
+    workspace_root: &Path,
     directory: &Path,
     allow_symlink: bool,
     configs: &mut RunnerConfigs,
 ) -> Option<()> {
     let mentions_vitest = run_cached_config_directory(directory, allow_symlink, || {
-        scan_config_directory_uncached(directory, allow_symlink)
+        scan_config_directory_uncached(workspace_root, directory, allow_symlink)
     })?;
     configs.mentions_vitest |= mentions_vitest;
     Some(())
@@ -1032,7 +1035,11 @@ fn scan_config_directory(
 
 /// One uncached read of `directory`'s configs: `Some(mentions_vitest)` when
 /// every one is clean, `None` when any refuses.
-fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Option<bool> {
+fn scan_config_directory_uncached(
+    workspace_root: &Path,
+    directory: &Path,
+    allow_symlink: bool,
+) -> Option<bool> {
     // `read_dir` follows a symlinked directory, so a link could point at a
     // tree this reader never judged; `read_config_capped` already refuses a
     // symlinked file.
@@ -1056,7 +1063,7 @@ fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Opti
         if !is_config {
             continue;
         }
-        let text = read_config_capped(&entry.path()).ok()?;
+        let text = read_config_capped(workspace_root, &entry.path()).ok()?;
         if SNAPSHOT_OVERRIDES
             .iter()
             .any(|override_text| text.contains(override_text))
@@ -1145,14 +1152,88 @@ fn is_submodule_pointer(marker: &Path) -> bool {
         return false;
     };
     let target = target.trim();
-    let mut components = target.split(['/', '\\']).filter(|part| !part.is_empty());
-    // A `worktrees` component is not evidence of a worktree here: Git names a
-    // submodule's directory after its path, so `.git/modules/worktrees` is a
-    // legitimate submodule. A target with a `modules` component always reads as
-    // a submodule, which keeps the walk going to the superproject; the
-    // ambiguous worktree-of-a-submodule spelling errs the same way, since
-    // reading more configs can only withhold credit.
-    components.any(|part| part == "modules")
+    let components = target.split(['/', '\\']).filter(|part| !part.is_empty());
+    let has_modules = components.clone().any(|part| part == "modules");
+    let mut tail = components.clone().rev();
+    if tail.next().is_some_and(|id| !matches!(id, "." | "..")) && tail.next() == Some("worktrees") {
+        let canonical = tail.next() == Some(".git");
+        let mut previous = "";
+        let nested_module = components.clone().any(|part| {
+            let is_module = previous == ".git" && part == "modules";
+            previous = part;
+            is_module
+        });
+        if canonical
+            || !has_modules
+            || (!nested_module && registered_worktree_pointer(marker, Path::new(target)))
+        {
+            return marker.parent().is_some_and(|checkout| {
+                run_cached_snapshot_superproject(checkout, || checkout_has_superproject(checkout))
+            });
+        }
+    }
+    has_modules
+}
+
+/// A linked worktree added with `git submodule add` keeps its original
+/// administrative directory. The enclosing repository's index decides whether
+/// its runner configs apply. No Git process is needed without a possible
+/// enclosing index. Read failures and the depth bound leave ownership open.
+fn checkout_has_superproject(checkout: &Path) -> bool {
+    // The same depth as the runner-config parent walk. Its own name keeps this
+    // probe independent of where that walk's limit is defined.
+    const SUPERPROJECT_SEARCH_LIMIT: usize = 16;
+    let mut ancestors = checkout.ancestors().skip(1);
+    let enclosing_index = ancestors
+        .by_ref()
+        .take(SUPERPROJECT_SEARCH_LIMIT)
+        .find_map(|dir| {
+            let marker = dir.join(".git");
+            match std::fs::symlink_metadata(&marker) {
+                Ok(metadata) if metadata.is_dir() => Some(
+                    marker.join("index").try_exists().unwrap_or(true)
+                        || dir.join(".gitmodules").try_exists().unwrap_or(true),
+                ),
+                Ok(_) => Some(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => Some(true),
+            }
+        });
+    match enclosing_index {
+        Some(false) => false,
+        None if ancestors.next().is_none() => false,
+        known => crate::git::enclosing_index_gitlink(checkout, known.is_some()).unwrap_or(true),
+    }
+}
+
+/// With `--separate-git-dir` or a bare common repository, the final three
+/// components need not include `.git`. Git writes a `commondir` and a `gitdir`
+/// backlink in the linked checkout's administrative directory. Require both
+/// and verify the backlink resolves to this checkout before stopping the walk.
+fn registered_worktree_pointer(marker: &Path, target: &Path) -> bool {
+    let Some(checkout) = marker.parent() else {
+        return false;
+    };
+    let admin = checkout.join(target);
+    let read_pointer = |name: &str| {
+        let path = admin.join(name);
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        metadata.is_file().then_some(())?;
+        crate::bounded_input::read_repository_artifact_with_limit(path, 4096).ok()
+    };
+    if !read_pointer("commondir").is_some_and(|text| Path::new(text.trim()) == Path::new("../..")) {
+        return false;
+    }
+    let Some(backlink) = read_pointer("gitdir") else {
+        return false;
+    };
+    let Ok(expected) = marker.canonicalize() else {
+        return false;
+    };
+    admin
+        .join(backlink.trim())
+        .canonicalize()
+        .is_ok_and(|path| path == expected)
 }
 
 /// The runner configs and `package.json` files in the test's directory and
@@ -1181,6 +1262,7 @@ pub(super) fn runner_configs_within(
             return None;
         }
         scan_config_directory(
+            root,
             &root.join(relative),
             relative.as_os_str().is_empty(),
             &mut configs,
@@ -1188,7 +1270,7 @@ pub(super) fn runner_configs_within(
         current = relative.parent();
     }
     for dir in directories_above_root(root, above_root_limit)? {
-        scan_config_directory(&dir, false, &mut configs)?;
+        scan_config_directory(root, &dir, false, &mut configs)?;
     }
     Some(configs)
 }
