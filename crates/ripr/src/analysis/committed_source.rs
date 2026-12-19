@@ -18,8 +18,9 @@
 //!
 //! The overlay is scoped to the calling thread, mirroring
 //! [`super::cancellation`]: reads on other threads (for example rayon
-//! workers) do not see it, so every overlay-aware read site runs on the
-//! pipeline thread.
+//! workers) do not see it. Work dispatched to another thread captures the
+//! overlay with [`current_overlay`] and reinstalls it there with
+//! [`with_overlay`].
 
 use crate::core_error::CoreError;
 use std::cell::RefCell;
@@ -146,6 +147,7 @@ impl CommittedSourceOverlay {
         ));
         out.into_iter()
             .filter(|path| !declares_generated_output(&self.root, path))
+            .filter(|path| !undeclared_rust_module::is_undeclared_rust_module(&self.root, path))
             .collect()
     }
 
@@ -693,7 +695,7 @@ pub(crate) fn probe(
             .filter(|path| !path.is_empty())
             .collect::<BTreeSet<_>>()
     };
-    let dirty = below_root(records.dirty);
+    let mut dirty = below_root(records.dirty);
     let mut ignored = IgnoredPaths {
         files: below_root(records.ignored_files),
         directories: below_root(records.ignored_directories)
@@ -707,6 +709,17 @@ pub(crate) fn probe(
     // `--worktree` covers.
     let untracked = below_root(records.untracked);
     let snapshot_inputs = below_root(records.snapshot_inputs);
+    // Snapshot inputs (package.json, tsconfig.json, runner configs) are not
+    // adapter-routed, so they are not in `dirty` even when they differ from
+    // `HEAD`. Load their committed bytes into the overlay so config readers
+    // (#19515) see `HEAD`, not an uncommitted edit. Jest snapshot files stay
+    // in `snapshot_inputs` for demotion logic only and must not populate
+    // `entries` / `dirty_paths`.
+    for path in &snapshot_inputs {
+        if committed_config_overlay_input(path) {
+            dirty.insert(path.clone());
+        }
+    }
     if dirty.is_empty()
         && ignored.files.is_empty()
         && ignored.directories.is_empty()
@@ -777,6 +790,39 @@ pub(crate) fn probe(
 /// result read as covering them. Fails closed like [`probe`]: a status that
 /// cannot be read is an error, not an empty list.
 pub(crate) fn untracked_and_ignored_routed_paths(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<(Vec<String>, Vec<String>), CoreError> {
+    let (untracked, ignored) = untracked_and_counted_ignored_routed_paths(root, git_timeout)?;
+    // The note advises `git add -f`, so it leaves out Rust files the crate
+    // does not declare (#17747). They still count as local source below.
+    let ignored = ignored
+        .into_iter()
+        .filter(|path| !undeclared_rust_module::is_undeclared_rust_module(root, path))
+        .collect();
+    Ok((untracked, ignored))
+}
+
+/// Whether an ignored Rust file exists that the gitignored-files note leaves
+/// out because no module declares it (#17747). The note list alone cannot
+/// say that no ignored source is present: the decisions that treat an empty
+/// range as a clean checkout (the last-commit rescope and its rerun advice)
+/// ask this too, so a stray ignored file keeps the range it kept before the
+/// note stopped naming it. Fails closed like the list: an unreadable status
+/// is an error.
+pub(crate) fn ignored_source_left_out_of_note(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<bool, CoreError> {
+    let (_, ignored) = untracked_and_counted_ignored_routed_paths(root, git_timeout)?;
+    Ok(ignored
+        .iter()
+        .any(|path| undeclared_rust_module::is_undeclared_rust_module(root, path)))
+}
+
+/// [`untracked_and_ignored_routed_paths`] before the note-only filter: every
+/// ignored routed file that counts as local source.
+fn untracked_and_counted_ignored_routed_paths(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Result<(Vec<String>, Vec<String>), CoreError> {
@@ -1145,6 +1191,19 @@ fn snapshot_input(path: &[u8]) -> bool {
     std::str::from_utf8(path).is_ok_and(|path| super::language::snapshot_input(Path::new(path)))
 }
 
+/// Snapshot-input paths whose committed bytes belong in the overlay `entries`
+/// map for config readers (#19515). `.snap` files are excluded: they are not
+/// read through `read_config_capped` and must not surface as `dirty_paths`.
+fn committed_config_overlay_input(path: &str) -> bool {
+    if path.ends_with(".snap") {
+        return false;
+    }
+    let Some(name) = Path::new(path).file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    name.starts_with("tsconfig") || name.starts_with("jsconfig") || snapshot_input(path.as_bytes())
+}
+
 /// An ignored record inside a `target/ripr` output tree (at the repository
 /// top or under a nested root), ripr's own self-ignoring output (#14315).
 fn ripr_output_path(path: &[u8]) -> bool {
@@ -1267,6 +1326,8 @@ fn utf8_path(bytes: &[u8]) -> Result<String, String> {
         )
     })
 }
+
+mod undeclared_rust_module;
 
 #[cfg(test)]
 mod tests;

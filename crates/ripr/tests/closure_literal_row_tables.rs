@@ -3,12 +3,12 @@
 //! helper `fn`.
 //!
 //! `[rows].iter().for_each(|row| ..)` and `.into_iter().for_each(..)` over a
-//! non-empty literal array hand the owner every row. The bound-closure form
-//! (`let check = |q, e| ..; check(10, true); ..`) is not credited yet
-//! (#14215 remainder); its uncredited controls are pinned here so the
-//! credit cannot arrive without them. Shapes that leave a
-//! row unrun or a cell unknown stay uncredited, and every credited shape
-//! is checked against a compiled test run of the correct and the wrong owner.
+//! non-empty literal array hand the owner every row. So does a closure bound
+//! once with `let check = |q, e| ..;` and called only as top-level statements
+//! with scalar literal arguments (`check(10, true); check(9, false);`):
+//! each call is a row. Shapes that leave a row unrun or a cell unknown stay
+//! uncredited, and every credited shape is checked against a compiled test
+//! run of the correct and the wrong owner.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -51,6 +51,10 @@ struct TempRepo {
 
 impl TempRepo {
     fn create(lib: &str) -> Result<Self, String> {
+        Self::create_with_diff(lib, DIFF)
+    }
+
+    fn create_with_diff(lib: &str, diff: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-closure-literal-rows-{}-{}",
@@ -64,7 +68,7 @@ impl TempRepo {
         )
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
-        std::fs::write(root.join("diff.patch"), DIFF).map_err(|error| error.to_string())?;
+        std::fs::write(root.join("diff.patch"), diff).map_err(|error| error.to_string())?;
         Ok(Self { root })
     }
 
@@ -154,9 +158,21 @@ fn cases() -> Vec<(&'static str, String, String, bool)> {
             true,
         ),
         (
-            "bound closure, one side only",
+            "bound closure called with literal rows",
             String::new(),
-            bound("        check(10, true);\n        check(11, true);"),
+            bound("        check(10, true);\n        check(9, false);"),
+            true,
+        ),
+        (
+            "bound closure called with literal rows, parameters in another order",
+            String::new(),
+            "        let check = |e: bool, q: u32| assert_eq!(over(q), e);\n        check(false, 9);\n        check(true, 10);".to_string(),
+            true,
+        ),
+        (
+            "bound closure without the boundary row",
+            String::new(),
+            bound("        check(11, true);\n        check(9, false);"),
             false,
         ),
         (
@@ -187,6 +203,66 @@ fn cases() -> Vec<(&'static str, String, String, bool)> {
             "bound closure capturing a test local",
             String::new(),
             "        let limit = 9;\n        let check = |q: u32, e: bool| assert_eq!(over(q + limit - 9), e);\n        check(10, true);\n        check(9, false);".to_string(),
+            false,
+        ),
+        (
+            "bound closure rebound with let mut",
+            String::new(),
+            "        let mut check = |q: u32, e: bool| assert_eq!(over(q), e);\n        check(10, true);\n        check(9, false);".to_string(),
+            false,
+        ),
+        (
+            "bound closure shadowed by a second binding",
+            String::new(),
+            bound("        check(10, true);\n        let check = |q: u32, e: bool| assert_eq!(over(q), e);\n        check(9, false);"),
+            false,
+        ),
+        (
+            "bound closure returned from a block",
+            String::new(),
+            bound("        check(10, true);\n        check(9, false);\n        let kept = { check };\n        kept(11, true);"),
+            false,
+        ),
+        (
+            "bound closure holding a nested closure",
+            String::new(),
+            "        let check = |q: u32, e: bool| {\n            let again = || assert_eq!(over(q), e);\n            again();\n        };\n        check(10, true);\n        check(9, false);".to_string(),
+            false,
+        ),
+        (
+            "bound closure that can return early",
+            String::new(),
+            "        let check = |q: u32, e: bool| {\n            if q == 10 {\n                return;\n            }\n            assert_eq!(over(q), e);\n        };\n        check(10, true);\n        check(9, false);".to_string(),
+            false,
+        ),
+        (
+            "bound closure with an early exit inside the assertion macro",
+            String::new(),
+            "        let check = |q: u32, e: bool| assert_eq!(over(q), if e { return } else { false });\n        check(10, true);\n        check(9, false);".to_string(),
+            false,
+        ),
+        (
+            "bound closure called inside a match arm",
+            String::new(),
+            bound("        check(9, false);\n        match std::env::args().count() {\n            100 => check(10, true),\n            _ => {}\n        }"),
+            false,
+        ),
+        (
+            "bound closure called inside a loop",
+            String::new(),
+            bound("        check(9, false);\n        for _ in 0..0 {\n            check(10, true);\n        }"),
+            false,
+        ),
+        (
+            "bound closure called after an early return",
+            String::new(),
+            bound("        check(9, false);\n        if std::env::args().count() > 100 {\n            return;\n        }\n        check(10, true);"),
+            false,
+        ),
+        (
+            "bound closure never called with the boundary row",
+            String::new(),
+            bound("        check(9, false);\n        check(8, false);"),
             false,
         ),
         (
@@ -301,5 +377,185 @@ fn a_for_each_table_without_the_boundary_row_reads_like_the_for_table() -> Resul
     let classes = |body: &str| TempRepo::create(&source("", body))?.classes();
     assert_eq!(classes(&for_each)?, classes(&for_loop)?);
     assert_ne!(classes(&for_each)?.0, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// A bound closure reads exactly like the `for` table and the helper `fn`
+/// over the same rows, including one-sided rows that do reach the boundary.
+#[test]
+fn a_bound_closure_reads_like_the_for_table_and_the_helper_fn_on_any_rows() -> Result<(), String> {
+    let helper = "    fn check(q: u32, e: bool) {\n        assert_eq!(over(q), e);\n    }\n";
+    for rows in [
+        [(10, true), (11, true)],
+        [(11, true), (9, false)],
+        [(9, false), (8, false)],
+        [(10, true), (9, false)],
+    ] {
+        let calls: String = rows
+            .iter()
+            .map(|(q, e)| format!("        check({q}, {e});\n"))
+            .collect();
+        let table: Vec<String> = rows.iter().map(|(q, e)| format!("({q}, {e})")).collect();
+        let for_loop = format!(
+            "        for (q, e) in [{}] {{\n            assert_eq!(over(q), e);\n        }}",
+            table.join(", ")
+        );
+        let helper_fn = TempRepo::create(&source(helper, calls.trim_end()))?.classes()?;
+        let bound =
+            TempRepo::create(&source("", &format!("{BOUND}{}", calls.trim_end())))?.classes()?;
+        let table = TempRepo::create(&source("", &for_loop))?.classes()?;
+        assert_eq!(bound, helper_fn, "{rows:?}: bound closure vs helper fn");
+        assert_eq!(bound, table, "{rows:?}: bound closure vs for table");
+    }
+    Ok(())
+}
+
+/// A binding in the closure body that shadows a parameter means the passed
+/// cells never reach the owner: `{ let q = 3; assert_eq!(over(q), e) }`
+/// calls only `over(3)`, which both `>` and `>=` answer the same way, so
+/// neither family is credited.
+#[test]
+fn a_bound_closure_that_rebinds_a_parameter_is_not_exposed() -> Result<(), String> {
+    for closure in [
+        "|q: u32, e: bool| { let q = 3; assert_eq!(over(q), e) }",
+        "|q: u32, e: bool| { let q = q + 100; assert_eq!(over(q), e) }",
+        "|q: u32, e: bool| assert_eq!({ let q = 3; over(q) }, e)",
+    ] {
+        let body = format!(
+            "        let check = {closure};\n        check(10, true);\n        check(9, false);"
+        );
+        let (predicate, return_value) = TempRepo::create(&source("", &body))?.classes()?;
+        assert_ne!(predicate, ExposureClass::Exposed, "{closure}: predicate");
+        assert_ne!(
+            return_value,
+            ExposureClass::Exposed,
+            "{closure}: return_value"
+        );
+    }
+    Ok(())
+}
+
+/// An import in the closure body may shadow the owner: with
+/// `{ use other::over; .. }` the rows reach `other::over`, never the changed
+/// `over`, so neither family is credited.
+#[test]
+fn a_bound_closure_that_imports_a_shadowing_owner_is_not_exposed() -> Result<(), String> {
+    let items = "    mod other {\n        pub fn over(q: u32) -> bool {\n            q > 10\n        }\n    }\n";
+    let body = "        let check = |q: u32, e: bool| {\n            use other::over;\n            assert_eq!(over(q), e)\n        };\n        check(10, false);\n        check(11, true);";
+    let (predicate, return_value) = TempRepo::create(&source(items, body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
+
+/// A cast on a parameter hides the value the owner receives: rows `1` and
+/// `2` never reach the boundary, so the returned value is not credited.
+#[test]
+fn a_bound_closure_that_casts_a_parameter_is_not_exposed() -> Result<(), String> {
+    let body = "        let check = |q: i64, e: bool| assert_eq!(over(q as u32), e);\n        check(1, false);\n        check(2, false);";
+    let (predicate, return_value) = TempRepo::create(&source("", body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
+
+/// An operator around a parameter hides the value the owner receives:
+/// `over(!q)` with rows `10` and `9` calls `over(!10)` and `over(!9)`, which
+/// both versions answer `true`, so the returned value is not credited.
+#[test]
+fn a_bound_closure_that_negates_a_parameter_is_not_exposed() -> Result<(), String> {
+    let body = "        let check = |q: u32, e: bool| assert_eq!(over(!q), e);\n        check(10, true);\n        check(9, true);";
+    let (predicate, return_value) = TempRepo::create(&source("", body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
+
+/// A `#[cfg]` that drops a parameter and an argument shifts the cells: the
+/// compiled test calls `over(11)` and `over(9)`, which both versions answer
+/// the same way.
+#[test]
+fn a_bound_closure_with_a_cfg_parameter_is_not_exposed() -> Result<(), String> {
+    let body = "        let check = |#[cfg(any())] _skip: u32, q: u32, _extra: u32, e: bool| assert_eq!(over(q), e);\n        check(11, 10, #[cfg(any())] 0, false);\n        check(9, 9, #[cfg(any())] 0, false);";
+    let (predicate, return_value) = TempRepo::create(&source("", body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
+
+/// A renamed `std::process::exit` in the body ends the test after the first
+/// row, so the boundary row second never runs.
+#[test]
+fn a_bound_closure_that_calls_a_renamed_exit_is_not_exposed() -> Result<(), String> {
+    let items = "    use std::process::exit as finish;\n";
+    let body = "        let check = |q: u32, e: bool| {\n            assert_eq!(over(q), e);\n            finish(0)\n        };\n        check(9, false);\n        check(10, true);";
+    let (predicate, return_value) = TempRepo::create(&source(items, body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
+
+/// A test named like its closure reads the same as any other name.
+#[test]
+fn a_test_named_like_its_closure_reads_the_same() -> Result<(), String> {
+    let calls = "        check(10, true);\n        check(9, false);";
+    let lib = source("", &format!("{BOUND}{calls}"));
+    let renamed = lib.replace("fn checks()", "fn check()");
+    assert_ne!(renamed, lib, "premise: the test is renamed");
+    let original = TempRepo::create(&lib)?.classes()?;
+    assert_eq!(original, (ExposureClass::Exposed, ExposureClass::Exposed));
+    assert_eq!(TempRepo::create(&renamed)?.classes()?, original);
+    Ok(())
+}
+
+/// A callee written as an expression, `(finish)(q)`, may end the test on the
+/// first row just like a named one.
+#[test]
+fn a_bound_closure_that_calls_a_parenthesized_exit_is_not_exposed() -> Result<(), String> {
+    let items = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n";
+    let body = "        let check = |q: u32, e: bool| assert_eq!({ (finish)(q); over(q) }, e);\n        check(10, true);\n        check(9, false);";
+    let (predicate, return_value) = TempRepo::create(&source(items, body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
+
+/// A `loop` in the body never ends (a `break` refuses), so the boundary row
+/// after the first never runs.
+#[test]
+fn a_bound_closure_whose_body_loops_is_not_exposed() -> Result<(), String> {
+    let body = "        let check = |q: u32, e: bool| {\n            loop {\n                assert_eq!(over(q), e);\n            }\n        };\n        check(9, false);\n        check(10, true);";
+    let (predicate, return_value) = TempRepo::create(&source("", body))?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
+    Ok(())
+}
+
+/// A `char` row is not placed against the boundary: `'b'` and `'c'` both
+/// sit above `'a'`, so neither version of `c > 'a'` / `c >= 'a'` differs.
+#[test]
+fn a_bound_closure_over_char_rows_is_not_exposed() -> Result<(), String> {
+    let lib = source(
+        "",
+        "        let check = |q: char, e: bool| assert_eq!(over(q), e);\n        check('b', true);\n        check('c', true);",
+    )
+    .replace(
+        "pub fn over(qty: u32) -> bool {\n    qty >= 10\n}",
+        "pub fn over(qty: char) -> bool {\n    qty >= 'a'\n}",
+    );
+    assert!(
+        lib.contains("qty >= 'a'"),
+        "premise: the owner takes a char"
+    );
+    let diff = DIFF
+        .replace(
+            "pub fn over(qty: u32) -> bool {",
+            "pub fn over(qty: char) -> bool {",
+        )
+        .replace("-    qty > 10", "-    qty > 'a'")
+        .replace("+    qty >= 10", "+    qty >= 'a'");
+    let (predicate, return_value) = TempRepo::create_with_diff(&lib, &diff)?.classes()?;
+    assert_ne!(predicate, ExposureClass::Exposed, "predicate");
+    assert_ne!(return_value, ExposureClass::Exposed, "return_value");
     Ok(())
 }

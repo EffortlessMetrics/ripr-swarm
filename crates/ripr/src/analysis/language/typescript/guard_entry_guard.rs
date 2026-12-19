@@ -16,6 +16,8 @@
 
 use super::{ts_mask_literals_and_comments, ts_parameter_is_stable};
 
+pub(crate) mod jsx_prop_arm;
+
 /// One condition an enclosing block needs (`want == true`) or needs to be
 /// false (`want == false`, an `else` arm) for the changed line to run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -27,6 +29,9 @@ pub(crate) struct GuardCondition {
     /// The condition guards an early `return` / `throw` before the changed
     /// line, not a block around it.
     pub(crate) early_exit: bool,
+    /// How a reader sees the block when `text` is a derived test: the
+    /// `for (const x of xs)` head behind `xs.length > 0`.
+    shown: Option<String>,
 }
 
 impl GuardCondition {
@@ -41,10 +46,11 @@ impl GuardCondition {
 
     /// The condition as a reader would write the arm's guard.
     pub(crate) fn display(&self) -> String {
+        let text = self.shown.as_ref().unwrap_or(&self.text);
         if self.want {
-            self.text.clone()
+            text.clone()
         } else {
-            format!("!({})", self.text)
+            format!("!({text})")
         }
     }
 }
@@ -120,6 +126,7 @@ pub(crate) fn isolated_throw_after_return(
         want: false,
         entry_prefix: None,
         early_exit: false,
+        shown: None,
     })
 }
 
@@ -314,7 +321,10 @@ pub(crate) fn enclosing_conditions(
         pending = pending[rest..].to_string();
         pending_original = pending_original[rest..].to_string();
     }
-    if !pending.trim().is_empty() && is_one_statement(&masked, index) {
+    // Only a braced loop is read (#17978): a braceless one keeps no entry
+    // position to count its array at.
+    let braceless_loop = for_of_parameter(&pending).is_some();
+    if !pending.trim().is_empty() && !braceless_loop && is_one_statement(&masked, index) {
         let (conditions, _) = block_conditions(
             &pending,
             &pending_original,
@@ -335,6 +345,7 @@ pub(crate) fn enclosing_conditions(
                 want: true,
                 entry_prefix: None,
                 early_exit: false,
+                shown: None,
             });
             block.conditions.into_iter().chain(case)
         })
@@ -464,6 +475,7 @@ impl PriorExits {
                 want: false,
                 entry_prefix: None,
                 early_exit: true,
+                shown: None,
             });
         }
     }
@@ -680,6 +692,19 @@ fn block_conditions(
             return (inherited, Vec::new());
         }
     }
+    if !is_else && let Some(iterated) = for_of_parameter(m) {
+        // The loop is the whole statement: nothing executable precedes it.
+        let entry_prefix =
+            entry_prefix.filter(|_| strip_comments(&original[..lead]).trim().is_empty());
+        let head = GuardCondition {
+            text: format!("{iterated}.length > 0"),
+            want: true,
+            entry_prefix,
+            early_exit: false,
+            shown: Some(strip_comments(o).trim().to_string()),
+        };
+        return (vec![head], Vec::new());
+    }
     let Some(after) = m.strip_prefix("if") else {
         return none;
     };
@@ -724,14 +749,37 @@ fn block_conditions(
         want: true,
         entry_prefix: entry_prefix.clone(),
         early_exit: false,
+        shown: None,
     });
     next.push(GuardCondition {
         text: condition,
         want: false,
         entry_prefix,
         early_exit: false,
+        shown: None,
     });
     (needs, next)
+}
+
+/// #17978: `xs` for a block head `for (const x of xs)` whose loop variable
+/// and iterated value are plain identifiers. The body runs once per element,
+/// so it runs at all only when `xs.length > 0`; that test is evaluated like
+/// a written one, which reads only an array literal argument at entry. A
+/// destructuring pattern, `for await`, `for .. in` and any computed iterable
+/// give `None`.
+fn for_of_parameter(masked_head: &str) -> Option<&str> {
+    let rest = masked_head.trim().strip_prefix("for")?.trim_start();
+    let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
+    let mut words = inner.split_whitespace();
+    let (keyword, variable, of, iterated) =
+        (words.next()?, words.next()?, words.next()?, words.next()?);
+    let plain = matches!(keyword, "const" | "let")
+        && of == "of"
+        && words.next().is_none()
+        && is_plain_identifier(variable)
+        && is_plain_identifier(iterated)
+        && variable != iterated;
+    plain.then_some(iterated)
 }
 
 fn is_identifier_char(c: char) -> bool {
@@ -1884,6 +1932,178 @@ pub(crate) fn call_excludes_arm(inputs: &CallInputs<'_>, conditions: &[GuardCond
         .any(|condition| inputs.evaluate(condition) == Some(!condition.want))
 }
 
+/// #18186: the conditions under which each `return` / `throw` before the
+/// changed line leaves the owner, one condition list per exit (all must hold
+/// for the exit to be taken). `Some(vec![])` means no exit precedes the line;
+/// `None` means the line is not exactly located or an exit has a shape this
+/// reader cannot bound (a loop or unguarded exit, a multi-line head, several
+/// exits on one line), which the caller treats as "may exit".
+pub(crate) fn early_exits_before(
+    owner_source: &str,
+    start_line: usize,
+    changed_line: usize,
+    line_text: &str,
+) -> Option<Vec<Vec<GuardCondition>>> {
+    let wanted = line_text.trim();
+    if wanted.is_empty() {
+        return None;
+    }
+    // CRLF line ends are read as LF; a lone `\r` elsewhere stays refused.
+    let normalized = owner_source.replace("\r\n", "\n");
+    let owner_source = normalized.as_str();
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let index = changed_line
+        .checked_sub(start_line)
+        .filter(|at| lines.get(*at).is_some_and(|line| line.trim() == wanted))?;
+    let masked = ts_mask_literals_and_comments(owner_source);
+    let masked_lines: Vec<&str> = masked.lines().collect();
+    if masked_lines.len() != lines.len() {
+        return None;
+    }
+    let mut exits = Vec::new();
+    // The header line (index 0) holds the signature, not a statement.
+    for at in 1..index {
+        let masked_line = masked_lines[at];
+        // A `break` / `continue` (possibly labeled) can leave a block or
+        // loop that holds the changed line, and an `assert(` / `invariant(`
+        // / `expect(` statement throws: neither is bounded by a guard here.
+        if ["break", "continue"]
+            .iter()
+            .any(|word| !word_offsets(masked_line, word).is_empty())
+            || implicit_throw_call(masked_line)
+        {
+            return None;
+        }
+        let count = ["return", "throw"]
+            .iter()
+            .map(|word| word_offsets(masked_line, word).len())
+            .sum::<usize>()
+            + exit_call_count(masked_line);
+        if count == 0 {
+            continue;
+        }
+        // The readers below index bytes; a lone CR or non-ASCII text is refused.
+        if count > 1 || owner_source.contains('\r') || !owner_source.is_ascii() {
+            return None;
+        }
+        if let Some(condition) = inline_if_exit(masked_line, lines[at]) {
+            exits.push(vec![GuardCondition::inline(condition)]);
+            continue;
+        }
+        exits.push(enclosing_conditions(
+            owner_source,
+            start_line,
+            start_line + at,
+            lines[at],
+        )?);
+    }
+    Some(exits)
+}
+
+/// `x.exit(` / `x.abort(` calls (`process.exit`, `Deno.exit`, ...): they end
+/// the run like a `return`.
+fn exit_call_count(masked_line: &str) -> usize {
+    ["exit", "abort"]
+        .iter()
+        .map(|word| {
+            word_offsets(masked_line, word)
+                .into_iter()
+                .filter(|at| {
+                    masked_line[..*at].ends_with('.')
+                        && masked_line[at + word.len()..].trim_start().starts_with('(')
+                })
+                .count()
+        })
+        .sum()
+}
+
+/// A statement call to `assert` / `invariant` / `expect` (also `assert.ok(`):
+/// it throws on a failed check, so the line after it may never run.
+fn implicit_throw_call(masked_line: &str) -> bool {
+    ["assert", "invariant", "expect"].iter().any(|word| {
+        word_offsets(masked_line, word).into_iter().any(|at| {
+            let rest = masked_line[at + word.len()..].trim_start();
+            rest.starts_with('(') || rest.starts_with('.')
+        })
+    })
+}
+
+fn starts_with_exit_call(body: &str) -> bool {
+    let end = body
+        .find(|c: char| !(is_identifier_char(c) || c == '.'))
+        .unwrap_or(body.len());
+    let callee = &body[..end];
+    (callee.ends_with(".exit") || callee.ends_with(".abort"))
+        && body[end..].trim_start().starts_with('(')
+}
+
+fn word_offsets(text: &str, word: &str) -> Vec<usize> {
+    text.match_indices(word)
+        .map(|(at, _)| at)
+        .filter(|at| {
+            !text[..*at].ends_with(is_identifier_char)
+                && !text[at + word.len()..].starts_with(is_identifier_char)
+        })
+        .collect()
+}
+
+/// `if (cond) return ...;` or `if (cond) { return ...; }` on one line: the
+/// condition text. Anything else on the line (an `else`, a second statement
+/// after the exit, an unclosed head) is `None`.
+fn inline_if_exit(masked_line: &str, original_line: &str) -> Option<String> {
+    let lead = masked_line.len() - masked_line.trim_start().len();
+    let rest = masked_line[lead..].strip_prefix("if")?;
+    let rest_offset = lead + 2;
+    let open = rest.find('(')?;
+    if !rest[..open].trim().is_empty() {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut close = None;
+    for (at, c) in rest.char_indices().skip(open) {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(at);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let tail = rest[close + 1..].trim();
+    let body = match tail.strip_prefix('{') {
+        Some(inner) => inner.trim_end().strip_suffix('}')?.trim(),
+        None => tail,
+    };
+    // One exit statement and nothing else on the line.
+    if !(starts_with_word(body, "return")
+        || starts_with_word(body, "throw")
+        || starts_with_exit_call(body))
+        || body.contains('{')
+        || body.contains('}')
+        || body.trim_end_matches(';').contains(';')
+        || contains_word(body, "else")
+    {
+        return None;
+    }
+    let from = rest_offset + open + 1;
+    let to = rest_offset + close;
+    Some(original_line.get(from..to)?.trim().to_owned())
+}
+
+/// Whether some early exit may be taken by this call: unless every exit's
+/// guard is provably unmet for the literal arguments, the changed line may
+/// never run for the call.
+pub(crate) fn call_may_exit_early(inputs: &CallInputs<'_>, exits: &[Vec<GuardCondition>]) -> bool {
+    exits
+        .iter()
+        .any(|conditions| !call_excludes_arm(inputs, conditions))
+}
+
 fn has_top_level_comparison(text: &str) -> bool {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
@@ -1926,6 +2146,91 @@ pub(crate) fn owner_reference_count(masked: &str, name: &str) -> usize {
                     .is_some_and(is_identifier_char)
         })
         .count()
+}
+
+/// #17978: `masked` with each object-literal key spelled `name` blanked, so
+/// `name({ name: "bo" })` holds one reference to an owner called `name`.
+/// A key is the word directly after `{` or `,` and directly before `:`,
+/// inside braces that open in value position (after `(`, `,`, `[`, `=`, `:`
+/// or `return`). A shorthand `{ name }`, a ternary arm, a typed callback
+/// parameter and a block label are left as they are.
+pub(crate) fn blank_object_keys(masked: &str, name: &str) -> String {
+    if name.is_empty() || !masked.is_ascii() || !name.is_ascii() {
+        return masked.to_string();
+    }
+    let mut blanked = masked.as_bytes().to_vec();
+    for (at, _) in masked.match_indices(name) {
+        let before = masked[..at].trim_end();
+        let after = &masked[at + name.len()..];
+        let word = !masked[..at]
+            .chars()
+            .next_back()
+            .is_some_and(is_identifier_char)
+            && !after.chars().next().is_some_and(is_identifier_char);
+        if word
+            && after.trim_start().starts_with(':')
+            && before.ends_with(['{', ','])
+            && opens_object_value(&masked[..at])
+        {
+            blanked[at..at + name.len()].fill(b' ');
+        }
+    }
+    String::from_utf8(blanked).unwrap_or_else(|_| masked.to_string())
+}
+
+/// #17978: `masked` with each `param.name` read blanked, for a parameter in
+/// `params`: `item.price` inside `price(item)` reads the argument's property
+/// and does not name the owner. A call through the member (`item.price()`),
+/// a longer chain (`a.item.price`) and optional chaining are left as they
+/// are.
+pub(crate) fn blank_parameter_members(masked: &str, name: &str, params: &[&str]) -> String {
+    if name.is_empty() || !masked.is_ascii() || !name.is_ascii() {
+        return masked.to_string();
+    }
+    let mut blanked = masked.as_bytes().to_vec();
+    for (at, _) in masked.match_indices(name) {
+        let after = &masked[at + name.len()..];
+        if after.chars().next().is_some_and(is_identifier_char)
+            || after.trim_start().starts_with('(')
+        {
+            continue;
+        }
+        let Some(receiver_end) = masked[..at].strip_suffix('.') else {
+            continue;
+        };
+        let start = receiver_end
+            .rfind(|c: char| !is_identifier_char(c))
+            .map_or(0, |index| index + 1);
+        let receiver = &receiver_end[start..];
+        let chained = masked[..start].trim_end().ends_with('.');
+        if !chained && params.contains(&receiver) {
+            blanked[at..at + name.len()].fill(b' ');
+        }
+    }
+    String::from_utf8(blanked).unwrap_or_else(|_| masked.to_string())
+}
+
+/// Whether the innermost bracket still open at the end of `prefix` is a `{`
+/// written where a value is expected.
+fn opens_object_value(prefix: &str) -> bool {
+    let mut depth = 0usize;
+    for (at, c) in prefix.char_indices().rev() {
+        match c {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth > 0 => depth -= 1,
+            '{' => {
+                let before = prefix[..at].trim_end();
+                return before.ends_with(['(', ',', '[', ':'])
+                    || (before.ends_with('=') && !before.ends_with("=="))
+                    || before
+                        .strip_suffix("return")
+                        .is_some_and(|rest| !rest.ends_with(is_identifier_char));
+            }
+            '(' | '[' => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The registration text with its leading registration root spelled `test`

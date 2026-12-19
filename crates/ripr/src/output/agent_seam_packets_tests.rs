@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 /// #11023: the hint beside "candidate value: 5 (equality boundary)" must
@@ -976,7 +977,7 @@ fn packet_v2_carries_recommended_test_candidate_values_assertion_shape_and_confi
 -> Result<(), String> {
     let json = render_agent_seam_packets_json(&[weakly_gripped_classified()], None);
     for needle in [
-        "\"recommended_test\": {\"name\": \"discounted_total_boundary_discriminator\"",
+        "\"recommended_test\": {\"name\": \"discounted_total_boundary_test\"",
         "\"file\": \"tests/pricing.rs\"",
         "\"nearest_strong_test_to_imitate\": {\"name\": \"below_threshold_has_no_discount\"",
         "\"candidate_values\": [",
@@ -1134,9 +1135,7 @@ fn packet_carries_shared_evidence_record_projection() -> Result<(), String> {
         "expected record assertion shape in: {json}"
     );
     assert!(
-        json.contains(
-            "\"recommended_test\": {\"name\": \"discounted_total_boundary_discriminator\"",
-        ),
+        json.contains("\"recommended_test\": {\"name\": \"discounted_total_boundary_test\"",),
         "top-level packet fields should remain present: {json}"
     );
     Ok(())
@@ -2704,7 +2703,7 @@ fn targeted_test_brief_carries_plain_text_work_order() -> Result<(), String> {
         "- Missing discriminator: discount_threshold (equality boundary) (observed values do not include the equality-boundary case)",
         "Add a targeted test:",
         "- Suggested file: tests/pricing.rs",
-        "- Suggested name: discounted_total_boundary_discriminator",
+        "- Suggested name: discounted_total_boundary_test",
         "- Candidate value: discount_threshold (equality boundary)",
         "- Assertion guidance: assert_eq!(discounted_total(/* boundary input where amount >= discount_threshold */), /* expected */)",
         "Imitate:",
@@ -3888,6 +3887,7 @@ fn pilot_packets_withhold_repairs_beside_an_unreadable_skipped_path() -> Result<
         &[],
         None,
         &[limitation],
+        None,
     );
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     assert_eq!(doc["run_status"], "limited_seam_evidence", "{text}");
@@ -4734,6 +4734,7 @@ fn diff_packet_copies_complete_zero_outcome_and_digest() -> Result<(), String> {
         None,
         Some(&outcome),
         true,
+        None,
     ))?;
     assert_eq!(value["analysis_outcome_status"], "complete");
     assert_eq!(value["analysis_outcome"]["analysis_complete"], true);
@@ -4758,6 +4759,7 @@ fn diff_packet_preserves_unsupported_outcome_as_incomplete() -> Result<(), Strin
         None,
         Some(&outcome),
         true,
+        None,
     ))?;
     assert_eq!(value["analysis_outcome_status"], "incomplete");
     assert_eq!(value["analysis_outcome"]["analysis_complete"], false);
@@ -4780,6 +4782,7 @@ fn diff_packet_marks_missing_producer_outcome_incomplete() -> Result<(), String>
         None,
         None,
         true,
+        None,
     ))?;
     assert_eq!(value["analysis_outcome_status"], "missing");
     assert_eq!(value["analysis_outcome"], Value::Null);

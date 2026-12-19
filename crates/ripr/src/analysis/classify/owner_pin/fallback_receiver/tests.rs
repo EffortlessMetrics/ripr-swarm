@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 use super::super::{ReturnPathGate, return_path_gate_from};
 use super::FallbackValue;
 

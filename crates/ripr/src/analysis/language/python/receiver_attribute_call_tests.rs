@@ -1,0 +1,539 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+//! Tests for reach through an attribute of a typed receiver (#19633): a
+//! method that a function of its module calls as `out.flags.is_(...)`, with
+//! `out: Output` and `self.flags = Flags()` in `Output.__init__`, is related
+//! reach-only to the tests that reach that function, and never earns an
+//! oracle or `exposed`.
+
+use super::owners_tests::{extract_owners, extract_tests};
+use super::*;
+use std::path::Path;
+
+/// tomli's shape: `loads` builds the `Output`, a rule function reads a flag
+/// through it.
+const PARSER_PY: &str = "class Flags:\n    def is_(self, key):\n        return key > 0\n\n    def other(self, key):\n        return key\n\n\nclass Data:\n    def is_(self, key):\n        return False\n\n\nclass Output:\n    def __init__(self):\n        self.data = Data()\n        self.flags = Flags()\n\n\ndef rule(key, out: Output):\n    if out.flags.is_(key):\n        return 1\n    return 0\n\n\ndef loads(key):\n    out = Output()\n    return rule(key, out)\n";
+const LOADS_TEST_PY: &str =
+    "from src.parser import loads\n\n\ndef test_loads():\n    assert loads(1) == 1\n";
+
+fn relations(source: &str, tests_source: &str, method: &str) -> Result<Vec<String>, String> {
+    let owners = extract_owners(Path::new("src/parser.py"), source);
+    let tests = extract_tests(Path::new("tests/test_parser.py"), tests_source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == method)
+        .ok_or_else(|| format!("fixture must parse owner `{method}`"))?;
+    Ok(
+        related_tests::helper_owner_call_candidates(owner, &owners, &tests)
+            .iter()
+            .map(|helper| {
+                format!(
+                    "{} via {} as {}",
+                    helper.candidate.test.name,
+                    helper.caller,
+                    helper.candidate.relation.as_str()
+                )
+            })
+            .collect(),
+    )
+}
+
+fn finding(source: &str, tests_source: &str) -> Result<Finding, String> {
+    let owners = extract_owners(Path::new("src/parser.py"), source);
+    let tests = extract_tests(Path::new("tests/test_parser.py"), tests_source);
+    classify_change(
+        Path::new("src/parser.py"),
+        3,
+        "        return key > 0",
+        &owners,
+        &tests,
+    )
+    .ok_or_else(|| "expected a finding for the changed method line".to_string())
+}
+
+#[test]
+fn given_a_method_called_through_a_typed_receivers_attribute_then_the_callers_tests_reach_it()
+-> Result<(), String> {
+    assert_eq!(
+        relations(PARSER_PY, LOADS_TEST_PY, "Flags.is_")?,
+        vec!["test_loads via loads as helper_owner_call".to_string()]
+    );
+    // A test of the function that makes the call is related the same way.
+    let rule_test = "from src.parser import Output, rule\n\n\ndef test_rule():\n    assert rule(1, Output()) == 1\n";
+    assert_eq!(
+        relations(PARSER_PY, rule_test, "Flags.is_")?,
+        vec!["test_rule via rule as helper_owner_call".to_string()]
+    );
+
+    // Reach only: an exact assertion on the entry point never grades the
+    // method.
+    let finding = finding(PARSER_PY, LOADS_TEST_PY)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.static_limit_kind, None);
+    assert_eq!(finding.related_tests.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn given_the_call_names_another_method_or_class_then_no_edge_is_made() -> Result<(), String> {
+    // `Flags.other` is not called, and `Data.is_` is called on no receiver.
+    assert_eq!(
+        relations(PARSER_PY, LOADS_TEST_PY, "Flags.other")?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        relations(PARSER_PY, LOADS_TEST_PY, "Data.is_")?,
+        Vec::<String>::new()
+    );
+    // The same method name through the other attribute reaches `Data.is_`,
+    // not `Flags.is_`.
+    let through_data = PARSER_PY.replace("out.flags.is_(key)", "out.data.is_(key)");
+    assert_eq!(
+        relations(&through_data, LOADS_TEST_PY, "Flags.is_")?,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        relations(&through_data, LOADS_TEST_PY, "Data.is_")?,
+        vec!["test_loads via loads as helper_owner_call".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_the_receivers_class_is_not_determined_then_the_gap_stays() -> Result<(), String> {
+    let refused = [
+        // No annotation on the parameter.
+        PARSER_PY.replace("out: Output", "out"),
+        // An annotation that is not a class of the module.
+        PARSER_PY.replace("out: Output", "out: Any"),
+        // The parameter is rebound in the function.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):",
+            "    out = make()\n    if out.flags.is_(key):",
+        ),
+        // The attribute is stored a second time, in another method.
+        PARSER_PY.replace(
+            "\n\ndef rule(",
+            "\n    def reset(self):\n        self.flags = Data()\n\n\ndef rule(",
+        ),
+        // The attribute is stored a second time, on another receiver.
+        PARSER_PY.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    out.flags = Data()\n",
+        ),
+        // The attribute holds a value passed in, not a construction.
+        PARSER_PY
+            .replace("def __init__(self):", "def __init__(self, flags):")
+            .replace("self.flags = Flags()", "self.flags = flags"),
+        // The attribute is assigned under a condition.
+        PARSER_PY.replace(
+            "        self.flags = Flags()",
+            "        if True:\n            self.flags = Flags()",
+        ),
+        // The module can write attributes by name.
+        PARSER_PY.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    setattr(out, 'flags', Data())\n",
+        ),
+        // The method is replaced on the instance.
+        PARSER_PY.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    out.flags.is_ = len\n",
+        ),
+        // The method is defined twice in its class.
+        PARSER_PY.replace(
+            "    def other(self, key):\n        return key\n",
+            "    def is_(self, key):\n        return True\n",
+        ),
+        // The method is wrapped by a decorator.
+        PARSER_PY.replace(
+            "    def is_(self, key):\n        return key > 0",
+            "    @cached\n    def is_(self, key):\n        return key > 0",
+        ),
+        // The constructed class is defined twice.
+        format!("{PARSER_PY}\n\nclass Flags:\n    def is_(self, key):\n        return True\n"),
+        // The call sits in a nested function the caller may never invoke.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):\n        return 1\n    return 0\n",
+            "    def later():\n        return out.flags.is_(key)\n    return 0\n",
+        ),
+    ];
+    for source in &refused {
+        assert_ne!(source, PARSER_PY, "the fixture edit must apply");
+        assert_eq!(
+            relations(source, LOADS_TEST_PY, "Flags.is_")?,
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+    let finding = finding(&refused[0], LOADS_TEST_PY)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
+fn given_a_shadowed_receiver_or_an_open_class_then_no_edge_is_made() -> Result<(), String> {
+    let refused = [
+        // A comprehension target reuses the receiver's name.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):\n        return 1\n    return 0\n",
+            "    return [out.flags.is_(key) for out in key]\n",
+        ),
+        // A lambda parameter reuses it.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):\n        return 1\n    return 0\n",
+            "    return (lambda out: out.flags.is_(key))\n",
+        ),
+        // The receiver's class has a base, which may define the attribute.
+        PARSER_PY.replace("class Output:", "class Output(Data):"),
+        // The constructed class has a base.
+        PARSER_PY.replace("class Flags:", "class Flags(Base):"),
+        // A class of the module subclasses the receiver's class.
+        format!("{PARSER_PY}\n\nclass Wide(Output):\n    flags = None\n"),
+        // The receiver's class hooks attribute access.
+        PARSER_PY.replace(
+            "class Output:\n",
+            "class Output:\n    def __getattr__(self, name):\n        return None\n\n",
+        ),
+        // The module writes attributes through `object.__setattr__`.
+        PARSER_PY.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    object.__setattr__(out, 'flags', Data())\n",
+        ),
+        // The receiver's class is bound to a second name and subclassed
+        // through it.
+        format!("{PARSER_PY}\n\nBase = Output\n\n\nclass Child(Base):\n    flags = None\n"),
+        // The same through an annotated assignment.
+        format!("{PARSER_PY}\n\nBase: type = Output\n\n\nclass Child(Base):\n    flags = None\n"),
+        // The receiver's `__init__` is replaced after the class is written.
+        format!("{PARSER_PY}\n\ndef patched(self):\n    return None\n\n\nOutput.__init__ = patched\n"),
+        // The call is written in a lambda the function only returns.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):\n        return 1\n    return 0\n",
+            "    return lambda: out.flags.is_(key)\n",
+        ),
+        // The call is written in a generator nothing here consumes.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):\n        return 1\n    return 0\n",
+            "    return (out.flags.is_(item) for item in key)\n",
+        ),
+        // A walrus in a lambda's default rebinds the receiver where the
+        // lambda is written.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):",
+            "    later = lambda unused=(out := make()): None\n    if out.flags.is_(key):",
+        ),
+        // The module swaps an object's class.
+        PARSER_PY.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    out.__class__ = Data\n",
+        ),
+        // A nested function declares the receiver nonlocal and rebinds it
+        // with a walrus.
+        PARSER_PY.replace(
+            "    if out.flags.is_(key):",
+            "    def swap():\n        nonlocal out\n        (out := make())\n    swap()\n    if out.flags.is_(key):",
+        ),
+    ];
+    for source in &refused {
+        assert_ne!(source, PARSER_PY, "the fixture edit must apply");
+        assert_eq!(
+            relations(source, LOADS_TEST_PY, "Flags.is_")?,
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_receiver_the_function_constructs_itself_then_the_edge_is_made() -> Result<(), String> {
+    // tomli's `loads` builds the `Output` and calls `out.flags.finalize_pending()`.
+    let source = PARSER_PY.replace(
+        "    out = Output()\n    return rule(key, out)\n",
+        "    out = Output()\n    return out.flags.other(key)\n",
+    );
+    assert_ne!(source, PARSER_PY);
+    assert_eq!(
+        relations(&source, LOADS_TEST_PY, "Flags.other")?,
+        vec!["test_loads via loads as helper_owner_call".to_string()]
+    );
+    let refused = [
+        // The local is bound a second time.
+        source.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    if key:\n        out = make()\n",
+        ),
+        // The construction is conditional.
+        source.replace(
+            "    out = Output()\n",
+            "    if key:\n        out = Output()\n",
+        ),
+        // The value is not a direct construction of a class of the module.
+        source.replace("    out = Output()\n", "    out = make(Output)\n"),
+        // The class name is a parameter of the function.
+        source.replace("def loads(key):", "def loads(key, Output):"),
+        // The name is the module's global, which a call may rebind.
+        source.replace(
+            "    out = Output()\n",
+            "    global out\n    out = Output()\n",
+        ),
+        // A nested function declares the local nonlocal.
+        source.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    def swap():\n        nonlocal out\n        (out := make())\n    swap()\n",
+        ),
+        // The declaration sits deep in the nested function.
+        source.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    def swap():\n        try:\n            with make():\n                nonlocal out\n                (out := make())\n        finally:\n            pass\n    swap()\n",
+        ),
+        // A lambda parameter reuses the local's name.
+        source.replace(
+            "    return out.flags.other(key)\n",
+            "    return (lambda out: out.flags.other(key))\n",
+        ),
+        // The call is written before the statement that constructs the local.
+        source.replace(
+            "    out = Output()\n    return out.flags.other(key)\n",
+            "    try:\n        return out.flags.other(key)\n    except UnboundLocalError:\n        pass\n    out = Output()\n    return 0\n",
+        ),
+        // A `with` target binds the local a second time.
+        source.replace(
+            "    out = Output()\n",
+            "    out = Output()\n    with make() as out:\n        pass\n",
+        ),
+    ];
+    for refused in &refused {
+        assert_ne!(refused, &source, "the fixture edit must apply");
+        assert_eq!(
+            relations(refused, LOADS_TEST_PY, "Flags.other")?,
+            Vec::<String>::new(),
+            "{refused}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_string_or_keyword_only_annotation_then_the_edge_is_made() -> Result<(), String> {
+    for signature in [
+        "def rule(key, out: \"Output\"):",
+        "def rule(key, *, out: Output):",
+    ] {
+        let source = PARSER_PY
+            .replace("def rule(key, out: Output):", signature)
+            .replace("rule(key, out)", "rule(key, out=out)");
+        assert_ne!(source, PARSER_PY);
+        assert_eq!(
+            relations(&source, LOADS_TEST_PY, "Flags.is_")?,
+            vec!["test_loads via loads as helper_owner_call".to_string()],
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_methods_annotation_names_a_class_of_its_own_class_scope_then_no_edge_is_made()
+-> Result<(), String> {
+    // In `Holder.rule` the annotation `Output` is `Holder.Output`, read in
+    // the class scope before the module's.
+    let method = "\n\nclass Holder:\n    def rule(self, key, out: Output):\n        return out.flags.is_(key)\n";
+    let owners = |source: &str| extract_owners(Path::new("src/parser.py"), source);
+    let callees = |owners: &[PythonOwner]| {
+        owners
+            .iter()
+            .find(|owner| owner.qualified_name == "Holder.rule")
+            .map(|owner| owner.class_facts.receiver_method_callees.clone())
+    };
+    let module_scope = format!("{PARSER_PY}{method}");
+    assert_eq!(
+        callees(&owners(&module_scope)),
+        Some(vec!["Flags.is_".to_string()])
+    );
+    let class_scope = format!(
+        "{PARSER_PY}\n\nclass Holder:\n    Output = Data\n\n    def rule(self, key, out: Output):\n        return out.flags.is_(key)\n"
+    );
+    assert_eq!(callees(&owners(&class_scope)), Some(Vec::new()));
+    Ok(())
+}
+
+#[test]
+fn given_a_caller_two_calls_up_then_the_evidence_names_the_function_between() -> Result<(), String>
+{
+    let owners = extract_owners(Path::new("src/parser.py"), PARSER_PY);
+    let tests = extract_tests(Path::new("tests/test_parser.py"), LOADS_TEST_PY);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Flags.is_")
+        .ok_or_else(|| "fixture must parse `Flags.is_`".to_string())?;
+    let found = related_tests::helper_owner_call_candidates(owner, &owners, &tests);
+    let via: Vec<(&str, &[String])> = found
+        .iter()
+        .map(|helper| (helper.caller.as_str(), helper.via.as_slice()))
+        .collect();
+    assert_eq!(via, vec![("loads", ["rule".to_string()].as_slice())]);
+    assert!(!related_tests::helper_caller_walk_incomplete(
+        owner, &owners
+    ));
+    Ok(())
+}
+
+#[test]
+fn given_a_method_makes_the_call_then_it_is_no_caller_and_the_walk_is_incomplete()
+-> Result<(), String> {
+    // A test's `x.check(...)` is matched on the method name alone, so a
+    // method is not taken as a caller; the path through it stays unread.
+    let source = PARSER_PY.replace(
+        "\n\ndef rule(key, out: Output):\n    if out.flags.is_(key):\n        return 1\n    return 0\n",
+        "\n    def check(self, key):\n        return self.flags.is_(key)\n\n\ndef rule(key, out):\n    return 0\n",
+    );
+    assert_ne!(source, PARSER_PY);
+    let tests_source =
+        "from src.parser import Output\n\n\ndef test_check():\n    assert Output().check(1)\n";
+    assert_eq!(
+        relations(&source, tests_source, "Flags.is_")?,
+        Vec::<String>::new()
+    );
+    let owners = extract_owners(Path::new("src/parser.py"), &source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Flags.is_")
+        .ok_or_else(|| "fixture must parse `Flags.is_`".to_string())?;
+    assert!(related_tests::helper_caller_walk_incomplete(owner, &owners));
+    // The parse shows that call site, so the method is not read as having no
+    // test path: the limit names the method ripr did not follow, and not the
+    // depth and width bounds, which were not reached.
+    let unread = finding(&source, tests_source)?;
+    assert_eq!(unread.class, ExposureClass::StaticUnknown, "{unread:?}");
+    assert_eq!(
+        unread.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    assert!(unread.related_tests.is_empty());
+    let missing = unread.missing.join("\n");
+    assert!(missing.contains("the method `Output.check`"), "{missing}");
+    assert!(!missing.contains("calls deep"), "{missing}");
+    // #19639: the reach stage reads unknown, not "0 related tests".
+    let reach = &unread.ripr.reach;
+    assert_eq!(reach.state, crate::domain::StageState::Unknown, "{reach:?}");
+    assert!(
+        reach.summary.contains("test reach is not established"),
+        "{reach:?}"
+    );
+
+    // A static method has no receiver in its first parameter: nothing is
+    // recorded, so nothing is left unread.
+    let static_source = source.replace(
+        "    def check(self, key):",
+        "    @staticmethod\n    def check(self, key):",
+    );
+    let owners = extract_owners(Path::new("src/parser.py"), &static_source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Flags.is_")
+        .ok_or_else(|| "fixture must parse `Flags.is_`".to_string())?;
+    assert!(!related_tests::helper_caller_walk_incomplete(
+        owner, &owners
+    ));
+    let silent = finding(&static_source, tests_source)?;
+    assert_eq!(silent.class, ExposureClass::NoStaticPath);
+    assert_eq!(silent.static_limit_kind, None);
+    assert_eq!(silent.ripr.reach.state, crate::domain::StageState::No);
+    Ok(())
+}
+
+#[test]
+fn given_a_list_comprehension_makes_the_call_then_the_edge_is_made() -> Result<(), String> {
+    // A list comprehension runs where it is written, unlike a generator.
+    let source = PARSER_PY.replace(
+        "    if out.flags.is_(key):\n        return 1\n    return 0\n",
+        "    return [out.flags.is_(item) for item in key]\n",
+    );
+    assert_ne!(source, PARSER_PY);
+    assert_eq!(
+        relations(&source, LOADS_TEST_PY, "Flags.is_")?,
+        vec!["test_loads via loads as helper_owner_call".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_method_calls_the_calling_function_then_it_is_left_unfollowed() -> Result<(), String> {
+    // `Wrapper.wrap` bare-calls `rule`. A test's `x.wrap(...)` is matched on
+    // the method name alone, on any class, so it is no caller here either.
+    let source = format!(
+        "{PARSER_PY}\n\nclass Wrapper:\n    def wrap(self, key):\n        return rule(key, Output())\n"
+    );
+    let tests_source =
+        "from src.parser import Rival\n\n\ndef test_wrap():\n    assert Rival().wrap(1)\n";
+    assert_eq!(
+        relations(&source, tests_source, "Flags.is_")?,
+        Vec::<String>::new()
+    );
+    let unread = finding(&source, tests_source)?;
+    assert_eq!(unread.class, ExposureClass::StaticUnknown, "{unread:?}");
+    assert_eq!(
+        unread.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
+    let missing = unread.missing.join("\n");
+    assert!(missing.contains("the method `Wrapper.wrap`"), "{missing}");
+    // The function path beside it is still followed.
+    assert_eq!(
+        relations(&source, LOADS_TEST_PY, "Flags.is_")?,
+        vec!["test_loads via loads as helper_owner_call".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_the_calling_function_is_bound_twice_then_no_edge_is_made() -> Result<(), String> {
+    // Which `rule` a call from `loads` runs is not read.
+    let source = format!("{PARSER_PY}\n\ndef rule(key, out):\n    return 0\n");
+    assert_eq!(
+        relations(&source, LOADS_TEST_PY, "Flags.is_")?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_direct_test_then_a_test_through_a_typed_receiver_changes_nothing() -> Result<(), String>
+{
+    // The reach-only relation is read only for an owner no test calls. A
+    // method with a direct test keeps its verdict and its one related test
+    // when another test also reaches it through `out.calc.months(...)`.
+    let source = "class Calc:\n    def months(self, days):\n        return round(days / 30.5)\n\n\nclass Output:\n    def __init__(self):\n        self.calc = Calc()\n\n\ndef top(days, out: Output):\n    return out.calc.months(days)\n";
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let direct = "from src.lib import Calc\n\n\ndef test_months():\n    assert Calc().months(31) == 1\n    assert Calc().months(61) == 2\n";
+    let classify = |tests: &[PythonTest]| {
+        classify_change_with_source(
+            Path::new("src/lib.py"),
+            3,
+            "        return round(days / 30.4)",
+            Some("        return round(days / 30.5)"),
+            &owners,
+            tests,
+            Some(&new_source),
+        )
+        .ok_or_else(|| "a literal change should classify".to_string())
+    };
+    let mut tests = extract_tests(Path::new("tests/test_lib.py"), direct);
+    let alone = classify(&tests)?;
+    tests.extend(extract_tests(
+        Path::new("tests/test_top.py"),
+        "from src.lib import Output, top\n\n\ndef test_top():\n    assert top(137, Output()) == 5\n",
+    ));
+    let with_far_test = classify(&tests)?;
+    assert_eq!(alone.class, with_far_test.class);
+    assert_eq!(alone.related_tests, with_far_test.related_tests);
+    assert_eq!(alone.missing, with_far_test.missing);
+
+    // With the far test alone the method is reached, and only weakly.
+    let far_only = classify(&tests[1..])?;
+    assert_eq!(far_only.class, ExposureClass::WeaklyExposed, "{far_only:?}");
+    assert_eq!(far_only.related_tests.len(), 1);
+    Ok(())
+}
