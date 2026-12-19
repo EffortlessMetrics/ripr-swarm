@@ -133,12 +133,12 @@ fn verified_polling_helpers_are_memoized_per_index_revision() {
          pub async fn owner_b(x: u32) -> u32 {{ x * 2 }}\n"
     );
     let index = fixture_index(&lib);
-    let _ = take_polling_helper_discovery_scans();
+    let _ = take_polling_helper_discovery_scans(&index);
     let first = verified_polling_helpers(&index).clone();
     assert!(first.contains("block_on"));
-    assert_eq!(take_polling_helper_discovery_scans(), 1);
+    assert_eq!(take_polling_helper_discovery_scans(&index), 1);
     let _ = verified_polling_helpers(&index);
-    assert_eq!(take_polling_helper_discovery_scans(), 0, "cache hit");
+    assert_eq!(take_polling_helper_discovery_scans(&index), 0, "cache hit");
     assert!(
         establish_async_pin(&index, "owner_a", "x").is_some(),
         "async owner_a must pin"
@@ -148,7 +148,7 @@ fn verified_polling_helpers_are_memoized_per_index_revision() {
         "async owner_b must pin"
     );
     assert_eq!(
-        take_polling_helper_discovery_scans(),
+        take_polling_helper_discovery_scans(&index),
         0,
         "OwnerReturnPin must reuse the index memo"
     );
@@ -158,9 +158,9 @@ fn verified_polling_helpers_are_memoized_per_index_revision() {
 fn mutating_a_function_body_recomputes_verified_polling_helpers() {
     let lib = format!("{HELPER}\npub async fn owner(x: u32) -> u32 {{ x }}\n");
     let mut index = fixture_index(&lib);
-    let _ = take_polling_helper_discovery_scans();
+    let _ = take_polling_helper_discovery_scans(&index);
     assert!(verified_polling_helpers(&index).contains("block_on"));
-    assert_eq!(take_polling_helper_discovery_scans(), 1);
+    assert_eq!(take_polling_helper_discovery_scans(&index), 1);
 
     let helper_position = index
         .functions()
@@ -174,6 +174,10 @@ fn mutating_a_function_body_recomputes_verified_polling_helpers() {
             !verified_polling_helpers(&index).contains("block_on"),
             "a changed helper body must drop the name"
         );
-        assert_eq!(take_polling_helper_discovery_scans(), 1, "one recompute");
+        assert_eq!(
+            take_polling_helper_discovery_scans(&index),
+            1,
+            "one recompute"
+        );
     }
 }

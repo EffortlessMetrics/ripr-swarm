@@ -37,13 +37,8 @@ const MATCH: &str = "fn PH_name < PH_f : Future > ( PH_p : PH_f ) -> PH_f :: Out
     Poll :: Ready ( PH_v ) => return PH_v , Poll :: Pending => { } } } }";
 
 #[cfg(test)]
-thread_local! {
-    static DISCOVERY_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn take_polling_helper_discovery_scans() -> usize {
-    DISCOVERY_SCANS.with(|count| count.replace(0))
+pub(crate) fn take_polling_helper_discovery_scans(index: &RustIndex) -> usize {
+    index.take_polling_helper_discovery_scans()
 }
 
 /// The verified poll-to-completion helpers for this index revision (#10633).
@@ -58,7 +53,7 @@ pub(in crate::analysis) fn verified_polling_helpers(index: &RustIndex) -> &BTree
 /// callee could be that one.
 fn compute_verified_polling_helpers(index: &RustIndex) -> BTreeSet<String> {
     #[cfg(test)]
-    DISCOVERY_SCANS.with(|count| count.set(count.get() + 1));
+    index.record_polling_helper_discovery_scan();
     let mut by_name: BTreeMap<&str, bool> = BTreeMap::new();
     for function in index.functions() {
         let verdict = polls_to_completion(function, index);

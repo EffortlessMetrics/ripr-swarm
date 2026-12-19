@@ -109,6 +109,40 @@ fn validate<'a, T: 'a>(
     Ok(())
 }
 
+/// Test-only tally of `compute_verified_polling_helpers` runs for one index.
+#[cfg(test)]
+#[derive(Default)]
+struct PollingHelperDiscoveryScanCounter(std::sync::atomic::AtomicUsize);
+
+#[cfg(test)]
+impl Clone for PollingHelperDiscoveryScanCounter {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicUsize::new(
+            self.0.load(std::sync::atomic::Ordering::Relaxed),
+        ))
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for PollingHelperDiscoveryScanCounter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PollingHelperDiscoveryScanCounter")
+            .field(&self.0.load(std::sync::atomic::Ordering::Relaxed))
+            .finish()
+    }
+}
+
+#[cfg(test)]
+impl PollingHelperDiscoveryScanCounter {
+    fn increment(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn take(&self) -> usize {
+        self.0.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RustIndex {
     pub(super) files: BTreeMap<PathBuf, IndexedFileFacts>,
@@ -196,6 +230,9 @@ pub struct RustIndex {
     /// Verified poll-to-completion helper names for async-owner pins (#10633).
     /// Reset with `blanket_proxy_call_names` when function membership changes.
     pub(crate) verified_polling_helpers_memo: std::sync::OnceLock<BTreeSet<String>>,
+    /// How often this index recomputed verified poll helpers (#10633 tests).
+    #[cfg(test)]
+    polling_helper_discovery_scans: PollingHelperDiscoveryScanCounter,
     /// The display name and synthetic source of each registered doc
     /// example test, keyed by (file, start line) (#6648). A doctest is its
     /// own crate: its scopes come from this text, not from the file that
@@ -1291,6 +1328,17 @@ impl RustIndex {
     fn clear_verified_polling_helpers_memo(&mut self) {
         self.verified_polling_helpers_memo = std::sync::OnceLock::new();
     }
+
+    #[cfg(test)]
+    pub(crate) fn record_polling_helper_discovery_scan(&self) {
+        self.polling_helper_discovery_scans.increment();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_polling_helper_discovery_scans(&self) -> usize {
+        self.polling_helper_discovery_scans.take()
+    }
+
     pub(crate) fn storage_identity(&self) -> (usize, usize, u64) {
         (
             self.test_facts.as_ptr() as usize,
