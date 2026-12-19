@@ -167,6 +167,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_else_arm_no_exposed_credit", Direct, 1),
     ("python_empty_sink_unrelated_short_function", Orthogonal, 1),
     (
+        "python_error_message_repair_skips_uncatchable_class_test",
+        FamilySelection,
+        1,
+    ),
+    (
         "python_error_message_repair_targets_exception_test",
         FamilySelection,
         1,

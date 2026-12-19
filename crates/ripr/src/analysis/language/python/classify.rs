@@ -3485,7 +3485,18 @@ fn classify_change_for_owner_inner<'a>(
     let repair_placement = (!unproven_list_equality
         && !imported_literal_gap
         && uncredited_boundary_assertion.is_none())
-    .then(|| python_repair_placement(&class, &related_candidates, &repair_family))
+    .then(|| {
+        // #19813: the changed raise's builtin class, so an error-path card
+        // skips a test whose expected classes cannot catch it.
+        let raised_chain = owner_source
+            .and_then(|source| super::exception_variant::raised_builtin_chain(line_text, source));
+        python_repair_placement(
+            &class,
+            &related_candidates,
+            &repair_family,
+            raised_chain.as_deref(),
+        )
+    })
     .flatten();
     // #19498: the selected test already holds an assertion, but an early exit
     // it always takes stands before it. Strengthening that assertion in place
