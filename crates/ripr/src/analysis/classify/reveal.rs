@@ -2666,11 +2666,13 @@ impl TwinIndependence<'_> {
         })
     }
 
-    /// Whether the test declares `name` as a local (a closure or a function
-    /// pointer), which hides the callee's body.
+    /// Whether the test declares `name` as a local shadow (a nested `fn`, a
+    /// closure or a `let` binding), which hides a same-named crate helper.
     fn is_local(&self, name: &str) -> bool {
         let masked = mask_comments_and_strings(&self.test.body);
         twin_declares(&masked, name)
+            || twin_resolve::twin_local_fn_body(&self.test.body, name).is_some()
+            || twin_resolve::twin_local_closure_rhs(&self.test.body, name).is_some()
     }
 
     fn bodies(&self, name: &str) -> std::rc::Rc<Vec<String>> {
