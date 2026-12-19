@@ -13,45 +13,68 @@ use crate::provider_contract::{
 /// Production analyzer output bound to the identities a provider receipt must
 /// preserve. Analysis producers assemble this; this module does not run analysis.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProductionRiprAnalysisResult {
-    pub(crate) bindings: ProductionProviderBindings,
-    pub(crate) disposition: ProductionRiprAnalysisDisposition,
+pub struct ProductionRiprAnalysisResult {
+    /// Identities the analyzer bound for this run.
+    pub bindings: ProductionProviderBindings,
+    /// Authoritative exposure facts or a disclosed non-complete outcome.
+    pub disposition: ProductionRiprAnalysisDisposition,
 }
 
 /// Identities the production analyzer actually consumed for one run.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ProductionProviderBindings {
-    pub(crate) repository_id: String,
-    pub(crate) snapshot_id: String,
-    pub(crate) source_view: RiprSourceViewV1,
-    pub(crate) source_digest: String,
-    pub(crate) config_digest: String,
-    pub(crate) analyzer_generation: String,
-    pub(crate) seam_id: String,
-    pub(crate) subject_id: String,
-    pub(crate) subject_body_digest: String,
+pub struct ProductionProviderBindings {
+    /// Repository identity carried by the request snapshot.
+    pub repository_id: String,
+    /// Snapshot identity from the request.
+    pub snapshot_id: String,
+    /// Source view consumed by analysis.
+    pub source_view: RiprSourceViewV1,
+    /// Digest of the analyzed source tree.
+    pub source_digest: String,
+    /// Digest of the configuration used for the run.
+    pub config_digest: String,
+    /// Analyzer generation string that must match the request.
+    pub analyzer_generation: String,
+    /// Seam identity from the request subject binding.
+    pub seam_id: String,
+    /// Subject identity from the request.
+    pub subject_id: String,
+    /// Digest of the subject body analyzed.
+    pub subject_body_digest: String,
 }
 
 /// How one production run ended, before public receipt projection.
+/// Whether the analyzer produced authoritative exposure facts or a disclosed
+/// non-complete provider result.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ProductionRiprAnalysisDisposition {
+pub enum ProductionRiprAnalysisDisposition {
+    /// Complete static analysis with native exposure and test-evidence summary.
     Authoritative {
+        /// Native exposure classification for the changed behavior.
         native_status: ExposureClass,
+        /// Related-test evidence summary from production analysis.
         evidence: TestEvidenceSummary,
+        /// Count of subjects included before any truncation disclosure.
         analyzed_subject_count: u64,
+        /// When true, the receipt must disclose partial truncation.
         truncated: bool,
     },
+    /// A bounded outcome that maps directly to a provider result class.
     Disclosed {
+        /// Declared provider result class for this run.
         result_class: RiprProviderResultClassV1,
+        /// Structured diagnostics explaining the disclosed outcome.
         diagnostics: Vec<RiprProviderDiagnosticV1>,
+        /// Human-readable limitations carried into the receipt.
         limitations: Vec<String>,
+        /// When true, analysis stopped before covering the full scope.
         truncated: bool,
     },
 }
 
 /// Map one validated request and bound production result into a receipt that
 /// passes `RiprAnalysisReceiptV1::validate`.
-pub(crate) fn project_production_ripr_analysis_receipt(
+pub fn project_production_ripr_analysis_receipt(
     request: RiprAnalysisRequestV1,
     production: ProductionRiprAnalysisResult,
     provider_version: impl Into<String>,
