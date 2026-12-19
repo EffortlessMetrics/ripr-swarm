@@ -432,6 +432,12 @@ fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
                     && let Some(key) = literal_key(&before[open..])
                 {
                     push(key, value_until(code, &blank, index + 1));
+                } else if top_level_key(&nesting)
+                    && let Some(key) = decimal_key_before(before)
+                {
+                    // #19558: `{16: [8, 7]}` keys the result by the integer
+                    // `16`, which `response[16]` reads as `#16`.
+                    push(key, value_until(code, &blank, index + 1));
                 }
             }
             // `Call(kind=...)`
@@ -540,6 +546,25 @@ fn literal_key(text: &str) -> Option<String> {
     let quote = text.chars().next().filter(|ch| *ch == '"' || *ch == '\'')?;
     let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
     (!inner.contains(quote) && !inner.contains('\\')).then(|| string_selector(inner))
+}
+
+/// The integer key a display spells right before a `:` (`{16: ..`,
+/// `, -1: ..`): a decimal literal that is the whole key, opened by the
+/// display's `{` or a `,`. A hex, underscored, computed or other key reads as
+/// none.
+fn decimal_key_before(before: &str) -> Option<String> {
+    let digits = before.bytes().rev().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let mut start = before.len() - digits;
+    if before[..start].ends_with('-') {
+        start -= 1;
+    }
+    let opener = before[..start].trim_end();
+    (opener.ends_with('{') || opener.ends_with(','))
+        .then(|| literal_key(&before[start..]))
+        .flatten()
 }
 
 /// Whether `text` is an integer literal (optional `-`, then digits), with
