@@ -31,7 +31,7 @@ pub(super) fn twin_static_numeric_expr(text: &str) -> bool {
     }
 }
 
-/// When exactly one `use` in `test_body` binds `callee` to a module-qualified
+/// When exactly one `use` in `test_body` binds `callee` to module-qualified
 /// path, the key without a `crate::`/`super::` prefix (`other::make_bag`).
 pub(super) fn twin_imported_callee_key(test_body: &str, callee: &str) -> Option<String> {
     let mut resolved = Vec::new();
@@ -78,13 +78,12 @@ pub(super) fn twin_local_fn_body(test_body: &str, name: &str) -> Option<String> 
             .is_some_and(|prev| prev == "fn")
             && !twin_path_step(before)
         {
-            let after = masked[to..].trim_start();
-            if !after.starts_with('(') {
-                continue;
+            let after_start = skip_ascii_whitespace(&masked, to);
+            if masked.get(after_start..)?.starts_with('(') {
+                let open = find_byte(&masked, b'{', after_start)?;
+                let close = matching_brace(&masked, open)?;
+                return Some(twin_unmasked_range(test_body, open + 1, close));
             }
-            let open = after.find('{')?;
-            let close = matching_brace(after, open)?;
-            return Some(after[open + 1..close].to_string());
         }
     }
     None
@@ -93,34 +92,40 @@ pub(super) fn twin_local_fn_body(test_body: &str, name: &str) -> Option<String> 
 /// Right-hand side of `let name = |params| expr` or `let name = |params| { .. }`.
 pub(super) fn twin_local_closure_rhs(test_body: &str, name: &str) -> Option<String> {
     let masked = mask_comments_and_strings(test_body);
-    for (_, rest) in super::twin_let_patterns(&masked) {
-        let simple = rest
-            .strip_prefix("mut")
-            .filter(|after| after.starts_with(char::is_whitespace))
-            .map_or(rest, str::trim_start);
-        let after = simple
+    for (let_at, _) in super::twin_let_patterns(&masked) {
+        let rest_base = skip_ascii_whitespace(&masked, let_at + "let".len());
+        let (name_start, binding) = strip_leading_mut_binding(&masked, rest_base)?;
+        if binding
             .strip_prefix(name)
-            .filter(|tail| !tail.starts_with(|ch: char| twin_ident(ch)))?;
-        let stmt = twin_statement(after.trim_start_matches('=').trim_start());
-        let stmt = stmt.trim_start();
+            .filter(|tail| !tail.chars().next().is_some_and(twin_ident))
+            .is_none()
+        {
+            continue;
+        }
+        let after_name = name_start + name.len();
+        let eq_rel = masked.get(after_name..)?.find('=')?;
+        let rhs_start = skip_ascii_whitespace(&masked, after_name + eq_rel + 1);
+        let stmt_len = twin_statement(&masked[rhs_start..]).len();
+        let stmt_abs_end = rhs_start + stmt_len;
+        let raw_stmt = &masked[rhs_start..stmt_abs_end];
+        let stmt_trim = rhs_start + (raw_stmt.len() - raw_stmt.trim_start().len());
+        let stmt = raw_stmt.trim_start();
         if !stmt.starts_with('|') {
             continue;
         }
-        let Some(first_pipe) = stmt.find('|') else {
-            continue;
-        };
-        let Some(second_rel) = stmt[first_pipe + 1..].find('|') else {
-            continue;
-        };
-        let second_pipe = first_pipe + 1 + second_rel;
-        let body = stmt[second_pipe + 1..].trim_start();
-        let body = if body.starts_with('{') {
-            let close = matching_brace(body, 0)?;
-            body[1..close].trim().to_string()
+        let first_pipe = stmt.find('|')?;
+        let second_rel = stmt[first_pipe + 1..].find('|')?;
+        let body_start =
+            skip_ascii_whitespace(&masked, stmt_trim + first_pipe + 1 + second_rel + 1);
+        let (body_start, body_end) = if masked.get(body_start..)?.starts_with('{') {
+            let close = matching_brace(&masked, body_start)?;
+            (body_start + 1, close)
         } else {
-            twin_statement(body).trim().to_string()
+            let body_len = twin_statement(&masked[body_start..]).len();
+            (body_start, body_start + body_len)
         };
-        return Some(body);
+        let extracted = twin_unmasked_range(test_body, body_start, body_end);
+        return Some(extracted.trim().to_string());
     }
     None
 }
@@ -129,11 +134,11 @@ pub(super) fn twin_local_closure_rhs(test_body: &str, name: &str) -> Option<Stri
 /// literal, keep only the branch that can run (`if x > N` with `x` below `N`
 /// keeps the `else` arm).
 pub(super) fn twin_body_for_literal_args(body: &str, args: &[String]) -> String {
-    let first_arg = args
-        .first()
-        .map(|arg| arg.trim())
-        .filter(|arg| twin_numeric_literal(arg));
+    let first_arg = args.first().map(|arg| arg.trim());
     let Some(first_arg) = first_arg else {
+        return body.to_string();
+    };
+    let Some(arg_value) = twin_i64_from_numeric_literal(first_arg) else {
         return body.to_string();
     };
     let Some(param) = twin_fn_first_param(body) else {
@@ -144,21 +149,11 @@ pub(super) fn twin_body_for_literal_args(body: &str, args: &[String]) -> String 
     let Some(if_at) = masked.find(&if_arm) else {
         return body.to_string();
     };
-    let threshold = masked[if_at..].strip_prefix(&if_arm).and_then(|rest| {
-        rest.trim_start()
-            .split(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
+    let Some(threshold) = masked[if_at..].strip_prefix(&if_arm).and_then(|rest| {
+        rest.split_whitespace()
             .next()
-            .filter(|digits| !digits.is_empty())
-            .and_then(|digits| digits.parse::<i64>().ok())
-    });
-    let Some(threshold) = threshold else {
-        return body.to_string();
-    };
-    let arg_value = first_arg
-        .split(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
-        .next()
-        .and_then(|digits| digits.parse::<i64>().ok());
-    let Some(arg_value) = arg_value else {
+            .and_then(twin_i64_from_numeric_literal)
+    }) else {
         return body.to_string();
     };
     if arg_value > threshold {
@@ -168,14 +163,17 @@ pub(super) fn twin_body_for_literal_args(body: &str, args: &[String]) -> String 
         return body.to_string();
     };
     let else_at = if_at + else_rel;
-    let after_else = masked[else_at + 4..].trim_start();
-    if after_else.starts_with('{') {
-        if let Some(close) = matching_brace(after_else, 0) {
-            return after_else[1..close].to_string();
-        }
-        return body.to_string();
-    }
-    twin_statement(after_else).to_string()
+    let after_else_start = skip_ascii_whitespace(&masked, else_at + "else".len());
+    let (start, end) = if masked.as_bytes().get(after_else_start) == Some(&b'{') {
+        let Some(close) = matching_brace(&masked, after_else_start) else {
+            return body.to_string();
+        };
+        (after_else_start + 1, close)
+    } else {
+        let stmt_len = twin_statement(&masked[after_else_start..]).len();
+        (after_else_start, after_else_start + stmt_len)
+    };
+    twin_unmasked_range(body, start, end)
 }
 
 fn twin_fn_first_param(body: &str) -> Option<String> {
@@ -195,6 +193,66 @@ fn twin_fn_first_param(body: &str) -> Option<String> {
         return None;
     }
     Some(name.to_string())
+}
+
+/// Whole-token integer parse for literals accepted by [`twin_numeric_literal`].
+fn twin_i64_from_numeric_literal(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if !twin_numeric_literal(text) {
+        return None;
+    }
+    let int_end = text
+        .find(|ch: char| !(ch.is_ascii_digit() || ch == '_'))
+        .unwrap_or(text.len());
+    let digits: String = text[..int_end].chars().filter(|&ch| ch != '_').collect();
+    digits.parse().ok()
+}
+
+/// [`mask_comments_and_strings`] preserves byte length; copy the matching range
+/// from the unmasked source.
+fn twin_unmasked_range(source: &str, start: usize, end: usize) -> String {
+    source.get(start..end).unwrap_or("").to_string()
+}
+
+fn skip_ascii_whitespace(text: &str, mut index: usize) -> usize {
+    while let Some(rest) = text.get(index..) {
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        if ch.is_ascii_whitespace() {
+            index += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    index
+}
+
+fn find_byte(text: &str, needle: u8, from: usize) -> Option<usize> {
+    text.as_bytes()
+        .get(from..)?
+        .iter()
+        .position(|byte| *byte == needle)
+        .map(|rel| from + rel)
+}
+
+fn strip_leading_mut_binding(masked: &str, base: usize) -> Option<(usize, &str)> {
+    let rest = masked.get(base..)?;
+    let leading = rest.len() - rest.trim_start().len();
+    let offset = base + leading;
+    let trimmed = masked.get(offset..)?;
+    let (simple_base, simple) = if let Some(after) = trimmed.strip_prefix("mut").filter(|after| {
+        after
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_whitespace())
+    }) {
+        let after_mut = after.len() - after.trim_start().len();
+        (offset + "mut".len() + after_mut, after.trim_start())
+    } else {
+        (offset, trimmed)
+    };
+    Some((simple_base, simple))
 }
 
 fn matching_brace(text: &str, open: usize) -> Option<usize> {
@@ -223,4 +281,25 @@ pub(super) fn twin_call_site_args(text: &str, call_start: usize, callee: &str) -
         .into_iter()
         .map(|arg| arg.trim().to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unmasked_range_survives_comment_masking() {
+        let source = "fn make_bag(x: i32) -> Bag { /* hide */ raw_bag(x) }";
+        let masked = mask_comments_and_strings(source);
+        assert_eq!(masked.len(), source.len());
+        let body = twin_local_fn_body(source, "make_bag").expect("nested fn body should be found");
+        assert!(body.contains("raw_bag"));
+        assert!(!body.contains("/*"));
+    }
+
+    #[test]
+    fn i64_literal_rejects_malformed_suffix() {
+        assert_eq!(twin_i64_from_numeric_literal("20_u32"), Some(20));
+        assert_eq!(twin_i64_from_numeric_literal("12abc"), None);
+    }
 }
