@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: the same-class `helper_owner_call` relation now follows up to eight `self.` hops instead of five, so deep recursive-descent parser chains (for example jmespath) read `weakly_exposed` reach instead of `no_static_path`, still without an oracle or `exposed` (#18366).

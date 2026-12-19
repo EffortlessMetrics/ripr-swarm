@@ -1,4 +1,5 @@
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
+use super::suppress_binding::SuppressSpelling;
 use super::{
     KnownEqualityLibrary, PythonAssertion, PythonKnownEqualityHelper, PythonOracleShape,
     expr_full_name,
@@ -8,7 +9,9 @@ use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 mod handler_types;
 pub(super) mod stock_receivers;
+pub(super) mod taken_exit;
 pub(super) mod unittest_list;
+mod wildcard;
 
 pub(super) fn collect_assertions_from_statements(
     statements: &[Stmt],
@@ -84,16 +87,26 @@ fn collect_assertions(
             Stmt::With(with_stmt) => {
                 let after = &statements[index + 1..];
                 collect_with_item_assertions(&with_stmt.items, &with_stmt.body, after, source, out);
-                let first = out.len();
-                collect_assertions(&with_stmt.body, source, loops, almost_receiver, out);
-                forget_known_equality_helpers(&mut out[first..]);
+                collect_with_body_assertions(
+                    &with_stmt.items,
+                    &with_stmt.body,
+                    source,
+                    loops,
+                    almost_receiver,
+                    out,
+                );
             }
             Stmt::AsyncWith(with_stmt) => {
                 let after = &statements[index + 1..];
                 collect_with_item_assertions(&with_stmt.items, &with_stmt.body, after, source, out);
-                let first = out.len();
-                collect_assertions(&with_stmt.body, source, loops, almost_receiver, out);
-                forget_known_equality_helpers(&mut out[first..]);
+                collect_with_body_assertions(
+                    &with_stmt.items,
+                    &with_stmt.body,
+                    source,
+                    loops,
+                    almost_receiver,
+                    out,
+                );
             }
             Stmt::Try(try_stmt) => {
                 let first = out.len();
@@ -329,14 +342,173 @@ fn collect_try_body_assertions(
         // Retain assertion-like evidence without claiming either a gap or a
         // discriminator. Reuse the opaque-oracle path, also used for replaced
         // unittest oracles; do not let later specialized reads restore credit.
-        for assertion in &mut out[first..] {
-            assertion.oracle_kind = OracleKind::Unknown;
-            assertion.oracle_strength = OracleStrength::Unknown;
-            assertion.oracle_shape = PythonOracleShape::UnknownCustomHelper;
-            assertion.bare_bool_call = None;
-            assertion.known_equality_helper = None;
-            assertion.owner_exact_callee = None;
+        make_assertions_unknown(&mut out[first..]);
+    }
+}
+
+fn make_assertions_unknown(assertions: &mut [PythonAssertion]) {
+    for assertion in assertions {
+        assertion.oracle_kind = OracleKind::Unknown;
+        assertion.oracle_strength = OracleStrength::Unknown;
+        assertion.oracle_shape = PythonOracleShape::UnknownCustomHelper;
+        assertion.bare_bool_call = None;
+        assertion.known_equality_helper = None;
+        assertion.owner_exact_callee = None;
+    }
+}
+
+/// What a `with` body's assertions are worth, from the items' context managers
+/// (#17971). Ordered weakest first so the strictest item decides.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum WithBodyCredit {
+    /// `suppress(AssertionError)`, `raises(AssertionError)` or a base class: a
+    /// failing assertion is swallowed or required, so the body observes nothing.
+    Swallowed,
+    /// The caught type is not a bounded name: neither a gap nor a discriminator.
+    Unknown,
+    /// `raises(OtherError)`: statements after the first one that can raise
+    /// never run, so only that prefix is read.
+    UntilFirstRaise,
+    /// Any other context manager does not swallow an assertion failure.
+    Full,
+}
+
+fn with_item_credit(item: &ast::WithItem, source: &SourceText<'_>) -> WithBodyCredit {
+    let Expr::Call(call) = &item.context_expr else {
+        // `cm = suppress(AssertionError)` then `with cm:` swallows too.
+        return match expr_full_name(&item.context_expr)
+            .map(|name| source.suppress_bindings().resolve(&name))
+        {
+            Some(SuppressSpelling::Suppress | SuppressSpelling::Unresolved) => {
+                WithBodyCredit::Unknown
+            }
+            _ => WithBodyCredit::Full,
+        };
+    };
+    let Some(name) = expr_full_name(call.func.as_ref()) else {
+        return WithBodyCredit::Full;
+    };
+    // The binding decides, not the spelling: `nullcontext as suppress` lets a
+    // failure out, and `suppress as quiet` swallows it (#17971 review).
+    let is_suppress = match source.suppress_bindings().resolve(&name) {
+        SuppressSpelling::Suppress => true,
+        SuppressSpelling::Unresolved => return WithBodyCredit::Unknown,
+        SuppressSpelling::NotSuppress => false,
+    };
+    let is_raises = name == "pytest.raises"
+        || name == "raises"
+        || is_unittest_receiver(&name, "assertRaises")
+        || is_unittest_receiver(&name, "assertRaisesRegex");
+    if !is_suppress && !is_raises {
+        return WithBodyCredit::Full;
+    }
+    let kinds: Vec<&Expr> = if is_suppress {
+        call.args.iter().collect()
+    } else {
+        call.args
+            .first()
+            .or_else(|| keyword_value(call, "expected_exception"))
+            .into_iter()
+            .collect()
+    };
+    if (kinds.is_empty() && is_raises) || kinds.iter().any(|kind| matches!(kind, Expr::Starred(_)))
+    {
+        return WithBodyCredit::Unknown;
+    }
+    if is_suppress && kinds.is_empty() {
+        return WithBodyCredit::Full;
+    }
+    // A suppressed or expected raise leaves the block, so nothing after the
+    // first statement that can raise runs (#17971).
+    let mut credit = WithBodyCredit::UntilFirstRaise;
+    for kind in kinds {
+        match handler_types::catches(kind, source) {
+            Some(true) => return WithBodyCredit::Swallowed,
+            Some(false) => {}
+            None => credit = credit.min(WithBodyCredit::Unknown),
         }
+    }
+    credit
+}
+
+/// A statement that cannot raise: `pass`, or binding a literal to plain names.
+/// A subscript or attribute target (`d[5] = 1`) and a name value (`x = y`) can
+/// raise, so neither counts.
+fn statement_cannot_raise(stmt: &Stmt) -> bool {
+    let literal = |value: &Expr| matches!(value, Expr::Constant(_));
+    match stmt {
+        Stmt::Pass(_) => true,
+        Stmt::Assign(assign) => {
+            assign
+                .targets
+                .iter()
+                .all(|target| matches!(target, Expr::Name(_)))
+                && literal(assign.value.as_ref())
+        }
+        Stmt::AnnAssign(assign) => {
+            matches!(assign.target.as_ref(), Expr::Name(_))
+                && assign.value.as_deref().is_some_and(literal)
+        }
+        _ => false,
+    }
+}
+
+/// A statement whose body runs further statements. When one of these is the
+/// first that can raise, which of its nested statements run before the raise
+/// is unknown, so none of its assertions are read.
+fn statement_is_compound(stmt: &Stmt) -> bool {
+    matches!(
+        stmt,
+        Stmt::If(_)
+            | Stmt::For(_)
+            | Stmt::AsyncFor(_)
+            | Stmt::While(_)
+            | Stmt::Try(_)
+            | Stmt::TryStar(_)
+            | Stmt::With(_)
+            | Stmt::AsyncWith(_)
+            | Stmt::Match(_)
+            | Stmt::FunctionDef(_)
+            | Stmt::AsyncFunctionDef(_)
+            | Stmt::ClassDef(_)
+    )
+}
+
+fn collect_with_body_assertions(
+    items: &[ast::WithItem],
+    body: &[Stmt],
+    source: &SourceText<'_>,
+    loops: &[String],
+    almost_receiver: Option<&str>,
+    out: &mut Vec<PythonAssertion>,
+) {
+    let credit = items
+        .iter()
+        .map(|item| with_item_credit(item, source))
+        .min()
+        .unwrap_or(WithBodyCredit::Full);
+    let body = match credit {
+        WithBodyCredit::Swallowed => return,
+        WithBodyCredit::UntilFirstRaise => {
+            let end = body
+                .iter()
+                .position(|stmt| !statement_cannot_raise(stmt))
+                .map_or(body.len(), |at| {
+                    if statement_is_compound(&body[at]) {
+                        at
+                    } else {
+                        at + 1
+                    }
+                });
+            &body[..end]
+        }
+        WithBodyCredit::Unknown | WithBodyCredit::Full => body,
+    };
+    let first = out.len();
+    collect_assertions(body, source, loops, almost_receiver, out);
+    forget_known_equality_helpers(&mut out[first..]);
+    if credit == WithBodyCredit::Unknown {
+        make_assertions_unknown(&mut out[first..]);
     }
 }
 
@@ -477,7 +649,8 @@ fn bound_exception_comparison(
                 let pinned = |read: &Expr, other: &Expr| {
                     reads_raised_error(read, bound, field) && !mentions_name(source, other, bound)
                 };
-                if !same_tokens(source, left, right) && (pinned(left, right) || pinned(right, left))
+                if !pins_no_value(source, left, right)
+                    && (pinned(left, right) || pinned(right, left))
                 {
                     // The failure message observes nothing (rule 4).
                     return Some(format!(
@@ -737,6 +910,7 @@ fn assertion_from_assert(
         bare_bool_call: bare_bool_call(assert_stmt.test.as_ref(), source),
         known_equality_helper: None,
         owner_exact_callee,
+        stock_unittest_receiver: false,
     }
 }
 
@@ -833,6 +1007,21 @@ fn unittest_bool_call(
         .standard_unittest_receivers(stock_receivers::stock_unittest_receivers)
         .at(usize::from(call.range.start()))
         .then_some(bool_call)
+}
+
+/// `self.assertTrue/assertFalse/assertIs(..)` whose own class visibly keeps
+/// unittest's methods. Asked only for those names: the first ask parses the
+/// file.
+fn stock_unittest_truthiness_receiver(call: &ast::ExprCall, source: &SourceText<'_>) -> bool {
+    let Some(name) = expr_full_name(call.func.as_ref()) else {
+        return false;
+    };
+    ["assertTrue", "assertFalse", "assertIs"]
+        .into_iter()
+        .any(|method| is_unittest_receiver(&name, method))
+        && source
+            .standard_unittest_receivers(stock_receivers::stock_unittest_receivers)
+            .at(usize::from(call.range.start()))
 }
 
 fn literal_bool_call(
@@ -1043,6 +1232,7 @@ fn assertion_from_expr(
             bare_bool_call: None,
             known_equality_helper: None,
             owner_exact_callee: None,
+            stock_unittest_receiver: false,
         });
     }
     let gate_text = compared_operands(call)
@@ -1084,6 +1274,7 @@ fn assertion_from_expr(
             .then(|| known_equality_candidate(call, source))
             .flatten(),
         owner_exact_callee: None,
+        stock_unittest_receiver: stock_unittest_truthiness_receiver(call, source),
     })
 }
 
@@ -1107,7 +1298,7 @@ fn iterates_captured_records(generators: &[ast::Comprehension]) -> bool {
 
 fn oracle_for_assert_expr(
     expr: &Expr,
-    source: &str,
+    source: &SourceText<'_>,
 ) -> (OracleKind, OracleStrength, PythonOracleShape) {
     match expr {
         Expr::Compare(compare) => oracle_for_compare(compare, source),
@@ -1266,7 +1457,7 @@ fn independent_outer_callee(compare: &ast::ExprCompare, source: &str) -> Option<
 
 fn oracle_for_compare(
     compare: &ast::ExprCompare,
-    source: &str,
+    source: &SourceText<'_>,
 ) -> (OracleKind, OracleStrength, PythonOracleShape) {
     // RIPR-SPEC-0238 rule 2: a single `is` against the `True`/`False` singleton
     // pins the value exactly like `== True|False`, whatever the owner returns.
@@ -1284,7 +1475,7 @@ fn oracle_for_compare(
         .chain(compare.comparators.iter())
         .collect::<Vec<_>>()
         .windows(2)
-        .all(|pair| same_tokens(source, pair[0], pair[1]));
+        .all(|pair| pins_no_value(source, pair[0], pair[1]));
     let (kind, strength) = if has_exact && all_exact && !tautology {
         (OracleKind::ExactValue, OracleStrength::Strong)
     } else {
@@ -1456,7 +1647,7 @@ fn expr_observes_field(expr: &Expr) -> bool {
 
 fn oracle_for_call(
     call: &ast::ExprCall,
-    source: &str,
+    source: &SourceText<'_>,
     almost_receiver: Option<&str>,
 ) -> Option<(OracleKind, OracleStrength, PythonOracleShape)> {
     let name = expr_full_name(call.func.as_ref())?;
@@ -1465,9 +1656,11 @@ fn oracle_for_call(
         last_segment,
         "assertEqual" | "assertDictEqual" | "assertAlmostEqual"
     ) && (last_segment != "assertAlmostEqual" || bound_almost_receiver(call, almost_receiver))
-        && compared_operands(call).is_some_and(|(first, second)| same_tokens(source, first, second))
+        && compared_operands(call)
+            .is_some_and(|(first, second)| pins_no_value(source, first, second))
     {
-        // RIPR-SPEC-0238 rule 1: comparing an expression with itself pins nothing.
+        // RIPR-SPEC-0238 rule 1: comparing an expression with itself, or with
+        // a side made only of `ANY`, pins nothing.
         return Some((
             OracleKind::RelationalCheck,
             OracleStrength::Weak,
@@ -1699,6 +1892,19 @@ fn compared_operands(call: &ast::ExprCall) -> Option<(&Expr, &Expr)> {
     let first = positional.next().or_else(|| keyword("first"))?;
     let second = positional.next().or_else(|| keyword("second"))?;
     Some((first, second))
+}
+
+/// Whether an equality between `left` and `right` pins no value: the two are
+/// the same token sequence, or one side is made only of `unittest.mock.ANY`
+/// (RIPR-SPEC-0238 rule 1).
+fn pins_no_value(source: &SourceText<'_>, left: &Expr, right: &Expr) -> bool {
+    same_tokens(source, left, right)
+        || [left, right].into_iter().any(|side| {
+            // The shape check comes first so a file is scanned for its
+            // bindings only when some side could be a wildcard at all.
+            wildcard::could_be_wildcard_only(side)
+                && wildcard::is_wildcard_only(side, source.wildcard_bindings(wildcard::scan))
+        })
 }
 
 /// Whether two expressions are the same token sequence, ignoring whitespace

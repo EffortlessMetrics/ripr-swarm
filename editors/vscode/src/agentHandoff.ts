@@ -4,6 +4,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { copiedProjectPytestCommand } from './projectPytest';
 import {
   cockpitUnavailableMessage,
   interpretCockpitObjectResponse,
@@ -34,6 +35,7 @@ import type {
   RiprReceiptArtifactStatus
 } from './client';
 import { blockedRepairStart, REPAIR_START_ACTION_NAME, type BlockedRepairStart } from './repairStart';
+import { repairUnavailableMessage } from './repairUnavailableMessage';
 
 export interface AgentHandoffHost {
   readonly runtime: RiprClientRuntime;
@@ -259,7 +261,7 @@ function repoGapMap(
   lines.push('Safe next commands');
   lines.push('- Refresh saved-workspace evidence before acting on stale queue state.');
   lines.push('- Regenerate actionable-gaps artifacts with the tooling that produced them.');
-  lines.push('- Use ripr: Copy Current Repair Packet only for a validated top actionable gap.');
+  lines.push('- Use ripr: Start or Continue Repair to work on a validated top actionable gap.');
   lines.push('');
   lines.push('Non-claims');
   lines.push('- This map is read-only orientation.');
@@ -1067,7 +1069,13 @@ export class AgentHandoffController {
           return;
         }
       }
-      this.host.runtime.showInformationMessage('No current ripr repair gap is available near the active selection.');
+      this.host.runtime.showInformationMessage(repairUnavailableMessage(
+        vscode.languages.getDiagnostics(editor.document.uri),
+        editor.selection.active.line,
+        'start',
+        'No current ripr repair gap is available near the active selection.',
+        editor.document.isDirty
+      ));
       return;
     }
 
@@ -1231,7 +1239,10 @@ export class AgentHandoffController {
     }
 
     const generation = this.host.getStartGeneration();
-    const command = validatedAgentLoopCommand(target, await workspaceRedirectRoots(this.host.getWorkspaceRoot()));
+    const roots = await workspaceRedirectRoots(this.host.getWorkspaceRoot());
+    const command = target.label === 'gap_project_verify'
+      ? await copiedProjectPytestCommand(target, roots)
+      : validatedAgentLoopCommand(target, roots);
     if (!this.host.actionRootStillCurrent(generation, uriFromTarget(target), (checkTarget) => this.host.copyActionRootBlocker(checkTarget))) {
       return;
     }

@@ -21,6 +21,32 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::Path;
 
+pub(super) const MAX_WITNESS_SOURCE_BYTES: u64 = 65_536;
+
+/// Read from the analyzed snapshot, under the adapter's bounded-read policy.
+pub(super) fn read_small_source(root: &Path, path: &Path) -> Option<String> {
+    if path.is_absolute()
+        || path.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    crate::analysis::input_boundary::observe_module_read(root, &root.join(path), false);
+    let mut read = read_workspace_sources_capped(
+        root,
+        &[path.to_path_buf()],
+        MAX_WITNESS_SOURCE_BYTES,
+        MAX_WITNESS_SOURCE_BYTES,
+    );
+    read.sources.remove(path)
+}
+
 /// Env override for [`DEFAULT_TS_MAX_FILE_READ_BYTES`].
 pub(crate) const TS_MAX_FILE_READ_BYTES_ENV: &str = "RIPR_TS_MAX_FILE_READ_BYTES";
 /// Per-file read cap, mirroring `edit_cage.rs::MAX_CAPTURE_FILE_BYTES`.
@@ -215,10 +241,55 @@ pub(crate) fn normalize_crlf(text: String) -> String {
     }
 }
 
-/// Read a single config-style file (`tsconfig.json`, `package.json`) under the
-/// per-file cap, without touching the workspace aggregate budget.
-pub(crate) fn read_config_capped(path: &Path) -> Result<String, CappedReadError> {
-    read_source_capped(path, ts_file_read_limit(), None)
+/// Whether a config path should be read for the current input authority.
+/// Under a committed-source overlay, a file deleted on disk but present at
+/// `HEAD` still counts as present; an untracked worktree-only file does not.
+pub(crate) fn config_regular_file_present(workspace_root: &Path, path: &Path) -> bool {
+    match crate::analysis::committed_source::head_regular_file_present(workspace_root, path) {
+        Some(present) => present,
+        None => std::fs::symlink_metadata(path)
+            .map(|metadata| metadata.file_type().is_file())
+            .unwrap_or(false),
+    }
+}
+
+/// Read a single config-style file (`tsconfig.json`, `package.json`,
+/// `jest.config.*`) under the per-file cap, without touching the workspace
+/// aggregate budget. Under a committed-source overlay, presence and bytes come
+/// from the committed input authority; a path absent at `HEAD` fails closed
+/// instead of falling back to the working tree.
+pub(crate) fn read_config_capped(
+    workspace_root: &Path,
+    path: &Path,
+) -> Result<String, CappedReadError> {
+    let relative = path.strip_prefix(workspace_root).map_err(|prefix_err| {
+        CappedReadError::Io(format!(
+            "config path escapes workspace root {}: {prefix_err}",
+            path.display()
+        ))
+    })?;
+    if crate::analysis::committed_source::unsupported_head_object(workspace_root, relative) {
+        return Err(CappedReadError::Io(format!(
+            "unsupported committed config object: {}",
+            path.display()
+        )));
+    }
+    crate::analysis::input_boundary::observe_module_read(workspace_root, path, false);
+    let file_limit = ts_file_read_limit();
+    match crate::analysis::committed_source::lookup(workspace_root, relative) {
+        crate::analysis::committed_source::CommittedSourceRead::Worktree => {
+            read_source_capped(path, file_limit, None)
+        }
+        crate::analysis::committed_source::CommittedSourceRead::Committed(bytes) => {
+            committed_source_capped(path, bytes, file_limit, file_limit)
+        }
+        crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => {
+            Err(CappedReadError::Io(format!(
+                "config absent at committed input: {}",
+                path.display()
+            )))
+        }
+    }
 }
 
 /// Apply the per-file cap, the remaining aggregate budget, and UTF-8

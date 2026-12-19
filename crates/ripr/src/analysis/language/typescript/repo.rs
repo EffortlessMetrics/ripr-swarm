@@ -74,7 +74,8 @@ pub(super) struct RepoInput {
     pub(super) tests: Vec<PathBuf>,
     /// Type-only declaration files (counted, never probed).
     pub(super) declarations: usize,
-    /// Docs-site files (#13088) and tool configuration scripts (#15947) that
+    /// Docs-site files (#13088), tool configuration scripts (#15947) and
+    /// root `scripts/` files (#17404) that
     /// the shared adapter exclusion refuses, unless declared hand-written.
     /// Counted as skipped so the exclusion is disclosed, not silent.
     pub(super) non_product: usize,

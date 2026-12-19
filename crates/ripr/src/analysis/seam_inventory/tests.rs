@@ -1,9 +1,12 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_inventory"))]
 #[path = "default_cap_tests.rs"]
 mod default_cap;
 #[path = "moved_tree_store_tests.rs"]
 mod moved_tree_store;
 #[path = "second_stage_budget_tests.rs"]
 mod second_stage_budget;
+#[path = "shared_origin_tests.rs"]
+mod shared_origin;
 
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
