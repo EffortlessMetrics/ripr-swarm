@@ -515,6 +515,18 @@ pub fn prepared_help_arguments(args: &[&str]) -> bool {
 }
 
 fn record_help_observation(root: &Path, route: &str, started: Instant, cargo: Option<&[u8]>) {
+    record_help_route(root, route, started, cargo, None);
+}
+
+/// [`record_help_observation`] with the custody script's own one-line reason,
+/// so the record CI uploads names the check that ran out of time.
+fn record_help_route(
+    root: &Path,
+    route: &str,
+    started: Instant,
+    cargo: Option<&[u8]>,
+    reason: Option<&str>,
+) {
     if std::env::var("RIPR_GUIDE_PREPARED_HELP").as_deref() != Ok("1") {
         return;
     }
@@ -535,6 +547,7 @@ fn record_help_observation(root: &Path, route: &str, started: Instant, cargo: Op
         "route": route, "elapsed_seconds": started.elapsed().as_secs_f64(),
         "test": std::env::var("NEXTEST_TEST_NAME").ok(),
         "cargo_records": cargo.map(|_| serde_json::json!({"fresh": fresh, "rebuilt": rebuilt})),
+        "reason": reason,
         "scope": "one process selection; elapsed includes waiting; records are not runner-minutes"
     });
     let path = root
@@ -548,6 +561,48 @@ fn record_help_observation(root: &Path, route: &str, started: Instant, cargo: Op
     {
         let _ = std::io::Write::write_all(&mut file, &bytes);
     }
+}
+
+/// What one `guide-help.py verify` run says about the prepared help binary.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Custody {
+    /// Current source and private product bytes were checked: use this copy.
+    Prepared(PathBuf),
+    /// No handoff was prepared in this job.
+    Unavailable,
+    /// The check ran out of time before it observed a mismatch or a match.
+    Unobserved(String),
+}
+
+/// `guide-help.py verify` exits with this when one of its checks ran out of
+/// time (`UNOBSERVED_EXIT` there).
+const CUSTODY_UNOBSERVED_EXIT: i32 = 3;
+
+/// Reads one custody run. Every help-test process repeats the whole check
+/// (every tracked file, six child commands and the private product bytes)
+/// beside the rest of its shard, and a loaded runner has held one git call
+/// past its 10 s limit (#19637). Running out of time is not evidence that
+/// source or product changed, so the caller keeps the normal Cargo route, as
+/// it does when no handoff exists; the prepared copy is never used
+/// unverified. Any other non-zero exit, a changed source included, still
+/// fails the proof.
+pub(super) fn custody_selection(output: Output) -> Result<Custody, String> {
+    if output.status.code() == Some(CUSTODY_UNOBSERVED_EXIT) {
+        let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if output.stdout.is_empty() && reason.starts_with("guide_help=verify_unobserved reason=") {
+            return Ok(Custody::Unobserved(reason));
+        }
+    }
+    let output = require_success(output, "prepared guide help custody")?;
+    let selected = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
+    let selected = selected.trim();
+    if selected.is_empty() {
+        return Ok(Custody::Unavailable);
+    }
+    if selected.lines().count() != 1 {
+        return Err("prepared guide help selected multiple paths".into());
+    }
+    Ok(Custody::Prepared(PathBuf::from(selected)))
 }
 
 fn prepared_help_binary() -> Result<Option<PathBuf>, String> {
@@ -566,26 +621,21 @@ fn prepared_help_binary() -> Result<Option<PathBuf>, String> {
                     .current_dir(&root);
                 Ok(command)
             };
-            let output = require_success(
-                capture_retrying_a_stall(
-                    custody,
-                    HELP_BUDGET,
-                    HELP_RETRY_BUDGET,
-                    Some(&recovery_record_dir()),
-                )?,
-                "prepared guide help custody",
+            let output = capture_retrying_a_stall(
+                custody,
+                HELP_BUDGET,
+                HELP_RETRY_BUDGET,
+                Some(&recovery_record_dir()),
             )?;
-            let selected = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
-            let selected = selected.trim();
-            if selected.is_empty() {
-                record_help_observation(&root, "prepared_unavailable", started, None);
-                return Ok(None);
-            }
-            if selected.lines().count() != 1 {
-                return Err("prepared guide help selected multiple paths".into());
-            }
-            record_help_observation(&root, "prepared_help", started, None);
-            Ok(Some(PathBuf::from(selected)))
+            let (route, selected, reason) = match custody_selection(output)? {
+                Custody::Prepared(binary) => ("prepared_help", Some(binary), None),
+                Custody::Unavailable => ("prepared_unavailable", None, None),
+                // Nextest hides a passing test's output, so the reason goes
+                // into the route record CI uploads with every shard.
+                Custody::Unobserved(reason) => ("prepared_unobserved", None, Some(reason)),
+            };
+            record_help_route(&root, route, started, None, reason.as_deref());
+            Ok(selected)
         })
         .clone()
 }
