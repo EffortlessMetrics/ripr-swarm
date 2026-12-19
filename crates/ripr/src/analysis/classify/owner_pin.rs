@@ -6256,7 +6256,7 @@ impl OwnerReturnPin {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<Self> {
-        Self::establish_for_diff(probe, owner, index, None, None)
+        Self::establish_for_diff(probe, owner, index, None, None, None)
     }
 
     /// `owner_file_changed_lines` are the new-side lines the diff adds or
@@ -6267,6 +6267,7 @@ impl OwnerReturnPin {
         index: &RustIndex,
         paired_old_function: Option<&str>,
         owner_file_changed_lines: Option<&[usize]>,
+        owner_old_body: Option<&str>,
     ) -> Option<Self> {
         // #6900: a crate's own binding of a trusted macro name the owner
         // invokes may hide a `return`, so no return path is established.
@@ -6484,8 +6485,13 @@ impl OwnerReturnPin {
             && probe.before.as_deref().is_some_and(|before| {
                 value_collapse::changed_part_may_collapse(&probe.expression, before)
             }) {
-            let change =
-                value_collapse::both_versions_change(probe, owner, index, owner_file_changed_lines);
+            let change = value_collapse::both_versions_change(
+                probe,
+                owner,
+                index,
+                owner_file_changed_lines,
+                owner_old_body,
+            );
             if !change
                 .as_ref()
                 .is_some_and(|change| change.folds_both_versions())

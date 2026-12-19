@@ -76,8 +76,41 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
         .zip(&widths)
         .filter_map(|(name, width)| Some((name.clone(), (*width)?)))
         .collect();
-    let environment: BTreeMap<String, i128> =
+    let let_prefix = super::read_let_prefix_block(&block, &names);
+    let mut environment: BTreeMap<String, i128> =
         names.into_iter().zip(arguments.iter().copied()).collect();
+    let arithmetic_range = fold_range;
+    if let Some((prefix, tail_block)) = let_prefix {
+        for step in prefix {
+            match step {
+                super::LetPrefixStep::Bind { name, initializer } => {
+                    let value = super::fold_expression_with_width(
+                        &initializer,
+                        &environment,
+                        arithmetic_range,
+                    )?;
+                    environment.insert(name, value);
+                }
+                super::LetPrefixStep::FalseIfGuard { condition } => {
+                    if super::fold_condition(&condition, &environment)? {
+                        return None;
+                    }
+                }
+            }
+        }
+        if let Some(tail) = RangeTail::of_block(&tail_block) {
+            return tail.fold(&environment, fold_range, &declared);
+        }
+        let masked = crate::analysis::extract::mask_comments_and_strings(
+            &tail_block.syntax().text().to_string(),
+        );
+        let tokens = tokenize(&masked)?;
+        if !admits_width_sensitive_reads(&tokens, fold_range) {
+            return None;
+        }
+        let uniform = fold_range.filter(|range| widths.iter().all(|width| *width == Some(*range)));
+        return fold_block(&tokens, &environment, fold_range, uniform, &declared);
+    }
     if let Some(tail) = RangeTail::of_block(&block) {
         return tail.fold(&environment, fold_range, &declared);
     }
