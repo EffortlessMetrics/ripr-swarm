@@ -122,7 +122,7 @@ impl<'a> Collector<'a> {
             for part in path.split('/') {
                 prefix.push(part);
                 let info = fs::symlink_metadata(&prefix)
-                    .map_err(|_| format!("missing or unreadable artifact: {path}"))?;
+                    .map_err(|_io_error| format!("missing or unreadable artifact: {path}"))?;
                 #[cfg(windows)]
                 {
                     use std::os::windows::fs::MetadataExt;
@@ -148,7 +148,7 @@ impl<'a> Collector<'a> {
                 .map_err(|e| format!("list {path}: {e}"))?
                 .file_name()
                 .into_string()
-                .map_err(|_| format!("non-UTF-8 entry under {path}"))?;
+                .map_err(|_raw_name| format!("non-UTF-8 entry under {path}"))?;
             result.push(format!("{path}/{name}"));
         }
         result.sort();
