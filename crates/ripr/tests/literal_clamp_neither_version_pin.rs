@@ -1,0 +1,153 @@
+//! #19785: a literal-spelling owner fold must not credit an exact pin whose
+//! expected integer neither version returns.
+
+use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempRepo {
+    root: PathBuf,
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn findings(lib: &str, old: &str, test: &str) -> Result<Vec<Finding>, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let repo = TempRepo {
+        root: std::env::temp_dir().join(format!(
+            "ripr-literal-clamp-neither-version-{sequence}-{}",
+            std::process::id()
+        )),
+    };
+    let root = &repo.root;
+    std::fs::create_dir_all(root.join("src")).map_err(|error| format!("src dir: {error}"))?;
+    std::fs::create_dir_all(root.join("tests")).map_err(|error| format!("tests dir: {error}"))?;
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"literal_clamp\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )?;
+    write("src/lib.rs", lib)?;
+    write("tests/it.rs", test)?;
+    let lines = lib.lines().collect::<Vec<_>>();
+    let new = lines
+        .get(1)
+        .ok_or_else(|| "lib needs a changed line 2".to_string())?;
+    let context = |range: std::ops::Range<usize>| {
+        range
+            .filter_map(|index| lines.get(index))
+            .map(|line| format!(" {line}\n"))
+            .collect::<String>()
+    };
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\nindex 0000000..1111111 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{count} +1,{count} @@\n{}-{old}\n+{new}\n{}",
+        context(0..1),
+        context(2..lines.len()),
+        count = lines.len()
+    );
+    write("diff.patch", &diff)?;
+    let output = check_workspace(CheckInput {
+        root: root.clone(),
+        base: None,
+        diff_file: Some(root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })
+    .map_err(|error| format!("check failed: {error}"))?;
+    Ok(output.findings)
+}
+
+fn return_value(findings: &[Finding]) -> Result<&Finding, String> {
+    findings
+        .iter()
+        .find(|finding| finding.probe.family.as_str() == "return_value")
+        .ok_or_else(|| format!("no return_value finding in {findings:?}"))
+}
+
+const DELAY: &str =
+    "pub fn delay_ms(attempt: u32) -> u64 {\n    (100 * 2u64.pow(attempt)).min(5_000)\n}\n";
+const DELAY_OLD: &str = "    100 * 2u64.pow(attempt)";
+
+#[test]
+fn a_direct_pin_on_a_value_neither_version_returns_is_not_exposed() -> Result<(), String> {
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        "use literal_clamp::delay_ms;\n\n#[test]\nfn t() {\n    assert_eq!(delay_ms(6), 999);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_let_bound_pin_on_a_value_neither_version_returns_is_not_exposed() -> Result<(), String> {
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        "use literal_clamp::delay_ms;\n\n#[test]\nfn t() {\n    let got = delay_ms(6);\n    assert_eq!(got, 999);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_reversed_operand_pin_on_a_value_neither_version_returns_is_not_exposed() -> Result<(), String>
+{
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        "use literal_clamp::delay_ms;\n\n#[test]\nfn t() {\n    assert_eq!(999, delay_ms(6));\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_pin_on_the_new_version_value_stays_exposed() -> Result<(), String> {
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        "use literal_clamp::delay_ms;\n\n#[test]\nfn t() {\n    assert_eq!(delay_ms(6), 5_000);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_pin_on_the_old_version_value_stays_exposed() -> Result<(), String> {
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        "use literal_clamp::delay_ms;\n\n#[test]\nfn t() {\n    assert_eq!(delay_ms(6), 6_400);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_named_expected_integer_is_outside_the_literal_fold_gate() -> Result<(), String> {
+    // The both-versions fold only reads literal expected operands here; a
+    // module-level name stays on the previous credit path (#19785 scope).
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        "use literal_clamp::delay_ms;\n\nconst WANT: u64 = 999;\n\n#[test]\nfn t() {\n    assert_eq!(delay_ms(6), WANT);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}

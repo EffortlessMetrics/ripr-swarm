@@ -1834,6 +1834,11 @@ fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
     assert!(plain.refuses_call("owner(0)"));
     assert!(!plain.refuses_call("owner(6)"));
     assert!(!plain.refuses_call("owner(n)"));
+    assert!(plain.expected_matches_neither_version("owner(6)", "999"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "5_000"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "6_400"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "CAP"));
+    assert!(!plain.expected_matches_neither_version("owner(n)", "999"));
     Ok(())
 }
 
