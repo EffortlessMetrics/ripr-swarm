@@ -1289,7 +1289,7 @@ fails open to the existing credit: the old and new lines store inert values
 keyword such as `yield` or `await`) into the same name as
 a statement of the owner's own body; the owner declares the name neither
 `global` nor `nonlocal` and holds no nested `def`, `class` or `lambda`, no
-`locals()`, `vars(`, `eval(` or `exec(`, and no multi-line string; and the
+mention of `locals`, `vars`, `eval` or `exec`, and no multi-line string; and the
 first later line that mentions the name (a `#` inside a string is not a
 comment) rebinds it at the same depth, on one line, without reading it. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token

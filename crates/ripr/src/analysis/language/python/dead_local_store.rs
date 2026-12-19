@@ -14,7 +14,7 @@
 //!   evaluating either one cannot raise, call code or yield;
 //! - the owner declares the name neither `global` nor `nonlocal`, holds no
 //!   nested `def`, `class` or `lambda` (a closure could read the name when
-//!   called), no `locals()`, `vars(`, `eval(` or `exec(`, and no line where
+//!   called), no mention of `locals`, `vars`, `eval` or `exec`, and no line where
 //!   a triple-quoted string opens or closes;
 //! - the first later line that mentions the name is a plain rebinding
 //!   `NAME = VALUE` at the same depth, on one line, whose value does not
@@ -201,9 +201,9 @@ fn opaque_line(text: &str, name: &str) -> bool {
     matches!(first, "def" | "async" | "class" | "global" | "nonlocal")
         && (first != "global" && first != "nonlocal" || mentions_identifier(statement, name))
         || mentions_identifier(statement, "lambda")
-        || ["locals(", "vars(", "eval(", "exec("]
+        || ["locals", "vars", "eval", "exec"]
             .iter()
-            .any(|call| statement.contains(call))
+            .any(|builtin| mentions_identifier(statement, builtin))
         || text.matches("\"\"\"").count() % 2 == 1
         || text.matches("'''").count() % 2 == 1
 }

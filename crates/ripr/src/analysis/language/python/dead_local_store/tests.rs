@@ -169,6 +169,18 @@ fn any_read_or_unsure_shape_keeps_the_credit() -> Result<(), String> {
             "    code = flag + 2",
         ),
         (
+            "locals () with a space",
+            "def respond(flag):\n    code = 21\n    seen = dict(locals ())\n    code = 7\n    return seen\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "chained assignment keeps the value in another name",
+            "def respond(flag):\n    code = kept = 21\n    code = 7\n    return kept\n",
+            2,
+            "    code = kept = 20",
+        ),
+        (
             "semicolon statement",
             "def respond(flag):\n    code = 21; seen = code\n    code = 7\n    return seen\n",
             2,
