@@ -86,11 +86,7 @@ pub(crate) fn loop_accumulator(
     if walked == local || walked == loop_variable || loop_variable == local {
         return None;
     }
-    let subtracts = update.op_token().is_some_and(|op| op.text() == "-=")
-        || (update.op_token().is_some_and(|op| op.text() == "=")
-            && ast::BinExpr::cast(update.rhs()?.syntax().clone())?
-                .op_token()
-                .is_some_and(|op| op.text() == "-"));
+    let subtracts = accumulator_update_subtracts(&update)?;
     let method_chain = builtin_method_chain_term(&term, &loop_variable);
     // A plain term, a whitelisted method chain on the loop variable, or a call
     // of one other function on the loop variable.
@@ -710,11 +706,7 @@ pub(crate) fn loop_range_bound(
     if !is_plain_term(&term, &loop_variable) {
         return None;
     }
-    let subtracts = update.op_token().is_some_and(|op| op.text() == "-=")
-        || (update.op_token().is_some_and(|op| op.text() == "=")
-            && ast::BinExpr::cast(update.rhs()?.syntax().clone())?
-                .op_token()
-                .is_some_and(|op| op.text() == "-"));
+    let subtracts = accumulator_update_subtracts(&update)?;
     let parameter = range_parameter(function, &range)?;
     if parameter == local || parameter == loop_variable || loop_variable == local {
         return None;
@@ -775,9 +767,7 @@ pub(crate) fn fold_range_line_for_argument(
     argument: i128,
 ) -> Option<RangeFold> {
     let mut lines: Vec<String> = owner_body.lines().map(str::to_string).collect();
-    lines
-        .get_mut(changed_line)?
-        .clone_from(&for_line.to_string());
+    *lines.get_mut(changed_line)? = for_line.to_string();
     let replaced = lines.join("\n");
     let parse = super::parse_clean_source_file(&replaced)?;
     let function = parse
@@ -937,6 +927,19 @@ fn parameter_is_builtin_integer_named(param: &ast::Param, name: &str) -> bool {
     )
 }
 
+fn accumulator_update_subtracts(update: &ast::BinExpr) -> Option<bool> {
+    if update.op_token().is_some_and(|op| op.text() == "-=") {
+        return Some(true);
+    }
+    let Some(rhs) = update.rhs() else {
+        return None;
+    };
+    let inner_subtracts = ast::BinExpr::cast(rhs.syntax().clone())
+        .and_then(|inner| inner.op_token())
+        .is_some_and(|op| op.text() == "-");
+    Some(update.op_token().is_some_and(|op| op.text() == "=") && inner_subtracts)
+}
+
 /// Shared body-shape constraints for accumulator and range-bound owners.
 fn loop_accumulator_shape_body_clean(
     function: &ast::Fn,
@@ -945,14 +948,11 @@ fn loop_accumulator_shape_body_clean(
     if function.async_token().is_some() {
         return false;
     }
-    let mut awaits = 0usize;
     for node in function.syntax().descendants() {
-        if node.kind() == SyntaxKind::AWAIT_EXPR {
-            awaits += 1;
-        }
         if matches!(
             node.kind(),
-            SyntaxKind::RETURN_EXPR
+            SyntaxKind::AWAIT_EXPR
+                | SyntaxKind::RETURN_EXPR
                 | SyntaxKind::BREAK_EXPR
                 | SyntaxKind::CONTINUE_EXPR
                 | SyntaxKind::TRY_EXPR
@@ -975,7 +975,7 @@ fn loop_accumulator_shape_body_clean(
             return false;
         }
     }
-    awaits == 0
+    true
 }
 
 #[cfg(test)]
