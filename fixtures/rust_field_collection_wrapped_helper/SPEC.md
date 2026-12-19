@@ -13,7 +13,8 @@ struct-literal field initialiser (`Bag { items: make_bag(20).items }.items`,
 `Wrapper { v: .. }.v`) or a turbofish `Ok` wrapper
 (`Ok::<_, ()>(make_bag(20)).unwrap().items`), or when both operands carry the
 same `format!("{:?}", ..)` or `.as_slice()` wrapper around such a helper
-read (#19582).
+read (#19582), including a wrapped helper read bound to a local first
+(`let exp = format!("{:?}", make_bag(20).items);`, #19658).
 
 ## Then
 

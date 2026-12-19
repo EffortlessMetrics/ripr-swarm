@@ -128,7 +128,22 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     (
+        "python_constructor_raise_async_post_init_no_credit",
+        Orthogonal,
+        1,
+    ),
+    (
+        "python_constructor_raise_generator_post_init_no_credit",
+        Orthogonal,
+        1,
+    ),
+    (
         "python_constructor_raise_preceding_statement_no_credit",
+        Orthogonal,
+        1,
+    ),
+    (
+        "python_constructor_raise_shadowed_dataclass_no_credit",
         Orthogonal,
         1,
     ),
@@ -151,6 +166,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_effect_order_module_before_call", Orthogonal, 1),
     ("python_else_arm_no_exposed_credit", Direct, 1),
     ("python_empty_sink_unrelated_short_function", Orthogonal, 1),
+    (
+        "python_error_message_repair_targets_exception_test",
+        FamilySelection,
+        1,
+    ),
     (
         "python_exception_dotted_module_no_credit",
         NoStrongOracle,
@@ -199,6 +219,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ),
     ("python_get_fallback_no_exposed_credit", Direct, 1),
     ("python_guard_body_loop_input", Direct, 1),
+    (
+        "python_guard_integer_expression_below_weakly_exposed",
+        Direct,
+        1,
+    ),
     ("python_guarded_field_value_untaken", Direct, 1),
     (
         "python_guarded_statement_unreached_arm_no_exposed_credit",
@@ -224,6 +249,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         FamilySelection,
         1,
     ),
+    ("python_installed_package_path_rival_weak", Orthogonal, 1),
     (
         "python_isinstance_guard_container_input_no_exposed_credit",
         Direct,
@@ -256,7 +282,17 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         Orthogonal,
         1,
     ),
+    (
+        "python_method_result_local_decimal_key_sibling_weak",
+        Orthogonal,
+        1,
+    ),
     ("python_method_result_local_hex_key_weak", Orthogonal, 1),
+    (
+        "python_method_result_local_nested_member_sibling_weak",
+        Orthogonal,
+        1,
+    ),
     (
         "python_method_result_local_nested_sibling_key_weak",
         Orthogonal,
@@ -300,6 +336,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     ("python_pytest_raises", NoStrongOracle, 1),
+    (
+        "python_raise_line_argument_call_no_credit",
+        FamilySelection,
+        1,
+    ),
     (
         "python_raises_bare_owner_outside_body_no_credit",
         Orthogonal,

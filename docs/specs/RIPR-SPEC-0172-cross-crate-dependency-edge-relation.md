@@ -296,6 +296,11 @@ method call, and an unanchored or unreadable path. Only an impl in the owner's
 own package and crate is a rival, so a same-named module in another workspace
 package does not count. A package with any `#[path]` remap keeps the relation,
 because a remapped file may not sit at the module path its layout spells.
+A call through a module that re-exports the owner's type also supplies the
+owner's boundary input, as the owner's own path does (#19763): the module's
+top-level `pub use` must bind the type unrenamed and resolve to the module
+that holds the owner's `impl`. A module that re-exports the rival's type, and
+any package with a `#[path]` remap, keep the boundary input withheld.
 
 ## Non-Goals
 

@@ -9,7 +9,12 @@
 //! the same test graded a seam `strongly_gripped`.
 //!
 //! This drops every assertion of such a test that the shared gate refuses
-//! for that statement from the view the stages read, as `check` does. A
+//! for that statement from the view the stages read, as `check` does.
+//! #19756 widens the reading to the other refusals `check` makes because
+//! the outcome is settled on both versions
+//! (`AssertionRefusal::withholds_repo_grip`): an attribute that settles it
+//! (`#[should_panic]`, `#[ignore]`) and an opaque panic-family macro
+//! (`std::panic!`). A
 //! smoke oracle stays, as it does in `check`: a `None.unwrap()` beside the
 //! pin still shows the owner ran, so the seam reads `weakly_gripped` where
 //! `check` reads `weakly_exposed`. The gate is the shared one,
@@ -18,10 +23,10 @@
 //! whether it names the owner or a local bound from it
 //! (`let actual = weight(4); assert_eq!(actual, 12);`). The other assertions
 //! are asked only after the cached gate has already refused the test's first
-//! credited one. Before any of that, the per-file reading of the test's own
-//! file must hold the always-failing refusal for the whole function, so a
-//! test without such a statement never reaches the shared gate and a small
-//! stage pays no workspace macro-site scan (#9211). Fail-closed:
+//! credited one. Before any of that, the test's own file must give it a
+//! withholding reason ([`OwnerPinSyntax::function_may_withhold_repo_grip`]),
+//! so an ordinary test never reaches the shared gate and a small stage pays
+//! no workspace macro-site scan (#9211). Fail-closed:
 //! the view only loses assertions, never gains one.
 
 use crate::analysis::classify::{AssertionRefusal, OwnerPinSyntax};
@@ -29,7 +34,8 @@ use crate::analysis::rust_index::{OracleFact, RustIndex, TestSummary};
 use crate::domain::OracleStrength;
 
 /// `view`'s assertions without the credited ones the shared gate refuses
-/// for an always-failing statement; `None` when nothing changes.
+/// for a reason that settles the test's outcome; `None` when nothing
+/// changes.
 pub(super) fn demoted_view(
     view: &TestSummary,
     index: &RustIndex,
@@ -43,33 +49,29 @@ pub(super) fn demoted_view(
     };
     let first = view.assertions.iter().find(|oracle| credited(oracle))?;
     // The shared gate reads the workspace macro-site tables (#9211); a test
-    // whose own file holds no always-failing statement asks nothing more.
-    if !pin_syntax.function_reads_always_failing(view, index) {
+    // whose own file gives it no withholding reason asks nothing more.
+    if !pin_syntax.function_may_withhold_repo_grip(view, index) {
         return None;
     }
     if pin_syntax.admits(view, first, index) {
         return None;
     }
-    let keep: Vec<bool> = view
+    // Each withholding reason settles the test's outcome on both versions,
+    // so the assertions it refuses leave the view.
+    let mut changed = false;
+    let assertions: Vec<OracleFact> = view
         .assertions
         .iter()
-        .map(|oracle| {
-            !credited(oracle)
-                || !pin_syntax
+        .filter(|oracle| {
+            let withheld = credited(oracle)
+                && pin_syntax
                     .refusal(view, oracle, index)
                     .as_ref()
-                    .is_some_and(AssertionRefusal::is_always_failing_statement)
+                    .is_some_and(AssertionRefusal::withholds_repo_grip);
+            changed |= withheld;
+            !withheld
         })
+        .cloned()
         .collect();
-    if keep.iter().all(|kept| *kept) {
-        return None;
-    }
-    Some(
-        view.assertions
-            .iter()
-            .zip(keep)
-            .filter(|(_, kept)| *kept)
-            .map(|(oracle, _)| oracle.clone())
-            .collect(),
-    )
+    changed.then_some(assertions)
 }
