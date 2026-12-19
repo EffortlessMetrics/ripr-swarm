@@ -647,7 +647,7 @@ fn find_workspace_root(pkg_root: &Path, stop_at: &Path) -> Option<PathBuf> {
         if current.join("pnpm-workspace.yaml").is_file() {
             return Some(current.clone());
         }
-        if let Ok(text) = read_config_capped(&current, &current.join("package.json"))
+        if let Ok(text) = read_config_capped(stop_at, &current.join("package.json"))
             && json_declares_workspace(&text)
         {
             return Some(current.clone());
