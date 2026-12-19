@@ -147,23 +147,21 @@ fn class(old: (&str, &str), new: (&str, &str), pinned: u64) -> Result<ExposureCl
     Ok(field.class)
 }
 
-/// #19190: the real values are 5 then 3, so a pin of 5 passes before and
-/// fails after. Main reads the old field line through the new `let k = 2;`
-/// (2), matches neither version and refuses. That refusal is kept on
-/// purpose (review round 12): crediting a pin main's reading refuses needs a
-/// proof that the whole old version passes the test, and every proof tried
-/// in rounds 8 to 11 leaked a pin that fails on both versions. A missed
-/// credit is the safe direction.
+/// #19572: the real values are 5 then 3, so a pin of 5 passes before and
+/// fails after. Main's mixed reading refused it; the whole-old-owner proof
+/// now credits it when siblings are shorthand parameters pinned to the call
+/// and every old `let` provably runs.
 #[test]
-fn a_pin_of_the_old_value_main_refused_stays_refused() -> Result<(), String> {
+fn a_pin_of_the_old_value_main_refused_is_credited_when_the_whole_old_owner_passes()
+-> Result<(), String> {
     assert_eq!(
         class(("let k = 5;", "k"), ("let k = 2;", "k + 1"), 5)?,
-        ExposureClass::WeaklyExposed
+        ExposureClass::Exposed
     );
-    // Old 1 + 4 = 5, new 3.
+    // Old 1 + 4 = 5, new 3: another honest whole-old-owner credit.
     assert_eq!(
         class(("let k = 1;", "k + 4"), ("let k = 3;", "k"), 5)?,
-        ExposureClass::WeaklyExposed
+        ExposureClass::Exposed
     );
     // The new value is pinned: 3 fails before and passes after.
     assert_eq!(
@@ -693,15 +691,8 @@ index 1111111..2222222 100644
     class_of(&lib, &patch, 12, "minor: k")
 }
 
-/// Review of #19190 (round 8): the exact reading checks only the changed
-/// field. Where main's mixed reading (old `k + 1` through the new `let`: 6)
-/// refused the old value 2 and the exact one would credit it, the rest of
-/// the old literal must agree with the pin: a sibling the test pins wrongly
-/// (`major: 9` for argument 1), or one computed by an expression that
-/// panics on the call (`major: minor - 5`), fails the test on both
-/// versions. Round 12 withdrew the old-value credit altogether, so even the
-/// honest pin (every sibling a shorthand parameter pinned to its argument)
-/// keeps main's refusal.
+/// #19572 / review round 8: crediting a pin main refused needs every sibling
+/// pinned to the call's arguments; wrong or panicking siblings stay refused.
 #[test]
 fn an_old_value_pin_main_refused_stays_refused_whatever_the_siblings() -> Result<(), String> {
     let wrong_sibling = "assert_eq!(version(1, 2, 3), Version { major: 9, minor: 2, patch: 3 });";
@@ -713,10 +704,7 @@ fn an_old_value_pin_main_refused_stays_refused_whatever_the_siblings() -> Result
         class_round_8("major: minor - 5,", &pin(2))?,
         ExposureClass::WeaklyExposed
     );
-    assert_eq!(
-        class_round_8("major,", &pin(2))?,
-        ExposureClass::WeaklyExposed
-    );
+    assert_eq!(class_round_8("major,", &pin(2))?, ExposureClass::Exposed);
     Ok(())
 }
 
@@ -851,12 +839,8 @@ index 1111111..2222222 100644
     Ok(())
 }
 
-/// Review of #19190 (round 11): an unchanged old `let` outside the closed
-/// subset (`major.checked_sub(5).unwrap()`) panics for `version(1, 2, 3)`,
-/// so a pin of the exact old field value 2 still fails on the old version
-/// (and on the new, 5). Main's mixed reading refused it; the overturn credit
-/// is withdrawn (round 12), so it stays refused, and so does the honest
-/// shape with the `let` in the subset and running (`major + 5`).
+/// #19572 / review round 11: every old `let` must provably run; out-of-subset
+/// or overflowing literal-only `let`s keep the refusal.
 #[test]
 fn an_old_value_pin_main_refused_stays_refused_whatever_the_old_lets() -> Result<(), String> {
     for (unchanged, expected) in [
@@ -864,7 +848,7 @@ fn an_old_value_pin_main_refused_stays_refused_whatever_the_old_lets() -> Result
             "let j = major.checked_sub(5).unwrap();",
             ExposureClass::WeaklyExposed,
         ),
-        ("let j = major + 5;", ExposureClass::WeaklyExposed),
+        ("let j = major + 5;", ExposureClass::Exposed),
     ] {
         let lib = source(&format!("{unchanged}\n    let k = 5;"), "k", &pin(2));
         let patch = format!(
@@ -891,5 +875,33 @@ index 1111111..2222222 100644
             "{unchanged}"
         );
     }
+    Ok(())
+}
+
+/// #19572 / review round 12: `i32::MIN % -1` in a prefix `let` (#19571) does
+/// not prove the old version runs.
+#[test]
+fn an_old_let_with_min_remainder_by_minus_one_stays_refused() -> Result<(), String> {
+    let lib = source("let k = 5;", "k", &pin(2));
+    let patch = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,8 +8,7 @@ pub struct Version {
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+-    let k = 1;
+-    let j = -2147483648 % -1;
++    let k = 5;
+     Version {
+         major,
+-        minor: k + 1,
++        minor: k,
+         patch,
+     }
+";
+    assert_eq!(
+        class_of(&lib, patch, 12, "minor: k")?,
+        ExposureClass::WeaklyExposed
+    );
     Ok(())
 }

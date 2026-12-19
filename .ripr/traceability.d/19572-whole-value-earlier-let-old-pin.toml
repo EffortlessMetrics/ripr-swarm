@@ -1,0 +1,12 @@
+# Registers #19572 evidence without editing the shared traceability.toml arrays.
+
+[behavior.RIPR-SPEC-0225.decision_14_honest_old_pin]
+specs = ["RIPR-SPEC-0225"]
+tests = [
+  "crates/ripr/tests/closed_reader_mixed_versions.rs::a_pin_of_the_old_value_main_refused_is_credited_when_the_whole_old_owner_passes",
+  "crates/ripr/src/analysis/classify/owner_value/tests.rs::whole_old_proof_refuses_a_literal_only_overflow_let",
+  "crates/ripr/src/analysis/classify/owner_value/tests.rs::whole_old_proof_refuses_a_statement_on_the_opening_brace_line",
+]
+fixtures = [
+  "fixtures/whole_value_earlier_let_old_pin",
+]
