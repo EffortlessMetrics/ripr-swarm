@@ -148,8 +148,16 @@ pub(in crate::analysis) use witness::{
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
 };
 
+mod tuple_scrutinee;
+
+mod conditional_body;
+use conditional_body::arm_body_change_is_conditional;
 mod guard_entry;
+
+mod constant_name;
+mod let_bound_input;
 mod literal_payload;
+mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
 
 /// RIPR-SPEC-0229 decision 6: an integer scrutinee computed from its
@@ -179,6 +187,10 @@ enum ScrutineeBinding {
     /// `match <param> { .. }`: the call's argument at this index (the
     /// `self` receiver, if any, is not counted).
     Parameter(usize),
+    /// `match (a, b) { .. }` on plain parameters: the call's arguments at
+    /// these indexes, in the scrutinee's order (#17419).
+    /// A projected component reads entry `N` of a tuple-literal argument.
+    Tuple(Vec<(usize, Option<usize>)>),
 }
 
 /// The changed arm, the scrutinee binding, and the owner call shape that
@@ -213,6 +225,12 @@ pub(in crate::analysis) struct ArmSelector {
     arithmetic: Option<ScrutineeArithmetic>,
     owner: String,
     method: bool,
+    /// #18029: the owner's impl type when the caller (the repo seam arm gate)
+    /// verifies receiver identity itself and so also admits the UFCS call
+    /// `Type::owner(&value, ..)` and a call-expression receiver
+    /// (`Type::new(..).owner(..)`) to the call reading. `None` reads only
+    /// `<path>.owner(..)`, as every other consumer needs.
+    method_forms: Option<String>,
     /// Whether every call of the owner runs the enclosing `match`: it is
     /// the first thing the body does, after `let` statements with no
     /// control flow. A match nested in another arm, an `if`, a loop, or
@@ -249,6 +267,12 @@ pub(in crate::analysis) struct ArmSelector {
     /// then confirms nothing, because the consumer can make the changed and
     /// original results equal (#12143).
     result_remapped: bool,
+    /// #17871: whether the diff changed only this arm's body, on the arm's
+    /// own line, in a part the selected arm does not evaluate on every run
+    /// (the untaken branch of `A => if strict { 10 } else { 21 }`). Selecting
+    /// the arm then shows the arm ran, not that the changed part did, so a
+    /// selection confirms nothing, exactly as for a remapped result.
+    body_change_conditional: bool,
     /// First path segments that name this workspace: `crate`, `self`,
     /// `super`, `Self`, the owner's impl type, and (once
     /// `with_workspace_packages` runs) each workspace package. A free
@@ -265,6 +289,13 @@ pub(in crate::analysis) struct ArmSelector {
     /// The source of each test file, for the skip list a table loop opens
     /// with (`syntax::skipping_table_column`).
     test_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
+    /// #17419: for a tuple scrutinee, the related test files whose bare
+    /// assertion macros `in_workspace` found in a namespace their own parse
+    /// can see (`classifier::assertion_namespace_verified`, the rule the
+    /// tuple witness already applies). A call in any other file selects
+    /// nothing: its `assert_eq!` may be a parent module's macro. Empty until
+    /// `in_workspace` runs, so an unread workspace credits no tuple call.
+    tuple_namespace_verified: std::collections::BTreeSet<std::path::PathBuf>,
     /// The variants of the scrutinee's enum, once `in_workspace` finds its
     /// declaration in the owner's file (`declared_enum_variants`) or in the
     /// one workspace file the owner's import of it names
@@ -339,14 +370,20 @@ enum PatternHead {
     },
     /// A tuple/struct/unit variant. `irrefutable` is true when the payload
     /// (if any) is made only of `_`, `..` and plain bindings, so the
-    /// variant name alone decides selection. `literals` holds a refutable
-    /// tuple payload of literals and bindings (`Some(0)`), or an input's
-    /// all-literal payload, read by `literal_payload` (#17419).
+    /// variant name alone decides selection. `bare` is true for one name
+    /// with no path and no payload (`Zero`), the one variant shape a
+    /// constant pattern shares; `in_workspace` reads such a name as
+    /// unreadable when it may resolve to a constant (#18857). `literals`
+    /// holds a refutable tuple payload of literals and bindings (`Some(0)`),
+    /// or an input's all-literal payload, read by `literal_payload` (#17419).
     Variant {
         name: String,
         irrefutable: bool,
+        bare: bool,
         literals: Option<literal_payload::LiteralPayload>,
     },
+    /// A tuple pattern or input of two or more components (#17419).
+    Tuple(Vec<PatternHead>),
     /// `_`: matches every input.
     CatchAll,
     /// A bare lowercase name (`other`, `ref v`): a binding that matches
@@ -491,6 +528,15 @@ impl ArmSelector {
             },
             _ => None,
         };
+        let body_change_conditional = changed_from.is_none()
+            && probe.after.is_some()
+            && probe.before.as_deref().is_some_and(|before| {
+                owner
+                    .body
+                    .lines()
+                    .nth(probe.location.line.saturating_sub(owner.start_line))
+                    .is_some_and(|current| arm_body_change_is_conditional(current, before))
+            });
         let method = owner.item.has_self_param || owner_has_self_parameter(owner);
         let mut local_roots = ["crate", "self", "super", "Self"]
             .map(str::to_string)
@@ -540,8 +586,10 @@ impl ArmSelector {
             .iter()
             .map(|pattern| earlier_arm(pattern))
             .collect::<Vec<_>>();
-        let field = scrutinee
-            .split_once('.')
+        let field = tuple_scrutinee::scrutinee_parameters(&scrutinee)
+            .is_none()
+            .then(|| scrutinee.split_once('.'))
+            .flatten()
             .map(|(parameter, field)| (parameter.to_string(), field.to_string()));
         if field.is_some()
             && unresolved_parameter_field_selector(probe, owner).as_deref() != Some(&scrutinee)
@@ -566,6 +614,37 @@ impl ArmSelector {
                     .filter(|name| is_identifier(name))
                     .map(str::to_string);
                 (ScrutineeBinding::Receiver, self_type, bare)
+            } else if let Some(components) = tuple_scrutinee::scrutinee_parameters(&scrutinee) {
+                let parameters = function_parameters(owner);
+                let signature = owner.body.lines().next().unwrap_or_default();
+                let mut positions = Vec::with_capacity(components.len());
+                let mut declared = Vec::with_capacity(components.len());
+                for component in &components {
+                    let name = component.name;
+                    positions.push((
+                        parameters
+                            .iter()
+                            .position(|candidate| parameter_name(candidate) == name)?,
+                        component.projection,
+                    ));
+                    if component.projection.is_some()
+                        && !tuple_scrutinee::parameter_is_tuple(signature, name)
+                    {
+                        return None;
+                    }
+                    let mutable = parameter_declaration(owner, name)?.mutable;
+                    if !declared.contains(&(name, mutable)) {
+                        declared.push((name, mutable));
+                    }
+                }
+                if tuple_scrutinee::parameters_may_change(
+                    &owner_body_after_signature(owner),
+                    &scrutinee,
+                    &declared,
+                ) {
+                    return None;
+                }
+                (ScrutineeBinding::Tuple(positions), None, None)
             } else {
                 let parameter = field
                     .as_ref()
@@ -641,6 +720,7 @@ impl ArmSelector {
             arithmetic,
             owner: owner.name.clone(),
             method,
+            method_forms: None,
             reached,
             changed_from,
             result,
@@ -648,13 +728,27 @@ impl ArmSelector {
             original_same_body,
             match_is_tail,
             result_remapped,
+            body_change_conditional,
             local_roots,
             owner_file: owner.file.clone(),
             test_imports: None,
             test_sources: std::collections::BTreeMap::new(),
+            tuple_namespace_verified: std::collections::BTreeSet::new(),
             pattern_pins: std::collections::BTreeMap::new(),
             lent_selections: std::collections::BTreeSet::new(),
         })
+    }
+
+    /// #18029: also read the UFCS call `Type::owner(&value, ..)` and a
+    /// call-expression receiver (`Type::new(..).owner(..)`) of a method
+    /// owner whose impl type is `entry_type`. The caller must establish the
+    /// receiver's identity itself (`receivers_are_entry_type`); the reading
+    /// alone ties neither form to the type.
+    pub(in crate::analysis) fn with_method_call_forms(mut self, entry_type: &str) -> Self {
+        if self.method {
+            self.method_forms = Some(entry_type.to_string());
+        }
+        self
     }
 
     /// Reads the workspace around the owner and its related tests:
@@ -717,6 +811,15 @@ impl ArmSelector {
                         .or_insert_with(|| std::sync::Arc::clone(&facts.source));
                 }
             }
+            if matches!(self.binding, ScrutineeBinding::Tuple(_))
+                && crate::analysis::classifier::assertion_namespace_verified(
+                    index,
+                    &self.owner_file,
+                    file,
+                )
+            {
+                self.tuple_namespace_verified.insert(file.to_path_buf());
+            }
         }
         self.test_imports = Some(imports);
         self
@@ -742,13 +845,25 @@ impl ArmSelector {
         let resolves = |name: &str| {
             macro_may_declare || owner_source.is_none_or(|source| may_name_constant(source, name))
         };
+        // #18857: a bare CamelCase name (`Zero =>`) is a constant pattern,
+        // compared by value, when a constant of that name is in scope.
+        let bare_resolves = |name: &str| {
+            constant_name::bare_name_may_be_constant(owner_source, name, macro_may_declare)
+        };
         let demote = |heads: &mut Vec<PatternHead>| {
             for head in heads.iter_mut() {
-                if let PatternHead::Binding(name) = head
-                    && resolves(name)
-                {
-                    *head = PatternHead::Opaque;
-                }
+                tuple_scrutinee::for_each_head(head, &mut |head| {
+                    let constant = match head {
+                        PatternHead::Binding(name) => resolves(name),
+                        PatternHead::Variant {
+                            name, bare: true, ..
+                        } => bare_resolves(name),
+                        _ => false,
+                    };
+                    if constant {
+                        *head = PatternHead::Opaque;
+                    }
+                });
             }
         };
         demote(&mut self.alternatives);
@@ -769,7 +884,9 @@ impl ArmSelector {
         self.declared_variants = declared;
         let resolve = |heads: &mut Vec<PatternHead>, selector: &Self| {
             for head in heads.iter_mut() {
-                *head = selector.resolve_head(std::mem::replace(head, PatternHead::Opaque));
+                tuple_scrutinee::for_each_head(head, &mut |head| {
+                    *head = selector.resolve_head(std::mem::replace(head, PatternHead::Opaque));
+                });
             }
         };
         let mut alternatives = std::mem::take(&mut self.alternatives);
@@ -823,6 +940,7 @@ impl ArmSelector {
             PatternHead::Variant {
                 name,
                 irrefutable,
+                bare: false,
                 literals: None,
             }
         } else {
@@ -839,6 +957,20 @@ impl ArmSelector {
     /// variants, or of the scrutinee type's name from outside the
     /// workspace. A file whose imports were not read is ambiguous.
     fn input_import_ambiguous(&self, test: &TestSummary, input: &str) -> bool {
+        if self.test_imports.is_none() {
+            return false;
+        }
+        if matches!(self.binding, ScrutineeBinding::Tuple(_)) {
+            return tuple_scrutinee::components_of(input).is_none_or(|components| {
+                components
+                    .iter()
+                    .any(|component| self.input_import_ambiguous_one(test, component))
+            });
+        }
+        self.input_import_ambiguous_one(test, input)
+    }
+
+    fn input_import_ambiguous_one(&self, test: &TestSummary, input: &str) -> bool {
         let Some(test_imports) = &self.test_imports else {
             return false;
         };
@@ -880,8 +1012,12 @@ impl ArmSelector {
 
     /// Whether the arm's value is consumed before it is the owner's return
     /// value (#12143): no assertion about the owner's result confirms it.
+    ///
+    /// Also when the diff changed a part of the arm's one-line body that the
+    /// selected arm may not evaluate (#17871): the input shows the arm ran,
+    /// not that the changed branch did.
     pub(in crate::analysis) fn result_remapped(&self) -> bool {
-        self.result_remapped
+        self.result_remapped || self.body_change_conditional
     }
 
     /// Whether the enclosing `match` is the owner body's tail expression, so
@@ -952,13 +1088,13 @@ impl ArmSelector {
     /// input selects this arm.
     fn operand_selects(&self, operand: &str) -> bool {
         let operand = operand.trim();
-        owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+        owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
             .into_iter()
             .any(|call| {
                 call.span == (0, operand.len())
                     && self
-                        .call_input(&call)
-                        .is_some_and(|input| self.judge(input) == ArmSelection::Selects)
+                        .call_input_text(&call)
+                        .is_some_and(|input| self.judge(&input) == ArmSelection::Selects)
             })
     }
 
@@ -1075,7 +1211,7 @@ impl ArmSelector {
         };
         operands.iter().any(|operand| {
             let operand = operand.trim();
-            owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+            owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
                 .into_iter()
                 .filter(|call| call.span == (0, operand.len()))
                 .filter_map(|call| self.call_input(&call))
@@ -1155,7 +1291,7 @@ impl ArmSelector {
         };
         let Some(position) = operands.iter().find_map(|operand| {
             let operand = operand.trim();
-            owner_calls_in(operand, &self.owner, self.method, &self.local_roots)
+            owner_calls_in(operand, &self.owner, self.method, &self.local_roots, None)
                 .into_iter()
                 .find(|call| call.span == (0, operand.len()))
                 .and_then(|call| self.call_input(&call))
@@ -1205,6 +1341,15 @@ impl ArmSelector {
         })
     }
 
+    /// #17419: whether `test` sits in a file whose bare assertion macros
+    /// were not verified for a tuple scrutinee (`tuple_namespace_verified`).
+    /// Its calls are then unreadable: an inherited `assert_eq!` may observe
+    /// nothing, so selection must not certify the arm through it.
+    fn tuple_namespace_unverified(&self, test: &TestSummary) -> bool {
+        matches!(self.binding, ScrutineeBinding::Tuple(_))
+            && !self.tuple_namespace_verified.contains(&test.file)
+    }
+
     /// Every direct owner call in a test body, judged against this arm.
     /// `None` when the body names the owner anywhere other than a call
     /// this module can read (a function pointer, a multi-line call, a
@@ -1213,6 +1358,9 @@ impl ArmSelector {
         &self,
         test: &TestSummary,
     ) -> Option<ObservedArmInputs> {
+        if self.tuple_namespace_unverified(test) {
+            return None;
+        }
         let masked = mask_comments_and_strings(&test.body);
         let mentions = whole_word_offsets(&masked, &self.owner);
         if mentions.is_empty() {
@@ -1225,7 +1373,13 @@ impl ArmSelector {
                 .find('\n')
                 .map_or(test.body.len(), |offset| line_start + offset);
             let line = &test.body[line_start..line_end];
-            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+            let calls = owner_calls_in(
+                line,
+                &self.owner,
+                self.method,
+                &self.local_roots,
+                self.method_forms.as_deref(),
+            );
             let line_mentions = mentions
                 .iter()
                 .filter(|offset| (line_start..line_end).contains(*offset))
@@ -1234,12 +1388,12 @@ impl ArmSelector {
                 return None;
             }
             for call in calls {
-                let input = self.call_input(&call)?;
-                if self.input_import_ambiguous(test, input) {
+                let input = self.call_input_text(&call)?;
+                if self.input_import_ambiguous(test, &input) {
                     return None;
                 }
                 inputs.push(input.to_string());
-                selection = combine(selection, self.judge(input));
+                selection = combine(selection, self.judge(&input));
             }
         }
         Some(ObservedArmInputs { inputs, selection })
@@ -1253,6 +1407,9 @@ impl ArmSelector {
     /// a call nor a plain value use may rebind the name
     /// (`let price_cents = |s| 450;`), so then no call is credited.
     pub(in crate::analysis) fn some_call_selects(&self, test: &TestSummary) -> bool {
+        if self.tuple_namespace_unverified(test) {
+            return false;
+        }
         let masked = mask_comments_and_strings(&test.body);
         let mentions = whole_word_offsets(&masked, &self.owner);
         if !mentions
@@ -1268,25 +1425,45 @@ impl ArmSelector {
                     .find('\n')
                     .map_or(test.body.len(), |offset| line_start + offset);
                 let line = &test.body[line_start..line_end];
-                let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+                let calls = owner_calls_in(
+                    line,
+                    &self.owner,
+                    self.method,
+                    &self.local_roots,
+                    self.method_forms.as_deref(),
+                );
                 let line_mentions = mentions
                     .iter()
                     .filter(|offset| (line_start..line_end).contains(*offset))
                     .count();
                 calls.len() == line_mentions
                     && calls.iter().any(|call| {
-                        self.call_input(call).is_some_and(|input| {
-                            !self.input_import_ambiguous(test, input)
-                                && self.judge(input) == ArmSelection::Selects
+                        self.call_input_text(call).is_some_and(|input| {
+                            !self.input_import_ambiguous(test, &input)
+                                && self.judge(&input) == ArmSelection::Selects
                         })
                     })
             })
     }
 
+    /// The scrutinee input a call passes, as one text: the argument (or
+    /// receiver, or projected field) itself, or for a tuple scrutinee the
+    /// arguments at its positions written as one tuple.
+    fn call_input_text<'a>(&self, call: &OwnerCall<'a>) -> Option<std::borrow::Cow<'a, str>> {
+        if let ScrutineeBinding::Tuple(positions) = &self.binding {
+            return tuple_scrutinee::call_tuple_input(&call.arguments, positions)
+                .map(std::borrow::Cow::Owned);
+        }
+        self.call_input(call).map(std::borrow::Cow::Borrowed)
+    }
+
+    /// The one argument text a single scrutinee reads; `None` for a tuple
+    /// scrutinee, whose input spans several arguments.
     fn call_input<'a>(&self, call: &OwnerCall<'a>) -> Option<&'a str> {
-        let input = match self.binding {
+        let input = match &self.binding {
             ScrutineeBinding::Receiver => call.receiver,
-            ScrutineeBinding::Parameter(index) => call.arguments.get(index).copied(),
+            ScrutineeBinding::Parameter(index) => call.arguments.get(*index).copied(),
+            ScrutineeBinding::Tuple(_) => None,
         }?;
         match &self.field_selector {
             Some(field) => field.project(input),
@@ -1300,6 +1477,9 @@ impl ArmSelector {
     /// with a provably unequal result is `Selects` (it discriminates the
     /// change), and everything else is `Unknown`.
     fn judge(&self, input: &str) -> ArmSelection {
+        if matches!(self.binding, ScrutineeBinding::Tuple(_)) {
+            return self.judge_head(tuple_scrutinee::tuple_input(input));
+        }
         // `Priority::Low` is not `Level::Low`: a qualifier other than the
         // scrutinee's type (or `Self`) names another enum's variant.
         if let Some(qualifier) = input_qualifier(input)
@@ -1336,6 +1516,10 @@ impl ArmSelector {
                 }),
             (Some(_), _) => PatternHead::Opaque,
         };
+        self.judge_head(input)
+    }
+
+    fn judge_head(&self, input: PatternHead) -> ArmSelection {
         if input == PatternHead::Opaque {
             return ArmSelection::Unknown;
         }
@@ -1481,6 +1665,7 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
                 name,
                 irrefutable,
                 literals,
+                ..
             },
             PatternHead::Variant {
                 name: input_name,
@@ -1505,9 +1690,12 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
                 ArmSelection::SelectsOther
             }
         }
+        (PatternHead::Tuple(patterns), PatternHead::Tuple(inputs)) => {
+            tuple_scrutinee::judge_tuple(patterns, inputs)
+        }
         (
             PatternHead::CatchAll | PatternHead::Binding(_),
-            PatternHead::Literal(_) | PatternHead::Variant { .. },
+            PatternHead::Literal(_) | PatternHead::Variant { .. } | PatternHead::Tuple(_),
         ) => ArmSelection::Selects,
         _ => ArmSelection::Unknown,
     }
@@ -1642,6 +1830,9 @@ fn top_level_alternatives(pattern: &str) -> Option<Vec<&str>> {
 }
 
 fn pattern_head(alternative: &str) -> PatternHead {
+    if let Some(tuple) = tuple_scrutinee::tuple_pattern(alternative, pattern_head) {
+        return tuple;
+    }
     if let Some(literal) = literal_value(alternative) {
         return PatternHead::Literal(literal);
     }
@@ -1665,7 +1856,13 @@ fn pattern_head(alternative: &str) -> PatternHead {
             let literals = payload
                 .filter(|_| !irrefutable)
                 .and_then(|payload| literal_payload::pattern_literal_payload(alternative, payload));
-            variant_head(qualifier, name, irrefutable, literals)
+            variant_head(
+                qualifier,
+                name,
+                irrefutable,
+                qualifier.is_none() && payload.is_none(),
+                literals,
+            )
         }
         None => PatternHead::Opaque,
     }
@@ -1677,6 +1874,7 @@ fn variant_head(
     qualifier: Option<&str>,
     name: &str,
     irrefutable: bool,
+    bare: bool,
     literals: Option<literal_payload::LiteralPayload>,
 ) -> PatternHead {
     match qualifier {
@@ -1688,14 +1886,15 @@ fn variant_head(
         _ => PatternHead::Variant {
             name: name.to_string(),
             irrefutable,
+            bare,
             literals,
         },
     }
 }
 
 /// An integer range pattern with literal bounds (`1..=9`, `0..10`,
-/// `..=9`, `10..`). A char range, a path bound (`MIN..=MAX`) or a bare
-/// `..` is not one.
+/// `..=9`, `10..`, or byte bounds `b'a'..=b'z'`). A char range, a path
+/// bound (`MIN..=MAX`) or a bare `..` is not one.
 fn integer_range(alternative: &str) -> Option<PatternHead> {
     let text = alternative.trim();
     let (start, end, inclusive) = match text.split_once("..=") {
@@ -1708,13 +1907,13 @@ fn integer_range(alternative: &str) -> Option<PatternHead> {
     let (start, end) = (start.trim(), end.trim());
     let start = match start {
         "" => None,
-        start => Some(integer_value(start)?),
+        start => Some(integer_value(start).or_else(|| byte_literal_value(start))?),
     };
     let end = match end {
         "" if inclusive => return None,
         "" => None,
         end => {
-            let end = integer_value(end)?;
+            let end = integer_value(end).or_else(|| byte_literal_value(end))?;
             Some(if inclusive { end } else { end.checked_sub(1)? })
         }
     };
@@ -1833,14 +2032,7 @@ fn catch_all_binding(alternative: &str) -> Option<&str> {
 /// bring in any name. A glob of an enum's variants (`use Rule::*`) does
 /// not count: Rust variants are CamelCase.
 pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
-    use ra_ap_syntax::AstNode;
-    let masked = mask_comments_and_strings(source);
-    let declared = whole_word_offsets(&masked, name).into_iter().any(|offset| {
-        let before = masked[..offset].trim_end();
-        let before = before.strip_suffix("mut").map_or(before, str::trim_end);
-        before.ends_with("const") || before.ends_with("static")
-    });
-    if declared {
+    if declares_constant(source, name) {
         return true;
     }
     let may_rebind = flattened_use_paths(source).iter().any(|import| {
@@ -1855,9 +2047,23 @@ pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
             None => last == name,
         }
     });
-    if may_rebind {
-        return true;
-    }
+    may_rebind || parent_glob_may_rebind(source)
+}
+
+/// Whether the file declares a `const`/`static` item named `name`.
+fn declares_constant(source: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    whole_word_offsets(&masked, name).into_iter().any(|offset| {
+        let before = masked[..offset].trim_end();
+        let before = before.strip_suffix("mut").map_or(before, str::trim_end);
+        before.ends_with("const") || before.ends_with("static")
+    })
+}
+
+/// Whether a file-root `use super::*` may bring another file's items into
+/// scope (an unparsable file counts).
+fn parent_glob_may_rebind(source: &str) -> bool {
+    use ra_ap_syntax::AstNode;
     if !flattened_use_paths(source)
         .iter()
         .any(|import| import.path == "super::*")
@@ -2487,6 +2693,7 @@ fn input_head(input: &str) -> PatternHead {
             qualifier,
             name,
             true,
+            qualifier.is_none() && payload.is_none(),
             payload.and_then(|payload| literal_payload::input_literal_payload(input, payload)),
         ),
         None => PatternHead::Opaque,
@@ -2638,7 +2845,23 @@ fn literal_value(text: &str) -> Option<LiteralValue> {
     {
         return decoded_char_literal_inner(inner).map(|ch| LiteralValue::Char(ch.to_string()));
     }
-    integer_value(text).map(LiteralValue::Int)
+    integer_value(text)
+        .or_else(|| byte_literal_value(text))
+        .map(LiteralValue::Int)
+}
+
+/// A byte literal (`b'a'`, `b'\\'`) is a `u8`, so it is the integer with
+/// the same value: `b'a'` and `97` take the same inputs (#18957). Only an
+/// ASCII byte is read; `b'\xFF'` and anything else is not a byte literal
+/// here, so the judgment stays unknown.
+fn byte_literal_value(text: &str) -> Option<i128> {
+    let inner = text.trim().strip_prefix("b'")?.strip_suffix('\'')?;
+    // A byte literal has no unicode escape.
+    if inner.starts_with("\\u") {
+        return None;
+    }
+    let ch = decoded_char_literal_inner(inner)?;
+    ch.is_ascii().then(|| i128::from(u32::from(ch)))
 }
 
 /// The one scalar inside a `'…'` literal after the outer quotes are removed.
@@ -2843,6 +3066,7 @@ fn enclosing_match(
     if !(scrutinee == "*self"
         || is_identifier(scrutinee) && !is_variant_name(scrutinee)
         || integer_scrutinee(scrutinee).is_some()
+        || tuple_scrutinee::scrutinee_parameters(scrutinee).is_some()
         || scrutinee.split_once('.').is_some_and(|(base, field)| {
             is_identifier(base) && !is_variant_name(base) && is_identifier(field)
         }))
@@ -2863,8 +3087,10 @@ fn enclosing_match(
             || rest
                 .strip_prefix("as")
                 .is_some_and(|after| after.starts_with(char::is_whitespace))
-            || let_binding_before(&head[..keyword])
-                .is_some_and(|name| !binding_returned_bare(rest, &name))
+            || let_binding_before(&head[..keyword]).is_some_and(|name| {
+                !binding_returned_bare(rest, &name)
+                    && !tuple_return::binding_returned_in_tuple(rest, &name)
+            })
     });
     Some(EnclosingMatch {
         scrutinee: scrutinee.to_string(),
@@ -3293,8 +3519,12 @@ fn owner_body_after_signature(owner: &FunctionSummary) -> String {
 /// inside call arguments (`f(x)`) also refuses: telling it from a pattern
 /// position needs a parser.
 fn parameter_may_change(owner: &FunctionSummary, name: &str, mutable: bool) -> bool {
-    let body = owner_body_after_signature(owner);
-    whole_word_offsets(&body, name).into_iter().any(|offset| {
+    parameter_may_change_in(&owner_body_after_signature(owner), name, mutable)
+}
+
+/// `parameter_may_change` over an owner body after its signature, masked.
+fn parameter_may_change_in(body: &str, name: &str, mutable: bool) -> bool {
+    whole_word_offsets(body, name).into_iter().any(|offset| {
         let prefix = body[..offset].trim_end();
         let suffix = body[offset + name.len()..].trim_start();
         if prefix.ends_with("match") && suffix.starts_with('{') {
@@ -3371,6 +3601,7 @@ fn owner_calls_in<'a>(
     owner: &str,
     method: bool,
     local_roots: &[String],
+    method_forms: Option<&str>,
 ) -> Vec<OwnerCall<'a>> {
     let masked = mask_comments_and_strings(text);
     let mut calls = Vec::new();
@@ -3392,10 +3623,46 @@ fn owner_calls_in<'a>(
             .collect::<Vec<_>>();
         let prefix = masked[..offset].trim_end();
         if method {
+            if let Some(entry_type) = method_forms
+                && prefix.ends_with("::")
+            {
+                // UFCS: `Type::owner(&value, ..)` reads as `value.owner(..)`.
+                let start = path_start(&masked[..prefix.len()]);
+                let mut segments = masked[start..prefix.len() - 2]
+                    .split("::")
+                    .collect::<Vec<_>>();
+                let type_segment = segments.pop();
+                let rooted = segments
+                    .first()
+                    .is_none_or(|root| local_roots.iter().any(|local| local == root));
+                if type_segment == Some(entry_type)
+                    && rooted
+                    && let Some((first, rest)) = arguments.split_first()
+                    && let Some(receiver) = ufcs_receiver(first)
+                {
+                    calls.push(OwnerCall {
+                        span: (start, close + 1),
+                        receiver: Some(receiver),
+                        arguments: rest.to_vec(),
+                    });
+                }
+                continue;
+            }
             let Some(receiver_end) = prefix.strip_suffix('.').map(str::len) else {
                 continue;
             };
-            let receiver_start = path_start(&masked[..receiver_end]);
+            let mut receiver_start = path_start(&masked[..receiver_end]);
+            if method_forms.is_some()
+                && receiver_start == receiver_end
+                && masked[..receiver_end].ends_with(')')
+            {
+                // `Type::new(..).owner(..)`: the receiver is a constructor
+                // call. Its type is the caller's to establish.
+                let Some(open_paren) = matching_open_parenthesis(&masked, receiver_end - 1) else {
+                    continue;
+                };
+                receiver_start = path_start(&masked[..open_paren]);
+            }
             // Masking keeps byte length but not character boundaries inside
             // strings and comments, so the original text is sliced checked.
             let Some(receiver) = text.get(receiver_start..receiver_end).map(str::trim) else {
@@ -3432,6 +3699,32 @@ fn owner_calls_in<'a>(
         }
     }
     calls
+}
+
+/// The `(` matching the `)` at `close`, scanning back through `masked`.
+fn matching_open_parenthesis(masked: &str, close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, byte) in masked.as_bytes()[..=close].iter().enumerate().rev() {
+        match byte {
+            b')' => depth += 1,
+            b'(' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The receiver a UFCS call's first argument passes: a plain path or
+/// constructor call, optionally behind `&`/`&mut`. Anything else (a cast,
+/// a field, a method chain) is not read.
+fn ufcs_receiver(argument: &str) -> Option<&str> {
+    let argument = super::helper_transfer::strip_borrow_prefix(argument);
+    (!argument.is_empty()).then_some(argument)
 }
 
 /// Where the ASCII path (`a::B`) that ends `text` starts: just past the last

@@ -618,3 +618,30 @@ fn queued_two_parent_merge_is_refused_even_for_a_history_sync_pr() -> Result<(),
     assert!(outcome.accepted, "{}", outcome.log);
     Ok(())
 }
+
+#[test]
+fn same_tree_on_the_wrong_parent_is_refused_after_fetching_the_event_base() -> Result<(), String> {
+    let world = World::new()?;
+    let shell = resolve_shell(&workflow()?)?;
+    let mut run = honest(&world, &world.head, &world.base)?;
+    let accepted = run_resolve(&world, &shell, &run)?;
+    assert!(accepted.accepted, "{}", accepted.log);
+    assert_eq!(accepted.outputs.get("head"), Some(&world.head));
+
+    // Preserve the honest squash tree and subject, but attach it to B's parent.
+    // Unshallowing this group tip alone cannot supply the event base B.
+    let tree = git(
+        &world.work,
+        &["rev-parse", &format!("{}^{{tree}}", run.queued)],
+    )?;
+    let old_base = git(&world.work, &["rev-parse", &format!("{}^", world.base)])?;
+    run.queued = world.commit_tree(&tree, &old_base, &format!("feature (#{PR})"))?;
+    let refused = run_resolve(&world, &shell, &run)?;
+    assert_refused(&refused, "is not an ancestor of group head");
+    assert!(refused.outputs.is_empty(), "{:?}", refused.outputs);
+    git(
+        &world.scratch.0.join("clone"),
+        &["cat-file", "-e", &format!("{}^{{commit}}", world.base)],
+    )?;
+    Ok(())
+}

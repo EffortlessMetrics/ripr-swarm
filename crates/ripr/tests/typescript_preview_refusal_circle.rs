@@ -170,7 +170,8 @@ fn check_and_agent_repair_stop_pointing_at_output_the_other_never_prints() -> Re
             "agent", "repair", "--gap-id", &gap_id, "--base", "HEAD~1", "--phase", "before",
         ],
     )?;
-    assert_eq!(status, Some(2), "{refusal}");
+    // #19533: a known gap whose packet is not ready is a typed refusal.
+    assert_eq!(status, Some(3), "{refusal}");
     assert!(
         refusal.contains("the repair packet is not ready")
             && refusal.contains("offers no repair start for this finding")

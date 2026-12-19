@@ -1,0 +1,10 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -3,5 +3,5 @@ COLORS = ("red", "green")
+ 
+ def code(name):
+     if name in COLORS:
+-        return 1
++        return 2
+     return 0

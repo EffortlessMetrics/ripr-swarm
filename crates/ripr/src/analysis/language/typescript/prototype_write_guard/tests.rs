@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::{prototype_writes, prototype_written_dynamically as written};
 
 #[test]

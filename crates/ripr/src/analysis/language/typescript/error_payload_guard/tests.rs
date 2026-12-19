@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 fn sole_site(source: &str) -> bool {
@@ -859,6 +860,16 @@ fn a_class_only_change_is_pinned_by_a_class_check_and_not_by_a_message_check() {
     assert!(credits(
         Kind::AssertThrowsRegex,
         r"/^RangeError: \w+ value$/"
+    ));
+    // An alternation can match the other class through its second branch:
+    // node's `assert.throws` passes for both classes with this pattern.
+    assert!(!credits(
+        Kind::AssertThrowsRegex,
+        "/^TypeError:|^RangeError:/"
+    ));
+    assert!(!credits(
+        Kind::AssertThrowsRegex,
+        "/^RangeError: negative value$|^TypeError: negative value$/"
     ));
 }
 
