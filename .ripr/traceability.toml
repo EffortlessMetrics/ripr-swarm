@@ -8084,7 +8084,11 @@ tests = [
   "crates/ripr/src/output/review_comments/tests.rs::working_set_card_projects_first_related_test_oracle_when_no_strong",
   "crates/ripr/src/output/review_comments/tests.rs::review_comments_gap_ledger_renders_only_eligible_repair_cards",
   "crates/ripr/src/cli/commands/review_comments_tests.rs::review_comments_gap_ledger_writes_repair_cards_without_loading_diff",
-  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_uses_spec0068_inline_cap_token"
+  "crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_uses_spec0068_inline_cap_token",
+  "crates/ripr/src/output/review_comments/digest/classification.rs::exact_anchor_requires_positive_line_and_nonempty_path",
+  "crates/ripr/src/output/review_comments/digest/classification.rs::outside_changed_lines_includes_unsafe_and_nearby_modes",
+  "crates/ripr/src/output/review_comments/digest/classification.rs::limitation_on_changed_line_rejects_placed_without_anchor",
+  "crates/ripr/src/output/review_comments/digest/classification.rs::bounded_report_respects_cap_may_include_changed_lines_flag"
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -8094,6 +8098,8 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/output/review_comments/mod.rs",
+  "crates/ripr/src/output/review_comments/digest/mod.rs",
+  "crates/ripr/src/output/review_comments/digest/classification.rs",
   "crates/ripr/src/output/evidence_record.rs",
   "crates/ripr/src/output/pr_inline_comment_publish_plan.rs",
   "crates/ripr/src/cli/commands.rs",
