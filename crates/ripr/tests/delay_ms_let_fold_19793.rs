@@ -6,6 +6,16 @@ use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+struct TempRepo {
+    root: PathBuf,
+}
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 fn check_with_patch(
     lib: &str,
     patch: &str,
@@ -13,11 +23,14 @@ fn check_with_patch(
     probe_line: usize,
 ) -> Result<Vec<Finding>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "ripr-delay-ms-let-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let repo = TempRepo {
+        root: std::env::temp_dir().join(format!(
+            "ripr-delay-ms-let-{}-{sequence}",
+            std::process::id()
+        )),
+    };
+    let root = &repo.root;
     std::fs::create_dir_all(root.join("src")).map_err(|error| format!("src dir: {error}"))?;
     std::fs::create_dir_all(root.join("tests")).map_err(|error| format!("tests dir: {error}"))?;
     std::fs::write(
