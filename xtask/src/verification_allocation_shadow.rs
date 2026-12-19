@@ -619,14 +619,14 @@ pub(crate) fn shadow_command_output(stdout: &str, stderr: &str) -> ShadowCommand
 }
 
 pub(crate) fn observed_execution_identity(
-    command: &str,
+    argv: Vec<String>,
     cwd: &str,
     tool_identity: &str,
     environment_class: &str,
     environment_material: &str,
 ) -> ShadowObservedExecutionV1 {
     ShadowObservedExecutionV1 {
-        argv: vec![command.to_string()],
+        argv,
         working_directory: cwd.to_string(),
         environment_class: environment_class.to_string(),
         tool_identity: tool_identity.to_string(),
@@ -651,7 +651,10 @@ pub(crate) fn classify_terminal_state(
             ShadowTerminalObservationV1::Equivalent => ShadowTerminalStateV1::Equivalent,
             ShadowTerminalObservationV1::Clean => ShadowTerminalStateV1::Clean,
             ShadowTerminalObservationV1::Inconclusive => ShadowTerminalStateV1::Inconclusive,
-            _ => ShadowTerminalStateV1::Inconclusive,
+            ShadowTerminalObservationV1::ProductFailure
+            | ShadowTerminalObservationV1::TestFailure
+            | ShadowTerminalObservationV1::BuildFailure
+            | ShadowTerminalObservationV1::SetupFailure => ShadowTerminalStateV1::Inconclusive,
         },
         ShadowCommandTerminationV1::Exited { code: _ } => match observation {
             ShadowTerminalObservationV1::BuildFailure => ShadowTerminalStateV1::BuildFailure,
@@ -1020,7 +1023,7 @@ mod shadow_semantics {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct FixtureObservationParts<'a> {
-        command: &'a str,
+        argv: Vec<String>,
         cwd: &'a str,
         tool_identity: &'a str,
         environment_class: &'a str,
@@ -1038,7 +1041,7 @@ mod shadow_semantics {
             detail: parts.detail.to_string(),
             elapsed_ms: 1,
             observed: observed_execution_identity(
-                parts.command,
+                parts.argv,
                 parts.cwd,
                 parts.tool_identity,
                 parts.environment_class,
@@ -1049,7 +1052,7 @@ mod shadow_semantics {
     }
 
     fn exited_observation(
-        command: &str,
+        argv: Vec<String>,
         cwd: &str,
         tool_identity: &str,
         environment_class: &str,
@@ -1058,7 +1061,7 @@ mod shadow_semantics {
         detail: &str,
     ) -> ShadowCommandObservationV1 {
         fixture_observation(FixtureObservationParts {
-            command,
+            argv,
             cwd,
             tool_identity,
             environment_class,
@@ -1068,6 +1071,10 @@ mod shadow_semantics {
             stdout: "",
             stderr: "",
         })
+    }
+
+    fn argv_from_declared_line(command: &str) -> Vec<String> {
+        vec![command.to_string()]
     }
 
     struct ScriptShadowAdapter {
@@ -1103,7 +1110,7 @@ mod shadow_semantics {
             self.index.set(idx + 1);
             self.outcomes.get(idx).cloned().unwrap_or_else(|| {
                 exited_observation(
-                    command,
+                    argv_from_declared_line(command),
                     cwd,
                     tool_identity,
                     environment_class,
@@ -1125,7 +1132,7 @@ mod shadow_semantics {
                 map.insert(
                     (*command).to_string(),
                     exited_observation(
-                        command,
+                        argv_from_declared_line(command),
                         &manifest.working_directory,
                         &manifest.tool_identity,
                         &manifest.environment_class,
@@ -1149,7 +1156,7 @@ mod shadow_semantics {
         ) -> ShadowCommandObservationV1 {
             self.outcomes.get(command).cloned().unwrap_or_else(|| {
                 exited_observation(
-                    command,
+                    argv_from_declared_line(command),
                     cwd,
                     tool_identity,
                     environment_class,
@@ -1322,7 +1329,7 @@ mod shadow_semantics {
                 full_verification: execution_from_observation(
                     "cmd-a",
                     &exited_observation(
-                        "cmd-a",
+                        vec!["cmd-a".to_string()],
                         &manifest.working_directory,
                         &manifest.tool_identity,
                         &manifest.environment_class,
@@ -1410,7 +1417,7 @@ mod shadow_semantics {
                 environment_class: &str,
             ) -> ShadowCommandObservationV1 {
                 fixture_observation(FixtureObservationParts {
-                    command,
+                    argv: argv_from_declared_line(command),
                     cwd,
                     tool_identity,
                     environment_class,
@@ -1472,7 +1479,7 @@ mod shadow_semantics {
             ShadowTerminalStateV1::ProductFailure
         );
         let observation = fixture_observation(FixtureObservationParts {
-            command: "cmd",
+            argv: vec!["cmd".to_string()],
             cwd: "/workspace",
             tool_identity: "tool",
             environment_class: "env",
@@ -1504,7 +1511,7 @@ mod shadow_semantics {
                 _environment_class: &str,
             ) -> ShadowCommandObservationV1 {
                 fixture_observation(FixtureObservationParts {
-                    command,
+                    argv: argv_from_declared_line(command),
                     cwd: "/observed/wd",
                     tool_identity: "observed-tool@sha256:beef",
                     environment_class: "observed_env",
@@ -1538,7 +1545,7 @@ mod shadow_semantics {
         let long_detail: String = "x".repeat(SHADOW_DETAIL_MAX_CHARS + 50);
         let long_stream: String = "y".repeat(SHADOW_OUTPUT_EXCERPT_MAX_CHARS + 80);
         let observation = fixture_observation(FixtureObservationParts {
-            command: "cmd",
+            argv: vec!["cmd".to_string()],
             cwd: "/workspace",
             tool_identity: "tool",
             environment_class: "env",
@@ -1628,6 +1635,78 @@ mod shadow_semantics {
             receipt.subjects[0].full_verification.declared_command_line,
             command
         );
+        assert_eq!(
+            receipt.subjects[0].full_verification.terminal_state,
+            ShadowTerminalStateV1::Clean
+        );
+        assert_eq!(
+            receipt.subjects[0].full_verification.observed.argv,
+            vec![command.clone()]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn verification_allocation_shadow_observed_argv_preserves_multi_element_vector()
+    -> Result<(), String> {
+        let declared = "cargo test -p xtask".to_string();
+        let observed_argv = vec![
+            "cargo".to_string(),
+            "test".to_string(),
+            "-p".to_string(),
+            "xtask".to_string(),
+            "arg with spaces".to_string(),
+        ];
+        let manifest = sample_manifest(vec![entry_with_command("subject-a", &declared)]);
+        struct MultiArgvAdapter {
+            argv: Vec<String>,
+        }
+
+        impl ShadowCommandAdapter for MultiArgvAdapter {
+            fn run(
+                &self,
+                _command: &str,
+                cwd: &str,
+                tool_identity: &str,
+                environment_class: &str,
+            ) -> ShadowCommandObservationV1 {
+                fixture_observation(FixtureObservationParts {
+                    argv: self.argv.clone(),
+                    cwd,
+                    tool_identity,
+                    environment_class,
+                    termination: ShadowCommandTerminationV1::Exited { code: 0 },
+                    terminal_observation: ShadowTerminalObservationV1::Clean,
+                    detail: "clean",
+                    stdout: "",
+                    stderr: "",
+                })
+            }
+        }
+
+        let options = VerificationAllocationShadowRunOptionsV1 {
+            expected_tool_identity: manifest.tool_identity.clone(),
+            ..Default::default()
+        };
+        let receipt = execute_verification_allocation_shadow(
+            &manifest,
+            &MultiArgvAdapter {
+                argv: observed_argv.clone(),
+            },
+            &options,
+        )?;
+        assert_eq!(
+            receipt.subjects[0].full_verification.declared_command_line,
+            declared
+        );
+        assert_eq!(
+            receipt.subjects[0].full_verification.observed.argv,
+            observed_argv
+        );
+        assert_ne!(
+            receipt.subjects[0].full_verification.observed.argv,
+            vec![declared]
+        );
         Ok(())
     }
 
@@ -1644,7 +1723,7 @@ mod shadow_semantics {
                 &manifest,
                 &[
                     exited_observation(
-                        "cmd-a",
+                        vec!["cmd-a".to_string()],
                         &manifest.working_directory,
                         &manifest.tool_identity,
                         &manifest.environment_class,
@@ -1653,7 +1732,7 @@ mod shadow_semantics {
                         "product_failure",
                     ),
                     exited_observation(
-                        "cmd-a",
+                        vec!["cmd-a".to_string()],
                         &manifest.working_directory,
                         &manifest.tool_identity,
                         &manifest.environment_class,
@@ -1903,7 +1982,7 @@ mod shadow_semantics {
         ) -> ShadowCommandObservationV1 {
             self.runs.fetch_add(1, Ordering::SeqCst);
             exited_observation(
-                command,
+                argv_from_declared_line(command),
                 cwd,
                 tool_identity,
                 environment_class,
@@ -1954,7 +2033,7 @@ mod shadow_semantics {
             };
             self.saw_journal_before_run.set(committed);
             exited_observation(
-                command,
+                argv_from_declared_line(command),
                 cwd,
                 tool_identity,
                 environment_class,
