@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_class_source_prototype_escape_withheld (2)
+
+Reason:
+RIPR-SPEC-0243: #19486 re-bless on main's repair-packet wording after the main merge
+
+Command:
+`cargo xtask goldens bless javascript_class_source_prototype_escape_withheld --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
