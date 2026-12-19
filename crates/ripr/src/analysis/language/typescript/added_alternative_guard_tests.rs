@@ -340,7 +340,13 @@ fn value_search_through_a_case_change_folds_the_activating_input() -> Result<(),
     )
     .ok_or("from-index addition not read")?;
     assert_eq!(found.needles, None);
-    assert_eq!(found.from_index_prior_elements, Some(vec!["b".to_string()]));
+    assert_eq!(
+        found
+            .from_index_shift
+            .as_ref()
+            .map(|shift| shift.priors.clone()),
+        Some(vec!["b".to_string()])
+    );
     // Any other argument keeps the plain reading: the activating input must
     // still hold the element, and a `fromIndex` can only skip it.
     for argument in [
@@ -353,6 +359,62 @@ fn value_search_through_a_case_change_folds_the_activating_input() -> Result<(),
     ] {
         assert_eq!(read("b", argument), Some((b.clone(), false)), "{argument}");
     }
+    assert_eq!(
+        ts_added_alternative(
+            r#"return ["a", "b"].includes(s.toLowerCase(), -1);"#,
+            r#"return ["a", "b", "B"].includes(s.toLowerCase(), -1);"#,
+        )
+        .and_then(|found| found.from_index_shift.map(|shift| shift.priors)),
+        Some(vec!["b".to_string()]),
+        "only the prior suffix element leaves the search window, not earlier entries"
+    );
+    assert_eq!(
+        ts_added_alternative(
+            r#"return ["b"].lastIndexOf(s.toLowerCase(), -1);"#,
+            r#"return ["b", "B"].lastIndexOf(s.toLowerCase(), -1);"#,
+        )
+        .and_then(|found| found.from_index_shift),
+        None,
+        "backward lastIndexOf keeps the plain reading"
+    );
+    assert!(
+        ts_added_alternative(
+            r#"return ["B"].includes(s.toUpperCase(), -1);"#,
+            r#"return ["B", "b"].includes(s.toUpperCase(), -1);"#,
+        )
+        .is_some_and(|found| found.from_index_shift.is_some())
+    );
+    let upper_b_shift = ts_added_alternative(
+        r#"return ["b"].includes(s.toUpperCase(), -1);"#,
+        r#"return ["b", "B"].includes(s.toUpperCase(), -1);"#,
+    )
+    .ok_or("uppercase from-index addition not read")?;
+    assert_eq!(
+        upper_b_shift
+            .from_index_shift
+            .as_ref()
+            .map(|shift| shift.priors.clone()),
+        Some(vec!["b".to_string()])
+    );
+    assert_eq!(upper_b_shift.needles, None);
+    assert_eq!(
+        ts_added_alternative(
+            r#"s.replace(/x/g, ";")"#,
+            r#"s.replace(/x/g, ";").replace(/;/y, "")"#,
+        )
+        .and_then(|found| found.sticky_literal),
+        None,
+        "a sticky step after an earlier replace stays fail-closed"
+    );
+    assert_eq!(
+        ts_added_alternative(
+            r#"s.replace(/x/iy, ";")"#,
+            r#"s.replace(/x/iy, ";").replace(/;/g, "")"#,
+        )
+        .and_then(|found| found.sticky_literal),
+        None,
+        "a case-insensitive sticky replace does not borrow a case-sensitive widen"
+    );
     Ok(())
 }
 
@@ -552,7 +614,7 @@ fn appended_replace_widens_its_activating_set_only_where_exact() -> Result<(), S
         (
             r#"s.replace(/x/y, ";")"#,
             r#".replace(/;/g, "")"#,
-            (strings(&[";", "x"]), false),
+            (strings(&[";"]), false),
         ),
         (
             r#"s.replace(/x/g, ";")"#,

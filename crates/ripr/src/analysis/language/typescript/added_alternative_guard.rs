@@ -57,10 +57,22 @@ pub(crate) struct AddedAlternative {
     /// A sticky earlier replace widened activation to a whole literal
     /// equal to the pattern's single character, not a substring (#19614).
     pub(crate) sticky_literal: Option<String>,
-    /// When a negative `fromIndex` shifts a value search onto the appended
-    /// element only, the prior element texts an activating search matches
-    /// (#19614).
-    pub(crate) from_index_prior_elements: Option<Vec<String>>,
+    /// When a negative `fromIndex` shifts a forward value search onto the
+    /// appended element only (#19614).
+    pub(crate) from_index_shift: Option<FromIndexShift>,
+    /// Whether [`Self::sticky_literal`] matches case-insensitively.
+    pub(crate) sticky_case_insensitive: bool,
+}
+
+/// A forward `includes` / `indexOf` search whose negative `fromIndex` lands
+/// only on the appended array element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FromIndexShift {
+    pub(crate) mode: CaseMode,
+    /// Element texts dropped from the old search window, already in [`CaseMode`].
+    pub(crate) priors: Vec<String>,
+    /// The appended element's text.
+    pub(crate) added: String,
 }
 
 impl AddedAlternative {
@@ -106,13 +118,12 @@ impl AddedAlternative {
         if !at_base {
             return self.matches(argument);
         }
-        if let Some(priors) = &self.from_index_prior_elements {
-            let Some(added) = plain_string_literal(self.added.trim()) else {
-                return false;
-            };
+        if let Some(shift) = &self.from_index_shift {
             return plain_string_literal(argument.trim()).is_some_and(|value| {
-                let search = value.to_lowercase();
-                priors.iter().any(|prior| prior == &search) && added != search
+                let search = case_fold_input(shift.mode, &value);
+                shift.priors.iter().any(|prior| {
+                    shift.mode.keeps(prior) && case_fold_input(shift.mode, prior) == search
+                }) && shift.added != search
             });
         }
         if self.folded_value_search() {
@@ -140,7 +151,13 @@ impl AddedAlternative {
     fn matches_widened(&self, text: &str) -> bool {
         let literal = plain_string_literal(text.trim());
         if let Some(sticky) = &self.sticky_literal {
-            if literal == Some(sticky.clone()) {
+            if literal.as_ref().is_some_and(|literal| {
+                if self.sticky_case_insensitive {
+                    literal.eq_ignore_ascii_case(sticky)
+                } else {
+                    literal == sticky
+                }
+            }) {
                 return true;
             }
             let Some(needles) = &self.needles else {
@@ -188,6 +205,9 @@ const INDEX_METHODS: [&str; 4] = ["findIndex", "findLastIndex", "indexOf", "last
 
 /// The [`SEARCH_METHODS`] that compare each element with one argument value.
 const VALUE_METHODS: [&str; 3] = ["includes", "indexOf", "lastIndexOf"];
+
+/// Forward value searches whose `fromIndex` moves with the array length.
+const FORWARD_VALUE_METHODS: [&str; 2] = ["includes", "indexOf"];
 
 /// The alternative `new_line` adds to `old_line`, when `new_line` is
 /// `old_line` with one inserted span that is a string element of a searched
@@ -331,17 +351,30 @@ fn added_array_element(
     // argument never equals `"B"`, so no input activates it (#17589).
     let plain = (Some(vec![content.clone()]), false);
     let case_changed_value_search = case_mode.is_some();
-    let (needles, case_insensitive, base) = match case_mode {
-        Some((mode, base)) if !mode.keeps(&content) => (None, false, Some(base)),
-        Some((_, base)) => (Some(vec![content]), true, Some(base)),
-        None => (Some(vec![content]), false, None),
+    let mode_for_shift = case_mode.as_ref().map(|(mode, _)| *mode);
+    let from_index_shift = if appended_last && case_changed_value_search {
+        mode_for_shift.and_then(|mode| {
+            value_search_from_index_prior_only(
+                method,
+                &tail[method.len()..],
+                open,
+                close,
+                new,
+                mode,
+            )
+        })
+    } else {
+        None
     };
-    let from_index_prior_elements =
-        if appended_last && needles.is_none() && case_changed_value_search {
-            value_search_from_index_prior_only(method, &tail[method.len()..], open, close, new)
-        } else {
-            None
-        };
+    let (mut needles, mut case_insensitive, base) = match case_mode {
+        Some((mode, base)) if !mode.keeps(&content) => (None, false, Some(base)),
+        Some((_, base)) => (Some(vec![content.clone()]), true, Some(base)),
+        None => (Some(vec![content.clone()]), false, None),
+    };
+    if from_index_shift.is_some() {
+        needles = None;
+        case_insensitive = false;
+    }
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ArrayElement {
             method: (*method).to_string(),
@@ -352,7 +385,8 @@ fn added_array_element(
         plain,
         base,
         sticky_literal: None,
-        from_index_prior_elements,
+        from_index_shift,
+        sticky_case_insensitive: false,
     })
 }
 
@@ -458,11 +492,12 @@ fn appended_replace(
     // cannot follow keeps the plain reading.
     // A sticky pattern matches only at its start offset, so the plain
     // reading is the most the reader can say about it.
-    let ((needles, case_insensitive), base, sticky_literal) = match needles {
+    let ((needles, case_insensitive), base, sticky_literal, sticky_case_insensitive) = match needles
+    {
         Some(needles) if !sticky_regex(pattern.trim()) => {
             chain_activating_needles(new, masked, at, needles, case_insensitive)
         }
-        needles => ((needles, case_insensitive), None, None),
+        needles => ((needles, case_insensitive), None, None, false),
     };
     Some(AddedAlternative {
         kind: AddedAlternativeKind::ChainedReplace {
@@ -474,7 +509,8 @@ fn appended_replace(
         plain,
         base,
         sticky_literal,
-        from_index_prior_elements: None,
+        from_index_shift: None,
+        sticky_case_insensitive,
     })
 }
 
@@ -667,7 +703,7 @@ pub(crate) fn ts_added_alternative_witnessed(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
-    if alternative.needles.is_none() && alternative.from_index_prior_elements.is_none() {
+    if alternative.needles.is_none() && alternative.from_index_shift.is_none() {
         return false;
     }
     candidates
@@ -771,7 +807,7 @@ fn identifier_path(text: &str) -> bool {
 
 /// The case a case-changing call leaves a string in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CaseMode {
+pub(crate) enum CaseMode {
     Lower,
     Upper,
 }
@@ -835,7 +871,12 @@ enum ChainStep {
 ///
 /// Also returns the name or member path the chain starts from, which the
 /// widened reading is about.
-type WidenedAppendedReplace = ((Option<Vec<String>>, bool), Option<String>, Option<String>);
+type WidenedAppendedReplace = (
+    (Option<Vec<String>>, bool),
+    Option<String>,
+    Option<String>,
+    bool,
+);
 
 fn chain_activating_needles(
     new: &[char],
@@ -846,10 +887,11 @@ fn chain_activating_needles(
 ) -> WidenedAppendedReplace {
     match chain_steps(new, masked, at) {
         Some((steps, base)) => {
-            let (widened, sticky) = widen_through_steps(steps, needles, case_insensitive);
-            (widened, Some(base), sticky)
+            let (widened, sticky, sticky_folded) =
+                widen_through_steps(steps, needles, case_insensitive);
+            (widened, Some(base), sticky, sticky_folded)
         }
-        None => ((Some(needles), case_insensitive), None, None),
+        None => ((Some(needles), case_insensitive), None, None, false),
     }
 }
 
@@ -857,11 +899,13 @@ fn widen_through_steps(
     steps: Vec<ChainStep>,
     needles: Vec<String>,
     case_insensitive: bool,
-) -> ((Option<Vec<String>>, bool), Option<String>) {
+) -> ((Option<Vec<String>>, bool), Option<String>, bool) {
     let plain = (Some(needles.clone()), case_insensitive);
     let (mut targets, mut folded) = (needles, case_insensitive);
     let mut sticky_literal = None;
-    for step in steps {
+    let mut sticky_case_insensitive = false;
+    for (index, step) in steps.iter().enumerate() {
+        let older_steps = index + 1 < steps.len();
         match step {
             ChainStep::Trim => {
                 // A trim can drop a whitespace needle that an earlier step wrote.
@@ -869,7 +913,7 @@ fn widen_through_steps(
                     .iter()
                     .any(|target| target.chars().any(char::is_whitespace))
                 {
-                    return (plain, sticky_literal);
+                    return (plain, None, false);
                 }
             }
             ChainStep::Case(mode) => {
@@ -878,7 +922,7 @@ fn widen_through_steps(
                 }
                 folded = true;
                 if targets.is_empty() {
-                    return ((None, false), sticky_literal);
+                    return ((None, false), None, false);
                 }
             }
             ChainStep::Concat(text) => {
@@ -889,14 +933,14 @@ fn widen_through_steps(
                         text.to_string()
                     }
                 };
-                let text = fold(&text);
+                let text = fold(text);
                 if targets.iter().any(|target| text.contains(&fold(target))) {
                     // Every input's result holds a needle: any input activates.
-                    return ((Some(vec![String::new()]), false), sticky_literal);
+                    return ((Some(vec![String::new()]), false), None, false);
                 }
                 if targets.iter().any(|target| target.chars().count() > 1) {
                     // The joined text can complete a longer needle.
-                    return (plain, sticky_literal);
+                    return (plain, None, false);
                 }
             }
             ChainStep::Replace {
@@ -905,47 +949,42 @@ fn widen_through_steps(
                 replacement,
                 sticky_start,
             } => {
-                let Some(replacement) = replacement else {
-                    return (plain, sticky_literal);
+                let Some(replacement) = replacement.as_ref() else {
+                    return (plain, None, false);
                 };
                 if let Some(start_char) = sticky_start {
-                    if targets.iter().any(|target| target.chars().count() > 1) {
-                        return (plain, sticky_literal);
+                    if older_steps
+                        || targets.iter().any(|target| target.chars().count() > 1)
+                        || *pattern_folded != folded
+                    {
+                        return (plain, None, false);
                     }
-                    let fold = |text: &str| {
-                        if folded {
-                            text.to_lowercase()
-                        } else {
-                            text.to_string()
-                        }
+                    let replacement = if folded {
+                        replacement.to_lowercase()
+                    } else {
+                        replacement.clone()
                     };
-                    let replacement = fold(&replacement);
-                    let writes = targets
-                        .iter()
-                        .any(|target| replacement.contains(&fold(target)));
-                    let removes = pattern.as_ref().is_some_and(|pattern| {
-                        pattern.iter().any(|needle| {
-                            targets.iter().any(|target| {
-                                if pattern_folded || folded {
-                                    needle.to_lowercase().contains(&target.to_lowercase())
-                                } else {
-                                    needle.contains(target.as_str())
-                                }
-                            })
-                        })
+                    let writes = targets.iter().any(|target| {
+                        if folded {
+                            let folded_target = target.to_lowercase();
+                            replacement.contains(&folded_target)
+                        } else {
+                            replacement.contains(target.as_str())
+                        }
                     });
-                    if removes || !writes {
-                        return (plain, sticky_literal);
+                    if !writes {
+                        return (plain, None, false);
                     }
-                    let start = start_char.to_string();
-                    if !targets.contains(&start) {
-                        targets.push(start.clone());
-                    }
-                    sticky_literal = Some(start);
-                    continue;
+                    sticky_literal = Some(start_char.to_string());
+                    sticky_case_insensitive = *pattern_folded;
+                    return (
+                        (Some(targets), folded),
+                        sticky_literal,
+                        sticky_case_insensitive,
+                    );
                 }
                 let Some(pattern) = pattern else {
-                    return (plain, sticky_literal);
+                    return (plain, None, false);
                 };
                 let fold = |text: &str| {
                     if folded {
@@ -954,13 +993,13 @@ fn widen_through_steps(
                         text.to_string()
                     }
                 };
-                let replacement = fold(&replacement);
+                let replacement = fold(replacement);
                 let writes = targets
                     .iter()
                     .any(|target| replacement.contains(&fold(target)));
                 if targets.iter().any(|target| target.chars().count() > 1) {
                     // A replace can join or split a longer needle.
-                    return (plain, sticky_literal);
+                    return (plain, None, false);
                 }
                 // A step whose pattern matches a needle can remove the text an
                 // earlier step wrote (`.replaceAll(";", "")`), so an input
@@ -968,7 +1007,7 @@ fn widen_through_steps(
                 // appended call holding it.
                 let removes = pattern.iter().any(|needle| {
                     targets.iter().any(|target| {
-                        if pattern_folded || folded {
+                        if *pattern_folded || folded {
                             needle.to_lowercase().contains(&target.to_lowercase())
                         } else {
                             needle.contains(target.as_str())
@@ -976,7 +1015,7 @@ fn widen_through_steps(
                     })
                 });
                 if removes {
-                    return (plain, sticky_literal);
+                    return (plain, None, false);
                 }
                 if !writes {
                     continue;
@@ -988,21 +1027,25 @@ fn widen_through_steps(
                         .iter()
                         .any(|text| text.to_lowercase() != text.to_uppercase())
                 };
-                if cased(&pattern) && pattern_folded != folded {
+                if cased(pattern) && *pattern_folded != folded {
                     if folded || cased(&targets) {
-                        return (plain, sticky_literal);
+                        return (plain, None, false);
                     }
                     folded = true;
                 }
                 for needle in pattern {
-                    if !targets.contains(&needle) {
-                        targets.push(needle);
+                    if !targets.contains(needle) {
+                        targets.push(needle.clone());
                     }
                 }
             }
         }
     }
-    ((Some(targets), folded), sticky_literal)
+    (
+        (Some(targets), folded),
+        sticky_literal,
+        sticky_case_insensitive,
+    )
 }
 
 /// The steps of the chain before the appended replace at `at`, nearest
@@ -1135,14 +1178,22 @@ fn constant_arrow_replacement(replacement: &str) -> Option<String> {
 
 /// Prior array element strings when a negative `fromIndex` shifts the
 /// search onto the appended element only.
+fn case_fold_input(mode: CaseMode, value: &str) -> String {
+    match mode {
+        CaseMode::Lower => value.to_lowercase(),
+        CaseMode::Upper => value.to_uppercase(),
+    }
+}
+
 fn value_search_from_index_prior_only(
     method: &str,
     call_tail: &str,
     open: usize,
     close: usize,
     new: &[char],
-) -> Option<Vec<String>> {
-    if !VALUE_METHODS.contains(&method) {
+    mode: CaseMode,
+) -> Option<FromIndexShift> {
+    if !FORWARD_VALUE_METHODS.contains(&method) {
         return None;
     }
     let inner = call_tail.trim_start().strip_prefix('(')?;
@@ -1156,12 +1207,24 @@ fn value_search_from_index_prior_only(
         return None;
     }
     let new_len = elements.len();
-    let start = usize::try_from((new_len as i64 + from_index).max(0)).ok()?;
     let added_index = new_len - 1;
+    let start = usize::try_from((new_len as i64 + from_index).max(0)).ok()?;
     if start != added_index {
         return None;
     }
-    Some(elements[..added_index].to_vec())
+    let old_start = usize::try_from((added_index as i64 + from_index).max(0)).ok()?;
+    if old_start >= start {
+        return None;
+    }
+    let priors = elements[old_start..start].to_vec();
+    if priors.is_empty() {
+        return None;
+    }
+    Some(FromIndexShift {
+        mode,
+        priors,
+        added: elements[added_index].clone(),
+    })
 }
 
 /// String-literal elements of the `[` at `open` through `close`.

@@ -2655,9 +2655,12 @@ because the search compares the whole value. An added element in the other
 case is never activated, since no lowered argument equals `"B"`. Any other
 argument keeps the plain reading, since an input must still hold the element
 for the search to find it, and a `fromIndex` argument can only skip it, except
-when a negative `fromIndex` shifts the search onto the appended element only:
-an input whose search value matched a prior element but not the added element
-credits the change there (#19614). An appended replace widens
+when a negative `fromIndex` on a forward value search (`includes`, `indexOf`,
+not `lastIndexOf`) shifts the search onto the appended element only: an input
+whose evaluated search value matched a prior element in the old search window
+(`elements[old_start..start]` with `old_start = (added_index + fromIndex).max(0)`)
+but not the added element text credits the change there, using the argument's
+`toLowerCase` / `toUpperCase` mode, not an unconditional fold (#19614). An appended replace widens
 its activating set only where the earlier chain is read exactly (#17589).
 Walking back from the appended call: a `trim` step keeps the set unless a
 needle holds whitespace; a replace whose pattern matches a needle may remove
@@ -2672,10 +2675,11 @@ needle (`axb` becomes `ab`). A pattern that is one atom repeated with `+`
 (`/;+/`, `/[xy]+/`) reads as the atom, and `\d` as the ten ASCII digits
 (#19614). A replace whose pattern is one literal capture `(c)` and whose
 replacement is a plain string whose only `$` tokens are `$1` for that capture
-expands to the match text holding any one-character needle (#19614). A sticky
-(`y`) earlier replace whose pattern is one literal character and whose
+expands to the match text holding any one-character needle (#19614). A sticky (`y`) earlier replace whose pattern is one literal character and whose
 replacement holds a one-character needle widens activation to inputs whose
-whole value equals that character, not as a substring (#19614). A parenthesized
+whole value equals that character, not as a substring; when the chain has an
+earlier step before that sticky replace or the sticky pattern's `i` flag
+disagrees with the chain's folded state, the widening fails closed (#19614). A parenthesized
 base `(s + "text")` or `("text" + s)` that joins a
 plain string to the name puts that text in every result, so when the text
 holds a needle every input activates the call; a text that holds none adds

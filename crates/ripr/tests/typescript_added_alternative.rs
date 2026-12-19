@@ -582,6 +582,48 @@ fn widened_activating_inputs_match_the_review_matrix() -> Result<(), String> {
             "'B'",
             "exposed",
         ),
+        (
+            "negative-from-index-a-stays-withheld",
+            r#"["a", "b"].includes(s.toLowerCase(), -1)"#,
+            r#"["a", "b", "B"].includes(s.toLowerCase(), -1)"#,
+            "'a'",
+            "weakly_exposed",
+        ),
+        (
+            "lastIndexOf-negative-stays-withheld",
+            r#"["b"].lastIndexOf(s.toLowerCase(), -1)"#,
+            r#"["b", "B"].lastIndexOf(s.toLowerCase(), -1)"#,
+            "'B'",
+            "weakly_exposed",
+        ),
+        (
+            "upper-from-index-b-exposed",
+            r#"["B"].includes(s.toUpperCase(), -1)"#,
+            r#"["B", "b"].includes(s.toUpperCase(), -1)"#,
+            "'b'",
+            "exposed",
+        ),
+        (
+            "upper-from-index-B-stays-withheld",
+            r#"["b"].includes(s.toUpperCase(), -1)"#,
+            r#"["b", "B"].includes(s.toUpperCase(), -1)"#,
+            "'B'",
+            "weakly_exposed",
+        ),
+        (
+            "sticky-after-earlier-replace-stays-withheld",
+            r#"s.replace(/x/g, ";")"#,
+            r#"s.replace(/x/g, ";").replace(/;/y, "")"#,
+            "'x'",
+            "weakly_exposed",
+        ),
+        (
+            "sticky-case-mismatch-stays-withheld",
+            r#"s.replace(/x/iy, ";")"#,
+            r#"s.replace(/x/iy, ";").replace(/;/g, "")"#,
+            "'X'",
+            "weakly_exposed",
+        ),
     ];
     let mut misses = Vec::new();
     for (label, old, new, input, expected) in rows {
