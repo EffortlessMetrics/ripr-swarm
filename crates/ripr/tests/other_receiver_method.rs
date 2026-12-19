@@ -162,6 +162,10 @@ fn a_related_test_whose_assertion_does_not_compare_the_owners_call_is_not_credit
         "    let m = Meta::new(1);\n    assert_eq!(m.discount(100), Meta::new(1).discount(100));\n",
         "    let m = Meta::new(1);\n    let want = Meta::new(1).discount(100);\n    assert_eq!(m.discount(100), want);\n",
         "    let m = Meta::new(1);\n    let got = m.discount(100);\n    let tmp = Meta::new(1).discount(100);\n    let want = tmp;\n    assert_eq!(got, want);\n",
+        // The compared call's input sits away from the changed boundary; the
+        // boundary input is only discarded (the #19481 two-call shape).
+        "    let m = Meta::new(1);\n    let _ = m.discount(100);\n    assert_eq!(m.discount(99), 99);\n",
+        "    let m = Meta::new(1);\n    assert_eq!(m.discount(150), 141);\n",
         // A closure parameter of the other type shadows the owner's receiver.
         "    let m = Meta::new(1);\n    let _ = m.discount(100);\n    let check = |m: Flag| assert_eq!(m.discount(100), 100);\n    check(Flag::new(1));\n",
     ] {
