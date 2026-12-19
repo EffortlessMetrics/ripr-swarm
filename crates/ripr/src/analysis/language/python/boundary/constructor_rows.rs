@@ -587,9 +587,14 @@ fn method_stores(
     // change the value a store writes (`__setattr__` clamping `retries`,
     // #18123 review).
     let definition = class_definition(&module, class)?;
-    // Any explicit base abstains, `object` included: the module can rebind
-    // that name to a class with hooks (#18123 review).
-    if !definition.bases.is_empty()
+    // An explicit base abstains unless it is inert: `object` or an empty
+    // class of this module, with no other mention of its name anywhere in
+    // the module (a rebinding, a patch or a hook would mention it) (#18123
+    // review, #19864).
+    if !definition
+        .bases
+        .iter()
+        .all(|base| inert_base(&module, owner_source, class, base))
         || !definition.keywords.is_empty()
         || (owner.name == "__init__" && !definition.decorator_list.is_empty())
         // A class-level `match` can rebind a field through a capture
@@ -642,6 +647,77 @@ fn class_definition<'m>(module: &'m Mod, class: &str) -> Option<&'m ast::StmtCla
         (Some(definition), None) => Some(definition),
         _ => None,
     }
+}
+
+/// Whether a base of `class <class>` adds no behavior: `object`, or a
+/// top-level class of this module with no bases, keywords or decorators
+/// whose body holds only a docstring, `pass` or `...`. The source must
+/// mention the name only in class base lists (and, for a module class, its
+/// own header), so nothing rebinds, patches, deletes or imports it, and no
+/// `global` in a function can reach it. A string or comment that spells the
+/// name only makes the reader abstain (#19864).
+fn inert_base(module: &Mod, source: &str, class: &str, base: &Expr) -> bool {
+    let Expr::Name(base) = base else {
+        return false;
+    };
+    let name = base.id.as_str();
+    if name == class {
+        return false;
+    }
+    let Mod::Module(body) = module else {
+        return false;
+    };
+    let mut base_uses = 0usize;
+    visit_statements(&body.body, &mut |statement| {
+        if let Stmt::ClassDef(definition) = statement {
+            base_uses += definition
+                .bases
+                .iter()
+                .filter(|base| matches!(base, Expr::Name(base) if base.id.as_str() == name))
+                .count();
+        }
+    });
+    let own_header = if name == "object" {
+        0
+    } else {
+        let Some(definition) = class_definition(module, name) else {
+            return false;
+        };
+        let empty_body = definition.body.iter().all(|statement| match statement {
+            Stmt::Pass(_) => true,
+            Stmt::Expr(expression) => matches!(
+                expression.value.as_ref(),
+                Expr::Constant(constant)
+                    if matches!(constant.value, ast::Constant::Str(_) | ast::Constant::Ellipsis)
+            ),
+            _ => false,
+        });
+        if !definition.bases.is_empty()
+            || !definition.keywords.is_empty()
+            || !definition.decorator_list.is_empty()
+            || !empty_body
+        {
+            return false;
+        }
+        1
+    };
+    identifier_mentions(source, name) == base_uses + own_header
+}
+
+/// How many times `name` appears in `text` as a whole identifier.
+fn identifier_mentions(text: &str, name: &str) -> usize {
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    text.match_indices(name)
+        .filter(|(start, _)| {
+            let end = start + name.len();
+            !text
+                .get(..*start)
+                .is_some_and(|before| before.chars().next_back().is_some_and(is_word))
+                && !text
+                    .get(end..)
+                    .is_some_and(|after| after.chars().next().is_some_and(is_word))
+        })
+        .count()
 }
 
 /// Whether the method body calls a method on `self`, or uses a `self.<attr>`
