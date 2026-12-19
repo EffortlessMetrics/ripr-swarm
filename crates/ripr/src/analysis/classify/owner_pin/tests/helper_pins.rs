@@ -504,7 +504,8 @@ fn the_loan_maps_only_plain_parameters_and_lone_eager_calls() -> Result<(), Stri
     // A further deferred call keeps the eager call's credit but adds no
     // call line, so pairing never reads the loop's or closure's input.
     for deferred in [
-        "for _ in 0..1 { check_tip(10, 0, 10); }",
+        "for _ in 0..rounds() { check_tip(10, 0, 10); }",
+        "for _ in 0..0 { check_tip(10, 0, 10); }",
         "let _later = || check_tip(10, 0, 10);",
     ] {
         let mixed = loan(&module(
@@ -514,6 +515,14 @@ fn the_loan_maps_only_plain_parameters_and_lone_eager_calls() -> Result<(), Stri
         .ok_or("the eager call still lends the assertion")?;
         assert_eq!(mixed.call_lines, plain.call_lines[..1], "{deferred}");
     }
+    // A call in a `for` over a non-empty literal range runs on every run, so
+    // it is an eager call with its own line (#17829).
+    let looped = loan(&module(
+        HELPER,
+        "check_tip(40, 6, 46);\n        for _ in 0..1 { check_tip(10, 0, 10); }",
+    ))?
+    .ok_or("the eager calls still lend the assertion")?;
+    assert_eq!(looped.call_lines, plain.call_lines);
     for helper in [
         // A rebound parameter no longer holds the call's argument.
         "    fn check_tip(b: u64, t: u64, want: u64) {\n        let b = b + 1;\n        assert_eq!(with_tip(b, t), want);\n    }\n",

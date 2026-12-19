@@ -165,9 +165,11 @@ fn arm_the_test_may_not_take_stays_unrevealed() -> Result<(), String> {
             "nested: the inner other arm finishes silently",
             "        match x {\n            Some(_) => match y {\n                Some(_) => assert_eq!(amount, 90),\n                None => {}\n            },\n            None => panic!(),\n        }",
         ),
+        // The loop bound is a variable: a `for` over a non-empty literal
+        // range always runs its body and is credited (#17829).
         (
             "if branch, for loop and if let stay refused",
-            "        if x.is_some() { assert_eq!(amount, 90); }\n        for _ in 0..1 { assert_eq!(amount, 90); }\n        if let Some(_) = x { assert_eq!(amount, 90); }",
+            "        if x.is_some() { assert_eq!(amount, 90); }\n        for _ in 0..other { assert_eq!(amount, 90); }\n        if let Some(_) = x { assert_eq!(amount, 90); }",
         ),
     ] {
         assert_class(label, tail, ExposureClass::ReachableUnrevealed)?;

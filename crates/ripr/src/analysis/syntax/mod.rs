@@ -45,6 +45,7 @@ pub(crate) use owner_pin::debug_assert_eq_calls;
 pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
+pub(crate) use owner_pin::names_bound_in_literal_range_loops;
 #[cfg(test)]
 pub(crate) use owner_pin::take_binding_free_index_count;
 pub(crate) use owner_pin::unraw as unraw_identifier;
