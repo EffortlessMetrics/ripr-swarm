@@ -3426,11 +3426,11 @@ fn classify_evidence_windows(
             .set(progress.pending.get().saturating_sub(window.len()));
         progress.evaluated.set(evaluated);
         trace_latency_phase(
-            "review_evidence_window",
-            &format!(
-                "evaluated_{evaluated}_window_{}_retained_{}",
+            super::latency_phase_status::REVIEW_EVIDENCE_WINDOW_PHASE,
+            &super::latency_phase_status::review_evidence_window_evaluated_status(
+                evaluated,
                 window.len(),
-                consumer.retained_payloads()
+                consumer.retained_payloads(),
             ),
             Duration::ZERO,
         );
