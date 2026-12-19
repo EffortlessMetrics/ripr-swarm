@@ -327,6 +327,8 @@ fn an_environment_arm_that_can_skip_its_assertion_earns_no_credit() -> Result<()
         "  const x = false;\n  if (process.env.CI) { expect(price(2)).toBe(10); } else { if (x) expect(price(2)).toBe(10); }",
         "  const x = false;\n  if (process.env.CI) { expect(price(2)).toBe(10); } else { if (!x) return; expect(price(2)).toBe(10); }",
         "  const x = false;\n  switch (process.platform) { case 'win32': expect(price(2)).toBe(10); break; default: if (x) expect(price(2)).toBe(10); }",
+        // A `break` that leaves the arm's own `switch` case skips the assertion.
+        "  const x = true;\n  switch (process.platform) { case 'win32': expect(price(2)).toBe(10); break; default: if (x) break; expect(price(2)).toBe(10); }",
         // A table loop whose body can skip its assertion.
         "  const x = false;\n  if (process.env.CI) { for (const [a, b] of [[2, 10]]) { if (x) expect(price(a)).toBe(b); } } else { expect(price(2)).toBe(10); }",
     ] {
@@ -352,6 +354,9 @@ fn nested_shapes_that_always_assert_keep_credit() -> Result<(), String> {
         "  function h() { if (process.env.CI) return; }\n  h();\n  expect(price(2)).toBe(10);",
         // The guard sits in a branch that never runs.
         "  if (false) { if (process.env.CI) return; }\n  expect(price(2)).toBe(10);",
+        // A `break` that only leaves an inner `switch` or loop skips nothing after it.
+        "  const k = 1;\n  if (process.env.CI) { switch (k) { case 1: console.log(1); break; } expect(price(2)).toBe(10); } else { expect(price(2)).toBe(10); }",
+        "  if (process.env.CI) { for (const a of [1, 2]) { if (a) break; } expect(price(2)).toBe(10); } else { expect(price(2)).toBe(10); }",
         // A `try` without a `catch` passes the failure through.
         "  if (process.env.CI) { try { expect(price(2)).toBe(10); } finally { console.log(1); } } else { expect(price(2)).toBe(10); }",
         // A table written in place has rows.

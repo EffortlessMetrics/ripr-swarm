@@ -55,16 +55,35 @@ fn can_return(stmt: &Statement<'_>) -> bool {
         || child_statements(stmt).into_iter().any(can_return)
 }
 
-/// Whether `stmt` holds a `return`, `break` or `continue` at any statement
-/// depth: a jump that can skip the statements after it. A `throw` is left
+/// Whether `stmt` holds a jump that can skip the statements after it: a
+/// `return` at any statement depth, or a `break` or `continue` that leaves
+/// `stmt` itself. An unlabeled `break` inside a loop or `switch` nested in
+/// `stmt`, and an unlabeled `continue` inside a nested loop, only leave that
+/// construct; a labeled jump is counted wherever it sits. A `throw` is left
 /// out because it fails the test instead of skipping the assertion.
 fn can_jump_past(stmt: &Statement<'_>) -> bool {
-    matches!(
-        stmt,
-        Statement::ReturnStatement(_)
-            | Statement::BreakStatement(_)
-            | Statement::ContinueStatement(_)
-    ) || child_statements(stmt).into_iter().any(can_jump_past)
+    can_escape(stmt, false, false)
+}
+
+/// `in_loop` and `in_breakable` say whether a loop (for `continue`) or a
+/// loop or `switch` (for `break`) inside the statement under test encloses
+/// `stmt`.
+fn can_escape(stmt: &Statement<'_>, in_loop: bool, in_breakable: bool) -> bool {
+    let (in_loop, in_breakable) = match stmt {
+        Statement::ReturnStatement(_) => return true,
+        Statement::BreakStatement(jump) => return jump.label.is_some() || !in_breakable,
+        Statement::ContinueStatement(jump) => return jump.label.is_some() || !in_loop,
+        Statement::ForStatement(_)
+        | Statement::ForInStatement(_)
+        | Statement::ForOfStatement(_)
+        | Statement::WhileStatement(_)
+        | Statement::DoWhileStatement(_) => (true, true),
+        Statement::SwitchStatement(_) => (in_loop, true),
+        _ => (in_loop, in_breakable),
+    };
+    child_statements(stmt)
+        .into_iter()
+        .any(|child| can_escape(child, in_loop, in_breakable))
 }
 
 /// The environment `if` under which `stmt` can return from the test body:
