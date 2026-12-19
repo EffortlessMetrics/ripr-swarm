@@ -319,6 +319,18 @@ mod tests {
             .join("\n")
             .into_bytes()
     }
+    /// The refusal text of a stream that must not count, or an error naming
+    /// how many units it was wrongly accepted with.
+    fn refused(raw: &[u8], allows_program_output: bool) -> Result<String, String> {
+        match units(raw, allows_program_output) {
+            Ok(accepted) => Err(format!(
+                "stream was accepted with {} unit(s): {}",
+                accepted.len(),
+                String::from_utf8_lossy(raw)
+            )),
+            Err(refusal) => Ok(refusal),
+        }
+    }
     #[test]
     fn fresh_and_rebuilt_share_unit_identity_but_not_observed_work() -> Result<(), String> {
         let end = json!({"reason":"build-finished","success":true});
@@ -351,14 +363,14 @@ mod tests {
             vec![partial, end.clone()],
             vec![row.clone(), end.clone(), end.clone()],
         ] {
-            assert!(units(&stream(&rows), false).is_err());
+            refused(&stream(&rows), false)?;
         }
         let mut mixed = stream(&[row.clone(), end.clone()]);
         mixed.extend_from_slice(b"\ntest result: ok\n");
-        assert!(units(&mixed, true).is_ok());
-        assert!(units(&mixed, false).is_err());
-        assert!(units(&stream(&[row.clone(), end, row]), true).is_err());
-        assert!(units(b"{", false).is_err());
+        assert_eq!(units(&mixed, true)?.len(), 1);
+        refused(&mixed, false)?;
+        refused(&stream(&[row.clone(), end, row]), true)?;
+        refused(b"{", false)?;
         Ok(())
     }
 }
