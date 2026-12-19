@@ -1,10 +1,11 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::latency_phase_status"))]
 
-use super::{
-    REVIEW_EVIDENCE_WINDOW_EVALUATED_PRODUCER, REVIEW_EVIDENCE_WINDOW_PHASE,
-    ReviewEvidenceWindowStatus, classify_review_evidence_window_status, parse_latency_trace_fields,
-    review_evidence_window_evaluated_status, try_parse_review_evidence_window_evaluated_from_line,
+use super::parse::{
+    REVIEW_EVIDENCE_WINDOW_EVALUATED_PRODUCER, ReviewEvidenceWindowStatus,
+    classify_review_evidence_window_status, parse_latency_trace_fields,
+    try_parse_review_evidence_window_evaluated_from_line,
 };
+use super::{REVIEW_EVIDENCE_WINDOW_PHASE, review_evidence_window_evaluated_status};
 
 fn sample_latency_line(phase: &str, status: &str) -> String {
     format!("ripr_repo_exposure_latency phase={phase} status={status} duration_ms=0")
