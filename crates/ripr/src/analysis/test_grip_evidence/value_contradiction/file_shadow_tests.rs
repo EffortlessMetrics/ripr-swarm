@@ -6,7 +6,7 @@ use super::{
     owner_change_visibility,
 };
 use crate::analysis::facts::build_index_from_loaded_files_with_cache_and_test_harnesses;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const LIB: &str = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\npub mod rival {\n    pub fn sum_to(_n: u32) -> u32 {\n        6\n    }\n}\n";
 
@@ -31,7 +31,9 @@ fn owner_from_index(
     index
         .functions()
         .iter()
-        .find(|function| function.name == "sum_to" && function.file == PathBuf::from("src/lib.rs"))
+        .find(|function| {
+            function.name == "sum_to" && function.file.as_path() == Path::new("src/lib.rs")
+        })
         .cloned()
         .ok_or_else(|| "owner is indexed".to_string())
 }
