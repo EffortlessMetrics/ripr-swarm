@@ -1239,6 +1239,59 @@ fn calls_in_own_scope(caller: &PythonOwner, callee: Option<&PythonOwner>, name: 
     caller.route_paths.is_empty() || calls_in_own_scope_awaited(caller, callee, name)
 }
 
+/// Whether a bare `name(` inside `caller` cannot name the module-level function
+/// `name`, because a scope that encloses `caller` binds `name` as a parameter,
+/// assignment, walrus target, or nested `def`/`class` (#19678). `global` and
+/// `nonlocal` leave bindings unknown and name nothing.
+pub(super) fn enclosing_function_shadows_bare_name(
+    caller: &PythonOwner,
+    name: &str,
+    owners: &[PythonOwner],
+) -> bool {
+    let mut scope = caller.qualified_name.as_str();
+    loop {
+        if let Some(enclosing) = owners.iter().find(|owner| {
+            owner.file == caller.file
+                && owner.owner_kind == Some(OwnerKind::Function)
+                && owner.qualified_name == scope
+        }) && enclosing_function_scope_binds_name(enclosing, name, owners)
+        {
+            return true;
+        }
+        let Some((parent, _)) = scope.rsplit_once('.') else {
+            break;
+        };
+        scope = parent;
+    }
+    false
+}
+
+fn enclosing_function_scope_binds_name(
+    scope: &PythonOwner,
+    name: &str,
+    owners: &[PythonOwner],
+) -> bool {
+    if scope
+        .parameters
+        .iter()
+        .any(|parameter| parameter.name == name)
+    {
+        return true;
+    }
+    if scope
+        .class_facts
+        .bound_names
+        .as_ref()
+        .is_some_and(|names| names.iter().any(|bound| bound == name))
+    {
+        return true;
+    }
+    let nested = format!("{}.{}", scope.qualified_name, name);
+    owners
+        .iter()
+        .any(|owner| owner.file == scope.file && owner.qualified_name == nested)
+}
+
 /// Whether the routed handler `caller` calls `name` in its own scope, and
 /// awaits that call where `callee` is defined `async def`: the body of a
 /// coroutine function runs only through an awaited call, and a call the
