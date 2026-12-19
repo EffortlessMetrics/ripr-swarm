@@ -7250,7 +7250,7 @@ fn inherent_receiver_call_resolves_with(
     index: Option<&RustIndex>,
     owner: Option<&FunctionSummary>,
     trust_unplaced_standard_root: bool,
-    assertion: Option<&OracleFact>,
+    assertion: Option<AssertionCalls<'_>>,
 ) -> bool {
     // The legacy text scan cannot be a deny gate: its last `let` can live in
     // an expired sibling block, and it cannot read a qualified unit variant.
@@ -7446,7 +7446,14 @@ fn inherent_receiver_call_resolves_with(
     };
     let resolves = |node, scope: Option<&SyntaxNode>| resolve(node, scope, &unit_variant);
     if let Some(assertion) = assertion {
-        assertion_calls_resolve(test, assertion, method, index, pin_syntax, &resolves)
+        match assertion {
+            AssertionCalls::EveryNamed(assertion) => {
+                assertion_calls_resolve(test, assertion, method, index, pin_syntax, &resolves)
+            }
+            AssertionCalls::ComparedOperand(assertion) => assertion_compared_operand_resolves(
+                test, assertion, method, index, pin_syntax, &resolves,
+            ),
+        }
     } else {
         executable_call_resolves(
             test,
@@ -7578,6 +7585,176 @@ pub(in crate::analysis) fn free_helper_call_resolves(
     })
 }
 
+/// Which calls of one assertion the inherent receiver authority answers for.
+#[derive(Clone, Copy)]
+enum AssertionCalls<'a> {
+    /// Every call of the method's name in the assertion must resolve.
+    EveryNamed(&'a OracleFact),
+    /// One compared operand must be a resolved call of the method (#17712).
+    ComparedOperand(&'a OracleFact),
+}
+
+/// #17712: one compared operand of this exact assertion is a call of
+/// `method` that `resolves`.
+///
+/// The operand is the call itself, behind at most parentheses, a borrow, or
+/// the `!` of a one-operand `assert!` (which compares the call's value with
+/// `false`). A bare local operand is read through its one visible immutable
+/// `let`, whose initializer must be the call: a `mut` binding, a pattern, a
+/// binding inside a closure, loop, arm or condition, or any other
+/// initializer is not the call's value. Anything else an operand holds (a
+/// nested call, arithmetic, a macro, a block) leaves the identity unread.
+fn assertion_compared_operand_resolves(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    method: &str,
+    index: Option<&RustIndex>,
+    pin_syntax: &super::OwnerPinSyntax,
+    resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
+) -> bool {
+    let Some(call) = assertion_macro_call(test, assertion, index, pin_syntax) else {
+        return false;
+    };
+    let Some((arguments, operands)) = assertion_evaluated_operands(&call, index, false) else {
+        return false;
+    };
+    if arguments.len() < operands {
+        return false;
+    }
+    let names_method =
+        |call: &ast::MethodCallExpr| call.name_ref().is_some_and(|name| name.text() == method);
+    let compared: Vec<String> = arguments.into_iter().take(operands).collect();
+    compared.iter().enumerate().any(|(position, argument)| {
+        // The other compared operand must not carry a value of the same
+        // method: `assert_eq!(m.f(1), Type::new().f(1))` moves both sides
+        // with the change and pins nothing.
+        if compared.iter().enumerate().any(|(other, text)| {
+            other != position && operand_may_carry_method_value(text, method, call.syntax(), 0)
+        }) {
+            return false;
+        }
+        let text = format!("fn ripr_receiver_operand() {{ let _ = {argument}; }}");
+        let Some(parse) = index.and_then(|index| index.source_syntax.parse_fragment(&text)) else {
+            return false;
+        };
+        let syntax = parse.tree().syntax().clone();
+        let Some(operand) = syntax
+            .descendants()
+            .find_map(ast::LetStmt::cast)
+            .and_then(|binding| binding.initializer())
+            .and_then(|value| compared_value(value, operands == 1))
+        else {
+            return false;
+        };
+        match operand {
+            ast::Expr::MethodCallExpr(operand) => {
+                names_method(&operand)
+                    && operand
+                        .receiver()
+                        .is_some_and(|receiver| plain_receiver(&receiver))
+                    && resolves(operand.syntax().clone(), Some(call.syntax()))
+            }
+            ast::Expr::PathExpr(local) => {
+                let name = local.syntax().text().to_string();
+                is_plain_identifier(&name)
+                    && instantiation_sibling::visible_let(&name, call.syntax())
+                        .filter(|binding| {
+                            matches!(binding.pat(), Some(ast::Pat::IdentPat(pattern))
+                                if pattern.mut_token().is_none()
+                                    && pattern.ref_token().is_none()
+                                    && pattern.pat().is_none())
+                                && binding.let_else().is_none()
+                        })
+                        .and_then(|binding| binding.initializer())
+                        .and_then(|value| compared_value(value, false))
+                        .is_some_and(|value| match value {
+                            ast::Expr::MethodCallExpr(bound) => {
+                                names_method(&bound)
+                                    && bound
+                                        .receiver()
+                                        .is_some_and(|receiver| plain_receiver(&receiver))
+                                    && resolves(bound.syntax().clone(), None)
+                            }
+                            _ => false,
+                        })
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Whether an operand's text spells `method`, or names a local whose visible
+/// `let` initializer does (followed through four bindings). A text reading
+/// that only refuses: a spelling in a nested macro or a comment refuses too.
+fn operand_may_carry_method_value(
+    operand: &str,
+    method: &str,
+    anchor: &SyntaxNode,
+    depth: usize,
+) -> bool {
+    let masked = mask_comments_and_strings(operand);
+    let mut words = masked
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty());
+    if depth > 4 {
+        return true;
+    }
+    words.any(|word| {
+        word == method
+            || instantiation_sibling::visible_let(word, anchor).is_some_and(|binding| {
+                binding.initializer().is_none_or(|value| {
+                    operand_may_carry_method_value(
+                        &value.syntax().text().to_string(),
+                        method,
+                        binding.syntax(),
+                        depth + 1,
+                    )
+                })
+            })
+    })
+}
+
+/// The expression whose value an operand compares: the operand behind
+/// parentheses and shared borrows, and behind one `!` when `negatable`.
+fn compared_value(mut expression: ast::Expr, negatable: bool) -> Option<ast::Expr> {
+    let mut negated = false;
+    loop {
+        expression = match expression {
+            ast::Expr::ParenExpr(inner) => inner.expr()?,
+            ast::Expr::RefExpr(inner) if inner.mut_token().is_none() => inner.expr()?,
+            ast::Expr::PrefixExpr(inner)
+                if negatable && !negated && matches!(inner.op_kind(), Some(ast::UnaryOp::Not)) =>
+            {
+                negated = true;
+                inner.expr()?
+            }
+            other => return Some(other),
+        };
+    }
+}
+
+/// A receiver expression that opens no scope of its own: no closure, loop,
+/// `match`, `let`, block, nested macro or item that could bind the receiver's
+/// names or type differently from the scope the call is read in.
+fn plain_receiver(receiver: &ast::Expr) -> bool {
+    !receiver.syntax().descendants().any(|node| {
+        ast::ClosureExpr::can_cast(node.kind())
+            || ast::ForExpr::can_cast(node.kind())
+            || ast::MatchArm::can_cast(node.kind())
+            || ast::LetExpr::can_cast(node.kind())
+            || ast::LetStmt::can_cast(node.kind())
+            || ast::BlockExpr::can_cast(node.kind())
+            || ast::MacroCall::can_cast(node.kind())
+            || ast::Item::can_cast(node.kind())
+    })
+}
+
+fn is_plain_identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && !name.starts_with(|ch: char| ch.is_ascii_digit())
+}
+
 /// All calls of `method` in this exact assertion must bind the candidate.
 /// Another call elsewhere in the test supplies no assertion-local authority.
 /// Generated, ambiguous or unmapped facts preserve uncertainty.
@@ -7589,16 +7766,25 @@ fn assertion_calls_resolve(
     pin_syntax: &super::OwnerPinSyntax,
     resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
 ) -> bool {
-    let Some(index) = index else {
+    let Some(call) = assertion_macro_call(test, assertion, index, pin_syntax) else {
         return false;
     };
-    let Some(parse) = index.source_syntax.parse_fragment(&test.body) else {
-        return false;
-    };
+    assertion_arguments_resolve_with(&call, index, false, Some(method), resolves)
+}
+
+/// The one executable macro invocation of `test` that is `assertion`, when
+/// its macro path binds unambiguously. Generated, duplicated or unmapped
+/// facts yield `None`.
+fn assertion_macro_call(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    index: Option<&RustIndex>,
+    pin_syntax: &super::OwnerPinSyntax,
+) -> Option<ast::MacroCall> {
+    let index = index?;
+    let parse = index.source_syntax.parse_fragment(&test.body)?;
     let syntax = parse.tree().syntax().clone();
-    let Some(function) = syntax.children().find_map(ast::Fn::cast) else {
-        return false;
-    };
+    let function = syntax.children().find_map(ast::Fn::cast)?;
     let mut matching = syntax
         .descendants()
         .filter(|node| node_executes_in(node, function.syntax()))
@@ -7621,16 +7807,18 @@ fn assertion_calls_resolve(
                         .trim()
         });
     let (Some(call), None) = (matching.next(), matching.next()) else {
-        return false;
+        return None;
     };
-    call.path().is_some_and(|path| {
-        pin_syntax.targeted_macro_binding_is_unambiguous(
-            test,
-            assertion.line,
-            &path.syntax().text().to_string(),
-            index,
-        )
-    }) && assertion_arguments_resolve_with(&call, Some(index), false, Some(method), resolves)
+    call.path()
+        .is_some_and(|path| {
+            pin_syntax.targeted_macro_binding_is_unambiguous(
+                test,
+                assertion.line,
+                &path.syntax().text().to_string(),
+                index,
+            )
+        })
+        .then_some(call)
 }
 
 /// Negative oracle authority needs the whole evaluated value, not merely one
@@ -7975,23 +8163,23 @@ fn assertion_arguments_resolve(
     assertion_arguments_resolve_with(call, index, trust_unplaced_standard_root, None, resolves)
 }
 
-fn assertion_arguments_resolve_with(
+/// The top-level arguments of a recognised assertion invocation and how many
+/// of them, from the first, it evaluates as compared operands. `None` for an
+/// unsupported macro, a macro name a local `macro_rules!` rebinds, or
+/// arguments that do not split.
+fn assertion_evaluated_operands(
     call: &ast::MacroCall,
     index: Option<&RustIndex>,
     trust_unplaced_standard_root: bool,
-    all_named_calls: Option<&str>,
-    resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
-) -> bool {
-    let Some(path) = call.path() else {
-        return false;
-    };
+) -> Option<(Vec<String>, usize)> {
+    let path = call.path()?;
     let name = path.syntax().text().to_string();
     // A qualified `std`/`core`/drop-in assertion evaluates the same operands.
     // Its root and binding were verified by the caller's macro-binding gate
     // when an index is present; without an index there is nothing to verify.
     let qualified = crate::analysis::syntax::ra::drop_in_assertion_leaf(name.trim());
     if qualified.is_some() && index.is_none() {
-        return false;
+        return None;
     }
     let operands = match qualified.unwrap_or(name.trim()) {
         "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
@@ -8009,7 +8197,7 @@ fn assertion_arguments_resolve_with(
         {
             1
         }
-        _ => return false,
+        _ => return None,
     };
     if qualified.is_none()
         && call.syntax().ancestors().any(|scope| {
@@ -8023,16 +8211,31 @@ fn assertion_arguments_resolve_with(
             })
         })
     {
-        return false;
+        return None;
     }
-    let Some(tree) = call.token_tree() else {
-        return false;
-    };
+    let tree = call.token_tree()?;
     let text = tree.syntax().text().to_string();
-    let Some(arguments) = text.get(1..text.len().saturating_sub(1)) else {
-        return false;
-    };
-    let Some(arguments) = super::reveal::split_top_level_arguments(arguments) else {
+    let arguments = text.get(1..text.len().saturating_sub(1))?;
+    let arguments = super::reveal::split_top_level_arguments(arguments)?;
+    Some((
+        arguments
+            .into_iter()
+            .map(|argument| argument.to_string())
+            .collect(),
+        operands,
+    ))
+}
+
+fn assertion_arguments_resolve_with(
+    call: &ast::MacroCall,
+    index: Option<&RustIndex>,
+    trust_unplaced_standard_root: bool,
+    all_named_calls: Option<&str>,
+    resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
+) -> bool {
+    let Some((arguments, operands)) =
+        assertion_evaluated_operands(call, index, trust_unplaced_standard_root)
+    else {
         return false;
     };
     if all_named_calls.is_some() && arguments.len() < operands {
@@ -8753,7 +8956,45 @@ pub(in crate::analysis::classify) fn assertion_inherent_owner_calls_resolve(
             Some(index),
             Some(owner),
             false,
-            Some(assertion),
+            Some(AssertionCalls::EveryNamed(assertion)),
+        )
+}
+
+/// #17712: whether a compared operand of this exact assertion is the result
+/// of a method call that the inherent receiver authority binds to `owner`:
+/// `assert_eq!(m.discount(100), 91)`, or `let got = m.discount(100);
+/// assert_eq!(got, 91)`.
+///
+/// This is the #12010 sink identity for a `&self` owner. The relation that
+/// credits a direct owner call answers for the test as a whole, so a call on
+/// the owner's receiver beside an assertion on another receiver relates the
+/// test without naming what the assertion reads. Here the compared operand
+/// itself must be the call, and its own receiver must resolve to the owner's
+/// type under the complete relation gates (type shadows, foreign imports,
+/// sibling instantiations, unit values, factories). A call nested in a
+/// larger expression, a call on an unresolved receiver and a name that only
+/// matches the owner's keep the unresolved reading.
+pub(in crate::analysis) fn assertion_compares_inherent_owner_call(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    // The type name the relation itself reads the receiver against: the
+    // impl's self type without its generic arguments, which the
+    // instantiation gate then tells apart (#17959).
+    let Some(impl_type) = impl_self_type_name(&owner.id.0) else {
+        return false;
+    };
+    inherent_owner_call_resolves(test, owner, index)
+        && inherent_receiver_call_resolves_with(
+            test,
+            &owner.name,
+            &impl_type,
+            Some(index),
+            Some(owner),
+            false,
+            Some(AssertionCalls::ComparedOperand(assertion)),
         )
 }
 

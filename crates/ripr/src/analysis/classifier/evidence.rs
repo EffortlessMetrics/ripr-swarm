@@ -2132,6 +2132,16 @@ impl ClassifiedProbeEvidence {
                                 receiver.admits(owner, context.index, test, assertion, pin_syntax)
                             })
                 },
+                compared_method_owner_call: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        crate::analysis::classify::assertion_compares_inherent_owner_call(
+                            test,
+                            assertion,
+                            owner,
+                            context.index,
+                        )
+                    })
+                },
                 value_observer_identity: &|test, assertion| {
                     context.workspace_complete
                         && pin_syntax.admits(test, assertion, context.index)

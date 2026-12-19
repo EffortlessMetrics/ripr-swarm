@@ -400,7 +400,7 @@ fn sole_unit_struct(tree: &ast::SourceFile, name: &str) -> bool {
 /// The nearest `let` that binds `name` in a statement list around `call`
 /// and ends before it. A closure, match arm, loop or condition between the
 /// call and that list may bind the name instead, so any of them refuses.
-fn visible_let(name: &str, call: &SyntaxNode) -> Option<ast::LetStmt> {
+pub(super) fn visible_let(name: &str, call: &SyntaxNode) -> Option<ast::LetStmt> {
     if name.is_empty() {
         return None;
     }
