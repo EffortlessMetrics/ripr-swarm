@@ -6049,6 +6049,7 @@ fn seam_repair_card_binds_only_through_the_complete_raw_candidates() -> Result<(
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: crate::analysis::seams::SeamGripClass::WeaklyGripped,
         }
@@ -19065,6 +19066,7 @@ fn sample_classified_seam() -> crate::analysis::ClassifiedSeam {
                 drafted_boundary: None,
             }],
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
             statically_contradicted_related_tests: 0,
         },
         class: SeamGripClass::WeaklyGripped,
@@ -19105,6 +19107,7 @@ fn sample_side_effect_seam_without_related_tests() -> crate::analysis::Classifie
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::Ungripped,
     }

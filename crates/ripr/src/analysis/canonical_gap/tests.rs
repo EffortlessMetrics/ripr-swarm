@@ -5,6 +5,7 @@ use crate::analysis::test_grip_evidence::TestGripEvidence;
 use crate::domain::{
     Confidence, DiscriminatorShape, MissingDiscriminatorFact, StageEvidence, StageState,
 };
+use std::collections::BTreeMap;
 
 fn stage(state: StageState) -> StageEvidence {
     StageEvidence::new(state, Confidence::Medium, "test stage")
@@ -48,6 +49,7 @@ fn classified_gap_with_expression(
             None,
         )],
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
         statically_contradicted_related_tests: 0,
     };
     ClassifiedSeam {
@@ -83,6 +85,7 @@ fn classified_match_arm_gap(owner: &str, line: usize, arm: &str) -> ClassifiedSe
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
