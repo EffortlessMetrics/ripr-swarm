@@ -22,6 +22,10 @@ matched, the same reading as the class with no base (#19864). An empty
 base adds no hook, so the constructor calls are read as the owner's
 inputs.
 
+Its repair card names the boundary input `self.retries == 0`. The card
+stays out of agent packets: the gap decision ledger has no delegatable route
+for a `changed_sink_token` alignment, so it fails closed.
+
 ## Must Not
 
 Report `exposed`. Before #19864 any explicit base made the constructor

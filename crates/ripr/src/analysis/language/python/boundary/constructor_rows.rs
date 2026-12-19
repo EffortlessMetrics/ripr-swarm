@@ -673,7 +673,7 @@ fn inert_base(module: &Mod, source: &str, class: &str, base: &Expr) -> bool {
             base_uses += definition
                 .bases
                 .iter()
-                .filter(|base| matches!(base, Expr::Name(base) if base.id.as_str() == name))
+                .filter(|listed| matches!(listed, Expr::Name(listed) if listed.id.as_str() == name))
                 .count();
         }
     });
