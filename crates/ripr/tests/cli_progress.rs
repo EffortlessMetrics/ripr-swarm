@@ -463,7 +463,7 @@ fn check_default_help_does_not_spray_progress() -> Result<(), String> {
     let flat = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(flat.contains("--quiet"));
     assert!(flat.contains("percentage or ETA"), "{flat}");
-    assert!(flat.contains("no speed claim"), "{flat}");
+    assert!(flat.contains("nor a speed claim"), "{flat}");
     assert!(flat.contains("ripr check --help --all"));
     Ok(())
 }
@@ -489,7 +489,7 @@ fn machine_format_stdout_is_unchanged(format: &str) -> Result<(), String> {
                 || line.starts_with("::error ")
                 || line.starts_with("::notice "))
                 && line.contains("file=src/lib.rs,")
-                && line.contains("title=ripr ")
+                && line.contains(" (ripr ")
         }),
         "GitHub must emit a finding annotation, not an empty-result notice: {stdout}"
     );
