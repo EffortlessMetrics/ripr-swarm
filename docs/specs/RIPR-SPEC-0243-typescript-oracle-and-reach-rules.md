@@ -2937,12 +2937,13 @@ a test, as a whole-export sibling does. Before, the relation matched the
 imported name against the declaration name and read `exposed` while the test
 called the other function. Spreads, computed keys, `Object.assign` /
 `defineProperty` writes and writes inside functions or branches are not read
-for this rule. Three writes never rebind: a type-only export (erased), a bare
+for this rule. Two writes never rebind: a type-only export (erased), and a bare
 `exports.N` write once `module.exports` is reassigned and `exports` is not
-re-pointed (it reaches an orphaned object), and, in an ES module, a slot whose
-declaration is also exported under another name (`export { price as raw,
-flat as price }`), because the owner marker would also cut the alias's barrel
-and wrapper paths (that residual over-credit is tracked in #19408).
+re-pointed (it reaches an orphaned object). In an ES module, a declaration also
+exported under another name (`export { price as raw, flat as price }`) is not
+marked `commonjs_whole_function`, but the rebound public names are still
+recorded on the owner so a test that imports `price` does not credit
+`function price` while `import { raw }` keeps the alias paths (#19408).
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**

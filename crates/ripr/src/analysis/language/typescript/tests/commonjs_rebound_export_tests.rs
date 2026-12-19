@@ -101,6 +101,12 @@ fn an_export_name_bound_to_another_value_does_not_credit_the_declaration() -> Re
             "export { flat as price };",
             ESM_TEST,
         ),
+        (
+            "rebound-esm-dual-alias",
+            "mjs",
+            "export { price as raw, flat as price };",
+            ESM_TEST,
+        ),
     ] {
         let finding = finding(label, ext, exports, test)?;
         assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
@@ -168,6 +174,12 @@ fn an_export_name_bound_to_the_declaration_still_credits_it() -> Result<(), Stri
             "mjs",
             "export { price, flat as cost };",
             ESM_TEST,
+        ),
+        (
+            "bound-esm-raw-alias",
+            "mjs",
+            "export { price as raw, flat as price };",
+            "import test from 'node:test';\nimport assert from 'node:assert';\nimport { raw } from '../lib/calc.mjs';\ntest('price', () => { assert.strictEqual(raw(2), 6); });\n",
         ),
     ] {
         let finding = finding(label, ext, exports, test)?;
