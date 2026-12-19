@@ -1262,7 +1262,12 @@ else `orthogonal`. When the token delta is empty and the changed line is
 control flow, the delta falls back to the line's tokens without the plain name
 a function or method owner's line assigns (`code = 200 if ok else 503`): that
 name is the owner's local, which no test reads, so `response.code` in an
-assertion is another object's field (#17644). The fallback also leaves out the
+assertion is another object's field (#17644). A name the owner's own
+scope declares `global` is module state: an assertion credits it only through
+a module spelling the test's own imports give (`app.status.code` after
+`import app.status`). Another object's `response.code`, a test local rebinding
+the module's name, and a `from app.status import code` copy do not observe
+it, and `nonlocal` state, which no test can name, is not credited. The fallback also leaves out the
 owner's parameter names: a test local or a pass-through field such as `e.doc`
 for `self.doc = doc` matches a parameter name without observing which branch
 ran (#17434). An exact error-variant assertion still reads the parameter
