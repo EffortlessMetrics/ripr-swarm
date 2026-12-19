@@ -813,6 +813,26 @@ fn python_receipt_route_consumes_the_bound_verify_and_refuses_forgery() -> Resul
     need(&after, "closed: weakly_exposed -> exposed", "closure")?;
 
     let workflow = root.join("target/ripr/workflow");
+    // #17731: with no reported run, the finish repeats the packet's test
+    // command under its next step, so the user need not scroll back to check.
+    let packet_text = std::fs::read_to_string(workflow.join("gap-repair-packet.json"))
+        .map_err(|error| format!("read gap packet: {error}"))?;
+    let packet: serde_json::Value =
+        serde_json::from_str(&packet_text).map_err(|error| format!("gap packet json: {error}"))?;
+    let packet_command = packet["packets"][0]["verify_command"]
+        .as_str()
+        .filter(|command| command.contains("pytest"))
+        .ok_or_else(|| format!("precondition: the packet has a pytest command:\n{packet_text}"))?;
+    let next_at = after
+        .find("\nNext: Run the focused test")
+        .ok_or_else(|| format!("continue printed no run-the-test next step:\n{after}"))?;
+    need(
+        &after[next_at..],
+        &format!(
+            "\n  test command from the repair packet (run from the repository root; ripr did not run it; written for `test_above_boundary_gets_discount`, so run your test instead if you added a different one): {packet_command}\n"
+        ),
+        "repeated test command",
+    )?;
     let verify_path = workflow.join("agent-verify.json");
     let verify_text =
         std::fs::read_to_string(&verify_path).map_err(|error| format!("read verify: {error}"))?;
@@ -1671,7 +1691,7 @@ fn typescript_incomplete_analysis_withholds_the_gap_bound_start() -> Result<(), 
         .map_err(|error| format!("read {}: {error}", test_path.display()))?;
     let guarded = test_text.replace(
         "    expect(discountedTotal(9999)).toBe(9999);",
-        "    if (process.env.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
+        "    if (globalThis.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
     );
     if guarded == test_text {
         return Err("fixture construction: the guarded assertion was not applied".to_string());

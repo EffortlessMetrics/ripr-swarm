@@ -725,6 +725,15 @@ impl GapItem {
         self.proof_harness_only
     }
 
+    /// The recovery step for `kind` in this item's language (#17693).
+    fn static_limit_recovery(&self, kind: crate::domain::StaticLimitKind) -> &'static str {
+        kind.next_step_for_language(
+            self.language
+                .as_deref()
+                .and_then(crate::domain::LanguageId::from_wire),
+        )
+    }
+
     /// The producer's typed static limit when this is an `infection_unknown`
     /// predicate item (#11622): ripr named a static limit on the finding
     /// itself, so neither a refresh on unchanged input nor ripr's repair
@@ -740,7 +749,7 @@ impl GapItem {
                 .static_limit_reason
                 .clone()
                 .unwrap_or_else(|| kind.describe().to_string()),
-            "recovery": kind.next_step(),
+            "recovery": self.static_limit_recovery(kind),
         }))
     }
 
@@ -782,7 +791,7 @@ impl GapItem {
                     .static_limit_reason
                     .clone()
                     .unwrap_or_else(|| kind.describe().to_string()),
-                "recovery": kind.next_step(),
+                "recovery": self.static_limit_recovery(kind),
                 "retryable": false,
                 "prohibited_claim": "any exposure verdict or repair route stronger than the producer's typed static limitation: no `exposed` grip, no repair-ready item, and no runtime outcome is claimed",
                 "restart": restart,
@@ -1034,6 +1043,29 @@ fn gap_evidence_core(
         "probe_family": finding.probe.family.as_str(),
         "expected_sinks": finding.probe.expected_sinks,
     });
+    // #19768: a finding with no canonical gap (every TypeScript and Python
+    // preview finding) has no `causal_attribution`, so name the function the
+    // changed line belongs to here: the probe owner the agent format's
+    // `owner=` line names (`path::` prefix dropped). Only those findings get
+    // the key, so a gap with a canonical owner keeps its evidence bytes (and
+    // its `evidence_sha256` and snapshot id), as does a probe with no owner.
+    if let (None, Some(owner), Some(object)) = (
+        finding.canonical_gap.as_ref(),
+        finding
+            .probe
+            .owner
+            .as_ref()
+            .map(|owner| {
+                owner
+                    .0
+                    .split_once("::")
+                    .map_or(owner.0.as_str(), |(_, name)| name)
+            })
+            .filter(|name| !name.is_empty()),
+        changed_behavior.as_object_mut(),
+    ) {
+        object.insert("owner".to_string(), Value::from(owner));
+    }
     // #14420: a head-only match arm (`Size::Medium =>`) also names the result
     // the flow model read on its line (`450`), the value a test must pin.
     // Present only when read, so other gaps keep their bytes.

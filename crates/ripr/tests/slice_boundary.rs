@@ -234,7 +234,10 @@ fn unrelated_documentation_does_not_hide_known_table_inputs() -> Result<(), Stri
     );
     let subject = Subject::new(&source)?;
     let finding = subject.finding()?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    // #17469: the exact assertions in this file belong to tests that call
+    // `average`/`initial`, never `mean_latency`; they lend no oracle, so the
+    // table finding reads reachable_unrevealed (as `rust_slice_table_boundary`).
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
     assert!(
         finding
             .activation
@@ -253,7 +256,10 @@ fn an_anyhow_module_does_not_hide_known_table_inputs() -> Result<(), String> {
     let source = format!("mod anyhow {{}}\n{}", candidate());
     let subject = Subject::new(&source)?;
     let finding = subject.finding()?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    // #17469: the exact assertions in this file belong to tests that call
+    // `average`/`initial`, never `mean_latency`; they lend no oracle, so the
+    // table finding reads reachable_unrevealed (as `rust_slice_table_boundary`).
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
     assert!(
         finding
             .activation
@@ -403,7 +409,10 @@ fn retained_property_table_names_the_missing_empty_slice() -> Result<(), String>
     let subject = Subject::new(&candidate())?;
     let finding = subject.finding()?;
     assert_eq!(finding.probe.location.line, 18);
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    // #17469: the exact assertions in this file belong to tests that call
+    // `average`/`initial`, never `mean_latency`; they lend no oracle, so the
+    // table finding reads reachable_unrevealed (as `rust_slice_table_boundary`).
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
     let missing = finding
         .activation
         .missing_discriminators

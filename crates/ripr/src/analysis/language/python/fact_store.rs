@@ -97,7 +97,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `35`: a unittest bare boolean call is recorded when its own class reaches
 /// only stock `TestCase` assertions, judged per class (#17331); `34` entries
 /// drop it in any file where some other class has an unseen base.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "35";
+/// `36`: a method's same-class callees follow a local bound to its class
+/// (`cls = type(self)`, #17472); `35` entries lack those callees.
+/// `37`: each test also records the value helpers its own class defines as
+/// methods and its body calls as `self.<name>(...)` (#18924); `36` entries
+/// lack them, so such a helper never relates the test.
+/// `38`: a test's value helpers leave out one it calls only in an uninvoked
+/// `lambda`, a helper's text blanks its unconsumed generators and methods
+/// called on literals, and an `async def` test records its class's helpers
+/// (#19530); `37` entries differ on each.
+/// `39`: each assertion records whether a unittest truthiness call's class
+/// visibly keeps unittest's own asserts (#17344, #17880); `38` entries lack
+/// it.
+/// `40`: each owner records the names it calls through a local alias
+/// (`alias_callees`, #19035); `39` entries lack them, so the caller walk
+/// makes no edge through such a call.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "40";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
@@ -495,6 +510,8 @@ impl PythonFileFactStore {
             .get_or_init(|| {
                 seam_cache::cache_dir_not_a_directory_reason(&self.base)
                     .or_else(|| seam_cache::cache_base_untrusted_reason(&self.base))
+                    // #17514: a layer directory linked outside the base.
+                    .or_else(|| seam_cache::cache_store_dir_escape_reason(&self.base, &self.dir))
             })
             .as_deref()
     }

@@ -3,6 +3,15 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 fn report(root: &Path, name: &str, input: &Value) -> Result<(Value, String), String> {
+    report_with_env(root, name, input, &[])
+}
+
+fn report_with_env(
+    root: &Path,
+    name: &str,
+    input: &Value,
+    env: &[(&str, &str)],
+) -> Result<(Value, String), String> {
     let input_path = root.join(format!("{name}-check.json"));
     let output_path = root.join(format!("{name}-report.json"));
     let markdown_path = output_path.with_extension("md");
@@ -24,7 +33,7 @@ fn report(root: &Path, name: &str, input: &Value) -> Result<(Value, String), Str
             "--out-md",
             &markdown_path.to_string_lossy(),
         ],
-        &[],
+        env,
     )
     .map_err(|error| error.to_string())?;
     assert!(
@@ -37,6 +46,33 @@ fn report(root: &Path, name: &str, input: &Value) -> Result<(Value, String), Str
             .map_err(|error| error.to_string())?;
     let markdown = std::fs::read_to_string(markdown_path).map_err(|error| error.to_string())?;
     Ok((report, markdown))
+}
+
+#[test]
+fn ts_limitations_cli_emits_the_same_samples_when_findings_are_reversed() -> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let mut rows: Vec<_> = ["z", "b", "c", "a"].into_iter().map(|id| {
+        json!({"id": id, "language": "typescript", "evidence": ["typescript_limitation: limit"]})
+    }).collect();
+    let run = |rows: &[Value]| {
+        report_with_env(
+            root.path(),
+            "samples",
+            &json!({"findings":rows}),
+            &[("RIPR_GENERATED_AT", "unix_ms:123")],
+        )
+    };
+    let first = run(&rows)?;
+    rows.reverse();
+    assert_eq!(first, run(&rows)?);
+    assert_eq!(first.0["limitations"][0]["count"], 4);
+    assert_eq!(first.0["limitations"][0]["samples"][0]["finding_id"], "a");
+    assert!(
+        first
+            .1
+            .contains("| `limit` | `4` | typescript_limitation | `a` |")
+    );
+    Ok(())
 }
 
 fn assert_counts_and_disclosure(

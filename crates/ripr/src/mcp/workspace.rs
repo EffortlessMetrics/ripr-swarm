@@ -523,7 +523,11 @@ pub(crate) enum SourceCustody {
     /// A committed snapshot: unchanged contract, no worktree custody claim.
     NotApplicable,
     /// A worktree snapshot whose producers were not shown to agree.
-    NotEstablished { reason: String },
+    /// `source_moved` is set only when the saved source or `HEAD` changed
+    /// between the findings pass and the seam inventory pass: the snapshot
+    /// then describes no single saved state, so it is not fresh for the
+    /// working tree and a refresh, not a producer fact, settles it.
+    NotEstablished { reason: String, source_moved: bool },
     /// A committed snapshot taken over a checkout whose tracked source or test
     /// files carry uncommitted edits: the findings read HEAD content while the
     /// seam inventory and cards read the live files, and the two were not
@@ -675,6 +679,22 @@ impl ScopeFacts {
 }
 
 impl Snapshot {
+    /// The withheld-custody reason when this worktree snapshot's saved source
+    /// or `HEAD` changed between its findings and seam inventory passes, so
+    /// reads route the agent to refresh again instead of to a producer fact.
+    pub(crate) fn source_moved_during_refresh(&self) -> Option<&str> {
+        match &self.custody {
+            SourceCustody::NotEstablished {
+                reason,
+                source_moved: true,
+            } => Some(reason),
+            SourceCustody::NotEstablished { .. }
+            | SourceCustody::NotApplicable
+            | SourceCustody::CommittedOverUncommitted { .. }
+            | SourceCustody::Established { .. } => None,
+        }
+    }
+
     /// Bind one completed analysis output into a snapshot. Closed incomplete
     /// outcomes (`unsupported_input`, `analysis_failed`) stay failures and
     /// never become snapshots; partial outcomes commit with their typed
@@ -689,6 +709,7 @@ impl Snapshot {
             RefreshSource::Committed => SourceCustody::NotApplicable,
             RefreshSource::Worktree => SourceCustody::NotEstablished {
                 reason: "no producer agreement on consumed source bytes was evaluated".to_string(),
+                source_moved: false,
             },
         };
         Self::from_output_with_custody(output, root_identity, admission, source, custody)
@@ -1010,6 +1031,34 @@ fn freshness_state(session: &WorkspaceSession) -> &'static str {
     }
 }
 
+/// Marks a retained last-good summary or scope as unverified when the latest
+/// attempt failed (#17007), on the fields an agent reads first. Additive: the
+/// retained data keeps its shape; `stale`, `freshness_state`, `retained_from`
+/// and `failed_request_base` say it does not answer the latest request. A
+/// null value stays null. The one marker owner for every document served from
+/// the retained snapshot: refresh and status, and at the document root of the
+/// gap list, gap, limitation, snapshot resource, repair card and prepare
+/// reads (#18296), so no read of the same snapshot looks fresher than status.
+pub(crate) fn mark_stale_after_failure(value: &mut Value, session: &WorkspaceSession) {
+    if session.last_failure.is_none() || session.last_good.is_none() {
+        return;
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.insert("stale".to_string(), json!(true));
+        object.insert(
+            "freshness_state".to_string(),
+            json!(freshness_state(session)),
+        );
+        object.insert("retained_from".to_string(), json!("last_good"));
+        // The base the FAILED request named, recorded on the failure itself so
+        // a newer in-flight request cannot relabel it; `default` when none.
+        object.insert(
+            "failed_request_base".to_string(),
+            json!(session.last_failure_base.as_deref().unwrap_or("default")),
+        );
+    }
+}
+
 /// Mutable session state. `in_flight` marks a running attempt; `last_good`
 /// is the last-known-good completed snapshot; `last_failure` is the most
 /// recent terminal failure. A failure never replaces `last_good`.
@@ -1021,6 +1070,10 @@ pub(crate) struct WorkspaceSession {
     pub(crate) in_flight: bool,
     pub(crate) last_good: Option<Arc<Snapshot>>,
     pub(crate) last_failure: Option<AttemptFailure>,
+    /// The explicit base revision of the request that produced `last_failure`
+    /// (`None` for a default-base request), captured when the failure is
+    /// recorded so a later request cannot relabel it (#17007).
+    pub(crate) last_failure_base: Option<String>,
     /// The explicit base revision of the most recent refresh request, `None`
     /// when it asked for the default branch (or none was requested yet).
     pub(crate) desired_base: Option<String>,
@@ -1048,6 +1101,162 @@ pub(crate) struct WorkspaceSession {
     /// tombstone is oldest; the queue makes cap eviction drop the oldest
     /// tombstone first and never a recent one (#6291).
     pub(crate) superseded_order: std::collections::VecDeque<String>,
+    /// Compact per-item facts of the snapshot the latest successful refresh
+    /// replaced (#18063), so the refresh document can say what a re-check
+    /// changed. `None` until a second refresh succeeds.
+    pub(crate) previous_good: Option<SnapshotDigest>,
+}
+
+/// The per-item facts a re-check compares (#18063): class, related-test count
+/// and the producer static limitation, keyed by canonical id. Kept instead of
+/// the whole previous snapshot so the session holds one snapshot's evidence.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct SnapshotDigest {
+    pub(crate) snapshot_id: String,
+    /// The analyzed base (a later refresh over another base is a different
+    /// subject, not a re-check) and the capture source, reported beside it.
+    pub(crate) base: Option<String>,
+    pub(crate) source: RefreshSource,
+    pub(crate) items: std::collections::BTreeMap<String, ItemDigest>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct ItemDigest {
+    pub(crate) class: String,
+    pub(crate) related_tests_total: Option<u64>,
+    pub(crate) static_limitation: Option<String>,
+}
+
+impl SnapshotDigest {
+    pub(crate) fn of(snapshot: &Snapshot) -> Self {
+        let items = snapshot
+            .items
+            .iter()
+            .map(|item| {
+                let core = &item.evidence_core;
+                (
+                    item.canonical_id.clone(),
+                    ItemDigest {
+                        class: item.class.clone(),
+                        related_tests_total: core["related_tests_total"].as_u64(),
+                        static_limitation: core["static_limitation"].as_str().map(str::to_string),
+                    },
+                )
+            })
+            .collect();
+        Self {
+            snapshot_id: snapshot.snapshot_id.clone(),
+            base: snapshot.base.clone(),
+            source: snapshot.source,
+            items,
+        }
+    }
+}
+
+/// Most entries each `since_previous` list carries; the totals stay exact.
+const SINCE_PREVIOUS_LIST_LIMIT: usize = 20;
+
+/// What a successful refresh changed relative to the snapshot it replaced
+/// (#18063): items added or removed, class changes and related-test count
+/// changes, plus how many items kept their class. Agents re-check after a
+/// test edit; without this the only visible change was the snapshot id, so
+/// an unchanged verdict could not be told from an edit ripr never saw.
+/// Static facts only: it never says a test catches the change.
+fn since_previous(previous: &SnapshotDigest, current: &Snapshot) -> Value {
+    since_previous_digests(previous, &SnapshotDigest::of(current))
+}
+
+/// The comparison itself, over two digests, so it is testable without
+/// building whole snapshots.
+fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Value {
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut class_changed = Vec::new();
+    let mut related_changed = Vec::new();
+    let mut unchanged = 0_usize;
+    let mut unchanged_limited = Vec::new();
+    for (id, item) in &now.items {
+        match previous.items.get(id) {
+            None => added.push(json!(id)),
+            Some(before) => {
+                if before.class != item.class {
+                    class_changed.push(json!({
+                        "canonical_id": id,
+                        "before": before.class,
+                        "after": item.class,
+                    }));
+                } else {
+                    unchanged += 1;
+                    if let Some(limit) = &item.static_limitation {
+                        unchanged_limited.push(json!({
+                            "canonical_id": id,
+                            "static_limitation": limit,
+                        }));
+                    }
+                }
+                if before.related_tests_total != item.related_tests_total {
+                    related_changed.push(json!({
+                        "canonical_id": id,
+                        "before": before.related_tests_total,
+                        "after": item.related_tests_total,
+                    }));
+                }
+            }
+        }
+    }
+    for id in previous.items.keys() {
+        if !now.items.contains_key(id) {
+            removed.push(json!(id));
+        }
+    }
+    let capped = |mut list: Vec<Value>| {
+        let total = list.len();
+        list.truncate(SINCE_PREVIOUS_LIST_LIMIT);
+        (list, total)
+    };
+    // A worktree capture analyzes the same base diff plus saved edits, so a
+    // committed-then-worktree pair is the ordinary re-check; only another base
+    // makes it a different subject.
+    let comparable = previous.base == now.base;
+    let moved = !(class_changed.is_empty()
+        && added.is_empty()
+        && removed.is_empty()
+        && related_changed.is_empty());
+    let note = if !comparable {
+        "the previous refresh analyzed a different base (see previous_base), so these differences compare two subjects, not a re-check of one"
+    } else if previous.snapshot_id == now.snapshot_id {
+        "the snapshot is identical to the previous refresh: no item's evidence changed. Either the edit was outside what this refresh read (an untracked or unsaved file, or a committed-source refresh over a worktree edit; check requested_source and captured_source), or ripr read it and related no new test to the changed code"
+    } else if !moved {
+        "no item changed class, appeared, disappeared or changed its related-test count; the snapshot differs only in facts this summary does not compare, such as other item evidence, the capture source or the analyzed scope (read an item with ripr_get_gap). An item with a static_limitation keeps its class while that limitation holds. ripr reads tests statically: this is not evidence that a test fails or passes"
+    } else if class_changed.is_empty() && added.is_empty() && removed.is_empty() {
+        "no item changed class since the previous refresh. An item with a static_limitation keeps its class while that limitation holds, whatever a test does. ripr reads tests statically: this is not evidence that a test fails or passes"
+    } else {
+        "class changes are static readings of the new snapshot, not test results; ripr reads tests statically and executes nothing"
+    };
+    let (added, added_total) = capped(added);
+    let (removed, removed_total) = capped(removed);
+    let (class_changed, class_changed_total) = capped(class_changed);
+    let (related_changed, related_changed_total) = capped(related_changed);
+    let (unchanged_limited, unchanged_limited_total) = capped(unchanged_limited);
+    json!({
+        "previous_snapshot_id": previous.snapshot_id,
+        "previous_base": previous.base,
+        "previous_source": previous.source.as_str(),
+        "comparable": comparable,
+        "identical": previous.snapshot_id == now.snapshot_id,
+        "added": added,
+        "added_total": added_total,
+        "removed": removed,
+        "removed_total": removed_total,
+        "class_changed": class_changed,
+        "class_changed_total": class_changed_total,
+        "related_tests_changed": related_changed,
+        "related_tests_changed_total": related_changed_total,
+        "unchanged": unchanged,
+        "unchanged_with_static_limitation": unchanged_limited,
+        "unchanged_with_static_limitation_total": unchanged_limited_total,
+        "note": note,
+    })
 }
 
 impl WorkspaceSession {
@@ -1559,6 +1768,8 @@ impl WorkspaceSession {
         if let Some(disclosure) = owner_opt_outs {
             document["owner_opt_outs"] = disclosure;
         }
+        // #18296: in the shell too, so the page budget measures the marker.
+        mark_stale_after_failure(&mut document, self);
         // Additive (#14327): with no `class` filter the list leaves out
         // `exposed` items refused as `seam_already_gripped`. Disclose the
         // count and the route; absent when zero or when `class` was named.
@@ -1581,6 +1792,7 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
+        mark_stale_after_failure(&mut document, self);
         // A live session transaction binds the reserved repair-attempt link;
         // without one the link stays the explicit null the projection sets.
         if let Some(attempt_id) =
@@ -1649,10 +1861,9 @@ impl WorkspaceSession {
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
-        bounded_document(
-            item.limitation_document(&snapshot.snapshot_id),
-            RECOVERY_LIMITATION_TOO_LARGE,
-        )
+        let mut document = item.limitation_document(&snapshot.snapshot_id);
+        mark_stale_after_failure(&mut document, self);
+        bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)
     }
 
     /// The `ripr://snapshot/{snapshot_id}` evidence resource: snapshot
@@ -1711,6 +1922,7 @@ impl WorkspaceSession {
         if let Some(disclosure) = owner_opt_outs {
             document["owner_opt_outs"] = disclosure;
         }
+        mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_SNAPSHOT_TOO_LARGE)
     }
 
@@ -1735,6 +1947,10 @@ impl WorkspaceSession {
             }
             disclose_owner_opt_outs(&mut summary, snapshot);
             tag_source(summary, snapshot)
+        });
+        let last_completed = last_completed.map(|mut summary| {
+            mark_stale_after_failure(&mut summary, self);
+            summary
         });
         let analysis_outcome = self
             .last_good
@@ -1767,6 +1983,12 @@ impl WorkspaceSession {
         if self.desired_source == RefreshSource::Worktree {
             desired_input["source"] = json!(RefreshSource::WORKTREE_NAME);
         }
+        let mut scope = self
+            .last_good
+            .as_ref()
+            .and_then(|snapshot| scope_disclosure(snapshot))
+            .unwrap_or(Value::Null);
+        mark_stale_after_failure(&mut scope, self);
         let mut document = json!({
             "schema_version": SESSION_SCHEMA_VERSION,
             "attempt_state": self.attempt_state(),
@@ -1779,11 +2001,7 @@ impl WorkspaceSession {
             "last_completed_snapshot": last_completed,
             "last_known_good": last_known_good,
             "last_failure": last_failure,
-            "scope": self
-                .last_good
-                .as_ref()
-                .and_then(|snapshot| scope_disclosure(snapshot))
-                .unwrap_or(Value::Null),
+            "scope": scope,
             "freshness": {
                 "state": freshness_state(self),
                 "note": "the server does not watch the worktree; the snapshot is current as of its last completed ripr_refresh, a later failed attempt leaves it unverified for that attempt, so refresh again after edits",
@@ -1952,7 +2170,7 @@ fn worktree_scope_disclosure(snapshot: &Snapshot) -> Value {
             "note": format!(
                 "this snapshot analyzed saved staged and unstaged tracked edits as the producer read them during the refresh; unsaved editor buffers and gitignored files are outside it, and untracked files are never analyzed as findings. The consumed source bytes of the findings and the seam inventory were not shown to agree{}, so edits after the refresh are not detected (refresh again) and repair cards and repair readiness are withheld",
                 match &snapshot.custody {
-                    SourceCustody::NotEstablished { reason } => format!(" ({reason})"),
+                    SourceCustody::NotEstablished { reason, .. } => format!(" ({reason})"),
                     SourceCustody::Established { .. }
                     | SourceCustody::NotApplicable
                     | SourceCustody::CommittedOverUncommitted { .. } => String::new(),
@@ -2282,6 +2500,16 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
         disclose_owner_opt_outs(&mut summary, snapshot);
         tag_source(summary, snapshot)
     });
+    let snapshot = snapshot.map(|mut summary| {
+        mark_stale_after_failure(&mut summary, session);
+        summary
+    });
+    let mut scope = session
+        .last_good
+        .as_ref()
+        .and_then(|snapshot| scope_disclosure(snapshot))
+        .unwrap_or(Value::Null);
+    mark_stale_after_failure(&mut scope, session);
     // `requested_base` appears only when the request named one, so a base-less
     // refresh keeps the unchanged v1 shape.
     let mut document = json!({
@@ -2295,19 +2523,15 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
                 .unwrap_or(Value::Null),
         },
         "snapshot": snapshot,
-        "scope": session
-            .last_good
-            .as_ref()
-            .and_then(|snapshot| scope_disclosure(snapshot))
-            .unwrap_or(Value::Null),
+        "scope": scope,
         "last_known_good": session
             .last_good
             .as_ref()
             .map(|snapshot| tag_source(json!({ "snapshot_id": snapshot.snapshot_id }), snapshot)),
         "claim_boundary": "One bounded static analysis attempt over the workspace diff. The server never edits source, executes verification or mutation commands, or loads project-local provider configuration.",
         "limitations": [
-            "an attempt runs to a terminal state; MCP cancellation of the request does not roll back a running attempt and never manufactures a snapshot",
-            "a cancelled refresh attempt still commits as a completed snapshot when it finishes; only transport teardown abandons an attempt before it commits",
+            "an attempt runs to a terminal state and never manufactures a snapshot; a client cancellation of the running refresh, or stdin EOF during it, aborts the analysis through the bounded cancellation a termination signal uses",
+            "a cancelled refresh attempt settles as a failed attempt (analysis cancelled) that commits nothing and keeps the last-known-good snapshot; a following ripr_workspace_status reports it",
         ],
     });
     // Top-level currentness so an agent need not parse `scope`: `true` only
@@ -2315,12 +2539,21 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     // had no uncommitted edits outside the analysis; `false` after a failed
     // attempt or with edits the analysis cannot see; `null` with no snapshot
     // (audit finding 2).
+    // A snapshot whose saved source moved while it ran, or a committed one
+    // whose producers saw uncommitted bytes, describes no single saved state
+    // of the working tree, so it is never fresh for it (#17764).
     document["fresh_for_working_tree"] = match (&session.last_good, &session.last_failure) {
         (None, _) => Value::Null,
         (Some(_), Some(_)) => json!(false),
-        (Some(snapshot), None) => {
-            json!(snapshot.source == RefreshSource::Worktree || !snapshot.scope.uncommitted_edits)
-        }
+        (Some(snapshot), None) => json!(
+            snapshot.source_moved_during_refresh().is_none()
+                && !matches!(
+                    snapshot.custody,
+                    SourceCustody::CommittedOverUncommitted { .. }
+                )
+                && (snapshot.source == RefreshSource::Worktree
+                    || !snapshot.scope.uncommitted_edits)
+        ),
     };
     // The re-check follows the analysed subject: the retained snapshot's base,
     // else the caller's latest request (#13196).
@@ -2346,6 +2579,13 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     }
     if let Some(hint) = worktree_base_hint(session) {
         document["worktree_base_hint"] = hint;
+    }
+    // #18063: only after a successful refresh that replaced a snapshot; a
+    // failed attempt leaves the earlier comparison out rather than restating it.
+    if session.last_failure.is_none()
+        && let (Some(previous), Some(current)) = (&session.previous_good, &session.last_good)
+    {
+        document["since_previous"] = since_previous(previous, current);
     }
     // #7357: requested and captured source are distinct facts. Both appear
     // only once a worktree source is involved, so source-less callers keep
@@ -2508,11 +2748,39 @@ pub(crate) fn mcp_git_timeout() -> Result<Option<std::time::Duration>, String> {
 /// config file is loaded, and a config-less root keeps built-in defaults
 /// (with the zero-config marker-based language auto-enable), so a
 /// Python-enabled workspace analyzes identically over MCP and CLI.
+#[cfg(test)]
 pub(crate) fn run_check(
     root: &Path,
     root_identity: Option<&str>,
     base: Option<&str>,
     source: RefreshSource,
+) -> Result<Snapshot, AttemptFailure> {
+    run_check_cancellable(root, root_identity, base, source, None)
+}
+
+/// The token one MCP refresh attempt runs under: it observes the server's
+/// termination-signal flag where one is installed, and the transport cancels
+/// it directly for `notifications/cancelled` and stdin EOF (#18022).
+pub(crate) fn new_attempt_token() -> crate::analysis::cancellation::AnalysisCancellationToken {
+    #[cfg(unix)]
+    if let Some(interrupted) = crate::cli::interrupt::server_interrupt_flag() {
+        return crate::analysis::cancellation::AnalysisCancellationToken::with_server_interrupt(
+            interrupted,
+        );
+    }
+    crate::analysis::cancellation::AnalysisCancellationToken::new()
+}
+
+/// [`run_check`] under a caller-owned cancellation token. A token cancelled
+/// before or during the attempt aborts it through the bounded cancellation a
+/// termination signal uses, and a cancel recorded by the terminal boundary
+/// refuses an otherwise successful result: a cancelled attempt never commits.
+pub(crate) fn run_check_cancellable(
+    root: &Path,
+    root_identity: Option<&str>,
+    base: Option<&str>,
+    source: RefreshSource,
+    explicit_token: Option<&crate::analysis::cancellation::AnalysisCancellationToken>,
 ) -> Result<Snapshot, AttemptFailure> {
     // Config refusal is a terminal attempt too: install its context before
     // loading configuration so a pending signal cannot poison later retries.
@@ -2618,29 +2886,51 @@ pub(crate) fn run_check(
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
         Ok(snapshot)
     };
+    use crate::analysis::cancellation::{
+        self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
+    };
     #[cfg(unix)]
-    if let Some(interrupted) = crate::cli::interrupt::server_interrupt_flag() {
-        use crate::analysis::cancellation::{
-            self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,
-        };
-        let token = AnalysisCancellationToken::with_server_interrupt(interrupted.clone());
-        let result = cancellation::with_token(&token, attempt);
-        // This exchange is the terminal boundary. A signal observed even after
-        // the final child/checkpoint refuses success; a later signal remains
-        // pending for the next attempt. Preserve a prior diagnostic on errors.
-        return crate::cli::interrupt::settle_server_attempt(&interrupted, result, || {
-            check_failure(
-                &AnalysisCancellation {
-                    kind: AnalysisAbortKind::Cancelled,
-                }
-                .into(),
-                root,
-                base,
-                source,
-            )
-        });
+    let interrupted = crate::cli::interrupt::server_interrupt_flag();
+    #[cfg(unix)]
+    let own_token = match (explicit_token, &interrupted) {
+        (None, Some(interrupted)) => Some(AnalysisCancellationToken::with_server_interrupt(
+            interrupted.clone(),
+        )),
+        _ => None,
+    };
+    #[cfg(not(unix))]
+    let own_token: Option<AnalysisCancellationToken> = None;
+    let Some(token) = explicit_token.or(own_token.as_ref()) else {
+        return attempt();
+    };
+    let result = cancellation::with_token(token, attempt);
+    let cancelled = || {
+        check_failure(
+            &AnalysisCancellation {
+                kind: AnalysisAbortKind::Cancelled,
+            }
+            .into(),
+            root,
+            base,
+            source,
+        )
+    };
+    // This exchange is the terminal boundary. A signal observed even after
+    // the final child/checkpoint refuses success; a later signal remains
+    // pending for the next attempt. Preserve a prior diagnostic on errors.
+    #[cfg(unix)]
+    let result = match &interrupted {
+        Some(interrupted) => {
+            crate::cli::interrupt::settle_server_attempt(interrupted, result, cancelled)
+        }
+        None => result,
+    };
+    // A cancel the transport recorded after the last checkpoint also refuses
+    // success (#18022): the client asked for the attempt not to commit.
+    match (result, token.abort_kind()) {
+        (Ok(_), Some(AnalysisAbortKind::Cancelled)) => Err(cancelled()),
+        (result, _) => result,
     }
-    attempt()
 }
 
 /// The saved tracked-worktree refresh (#7357): the shared worktree check
@@ -2683,7 +2973,10 @@ fn run_worktree_check(
     // A cancelled attempt still fails; any other inventory failure degrades.
     let custody = match custody {
         Err(Err(failure)) => return Err(failure),
-        Err(Ok(reason)) => Err(reason),
+        Err(Ok(reason)) => Err(CustodyMiss {
+            reason,
+            source_moved: false,
+        }),
         Ok(inventory) => worktree_custody(&output, &findings_sources, &inventory)
             .map(|commitment| (commitment, inventory)),
     };
@@ -2708,7 +3001,10 @@ fn run_worktree_check(
             super::repair_card::bind_snapshot_card_producers(&root, inventory, &mut snapshot)?;
             return Ok(snapshot);
         }
-        Err(reason) => {
+        Err(CustodyMiss {
+            reason,
+            source_moved,
+        }) => {
             let admission = super::repair_admission::SeamAdmission::withheld(
                 &output.findings,
                 super::repair_admission::SEAM_WORKTREE_SOURCE,
@@ -2719,13 +3015,23 @@ fn run_worktree_check(
                 root_identity,
                 &admission,
                 RefreshSource::Worktree,
-                SourceCustody::NotEstablished { reason },
+                SourceCustody::NotEstablished {
+                    reason,
+                    source_moved,
+                },
             )?
         }
     };
     snapshot.base = base.map(str::to_string);
     snapshot.language_view = language_view;
     Ok(snapshot)
+}
+
+/// Why a worktree refresh did not establish custody, and whether the cause is
+/// the saved source (or `HEAD`) changing while the refresh ran.
+struct CustodyMiss {
+    reason: String,
+    source_moved: bool,
 }
 
 /// Compare what the findings producer and the seam inventory consumed.
@@ -2736,12 +3042,15 @@ fn worktree_custody(
     output: &crate::app::CheckOutput,
     findings_sources: &crate::analysis::consumed_source::ConsumedRustSources,
     inventory: &super::repair_card::SeamInventory,
-) -> Result<String, String> {
+) -> Result<String, CustodyMiss> {
+    use crate::analysis::consumed_source::CustodyRefusal;
     if output.findings.is_empty() {
-        return Err(
-            "the refresh produced no findings, so no consumed-source claim was needed or bound"
-                .to_string(),
-        );
+        return Err(CustodyMiss {
+            reason:
+                "the refresh produced no findings, so no consumed-source claim was needed or bound"
+                    .to_string(),
+            source_moved: false,
+        });
     }
     // The card binds the head the inventory resolved; the producer observed
     // its own. A head the producer did not observe, or one that moved between
@@ -2751,17 +3060,23 @@ fn worktree_custody(
         .as_ref()
         .and_then(|revisions| revisions.head_commit.as_deref());
     if producer_head != Some(inventory.repository_head.as_str()) {
-        return Err(
-            "the repository head the findings producer observed does not match the head the seam inventory bound, or was not observed"
+        return Err(CustodyMiss {
+            reason: "the repository head the findings producer observed does not match the head the seam inventory bound, or was not observed"
                 .to_string(),
-        );
+            // An observed head that differs moved during the refresh; an
+            // unobserved one is a missing fact, not a race.
+            source_moved: producer_head.is_some(),
+        });
     }
     crate::analysis::consumed_source::ConsumedRustSources::establish_agreement(
         findings_sources,
         &inventory.consumed_sources,
     )
     .map(|commitment| commitment.as_str().to_string())
-    .map_err(|refusal| refusal.describe())
+    .map_err(|refusal| CustodyMiss {
+        reason: refusal.describe(),
+        source_moved: matches!(refusal, CustodyRefusal::Moved(_)),
+    })
 }
 
 /// Why a committed refresh cannot vouch that its findings (committed content)

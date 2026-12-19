@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::pipeline"))]
 use super::*;
 use crate::analysis::language_outcome::{DiffCompleteness, LanguageOutcomeStatus};
 use std::env::VarError;
@@ -748,6 +749,12 @@ fn unsupported_language_diff_is_a_non_claim_not_a_complete_analysis() -> Result<
         detail.contains("Go: 1") && detail.contains("pkg/calc.go"),
         "{detail}"
     );
+    // #17623: nothing failed, so the recovery names another check rather
+    // than `inspect_failure`.
+    assert_eq!(
+        limitation.recovery.kind,
+        crate::analysis_outcome::AnalysisRecoveryKind::VerifySeparately
+    );
     Ok(())
 }
 
@@ -1261,9 +1268,12 @@ fn genuinely_empty_diff_stays_complete_no_scope() -> Result<(), String> {
 #[test]
 fn binary_only_diff_is_named_not_called_malformed_advice() -> Result<(), String> {
     for diff in [
-        "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
-        // A binary section beside a mode-only one still carries unread bytes.
-        "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\ndiff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        "diff --git a/src/blob.rs b/src/blob.rs\nBinary files a/src/blob.rs and b/src/blob.rs differ\n",
+        // A binary source section beside a mode-only one still carries
+        // unread bytes.
+        "diff --git a/src/blob.rs b/src/blob.rs\nBinary files a/src/blob.rs and b/src/blob.rs differ\ndiff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
+        // So does an asset beside a binary source section.
+        "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\ndiff --git a/src/blob.rs b/src/blob.rs\nBinary files a/src/blob.rs and b/src/blob.rs differ\n",
     ] {
         let root = temp_root("analysis-outcome-non-text-diff")?;
         let result = run_pipeline_for_diff_text(
@@ -1299,6 +1309,13 @@ fn mode_only_diff_is_a_complete_empty_scope() -> Result<(), String> {
         "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
         "diff --git a/src/lib.rs b/src/lib.rs\r\nold mode 100755\r\nnew mode 100644\r\n",
         "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\ndiff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n",
+        // #17362: bytes of an asset no adapter routes are no more unread
+        // than a `.md` file's lines: sentinel, `--binary` patch, a quoted
+        // path, and an asset beside a mode change.
+        "diff --git a/logo.png b/logo.png\nindex 6666666..7777777 100644\nBinary files a/logo.png and b/logo.png differ\n",
+        "diff --git a/logo.png b/logo.png\nindex 8352675..1592e5c 100644\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n",
+        "diff --git \"a/my logo.png\" \"b/my logo.png\"\nBinary files \"a/my logo.png\" and \"b/my logo.png\" differ\n",
+        "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\ndiff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n",
     ] {
         let root = temp_root("analysis-outcome-mode-only-diff")?;
         let result = run_pipeline_for_diff_text(
@@ -1326,25 +1343,51 @@ fn non_text_shape_separates_binary_bytes_from_mode_only() {
         Some(NonTextShape::ModeOnly)
     );
     assert_eq!(
-        non_text_only_shape(
-            "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n"
-        ),
+        non_text_only_shape("diff --git a/x.rs b/x.rs\nBinary files a/x.rs and b/x.rs differ\n"),
         Some(NonTextShape::CarriesBinary)
     );
     // A mode change carried with a complete binary patch changes bytes too.
     assert_eq!(
         non_text_only_shape(
-            "diff --git a/x b/x\nold mode 100644\nnew mode 100755\nindex 8352675..1592e5c\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n"
+            "diff --git a/x.py b/x.py\nold mode 100644\nnew mode 100755\nindex 8352675..1592e5c\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n"
         ),
         Some(NonTextShape::CarriesBinary)
     );
     // Order does not matter: a later binary section marks the whole diff.
     assert_eq!(
         non_text_only_shape(
-            "diff --git a/y b/y\nold mode 100644\nnew mode 100755\ndiff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n"
+            "diff --git a/y b/y\nold mode 100644\nnew mode 100755\ndiff --git a/x.ts b/x.ts\nBinary files a/x.ts and b/x.ts differ\n"
         ),
         Some(NonTextShape::CarriesBinary)
     );
+    // #17362: an asset no adapter routes changes no source byte, with or
+    // without a mode change beside it.
+    for asset in [
+        "diff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
+        "diff --git a/x b/x\nold mode 100644\nnew mode 100755\nindex 8352675..1592e5c\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n",
+        "diff --git a/y b/y\nold mode 100644\nnew mode 100755\ndiff --git a/x.bin b/x.bin\nBinary files a/x.bin and b/x.bin differ\n",
+        "diff --git logo.png logo.png\nBinary files logo.png and logo.png differ\n",
+    ] {
+        assert_eq!(
+            non_text_only_shape(asset),
+            Some(NonTextShape::ModeOnly),
+            "{asset}"
+        );
+    }
+    // Fail closed: a rename or copy that names a routed path, a rename
+    // between two names, or a header that does not split into one path
+    // keeps the refusal.
+    for source in [
+        "diff --git a/x.bin b/x.bin\nsimilarity index 90%\nrename from x.rs\nrename to x.bin\nBinary files a/x.rs and b/x.bin differ\n",
+        "diff --git a/old.png b/new.png\nsimilarity index 90%\nrename from old.png\nrename to new.png\nBinary files a/old.png and b/new.png differ\n",
+        "diff --git a/x.png b/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n",
+    ] {
+        assert_eq!(
+            non_text_only_shape(source),
+            Some(NonTextShape::CarriesBinary),
+            "{source}"
+        );
+    }
     assert_eq!(non_text_only_shape("this is not a unified diff\n"), None);
     assert_eq!(
         non_text_only_shape(
@@ -6930,6 +6973,41 @@ fn excluded_path_skip_kinds_name_typescript_only_rules_for_typescript_only() {
     assert!(!python.contains("docs sites"));
     assert!(!python.contains("tool configuration"));
     assert!(python.contains("build-output and cache directories"));
+    // #17404: the Python adapter's own non-product rule is named.
+    assert!(python.contains("`docs/conf.py`"));
+    assert!(python.contains("`typing_tests/`"));
+    assert!(python.contains("`setup.py`"));
+    assert!(!typescript.contains("typing_tests"));
+}
+
+#[test]
+fn changed_python_line_count_ignores_non_product_paths_unless_declared() -> Result<(), String> {
+    // #17404: Sphinx config, type-check examples and build scripts are not
+    // finding subjects, so their lines do not count; a `handwritten_files`
+    // declaration admits one back.
+    let files = vec![
+        changed_line_file("src/attr/_make.py", 2, 1),
+        changed_line_file("docs/conf.py", 2_001, 0),
+        changed_line_file("typing_tests/strict_test.py", 2_001, 0),
+        changed_line_file("setup.py", 7, 0),
+        // A package module named `setup.py` is product code and counts.
+        changed_line_file("homeassistant/setup.py", 4, 0),
+    ];
+    let plain = changed_language_line_count(&files, LanguageId::Python, &Default::default());
+    if plain != 7 {
+        return Err(format!(
+            "expected only src/attr/_make.py and homeassistant/setup.py to count, got {plain}"
+        ));
+    }
+    let mut declared = crate::config::LanguagesConfig::default();
+    declared.python.handwritten_files = vec!["setup.py".to_string()];
+    let count = changed_language_line_count(&files, LanguageId::Python, &declared);
+    if count != 14 {
+        return Err(format!(
+            "expected the declared setup.py to count again, got {count}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -7739,6 +7817,65 @@ fn a_long_pattern_list_is_bounded_in_the_limitation_instead_of_aborting() -> Res
     assert!(
         format!("{recovery} {bounded}").contains("pattern(s) in total"),
         "{recovery} / {bounded}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_scope_that_misses_only_by_letter_case_names_the_file_it_meant() -> Result<(), String> {
+    // #17936: `SRC/LIB.RS` and `src/lib.rs` are one file to a Windows or
+    // macOS shell. Matching stays exact; the refusal says which file was
+    // meant instead of leaving the miss unexplained.
+    let refusal = run_scoped("scope-letter-case", &["SRC/LIB.RS"], &[], SAMPLE_RUST_DIFF)?
+        .err()
+        .ok_or("a wrong-case scope must still match nothing")?;
+    assert!(
+        refusal.starts_with("scope_filter_matched_nothing:")
+            && refusal.contains("`--path SRC/LIB.RS` differs only in letter case from src/lib.rs;"),
+        "{refusal}"
+    );
+    // Control: a pattern that is simply wrong gets no letter-case clause.
+    let plain = run_scoped(
+        "scope-letter-case-plain",
+        &["nowhere"],
+        &[],
+        SAMPLE_RUST_DIFF,
+    )?
+    .err()
+    .ok_or("a scope matching nothing must be refused")?;
+    assert!(!plain.contains("letter case"), "{plain}");
+
+    // A wrong-case `--exclude` removes nothing and the run goes on, so the
+    // warning on stderr is the only signal that the file was analyzed.
+    let (result, disclosed) = crate::analysis::capture_disclosures(|| {
+        run_scoped(
+            "scope-letter-case-exclude",
+            &[],
+            &["SRC/**"],
+            SAMPLE_RUST_DIFF,
+        )
+    });
+    result??;
+    assert!(
+        disclosed.iter().any(|message| message
+            == "ripr: warning: `--exclude SRC/**` differs only in letter case from src/lib.rs; patterns match letter case exactly, so spell the path as Git lists it"),
+        "{disclosed:?}"
+    );
+    // Control: an exclude that names another file exactly warns about nothing.
+    let (result, disclosed) = crate::analysis::capture_disclosures(|| {
+        run_scoped(
+            "scope-letter-case-exclude-exact",
+            &[],
+            &["vendor"],
+            SAMPLE_RUST_DIFF,
+        )
+    });
+    result??;
+    assert!(
+        !disclosed
+            .iter()
+            .any(|message| message.contains("letter case")),
+        "{disclosed:?}"
     );
     Ok(())
 }
