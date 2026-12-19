@@ -1,0 +1,45 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
+use super::*;
+
+#[test]
+fn unmasked_range_survives_comment_masking() {
+    let source = "fn make_bag(x: i32) -> Bag { /* hide */ raw_bag(x) }";
+    let masked = mask_comments_and_strings(source);
+    assert_eq!(masked.len(), source.len());
+    let body = twin_local_fn_body(source, "make_bag");
+    assert!(
+        body.as_ref().is_some_and(|extracted| {
+            extracted.contains("raw_bag") && !extracted.contains("/*")
+        })
+    );
+}
+
+#[test]
+fn i64_literal_rejects_malformed_suffix() {
+    assert_eq!(twin_i64_from_numeric_literal("20_u32"), Some(20));
+    assert_eq!(twin_i64_from_numeric_literal("12abc"), None);
+}
+
+#[test]
+fn literal_args_keeps_else_arm_for_tail_if_without_dropping_prefix() {
+    let body = "fn cond_bag(x: i32) -> Bag { if x > 100 { let mut b = Bag::new(); b.add(x); b } else { raw_bag(x as u32) } }";
+    let narrowed = twin_body_for_literal_args(body, &[String::from("20")]);
+    assert!(narrowed.contains("raw_bag"));
+    assert!(!narrowed.contains("b.add"));
+}
+
+#[test]
+fn literal_args_skips_branch_narrow_without_fn_signature() {
+    let body = "let n = compute(m); if m > 100 { owner() } else { raw() }";
+    assert_eq!(
+        twin_body_for_literal_args(body, &[String::from("20")]),
+        body
+    );
+}
+
+#[test]
+fn literal_args_refuses_if_else_with_owner_before_branch() {
+    let body = "fn f(x: i32) -> Bag { let mut b = Bag::new(); b.add(x); if x > 100 { raw_bag(x as u32) } else { raw_bag(x as u32) } b }";
+    let args = vec![String::from("20")];
+    assert_eq!(twin_body_for_literal_args(body, &args), body);
+}

@@ -2599,6 +2599,17 @@ impl TwinIndependence<'_> {
                 && rest.trim_start().starts_with(';')
             {
                 found = Some((at, None));
+            } else if let Some(indexed) = after
+                .strip_prefix('[')
+                .and_then(|rest| rest.split_once(']'))
+                && twin_numeric_literal(indexed.0.trim())
+                && let Some(rhs) = indexed.1.trim_start().strip_prefix('=')
+                && !rhs.starts_with(['=', '>'])
+            {
+                found = Some((
+                    at,
+                    Some(rhs.split(';').next().unwrap_or_default().to_string()),
+                ));
             } else if let Some(rhs) = after.strip_prefix('=')
                 && !rhs.starts_with(['=', '>'])
             {
@@ -2655,11 +2666,13 @@ impl TwinIndependence<'_> {
         })
     }
 
-    /// Whether the test declares `name` as a local (a closure or a function
-    /// pointer), which hides the callee's body.
+    /// Whether the test declares `name` as a local shadow (a nested `fn`, a
+    /// closure or a `let` binding), which hides a same-named crate helper.
     fn is_local(&self, name: &str) -> bool {
         let masked = mask_comments_and_strings(&self.test.body);
         twin_declares(&masked, name)
+            || twin_resolve::twin_local_fn_body(&self.test.body, name).is_some()
+            || twin_resolve::twin_local_closure_rhs(&self.test.body, name).is_some()
     }
 
     fn bodies(&self, name: &str) -> std::rc::Rc<Vec<String>> {
@@ -2673,6 +2686,14 @@ impl TwinIndependence<'_> {
         found
     }
 
+    fn callee_lookup_key(&self, name: &str, qualifier: Option<&str>) -> String {
+        if let Some(ty) = qualifier.filter(|ty| ty.chars().next().is_some_and(char::is_uppercase)) {
+            format!("{ty}::{name}")
+        } else {
+            twin_resolve::twin_callee_lookup_key(&self.test.body, name)
+        }
+    }
+
     /// Whether every same-crate function a call to `name` can reach is free
     /// of an owner call, itself and (two levels deeper) through the
     /// functions it calls. `qualifier` is the type named in the call's path
@@ -2684,7 +2705,7 @@ impl TwinIndependence<'_> {
     /// is a std name. The owner named as a bare path (a function pointer)
     /// counts as a call.
     fn callee_owner_free(&self, name: &str, qualifier: Option<&str>, depth: usize) -> bool {
-        self.callee_owner_free_on(name, qualifier, depth, &mut Vec::new())
+        self.callee_owner_free_on(name, qualifier, depth, &[], &mut Vec::new())
     }
 
     fn callee_owner_free_on(
@@ -2692,15 +2713,13 @@ impl TwinIndependence<'_> {
         name: &str,
         qualifier: Option<&str>,
         depth: usize,
+        call_args: &[String],
         stack: &mut Vec<String>,
     ) -> bool {
         if name == self.owner {
             return false;
         }
-        let key = match qualifier {
-            Some(ty) => format!("{ty}::{name}"),
-            None => name.to_string(),
-        };
+        let key = self.callee_lookup_key(name, qualifier);
         // A std type's function never maps to a crate body, unless the crate
         // declares a type of that name with that function (`crate::Vec::new`).
         if qualifier.is_some_and(twin_std_type) && self.bodies(&key).is_empty() {
@@ -2718,22 +2737,32 @@ impl TwinIndependence<'_> {
             // A std method may still run a crate trait impl under another
             // name (`collect` runs `from_iter`).
             return twin_std_name(name)
-                && twin_dispatched_names(name)
-                    .iter()
-                    .all(|dispatched| self.named_bodies_owner_free(dispatched, depth, stack));
+                && twin_dispatched_names(name).iter().all(|dispatched| {
+                    self.named_bodies_owner_free(dispatched, depth, call_args, stack)
+                });
         }
         if depth >= 2 {
             return false;
         }
+        let specialized = bodies
+            .iter()
+            .map(|body| twin_resolve::twin_body_for_literal_args(body, call_args))
+            .collect::<Vec<_>>();
         stack.push(key);
-        let free = self.bodies_owner_free(&bodies, depth, stack);
+        let free = self.bodies_owner_free(&specialized, depth, call_args, stack);
         stack.pop();
         free
     }
 
     /// Whether every crate body named `name` (an operator or a dispatched
     /// trait method) is free of the owner; no such body is free.
-    fn named_bodies_owner_free(&self, name: &str, depth: usize, stack: &mut Vec<String>) -> bool {
+    fn named_bodies_owner_free(
+        &self,
+        name: &str,
+        depth: usize,
+        call_args: &[String],
+        stack: &mut Vec<String>,
+    ) -> bool {
         if stack.iter().any(|key| key == name) {
             return true;
         }
@@ -2745,14 +2774,20 @@ impl TwinIndependence<'_> {
             return false;
         }
         stack.push(name.to_string());
-        let free = self.bodies_owner_free(&bodies, depth, stack);
+        let free = self.bodies_owner_free(&bodies, depth, call_args, stack);
         stack.pop();
         free
     }
 
     /// Whether `bodies` never name the owner, call only owner-free functions,
     /// invoke only std macros and use only owner-free operator overloads.
-    fn bodies_owner_free(&self, bodies: &[String], depth: usize, stack: &mut Vec<String>) -> bool {
+    fn bodies_owner_free(
+        &self,
+        bodies: &[String],
+        depth: usize,
+        call_args: &[String],
+        stack: &mut Vec<String>,
+    ) -> bool {
         bodies.iter().all(|body| {
             let masked = mask_comments_and_strings(body);
             let calls_free = twin_tokens(&masked).into_iter().all(|(from, to)| {
@@ -2768,18 +2803,24 @@ impl TwinIndependence<'_> {
                 }
                 let called = twin_call_follows(word, &masked[to..])
                     || twin_parenthesized_call(&masked[..from], &masked[to..]);
+                let nested_args = if called {
+                    twin_resolve::twin_call_site_args(&masked, from, word)
+                } else {
+                    Vec::new()
+                };
                 !called
                     || self.callee_owner_free_on(
                         word,
                         twin_path_qualifier(&masked, from),
                         depth + 1,
+                        &nested_args,
                         stack,
                     )
             });
             calls_free
                 && twin_operator_methods(&masked)
                     .into_iter()
-                    .all(|method| self.named_bodies_owner_free(method, depth + 1, stack))
+                    .all(|method| self.named_bodies_owner_free(method, depth + 1, call_args, stack))
         })
     }
 
@@ -2788,7 +2829,7 @@ impl TwinIndependence<'_> {
         let mut stack = Vec::new();
         twin_operator_methods(text)
             .into_iter()
-            .all(|method| self.named_bodies_owner_free(method, 0, &mut stack))
+            .all(|method| self.named_bodies_owner_free(method, 0, &[], &mut stack))
     }
 
     /// Whether a right-hand side is a struct literal, `vec![..]` or a call
@@ -2798,7 +2839,7 @@ impl TwinIndependence<'_> {
         let rhs = super::match_transfer::strip_outer_parens(rhs);
         // A plain numeric literal (`20`, `20u32`, `1.5`) is independent; a
         // range (`0..n`) or a method on a literal (`1.max(n)`) is not.
-        if twin_numeric_literal(rhs) {
+        if twin_numeric_literal(rhs) || twin_resolve::twin_static_numeric_expr(rhs) {
             return true;
         }
         let first = rhs.chars().next();
@@ -2829,10 +2870,29 @@ impl TwinIndependence<'_> {
             if twin_call_follows(word, after) || twin_parenthesized_call(before, after) {
                 let method = before.ends_with('.');
                 let qualified = before.ends_with("::");
-                // A call through a local (a closure) hides its body.
-                let local_callee = !method && !qualified && self.is_local(word);
-                return !local_callee
-                    && self.callee_owner_free(word, twin_path_qualifier(rhs, from), 0);
+                let call_args = twin_resolve::twin_call_site_args(rhs, from, word);
+                // A local `fn` or closure shadows a same-named crate helper.
+                if !method && !qualified && self.is_local(word) {
+                    if let Some(body) = twin_resolve::twin_local_fn_body(&self.test.body, word) {
+                        let body = twin_resolve::twin_body_for_literal_args(&body, &call_args);
+                        let mut stack = Vec::new();
+                        return self.bodies_owner_free(&[body], 0, &call_args, &mut stack);
+                    }
+                    if let Some(closure_rhs) =
+                        twin_resolve::twin_local_closure_rhs(&self.test.body, word)
+                    {
+                        return self.rhs_independent(&closure_rhs, depth, before_use);
+                    }
+                    return false;
+                }
+                let mut stack = Vec::new();
+                return self.callee_owner_free_on(
+                    word,
+                    twin_path_qualifier(rhs, from),
+                    0,
+                    &call_args,
+                    &mut stack,
+                );
             }
             // The owner named without a call is a function pointer.
             if word == self.owner {
@@ -6174,6 +6234,7 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 mod cap_contract;
 
 mod bound_wrapped_operand;
+mod twin_resolve;
 
 mod owner_selected_expected;
 

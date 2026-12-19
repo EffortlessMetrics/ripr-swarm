@@ -9206,6 +9206,42 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
         ("", "c.items.len()", "1", false),
         ("", "c.items.len()", "vec![21].len()", false),
         ("", "make_bag(20).items.len()", "c.items.len()", true),
+        // #19657: restored credit when the compared side does not follow the
+        // owner-running crate helper.
+        (
+            "    use crate::other::make_bag;\n",
+            "c.items",
+            "make_bag(20).items",
+            false,
+        ),
+        (
+            "    fn make_bag(x: u32) -> Bag { raw_bag(x) }\n",
+            "c.items",
+            "make_bag(20).items",
+            false,
+        ),
+        (
+            "    let make_bag = |x: u32| raw_bag(x);\n",
+            "c.items",
+            "make_bag(20).items",
+            false,
+        ),
+        ("", "c.items", "cond_bag(20).items", false),
+        (
+            "    let mut d = Bag::new();\n    d.add(20);\n    d.items[0] = 20 + 1;\n",
+            "c.items",
+            "d.items",
+            false,
+        ),
+        // #19097 / #19582 refusals must stay.
+        (
+            "    fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }\n",
+            "c.items",
+            "make_bag(20).items",
+            true,
+        ),
+        ("", "c.items", "other::make_bag(20).items", true),
+        ("", "c.items", "cond_bag(200).items", true),
     ] {
         for (first, second) in [(left, other), (other, left)] {
             let assertion = format!("assert_eq!({first}, {second});");
@@ -9692,6 +9728,18 @@ const TWIN_LIB: &[(&str, &str)] = &[
     (
         "make_bag",
         "fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+    ),
+    (
+        "other::make_bag",
+        "fn make_bag(x: u32) -> Bag { Bag { items: vec![x] } }",
+    ),
+    (
+        "raw_bag",
+        "fn raw_bag(x: u32) -> Bag { Bag { items: vec![x] } }",
+    ),
+    (
+        "cond_bag",
+        "fn cond_bag(x: i32) -> Bag { if x > 100 { let mut b = Bag::new(); b.add(x); b } else { raw_bag(x as u32) } }",
     ),
     (
         "with",
