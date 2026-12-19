@@ -3056,10 +3056,7 @@ fn removed_expression_relocated_to_new_helper_call(
         }
         let call_text = added.text.trim();
         headers.absent_at_base_names_iter().any(|helper| {
-            call_text.contains(&format!("{helper}("))
-                && literals
-                    .iter()
-                    .all(|literal| call_argument_list_contains(call_text, helper, literal))
+            helper_call_argument_literals_include_all(call_text, helper, &literals)
                 && probes.iter().any(|seeded| {
                     seeded.probe.location.line == line
                         && seeded.probe.family != ProbeFamily::StaticUnknown
@@ -3068,15 +3065,71 @@ fn removed_expression_relocated_to_new_helper_call(
     })
 }
 
-fn call_argument_list_contains(call: &str, helper: &str, literal: &str) -> bool {
-    let Some(open) = call.find(&format!("{helper}(")) else {
+/// Every significant literal from the removed expression must match a whole
+/// literal token parsed from the helper call's balanced argument list.
+fn helper_call_argument_literals_include_all(
+    call: &str,
+    helper: &str,
+    required: &[String],
+) -> bool {
+    let Some(arg_literals) = significant_literals_in_helper_call_arguments(call, helper) else {
         return false;
     };
-    let rest = &call[open + helper.len() + 1..];
-    let Some(close) = rest.find(')') else {
-        return false;
-    };
-    rest[..close].contains(literal)
+    required
+        .iter()
+        .all(|literal| arg_literals.iter().any(|parsed| parsed == literal))
+}
+
+fn significant_literals_in_helper_call_arguments(call: &str, helper: &str) -> Option<Vec<String>> {
+    let open_paren = helper_call_open_paren_index(call, helper)?;
+    let paren_slice = call.get(open_paren..)?;
+    let close = balanced_close_paren_index(paren_slice)?;
+    let args = paren_slice.get(1..close)?;
+    Some(expression_significant_literals(args))
+}
+
+/// Byte index of `(` starting a call to `helper`, or `None` when no invocation
+/// has a non-identifier boundary before the callee name.
+fn helper_call_open_paren_index(call: &str, helper: &str) -> Option<usize> {
+    if helper.is_empty() {
+        return None;
+    }
+    let suffix = format!("{helper}(");
+    let mut search_from = 0;
+    while let Some(rel) = call[search_from..].find(&suffix) {
+        let start = search_from + rel;
+        let valid_callee = start == 0
+            || (!call.as_bytes()[start - 1].is_ascii_alphanumeric()
+                && call.as_bytes()[start - 1] != b'_');
+        if valid_callee {
+            return Some(start + helper.len());
+        }
+        search_from = start.saturating_add(1);
+    }
+    None
+}
+
+/// Index within `paren_slice` (which must start with `(`) of the closing `)`
+/// that balances the opening parenthesis.
+fn balanced_close_paren_index(paren_slice: &str) -> Option<usize> {
+    if !paren_slice.starts_with('(') {
+        return None;
+    }
+    let masked = mask_comments_and_strings(paren_slice);
+    let mut depth = 0usize;
+    for (index, character) in masked.char_indices() {
+        match character {
+            '(' => depth = depth.saturating_add(1),
+            ')' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Bare literals and numeric tokens in an expression (not identifiers).

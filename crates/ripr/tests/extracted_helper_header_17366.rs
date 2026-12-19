@@ -210,6 +210,23 @@ fn a_changed_signature_of_a_function_that_exists_at_base_keeps_its_probe() -> Re
 }
 
 #[test]
+fn a_callee_argument_that_only_substring_matches_the_removed_literal_keeps_its_probe()
+-> Result<(), String> {
+    let after = EXTRACTED_ABOVE.replace("scaled_by(value, 2)", "scaled_by(value, 20)");
+    let (header, verify, unknown) = Scratch::create(&after)?.check()?;
+    assert!(
+        unknown.iter().any(|(_, text)| text.contains("v * 2")),
+        "{unknown:?}"
+    );
+    assert!(header.contains("static_unknown=1"), "{header}");
+    assert!(
+        !verify.starts_with("verify=complete|"),
+        "substring-matched callee arguments must not clear verify: {verify}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_genuinely_deleted_literal_not_passed_to_the_helper_keeps_its_probe() -> Result<(), String> {
     let after = EXTRACTED_ABOVE.replace("scaled_by(value, 2)", "scaled_by(value, factor)");
     let (_, verify, unknown) = Scratch::create(&after)?.check()?;
