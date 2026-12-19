@@ -577,7 +577,7 @@ fn output_problem(step: &ChainStep) -> Option<String> {
             step.expected.display()
         ));
     }
-    let bytes = match std::fs::read(&step.expected) {
+    let bytes = match crate::bounded_input::read_repository_file_bytes(&step.expected) {
         Ok(bytes) => bytes,
         Err(err) => {
             return Some(format!(
