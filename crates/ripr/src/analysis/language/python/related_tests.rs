@@ -210,6 +210,9 @@ pub(super) struct PythonRepairPlacement {
     pub(super) verify_command: String,
     pub(super) verify_command_confidence: &'static str,
     pub(super) location_reason: &'static str,
+    /// The selected test's always-taken early exit that hides its assertions
+    /// (#19498): `path:line` and the `if` condition.
+    pub(super) suggested_test_early_exit: Option<String>,
 }
 
 /// Owner-level candidates already computed in one diff run (#10750). They
@@ -1890,6 +1893,11 @@ fn repair_placement_from(
         })
         .nth(1)
         .map(|_| candidate.test.line);
+    let suggested_test_early_exit = candidate
+        .test
+        .taken_exit
+        .as_ref()
+        .map(|exit| format!("{path}:{} `if {}:`", exit.line, exit.condition));
     match candidate.test.framework {
         PythonFramework::Pytest => {
             let node = candidate.test.qualified_name.replace('.', "::");
@@ -1908,6 +1916,7 @@ fn repair_placement_from(
                 verify_command,
                 verify_command_confidence: "high",
                 location_reason: "strengthen existing weak pytest relation",
+                suggested_test_early_exit,
             })
         }
         PythonFramework::Unittest => Some(PythonRepairPlacement {
@@ -1920,6 +1929,7 @@ fn repair_placement_from(
             verify_command,
             verify_command_confidence: "high",
             location_reason: "strengthen existing weak unittest relation",
+            suggested_test_early_exit,
         }),
     }
 }

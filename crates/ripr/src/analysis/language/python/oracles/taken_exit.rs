@@ -38,7 +38,7 @@ use super::super::related_tests::is_python_identifier_char;
 use super::super::source_facts::parse_module_result;
 use super::super::test_local_literal::sole_body_binding;
 use super::{constant_truth, expr_full_name, statement_exits_test};
-use rustpython_parser::ast::{self, Expr, ExprContext, Stmt};
+use rustpython_parser::ast::{self, Expr, ExprContext, Ranged, Stmt};
 use rustpython_parser::text_size::TextSize;
 use std::borrow::Cow;
 use std::path::Path;
@@ -60,9 +60,55 @@ pub(in super::super) fn live_statements<'a>(
     body: &'a [Stmt],
     scope: &ExitScope<'_>,
 ) -> Cow<'a, [Stmt]> {
+    match first_taken_exit(body, scope) {
+        Some(exit) => {
+            let mut live = body[..exit.index].to_vec();
+            live.extend(exit.arm[..=exit.exit_index].iter().cloned());
+            Cow::Owned(live)
+        }
+        None => Cow::Borrowed(body),
+    }
+}
+
+/// The early exit a test body always takes, named for the repair card and
+/// next step when it hides assertions (#19498).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(in super::super) struct TakenExit {
+    /// 1-based line of the `if` in the test file.
+    pub(in super::super) line: usize,
+    /// The `if` condition as written (`not self.enabled`).
+    pub(in super::super) condition: String,
+}
+
+/// The first top-level `if` of `body` that is known to leave the test, as a
+/// [`TakenExit`] fact.
+pub(in super::super) fn taken_exit(body: &[Stmt], scope: &ExitScope<'_>) -> Option<TakenExit> {
+    let exit = first_taken_exit(body, scope)?;
+    let start = usize::from(exit.if_stmt.range.start());
+    let line = scope.source.get(..start)?.matches('\n').count() + 1;
+    let condition = scope
+        .source
+        .get(
+            usize::from(exit.if_stmt.test.range().start())
+                ..usize::from(exit.if_stmt.test.range().end()),
+        )?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(TakenExit { line, condition })
+}
+
+struct FirstTakenExit<'a> {
+    index: usize,
+    if_stmt: &'a ast::StmtIf,
+    arm: &'a [Stmt],
+    exit_index: usize,
+}
+
+fn first_taken_exit<'a>(body: &'a [Stmt], scope: &ExitScope<'_>) -> Option<FirstTakenExit<'a>> {
     for (index, stmt) in body.iter().enumerate() {
         if statement_exits_test(stmt) {
-            break;
+            return None;
         }
         let Stmt::If(if_stmt) = stmt else {
             continue;
@@ -81,11 +127,14 @@ pub(in super::super) fn live_statements<'a>(
         let Some(exit_index) = arm.iter().position(arm_leaves_test) else {
             continue;
         };
-        let mut live = body[..index].to_vec();
-        live.extend(arm[..=exit_index].iter().cloned());
-        return Cow::Owned(live);
+        return Some(FirstTakenExit {
+            index,
+            if_stmt,
+            arm,
+            exit_index,
+        });
     }
-    Cow::Borrowed(body)
+    None
 }
 
 /// A statement of a taken arm that ends the test: `return`, `raise`, or a
