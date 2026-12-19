@@ -46,7 +46,8 @@
 //! - a matched file must look like a test file (it calls `test(`, `it(` or
 //!   `describe(`), so a broad pattern does not turn production code into
 //!   tests. A matched file that only imports a test file (by a relative
-//!   static or dynamic import) also counts: it re-runs that file's tests,
+//!   static or dynamic value import or re-export; type-only ones are
+//!   erased and do not count) also counts: it re-runs that file's tests,
 //!   as date-fns' `test.tp.ts` does under a module mock (#17404).
 //!
 //! A pattern only adds test files. It never removes a file the conventions
@@ -216,7 +217,7 @@ const IMPORT_EXTENSIONS: [&str; 8] = [".ts", ".tsx", ".mts", ".cts", ".js", ".js
 /// specifier, a file in `known_tests`. Bare package specifiers and computed
 /// specifiers never count. A file that does not parse imports nothing.
 fn imports_test_file(file: &str, source: &str, known_tests: &BTreeSet<String>) -> bool {
-    if !source.contains("import") {
+    if !source.contains("import") && !source.contains("export") {
         return false;
     }
     let specifiers = parse_on_worker(Path::new(file), source, |path, source, allocator| {
@@ -245,11 +246,31 @@ fn resolves_to_known_test(dir: &str, specifier: &str, known_tests: &BTreeSet<Str
     let Some(joined) = join_normalized(dir, specifier) else {
         return false;
     };
-    known_tests.contains(&joined)
+    if known_tests.contains(&joined)
         || IMPORT_EXTENSIONS
             .iter()
             .any(|extension| known_tests.contains(&format!("{joined}{extension}")))
+    {
+        return true;
+    }
+    // ESM TypeScript writes the emitted extension (`./test.js` for
+    // `test.ts`), so a written JS extension also tries its TS sources.
+    ESM_EXTENSION_SOURCES.iter().any(|(written, sources)| {
+        joined.strip_suffix(written).is_some_and(|stem| {
+            sources
+                .iter()
+                .any(|source| known_tests.contains(&format!("{stem}{source}")))
+        })
+    })
 }
+
+/// Emitted JS extensions and the TS sources they stand for.
+const ESM_EXTENSION_SOURCES: [(&str, &[&str]); 4] = [
+    (".js", &[".ts", ".tsx"]),
+    (".jsx", &[".tsx"]),
+    (".mjs", &[".mts"]),
+    (".cjs", &[".cts"]),
+];
 
 /// Relative and package specifiers of static imports, re-exports and
 /// `import("...")` expressions with a string-literal source.
@@ -259,17 +280,47 @@ struct ImportFinder {
 }
 
 impl<'a> oxc_ast_visit::Visit<'a> for ImportFinder {
+    // Type-only imports and re-exports are erased at compile time, so they do
+    // not run the imported file and never make the importer a test.
     fn visit_import_declaration(&mut self, declaration: &oxc_ast::ast::ImportDeclaration<'a>) {
-        self.specifiers
-            .push(declaration.source.value.as_str().to_string());
+        // `import { type A } from` with only inline type specifiers is
+        // erased too; a bare side-effect import (`import './x'`) is kept.
+        let only_type_specifiers = declaration.specifiers.as_ref().is_some_and(|specifiers| {
+            !specifiers.is_empty()
+                && specifiers.iter().all(|specifier| {
+                    matches!(
+                        specifier,
+                        oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named)
+                            if named.import_kind.is_type()
+                    )
+                })
+        });
+        if !declaration.import_kind.is_type() && !only_type_specifiers {
+            self.specifiers
+                .push(declaration.source.value.as_str().to_string());
+        }
     }
 
     fn visit_export_all_declaration(
         &mut self,
         declaration: &oxc_ast::ast::ExportAllDeclaration<'a>,
     ) {
-        self.specifiers
-            .push(declaration.source.value.as_str().to_string());
+        if !declaration.export_kind.is_type() {
+            self.specifiers
+                .push(declaration.source.value.as_str().to_string());
+        }
+    }
+
+    fn visit_export_named_declaration(
+        &mut self,
+        declaration: &oxc_ast::ast::ExportNamedDeclaration<'a>,
+    ) {
+        if let Some(source) = &declaration.source
+            && !declaration.export_kind.is_type()
+        {
+            self.specifiers.push(source.value.as_str().to_string());
+        }
+        oxc_ast_visit::walk::walk_export_named_declaration(self, declaration);
     }
 
     fn visit_import_expression(&mut self, expression: &oxc_ast::ast::ImportExpression<'a>) {
