@@ -269,6 +269,11 @@ pub use ripr::provider_contract::RIPR_CROSS_LANGUAGE_EDGE_REGISTRY_SCHEMA_VERSIO
 pub use ripr::provider_contract::RIPR_ADAPTER_SUBSTRATE_QUALIFICATION_SCHEMA_VERSION # unstable
 pub use ripr::RiprAnalysisReceiptV1 # unstable
 pub use ripr::RiprAnalysisRequestV1 # unstable
+# #11532: production-to-receipt projection beside provider_contract; #3310 wires CLI.
+pub use ripr::ProductionProviderBindings # unstable
+pub use ripr::ProductionRiprAnalysisDisposition # unstable
+pub use ripr::ProductionRiprAnalysisResult # unstable
+pub use ripr::project_production_ripr_analysis_receipt # unstable
 pub use ripr::RiprEvidence # stable
 pub use ripr::RiprEvidenceSubjectV1 # unstable
 pub use ripr::RiprProviderCapabilityDescriptorV1 # unstable
@@ -391,6 +396,10 @@ pub use ripr::app::collect_context_with_input # unstable
 pub use ripr::app::explain_finding # unstable
 pub use ripr::app::explain_finding_with_config # unstable
 pub use ripr::app::explain_finding_with_input # unstable
+pub use ripr::app::ProductionProviderBindings # unstable
+pub use ripr::app::ProductionRiprAnalysisDisposition # unstable
+pub use ripr::app::ProductionRiprAnalysisResult # unstable
+pub use ripr::app::project_production_ripr_analysis_receipt # unstable
 pub use ripr::app::pr_summary::PrEvidenceSummaryJson # unstable
 pub use ripr::app::pr_summary::build_pr_evidence_summary # unstable
 pub use ripr::app::pr_summary::render_evidence_summary_md # unstable
