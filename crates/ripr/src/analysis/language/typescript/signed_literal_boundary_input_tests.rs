@@ -20,12 +20,7 @@ fn below_source(guard: &str) -> String {
     )
 }
 
-fn analyze(
-    label: &str,
-    removed: &str,
-    added: &str,
-    asserts: &str,
-) -> Result<Finding, String> {
+fn analyze(label: &str, removed: &str, added: &str, asserts: &str) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/below.ts"), &below_source(added))?;
     ts_write_file(

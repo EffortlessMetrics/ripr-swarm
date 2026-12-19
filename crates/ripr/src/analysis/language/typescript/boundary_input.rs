@@ -383,9 +383,7 @@ fn line_tokens(line: &str) -> Vec<String> {
 fn is_unsigned_decimal_token(token: &str) -> bool {
     !token.is_empty()
         && token.starts_with(|ch: char| ch.is_ascii_digit())
-        && token
-            .chars()
-            .all(|ch| ch.is_ascii_digit() || ch == '_')
+        && token.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
 }
 
 /// Whether `tokens[minus_at] == "-"` is a sign on the following digits, not
@@ -458,7 +456,8 @@ pub(super) fn comparison_has_whole_sides(line: &str, parameter: &str, operand: &
         let (Some(left), Some(right)) = (tokens.get(at - 1), tokens.get(at + 1)) else {
             continue;
         };
-        let pair = (left == parameter && right == operand) || (left == operand && right == parameter);
+        let pair =
+            (left == parameter && right == operand) || (left == operand && right == parameter);
         if !pair {
             continue;
         }
@@ -586,9 +585,7 @@ pub(super) fn integer_literal(raw: &str) -> Option<i64> {
     let unsigned = raw.strip_prefix('-').unwrap_or(raw);
     if unsigned.is_empty()
         || !unsigned.starts_with(|ch: char| ch.is_ascii_digit())
-        || !unsigned
-            .chars()
-            .all(|ch| ch.is_ascii_digit() || ch == '_')
+        || !unsigned.chars().all(|ch| ch.is_ascii_digit() || ch == '_')
         || unsigned.ends_with('_')
         || unsigned.contains("__")
         || (unsigned.len() > 1 && unsigned.starts_with('0'))
