@@ -135,7 +135,9 @@ native host, that is `target_family = "wasm"`, `target_arch = "wasm32"` or
 is compiled. The rule applies only when nothing visible to the analysis may
 select another target: `CARGO_BUILD_TARGET` is unset, and no
 `.cargo/config` / `.cargo/config.toml` at the root, an ancestor or the Cargo
-home sets `[build] target` or fails to read or parse
+home sets `[build] target`, has a top-level `include` key (#17877: Cargo
+merges the named files, any of which may set the target, and they are not
+read) or fails to read or parse
 (`cargo_configuration_may_select_a_target`, the inputs the seam cache key
 already binds). A `--target` on a CI command line is not visible and is not
 modelled; ripr reads the plain host `cargo test`.
@@ -209,6 +211,15 @@ observation or discrimination while another related test reaches the owner. A
 reaching test with no assertion therefore yields `reachable_unrevealed`, and the
 unrelated assertion stays visible as `no_call_path`. A test that reaches the
 owner through a helper keeps its credit.
+
+A same-file/module test "may reach" the owner through a call ripr does not
+index (a std or dependency method such as `to_string`) only when the owner is,
+or is reached from, a trait method or a function of unknown container (#17469).
+Unindexed code reaches crate code only through such a method, so without one
+a derived `Size::default()` or a std `iter().sum()` in an unrelated test does
+not keep that test's exact assertion credited. A real cargo-mutants mutant on
+bytesize (`size * EB` to `size + EB`) survived while that credit read
+`exposed`.
 
 For a changed Rust field assignment, the producer may also account for uses
 of the owner itself (#16213). In a dependency-closed, single-source library with
@@ -834,7 +845,7 @@ three judged tests.
 
 ### Owners reached without a call ripr can place (#9442, #9443)
 
-A gap pairs an assertion with a call to the owner. Three source forms give
+A gap pairs an assertion with a call to the owner. Four source forms give
 ripr no such call although the test's oracle is real, and each used to read
 `weakly_exposed`. `indirect_owner::withhold_indirect_owner_gap` withholds a
 `weakly_exposed` or `reachable_unrevealed` finding with no `static_limit_kind`
@@ -875,11 +886,37 @@ under `rust_indirect_owner_call_unresolved`:
   keeps the limit, as does any scan containing `include!` or a `#[path]` module,
   whose unseen text may invoke the macro. This is not general name resolution or
   macro expansion (#10162).
+- **blanket impl hop** (#6732): the owner is a trait-impl method
+  (`impl Render for f64 { fn render .. }`), and a related test that never
+  spells the owner's name calls a blanket entry (`impl<T: Render> ToText for
+  T`, also `&T`) whose body calls the owner on `self`, on a receiver that
+  resolves to the owner's `Self`. Reach is established, but the owner pin
+  does not read a trait-impl owner behind such an entry, so the finding is
+  limited rather than left as a weak gap. The hop is reach only when the
+  bound is the owner's trait spelled as one bare name, the owner impl, the
+  blanket entry and that trait's only declaration share one module (so the
+  bare name cannot be an import of another crate's trait), no second trait
+  of either name is declared or named by another impl, and no function other
+  than the entry and its trait's own declaration shares the entry method's
+  name (a concrete `impl ToText for f64` is what Rust runs, and an unrelated
+  trait's method matches the same spelling). Symbol ids carry no fn-body
+  scope and a macro-generated impl is not indexed, so a trait declared inside
+  a function body or a generated concrete impl is a known reading limit; it
+  can only withhold a gap, never credit one. A
+  module-qualified or differently parameterised bound, a generic free helper
+  (`fn text_of<T: Render>(x: &T)`) and a call on another receiver type are not
+  the hop and keep the ordinary reading. A blanket test is judged even beside
+  a test that calls the owner by name: that direct assertion can be weak while
+  the blanket test discriminates, so it cannot establish a gap for the
+  combined test set; a direct-only test set keeps its gap.
 - **generated owner**: the changed line lies in no function of its file and the
   changed expression is an item-position macro invocation
-  (`def_add!(add_five, 2 + 3);`). The definition the macro emits is not source
-  ripr reads, so a related test's assertion cannot be paired with the changed
-  value.
+  (`def_add!(add_five, 2 + 3);`). No function fact covers the invocation, so a
+  related test's assertion cannot be paired with the changed value. When both
+  the new invocation and the old one (the probe's `before` text read against
+  the same definition) fit the bounded expansion below, ripr reads the
+  function the macro defines and the advice says so; the finding stays
+  withheld under the same limit (#9478).
 - **executor-wrapped call**: the owner is an `async fn`, and a related
   `direct_owner_call` test passes the owner call as the only argument of
   `block_on(..)`, written as a path (`futures::executor::block_on`) or as a
@@ -891,6 +928,37 @@ under `rust_indirect_owner_call_unresolved`:
   assertion reads the helper's result, and only a helper RIPR-SPEC-0197
   verifies as a poll-to-completion loop is followed to the future's output
   (#9478); every other helper leaves the finding limited rather than credited.
+
+#### Bounded expansion of a same-file owner macro (#9478)
+
+`syntax::generated_owner_macros` expands exactly one shape and refuses every
+other, so an unread definition never becomes a function fact:
+
+- the invocation is at item position, on one line, has no attribute and names
+  the macro by a plain identifier; an invocation inside another macro's tokens
+  is not an item and is never read;
+- the definition is the only `macro_rules!` (or `macro`) of that name in the
+  file, no `use` in the file imports the name, and it sits directly in the
+  file or an inline module, before the invocation and in a scope that encloses
+  it. Neither it nor an enclosing item carries an attribute that could drop or
+  rewrite it; `#[macro_export]` refuses too, since an exported macro can be
+  invoked elsewhere with other arguments;
+- the definition has exactly one arm, a matcher of comma-separated
+  `$name:fragment` metavariables, and a transcriber with no repetition
+  `$( .. )`, no `$crate`, no comment and no macro call;
+- every argument fits its fragment as ripr reads it (`ident`, `literal`,
+  `expr`, single-token `tt`, `block`), with no trailing comma and no macro call
+  or comment in the arguments;
+- the substituted text parses cleanly as exactly one `fn` item with no
+  attribute, a body and a declared return type.
+
+The expansion is rendered on one line, so `facts::macro_generated_owners` can
+pin the resulting function fact (its calls, returns and literals included) to
+the invocation line. The fact is never registered in the index: probe
+ownership, call identity, item nesting and rival-definition readers keep
+seeing no function at the invocation, which is the fail-closed reading. Only a
+caller that asks for the generated owner of one changed line gets it, with its
+macro name.
 
 These forms are limited, not credited: crediting an unresolved iterator path,
 an executor's return evaluated without a verified poll loop, or a macro-generated
@@ -1417,7 +1485,7 @@ test is not read as an oracle.
   their `any`/`all` forms reads `exposed` like the ungated control, while a
   positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
   `not(any(wasm32, unix))`, and a Cargo configuration that sets or may set
-  `[build] target` do not.
+  `[build] target` (an `include` of another file among them, #17877) do not.
 - `native_host_compiled_out_items.rs` pins the positive form (#17829): a
   wasm-only `use .. as test` and a wasm-only item macro read `exposed` like
   the file without them, while the same lines ungated, under `cfg(unix)`, a
@@ -1688,10 +1756,17 @@ precedence over a competing field-snapshot witness. The existing genuine
 selection remain unchanged, including its all-concrete-stage case.
 
 `crates/ripr/tests/indirect_owner_limit.rs` (function value, pointer binding,
-local and known executors, item macro, inert-macro, `cfg_attr` and
-trailing-comment controls) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
+local and known executors, item macro, expandable item macro and its second-arm,
+repetition and `#[macro_export]` controls, inert-macro, `cfg_attr` and
+trailing-comment controls), `syntax::generated_owner_macros::tests` (every
+refusal of the bounded expansion) and `facts::macro_generated_owners::tests`
+(line pinning and the old side) and `cfg_predicates::tests::cfg_attr_introduces_test_only_under_a_predicate_known_true`.
 
 Fixtures: `gap_withheld_feature_gated_test`, `gap_kept_ignored_test`.
+
+The blanket-impl-hop controls (#6732) are also in
+`crates/ripr/tests/indirect_owner_limit.rs`; the blanket identity unit
+controls are in `classify/transitive_reach.rs` tests.
 
 `crates/ripr/tests/typescript_truncated_discovery.rs` (a finished walk keeps
 `no_static_path`; a truncated walk withholds it, names the cap, keeps the changed
@@ -1741,6 +1816,9 @@ and `crates/ripr-contract/src/domain/probe.rs::tests::stop_reason_glosses_are_cl
   rule (#9441).
 - `crates/ripr/src/analysis/classify/indirect_owner.rs` owns the
   indirect-owner decision.
+- `crates/ripr/src/analysis/syntax/generated_owner_macros.rs` owns the bounded
+  owner-macro expansion and `crates/ripr/src/analysis/facts/macro_generated_owners.rs`
+  the synthetic owner fact pinned to the invocation (#9478).
 - `crates/ripr/src/analysis/classify/unpolled_future.rs` owns the
   never-polled future decision (#13702).
 - `crates/ripr/src/analysis/classify/unowned_literal.rs` owns the

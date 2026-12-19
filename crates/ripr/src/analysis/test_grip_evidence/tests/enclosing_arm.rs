@@ -408,7 +408,10 @@ fn a_should_panic_test_credits_no_arm() -> Result<(), String> {
     for evidence in [&full, &compact] {
         assert_eq!(evidence.activate.state, StageState::Unknown, "{evidence:?}");
     }
-    assert_eq!(class, [SeamGripClass::ActivationUnknown; 2]);
+    // The bare `#[should_panic]` settles the outcome on both versions, so
+    // the grip reads no oracle from its pins and the seam reads as `check`
+    // reads it (#19756).
+    assert_eq!(class, [SeamGripClass::ReachableUnrevealed; 2]);
     Ok(())
 }
 

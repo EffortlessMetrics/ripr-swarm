@@ -85,18 +85,38 @@ Three wrong outcomes follow:
 
 For a changed `match_arm` probe, activation collects every related test's
 owner calls whose scrutinee is a parameter of the owner (or, by decision 6,
-one integer `/` or `%` of it by a literal), not shadowed or reassigned
-before the `match`. Each call is either resolved (its argument is
+one integer `/` or `%` of it by a literal), or a tuple of two or more
+distinct plain parameters (`match (a, b)`, #17419), not shadowed or
+reassigned before the `match`. Each call is either resolved (its argument is
 statically resolved, below) or unresolved; an unresolved call is kept as a
 blocker, never dropped. A resolved call **provably selects** an arm when, in
 source order,
 every earlier arm provably does not match the argument and that arm provably
 does.
 
+For a tuple scrutinee the call's input is the tuple of the arguments at
+those parameter positions, and a tuple alternative is judged component by
+component: it matches when every component provably matches, does not match
+when some component provably does not, and is otherwise unknown. An arity
+difference, or a component that cannot be read, stays unknown. A
+component has no scrutinee type, so an input component reads only as a
+literal or as the prelude's `Some`, `None`, `Ok` or `Err`; another bare
+name (`Zero`, `Make(1)`) may be a test-side constant or function and
+cannot be read. A tuple that
+repeats a parameter, names `self`, a field, a call or one element is not
+read as a tuple scrutinee, and its arms stay unknown.
+A tuple scrutinee's calls are read only in a test file whose bare
+assertion macros its own parse can see: the owner's crate-root file or a
+direct `tests/<target>.rs` root, with no composition provenance (the rule the
+#1714 tuple witness already applies). A call in a child module file may
+assert through a parent's `assert_eq!`, so it selects no arm there.
+
 Provable matching is defined for this pattern grammar and no other:
 
-- integer, char, bool and string literals;
-- integer ranges with literal bounds (`a..=b`, `a..b`, `..=b`, `a..`);
+- integer, char, bool and string literals, and ASCII byte literals, which
+  are their `u8` value (`b'a'` is `97`; #18957);
+- integer ranges with integer or byte literal bounds (`a..=b`, `a..b`,
+  `..=b`, `a..`, `b'a'..=b'z'`);
 - enum variant paths, qualified (`Kind::A`) or bare imported, including the
   prelude constructors `Some`, `None`, `Ok` and `Err`;
 - tuple-variant and tuple patterns whose subpatterns are in this grammar,
@@ -430,8 +450,9 @@ Implemented:
 
 Not yet implemented (each reads as not provable):
 
-- char ranges, path-bounded ranges, tuple patterns, refutable payload
-  subpatterns and `@`;
+- char ranges, path-bounded ranges, tuple patterns against any scrutinee
+  other than a tuple of distinct plain parameters, refutable payload
+  subpatterns other than literal entries (#17419) and `@`;
 - arguments resolved through an immutable `let` in the test;
 - credit through a `let` binding of the call (RIPR-SPEC-0186 pairing).
 
@@ -558,6 +579,20 @@ implies but does not spell out:
   evaluates (`A => bonus + 11`) keeps its reading. Which branch a call takes
   is not evaluated, so a call that does take the changed branch is also left
   unconfirmed.
+- The same holds when the changed part of the one-line body sits inside a
+  value-collapsing step (`A => cap.min(10)` to `cap.min(11)`; the steps are
+  those of RIPR-SPEC-0197, #17872): a small `cap` returns `cap` on both
+  versions, so no assertion confirms that arm (#17871). The arm is not
+  evaluated, so a call that does separate the versions is also left
+  unconfirmed.
+- A diff that rewrites the arm's whole one-line body keeps the arm's
+  reading, except where the old body reappears whole in a part of the new
+  body that the arm does not evaluate on every run (`A => 7` to
+  `A => if strict { 7 } else { 21 }`, or to `fallback.unwrap_or(7)`)
+  (#19182): a run through that part returns the old value on both versions,
+  so no assertion confirms that arm. The old text is matched as a whole
+  sub-expression, not by value, so `A => 7` to `A => if strict { 3 + 4 }
+  else { 21 }` keeps its reading; that is a known limit.
 - the read macros (`assert_eq!`, `println!`, `dbg!`, ...) are trusted by
   name, so the unselected arm is not named when the workspace defines,
   imports or may glob in another macro under a name that the owner, a
@@ -601,7 +636,7 @@ implies but does not spell out:
 - Except the bounded direct-record field input described below, no scrutinee
   that is not a direct owner parameter (fields, method results,
   computed tuples), except decision 6's single integer `/` or `%` by a
-  literal.
+  literal and a tuple of two or more distinct plain parameters (#17419).
 - No exhaustiveness checking beyond source-order first match.
 - No change to RIPR-SPEC-0164 helper transfer, which keeps its own refusals.
 - No new probe family, class, `static_limit_kind` or schema field.
@@ -662,7 +697,9 @@ the diff changes `None => 1` to `None => 0`.
 - `fixtures/match_arm_result_method_tail_not_credited`,
   `fixtures/match_arm_let_bound_returned_bare_credited` (#12143)
 - `fixtures/match_arm_selected_untaken_inner_branch_control`,
-  `fixtures/match_arm_selected_whole_body_edit_credited` (#17871)
+  `fixtures/match_arm_selected_whole_body_edit_credited`,
+  `fixtures/match_arm_selected_collapsing_body_step_control` (#17871)
+- `fixtures/match_arm_selected_kept_value_branch_control` (#19182)
 - `fixtures/match_arm_blind` (example 1, with the arm added rather than
   changed; the expected result is the same)
 - `fixtures/match_arm_selected_credit` (example 2, with the arm added)
