@@ -5,6 +5,7 @@ tests = [
   "crates/ripr/src/analysis/classify/reveal/tests.rs::compared_side_wrapping_an_owner_helper_is_owner_dependent",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::a_len_helper_compare_before_a_later_assertion_is_not_withheld",
   "crates/ripr/src/analysis/classify/reveal/tests.rs::identically_wrapped_operands_are_judged_unwrapped",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::test_last_assertion_uses_line_and_text_not_pointer_identity",
 ]
 code = [
   "crates/ripr/src/analysis/classify/reveal.rs",

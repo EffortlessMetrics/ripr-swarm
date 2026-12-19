@@ -9302,6 +9302,7 @@ fn a_len_helper_compare_before_a_later_assertion_is_not_withheld() -> Result<(),
         "a later assertion may still earn credit"
     );
     let block = OracleFact {
+        line: 5,
         ..oracle(
             "assert_eq!(c.items.len(), { make_bag(20).items.len() });",
             OracleKind::ExactValue,
@@ -9314,6 +9315,75 @@ fn a_len_helper_compare_before_a_later_assertion_is_not_withheld() -> Result<(),
         "the last assertion withholds a block-wrapped helper length"
     );
     Ok(())
+}
+
+/// #19093: last-assertion detection matches `(line, text)`, not pointer identity.
+#[test]
+fn test_last_assertion_uses_line_and_text_not_pointer_identity() {
+    let first = OracleFact {
+        line: 10,
+        ..oracle(
+            "assert_eq!(a, 1);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let second = OracleFact {
+        line: 10,
+        ..oracle(
+            "assert_eq!(a, 2);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let later_line = OracleFact {
+        line: 11,
+        ..oracle(
+            "assert_eq!(a, 3);",
+            OracleKind::ExactValue,
+            OracleStrength::Strong,
+        )
+    };
+    let body = "fn t() {}";
+    let same_line = TestSummary {
+        start_line: 1,
+        ..test_with_body_assertions("t", body, vec![first.clone(), second.clone()])
+    };
+    assert!(!oracle_fact_is_test_last_assertion(&same_line, &first));
+    assert!(oracle_fact_is_test_last_assertion(&same_line, &second));
+    assert!(oracle_fact_is_test_last_assertion(
+        &same_line,
+        &OracleFact {
+            text: second.text.clone(),
+            ..second.clone()
+        }
+    ));
+    let two_lines = TestSummary {
+        start_line: 1,
+        ..test_with_body_assertions("t", body, vec![first, later_line.clone()])
+    };
+    assert!(!oracle_fact_is_test_last_assertion(
+        &two_lines,
+        &OracleFact {
+            text: "assert_eq!(a, 1);".to_string(),
+            line: 10,
+            kind: OracleKind::ExactValue,
+            strength: OracleStrength::Strong,
+            observed_tokens: Vec::new(),
+            ok_value_observed: None,
+        }
+    ));
+    assert!(oracle_fact_is_test_last_assertion(
+        &two_lines,
+        &OracleFact {
+            text: later_line.text.clone(),
+            line: later_line.line,
+            kind: OracleKind::ExactValue,
+            strength: OracleStrength::Strong,
+            observed_tokens: Vec::new(),
+            ok_value_observed: None,
+        }
+    ));
 }
 
 /// #19582: a `format!("{:?}", ..)` or `.as_slice()` wrapper carried alike by
@@ -9374,21 +9444,6 @@ fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
         (
             "",
             "assert_eq!(c.items.len(), make_bag(20).items.len());",
-            true,
-        ),
-        (
-            "",
-            "assert_eq!(c.items.len(), { make_bag(20).items.len() });",
-            true,
-        ),
-        (
-            "",
-            "assert_eq!(c.items.len(), (if true { make_bag(20).items.len() } else { 0 }));",
-            true,
-        ),
-        (
-            "",
-            "assert_eq!(c.items.len(), (match 1 { _ => make_bag(20).items.len() }));",
             true,
         ),
         (

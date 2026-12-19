@@ -822,6 +822,23 @@ fn collection_observer_confirms(
     ) && binding_reaches(test, assertion, receiver)
 }
 
+/// #19658 / #19093: whether `assertion` is the test's last oracle row.
+/// Matched by `(line, text)` so callers may pass a clone not borrowed from
+/// `test.assertions`. On the maximum line, only the last vector entry counts;
+/// earlier same-line rows are not last.
+fn oracle_fact_is_test_last_assertion(test: &TestSummary, assertion: &OracleFact) -> bool {
+    let Some(max_line) = test.assertions.iter().map(|row| row.line).max() else {
+        return false;
+    };
+    if assertion.line < max_line {
+        return false;
+    }
+    test.assertions
+        .iter()
+        .rfind(|row| row.line == max_line)
+        .is_some_and(|tail| tail.line == assertion.line && tail.text == assertion.text)
+}
+
 /// #19097: whether a side of a whole-collection comparison may have been
 /// written by the owner out of sight, so the comparison cannot tell the
 /// changed write apart: two equivalent owner-fed histories, a side built by
@@ -943,9 +960,7 @@ fn field_collection_compared_side_owner_dependent(
                 _ => None,
             }
             .filter(|(_, other)| !binding_read(other));
-            let is_last_assertion = !test.assertions.iter().any(|other_assertion| {
-                other_assertion.line >= assertion.line && !std::ptr::eq(other_assertion, assertion)
-            });
+            let is_last_assertion = oracle_fact_is_test_last_assertion(test, assertion);
             if let Some((owner_operand, other)) = owner_other
                 && !independence.compared_operand_independent(other)
             {
@@ -1022,11 +1037,7 @@ fn field_collection_wrapped_side_owner_dependent(
     // versions apart then earns nothing on its own, so withholding this
     // assertion would lower a test that notices the change. Only the test's
     // last assertion is withheld.
-    if test
-        .assertions
-        .iter()
-        .any(|other| other.line >= assertion.line && !std::ptr::eq(other, assertion))
-    {
+    if !oracle_fact_is_test_last_assertion(test, assertion) {
         return false;
     }
     // A module-qualified call (`other::make_bag(20)`) may name another
