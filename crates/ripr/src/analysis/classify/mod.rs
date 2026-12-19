@@ -297,6 +297,7 @@ pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
+pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
 pub(crate) use reveal::compares_value_with_its_own_copy;
 pub(in crate::analysis) use reveal::is_inline_expect_snapshot;
 pub(in crate::analysis) use reveal::unconditional_owner_insert_field;
@@ -314,8 +315,8 @@ pub(in crate::analysis) use reveal::{
     predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    assertion_shares_only_constant_names, only_proximity_oracles, reveal_outcome,
-    test_body_shadows_owner,
+    assertion_shares_only_constant_names, file_imports_foreign_callee_name, file_use_statements,
+    only_proximity_oracles, reveal_outcome, test_body_shadows_owner, use_statement_binds_name,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;

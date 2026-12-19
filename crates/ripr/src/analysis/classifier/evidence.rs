@@ -766,6 +766,7 @@ impl ClassifiedProbeEvidence {
                     ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
                 receiver_constructors: receiver_constructors.as_ref(),
+                index: context.index,
             },
             owner_has_other_callers,
             assertion_rebinding,
