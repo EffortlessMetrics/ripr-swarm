@@ -30,6 +30,12 @@ fn a_store_rebound_before_any_read_is_unread() -> Result<(), String> {
     // A docstring, a comment and unrelated lines between do not matter.
     let source = "def respond(flag):\n    \"\"\"Respond.\"\"\"\n    code = 21  # tuned\n    other = flag\n    # code is reset below\n    code = 7\n    return {\"stable\": code, \"o\": other}\n";
     assert!(rebound(source, 3, "    code = 20  # tuned")?);
+    // A plain name, literals with operators and a `#` inside a string value
+    // still count as inert.
+    let source = "def respond(flag):\n    code = flag\n    code = \"#7\"\n    return code\n";
+    assert!(rebound(source, 2, "    code = None")?);
+    let source = "def respond(flag):\n    code = 2 * 10 + 1\n    code = 7\n    return code\n";
+    assert!(rebound(source, 2, "    code = \"a\" + \"b\"")?);
     Ok(())
 }
 
@@ -131,6 +137,36 @@ fn any_read_or_unsure_shape_keeps_the_credit() -> Result<(), String> {
             "def respond(flag):\n    code = 21\n    code = 7\n    return code\n",
             2,
             "    other = 20",
+        ),
+        (
+            "a # inside a string hides no read",
+            "def respond(flag):\n    code = 21\n    msg = \"#\" + str(code)\n    code = 7\n    return msg\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "rebinding reads the name after a # in a string",
+            "def respond(flag):\n    code = 21\n    code = \"#\" + code\n    return code\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "yield value",
+            "def respond(flag):\n    code = yield\n    code = 7\n    return code\n",
+            2,
+            "    code = 20",
+        ),
+        (
+            "await value",
+            "async def respond(flag):\n    code = await flag\n    code = 7\n    return code\n",
+            2,
+            "    code = await other",
+        ),
+        (
+            "operator beside a name",
+            "def respond(flag):\n    code = flag + 1\n    code = 7\n    return code\n",
+            2,
+            "    code = flag + 2",
         ),
         (
             "semicolon statement",

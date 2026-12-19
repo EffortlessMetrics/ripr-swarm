@@ -9,9 +9,9 @@
 //! - the changed line and its old line are both `NAME = VALUE` for the same
 //!   plain name, written as a statement of the owner's own body (not inside
 //!   a branch, loop, `try` or `with`), with no `;`;
-//! - both values are inert: names, numbers, plain string literals and the
-//!   operators `+ - * < > = !` with spaces, so evaluating either one cannot
-//!   raise, call code or yield;
+//! - both values are inert: one plain name, or numbers, plain string
+//!   literals, `True`, `False` and `None` joined by `+ - * < > = !`, so
+//!   evaluating either one cannot raise, call code or yield;
 //! - the owner declares the name neither `global` nor `nonlocal`, holds no
 //!   nested `def`, `class` or `lambda` (a closure could read the name when
 //!   called), no `locals()`, `vars(`, `eval(` or `exec(`, and no line where
@@ -119,11 +119,18 @@ fn is_identifier(text: &str) -> bool {
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
 }
 
-/// A value whose evaluation cannot raise, call code or yield: names,
-/// numbers, plain quoted strings and `+ - * < > = !` operators.
+/// A value whose evaluation cannot raise, call code or yield: one plain
+/// name, or numbers, plain quoted strings, `True`, `False` and `None`
+/// joined by `+ - * < > = !`. An operator beside a name could run a dunder
+/// method of whatever the name holds, and a keyword (`yield`, `await`,
+/// `lambda`, `not`) suspends or runs code, so neither counts (#19856
+/// review).
 fn inert(value: &str) -> bool {
     let mut quote: Option<char> = None;
     let mut previous = ' ';
+    let mut word = String::new();
+    let mut names = 0usize;
+    let mut operators = false;
     for c in value.chars() {
         match quote {
             Some(open) => {
@@ -134,25 +141,58 @@ fn inert(value: &str) -> bool {
                     quote = None;
                 }
             }
+            None if c.is_ascii_alphanumeric() || c == '_' => word.push(c),
             None => {
-                if c == '"' || c == '\'' {
-                    // A prefixed string (`f"..."`, `b'..'`) runs or changes
-                    // type; only a bare literal counts.
-                    if previous.is_ascii_alphanumeric() || previous == '_' {
-                        return false;
-                    }
-                    quote = Some(c);
-                } else if !(c.is_ascii_alphanumeric()
-                    || matches!(c, '_' | ' ' | '+' | '-' | '*' | '<' | '>' | '=' | '!'))
+                // A prefixed string (`f"..."`, `b'..'`) runs or changes
+                // type; only a bare literal counts.
+                if (c == '"' || c == '\'') && (previous.is_ascii_alphanumeric() || previous == '_')
                 {
+                    return false;
+                }
+                if !finish_word(&mut word, &mut names) {
+                    return false;
+                }
+                if c == '"' || c == '\'' {
+                    quote = Some(c);
+                } else if matches!(c, '+' | '-' | '*' | '<' | '>' | '=' | '!') {
+                    operators = true;
+                } else if c != ' ' {
                     return false;
                 }
             }
         }
         previous = c;
     }
-    quote.is_none() && !value.contains("**")
+    quote.is_none()
+        && finish_word(&mut word, &mut names)
+        && !value.contains("**")
+        && (names == 0 || names == 1 && !operators)
 }
+
+/// Ends one word of a value: a number, `True`, `False` or `None` is a
+/// literal, another keyword refuses the value, and anything else is a name.
+fn finish_word(word: &mut String, names: &mut usize) -> bool {
+    let ok = if word.is_empty()
+        || word.starts_with(|c: char| c.is_ascii_digit())
+        || matches!(word.as_str(), "True" | "False" | "None")
+    {
+        true
+    } else if PYTHON_KEYWORDS.contains(&word.as_str()) {
+        false
+    } else {
+        *names += 1;
+        true
+    };
+    word.clear();
+    ok
+}
+
+const PYTHON_KEYWORDS: [&str; 35] = [
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
+    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
+    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+    "with", "yield",
+];
 
 /// A line that could read the name some way the scan does not see.
 fn opaque_line(text: &str, name: &str) -> bool {
@@ -168,10 +208,28 @@ fn opaque_line(text: &str, name: &str) -> bool {
         || text.matches("'''").count() % 2 == 1
 }
 
-/// The line without its comment and surrounding space. A `#` inside a string
-/// ends the code early, which only hides text and so only withholds.
+/// The line without its comment and surrounding space. Only a `#` outside
+/// quotes starts a comment, so a `#` inside a string hides no read of the
+/// name (#19856 review); an unterminated quote keeps the rest of the line.
 fn code(line: &str) -> &str {
-    line.split('#').next().unwrap_or("").trim()
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, c) in line.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == open {
+                quote = None;
+            }
+        } else if c == '#' {
+            return line.get(..index).unwrap_or(line).trim();
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+        }
+    }
+    line.trim()
 }
 
 fn balanced(statement: &str) -> bool {

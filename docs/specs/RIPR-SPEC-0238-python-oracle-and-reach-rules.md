@@ -1285,12 +1285,13 @@ that the owner rebinds before any read (`code = 20` to `code = 21`, then
 `code = 7` and `return {"stable": code}`) reaches no result, so no branch
 that reads the call's result credits it (#18742). The proof is narrow and
 fails open to the existing credit: the old and new lines store inert values
-(names, numbers, plain strings, `+ - *` and comparisons) into the same name as
+(one plain name, or literals joined by `+ - *` and comparisons, never a
+keyword such as `yield` or `await`) into the same name as
 a statement of the owner's own body; the owner declares the name neither
 `global` nor `nonlocal` and holds no nested `def`, `class` or `lambda`, no
 `locals()`, `vars(`, `eval(` or `exec(`, and no multi-line string; and the
-first later line that mentions the name rebinds it at the same depth, on one
-line, without reading it. A free-function owner's identity, delta-token and
+first later line that mentions the name (a `#` inside a string is not a
+comment) rebinds it at the same depth, on one line, without reading it. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
