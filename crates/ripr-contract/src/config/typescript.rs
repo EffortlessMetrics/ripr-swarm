@@ -189,7 +189,7 @@ pub fn is_typescript_root_scripts_path(path: &Path) -> bool {
         .filter(|component| !matches!(component, std::path::Component::CurDir));
     let first_is_scripts = matches!(
         normal.next(),
-        Some(std::path::Component::Normal(name)) if name.to_str() == Some(TYPESCRIPT_ROOT_SCRIPTS_DIR)
+        Some(std::path::Component::Normal(name)) if name == TYPESCRIPT_ROOT_SCRIPTS_DIR
     );
     first_is_scripts && normal.next().is_some()
 }
