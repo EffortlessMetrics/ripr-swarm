@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{plain_internal_wording, plain_static_limit, strip_state_token_prefix};
 
 #[test]

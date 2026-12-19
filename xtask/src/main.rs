@@ -35,6 +35,7 @@ mod check_fast_selector;
 mod cli_exit_contract;
 mod command;
 pub mod convergence;
+mod corpus_identity;
 mod covered_by_reach;
 mod dispatch;
 mod dogfood;
@@ -56,6 +57,7 @@ mod release_authority;
 mod release_crates_io_transaction;
 mod release_github_transaction;
 mod source_package_contents;
+mod source_traceability;
 // #4544: one definition of the gap `source_subject` contract, shared with the
 // ripr crate's LSP validator without widening ripr's public API.
 mod current_state;
@@ -151,6 +153,8 @@ mod version;
 mod windows_advisory;
 mod windows_advisory_acl_evidence;
 mod windows_advisory_file_policy_evidence;
+#[cfg(test)]
+mod windows_advisory_fixture_denominator;
 mod windows_advisory_run;
 
 use command::{
@@ -279,7 +283,8 @@ pub(crate) use evidence_promotion::{
     validate_evidence_promotion_honesty_corpus_at, write_evidence_promotion_external_report,
 };
 pub(crate) use evidence_promotion::{
-    check_evidence_promotion_honesty, validate_evidence_promotion_honesty_corpus,
+    check_evidence_promotion_honesty, recapture_honesty_report,
+    validate_evidence_promotion_honesty_corpus,
 };
 pub(crate) use evidence_quality::{
     EVIDENCE_QUALITY_TREND_PREVIOUS_ARTIFACT_UNAVAILABLE, audit_evidence_class_work_queue,
@@ -352,7 +357,7 @@ use policy::{
     check_release_targets, check_static_language, check_text_encoding, check_user_text,
     check_workflows, qualify_python_wheelhouse,
 };
-use public_api_surface::public_api_surface;
+use public_api_surface::{parse_public_api_allowlist, public_api_surface, public_api_violations};
 #[cfg(test)]
 use repo_readiness::{PrReadyStep, pr_ready_next_action};
 use repo_readiness::{
@@ -6895,7 +6900,7 @@ fn check_spec_format() -> Result<(), String> {
     )
 }
 
-const SPECS_USAGE: &str = "usage: cargo xtask specs next | fixture-links RIPR-SPEC-NNNN | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
+const SPECS_USAGE: &str = "usage: cargo xtask specs next | fixture-links RIPR-SPEC-NNNN | source-links RIPR-SPEC-NNNN | maintenance --as-of YYYY-MM-DD [--json] [--receipts <dir>] | digest --as-of YYYY-MM-DD [--json] [--receipts <dir>] | close --spec RIPR-SPEC-NNNN --disposition <label> --as-of YYYY-MM-DD --reviewed-by <identity> [--waived-until YYYY-MM-DD] [--detail <text>]";
 
 fn specs(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
@@ -6903,11 +6908,16 @@ fn specs(args: &[String]) -> Result<(), String> {
             println!("{}", next_spec_id(Path::new("."))?);
             Ok(())
         }
-        Some("fixture-links") => {
+        Some(kind @ ("fixture-links" | "source-links")) => {
             let [_, id] = args else {
                 return Err(SPECS_USAGE.to_string());
             };
-            print!("{}", fixture_traceability::fragment(id)?);
+            let fragment = if kind == "fixture-links" {
+                fixture_traceability::fragment(id)?
+            } else {
+                source_traceability::fragment(id)?
+            };
+            print!("{fragment}");
             Ok(())
         }
         Some("maintenance") => reports::spec_maintenance(&args[1..]),
@@ -7601,6 +7611,31 @@ fn acceptance_list_item(line: &str) -> Option<&str> {
         .then(|| rest.trim_start_matches([' ', '\t']))
 }
 
+// An inline example such as the literal comment opener in RIPR-SPEC-0279
+// must not hide the remaining sections. Only a matching backtick run closes
+// a span. An unmatched run is ordinary text.
+fn spec_comment_start(line: &str) -> Option<usize> {
+    let mut rest = line;
+    while let Some(start) = rest.find("<!--") {
+        let Some(open) = rest[..start].find('`') else {
+            return Some(line.len() - rest.len() + start);
+        };
+        let after = rest[open..].trim_start_matches('`');
+        let width = rest.len() - open - after.len();
+        let mut tail = after;
+        rest = after;
+        while let Some(close) = tail.find('`') {
+            let run = &tail[close..];
+            tail = run.trim_start_matches('`');
+            if run.len() - tail.len() == width {
+                rest = tail;
+                break;
+            }
+        }
+    }
+    None
+}
+
 fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
     let mut fence: Option<(char, usize)> = None;
     let mut comment = false;
@@ -7621,7 +7656,11 @@ fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
         }
         if !comment
             && fence_indent <= 3
-            && (fence_text.starts_with("```") || fence_text.starts_with("~~~"))
+            // A backtick fence cannot have backticks in its info string.
+            // The indented inline examples in RIPR-SPEC-0279 are code spans.
+            && (fence_text.starts_with("~~~")
+                || (fence_text.starts_with("```")
+                    && !fence_text.trim_start_matches('`').contains('`')))
         {
             let delimiter = if fence_text.starts_with('`') {
                 '`'
@@ -7643,7 +7682,7 @@ fn visible_spec_lines(text: &str) -> impl Iterator<Item = String> + '_ {
                 };
                 comment = false;
                 remainder = &remainder[end + 3..];
-            } else if let Some(start) = remainder.find("<!--") {
+            } else if let Some(start) = spec_comment_start(remainder) {
                 visible.push_str(&remainder[..start]);
                 comment = true;
                 remainder = &remainder[start + 4..];
@@ -7901,6 +7940,27 @@ fn is_ascii_digits(value: &str) -> bool {
 /// here instead of editing the shared `.ripr/traceability.toml` arrays that
 /// every PR otherwise appends to.
 const TRACEABILITY_FRAGMENT_DIR: &str = ".ripr/traceability.d";
+
+fn trace_behavior_for_links(spec: &str) -> Result<TraceBehavior, String> {
+    if !is_spec_id(spec) {
+        return Err(format!("expected RIPR-SPEC-NNNN, got `{spec}`"));
+    }
+    let (behaviors, violations) =
+        load_traceability_behaviors(Path::new(".ripr/traceability.toml"))?;
+    if !violations.is_empty() {
+        return Err(violations.join("\n"));
+    }
+    let mut matching = behaviors
+        .into_iter()
+        .filter(|entry| entry.id.as_deref() == Some(spec));
+    let behavior = matching
+        .next()
+        .ok_or_else(|| format!("no registered behavior for {spec}"))?;
+    if matching.next().is_some() {
+        return Err(format!("multiple behaviors declare {spec}"));
+    }
+    Ok(behavior)
+}
 
 /// The base manifest plus every fragment, with `[[extend]]` entries folded
 /// into the behavior they name. An `[[extend]]` whose id no behavior carries
@@ -14883,7 +14943,10 @@ fn check_workspace_shape() -> Result<(), String> {
             ));
         }
     }
-    for file in tracked_files()? {
+    let tracked = tracked_files()?;
+    // #17737: a source file no module tree reaches never compiles.
+    violations.extend(policy::unreached_sources::violations(&tracked)?);
+    for file in tracked {
         if !file.ends_with("Cargo.toml") {
             continue;
         }
@@ -14945,6 +15008,9 @@ fn check_architecture() -> Result<(), String> {
 
     // #15193: ratchet against new inline test modules in the published crates.
     violations.extend(policy::inline_test_modules::violations(&files)?);
+
+    // #17707: lib test module files carry their RIPR_LIB_TEST_AREAS gate.
+    violations.extend(policy::lib_test_areas::violations(&files)?);
 
     // RIPR-SPEC-0087 §8 (issue #2028): repair-packet authority coupling guard.
     for file in &files {
@@ -15739,41 +15805,27 @@ mod repair_packet_authority_guard_tests {
 }
 
 fn check_public_api() -> Result<(), String> {
-    let allowed = read_public_api_allowlist("policy/public_api.txt")?;
+    let text = read_text_lossy(Path::new("policy/public_api.txt"))?;
     let actual = public_api_surface(Path::new("crates/ripr/src/lib.rs"), "ripr")?;
-    let allowed_set = allowed.iter().cloned().collect::<BTreeSet<_>>();
-    let actual_set = actual.iter().cloned().collect::<BTreeSet<_>>();
-    let mut violations = Vec::new();
-
-    for line in &actual {
-        if !allowed_set.contains(line) {
-            violations.push(format!(
-                "public API export is not allowlisted: {line}\n  update policy/public_api.txt only when this is an intentional public contract"
-            ));
-        }
-    }
-    for line in &allowed {
-        if !actual_set.contains(line) {
-            violations.push(format!(
-                "public API allowlist entry is no longer reachable from the ripr crate root: {line}"
-            ));
-        }
-    }
+    let violations = match parse_public_api_allowlist(&text) {
+        Ok(allowed) => public_api_violations(&allowed, &actual),
+        Err(violations) => violations,
+    };
 
     finish_policy_report(
         PolicyReportSpec {
             report_file: "public-api.md",
             check: "check-public-api",
-            why_it_matters: "The crate is the published product surface, so accidental public exports create compatibility expectations. This gate records every module-level `pub` item reachable from the crate root through `pub mod`, including items declared outside lib.rs (#3052). A `#[macro_export]` macro is recorded as `pub macro ripr::<name>` even when its declaring module is private, because Rust exports it at the crate root regardless of that module's visibility. It does not cover public struct fields, enum variants, trait items, or associated functions in `impl` blocks, and it does not resolve names: a `pub use` is recorded as the name it binds, and a glob re-export is recorded as a glob because a syntax walk cannot expand it.",
+            why_it_matters: "The crate is the published product surface, so accidental public exports create compatibility expectations. Every entry in policy/public_api.txt carries an explicit `# stable` (endorsed under docs/SEMVER.md) or `# unstable` (recorded, not endorsed) classification, and a public item without one fails here. This gate records every module-level `pub` item reachable from the crate root through `pub mod`, including items declared outside lib.rs (#3052). A `#[macro_export]` macro is recorded as `pub macro ripr::<name>` even when its declaring module is private, because Rust exports it at the crate root regardless of that module's visibility. It does not cover public struct fields, enum variants, trait items, or associated functions in `impl` blocks, and it does not resolve names: a `pub use` is recorded as the name it binds, and a glob re-export is recorded as a glob because a syntax walk cannot expand it.",
             fix_kind: FixKind::ReviewerDecisionRequired,
             recommended_fixes: &[
                 "Keep new implementation modules and items private unless they are part of the crate contract.",
-                "If the public export is intentional, update policy/public_api.txt and explain the contract in the PR.",
+                "If the public export is intentional, add it to policy/public_api.txt with an explicit ` # unstable` (recorded, not endorsed) or ` # stable` (endorsed; needs a maintainer decision recorded in docs/SEMVER.md) classification and explain the contract in the PR.",
                 "Prefer output DTOs and app APIs over exposing internal analyzer structures directly.",
                 "Avoid `pub use path::*`: the gate cannot expand a glob, so it records the glob itself.",
             ],
             rerun_command: "cargo xtask check-public-api",
-            exception_template: Some("pub const ripr::example::EXAMPLE"),
+            exception_template: Some("pub const ripr::example::EXAMPLE # unstable"),
         },
         &violations,
     )
@@ -15792,19 +15844,6 @@ fn workspace_members() -> Result<Vec<String>, String> {
         return parse_inline_array(raw_array);
     }
     Ok(Vec::new())
-}
-
-fn read_public_api_allowlist(path: &str) -> Result<Vec<String>, String> {
-    let mut entries = Vec::new();
-    let text = read_text_lossy(Path::new(path))?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        entries.push(trimmed.to_string());
-    }
-    Ok(entries)
 }
 
 fn read_pipe_records(path: &str, field_count: usize) -> Result<Vec<Vec<String>>, String> {
@@ -19194,7 +19233,7 @@ fn check_supply_chain() -> Result<(), String> {
         "- advisories, licenses, bans, and source registries are checked by `cargo-deny`.\n",
     );
     body.push_str(
-        "- duplicate dependency findings are warnings in `deny.toml` during baseline setup.\n\n",
+        "- a crate at two versions fails `bans` unless it is in the `deny.toml` skip baseline.\n\n",
     );
     body.push_str("Output:\n\n```text\n");
     if stdout.is_empty() && stderr.is_empty() {
@@ -23401,6 +23440,15 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
         );
     }
 
+    if matches!(
+        path,
+        "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts"
+            | "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts"
+    ) {
+        return Some(
+            "The #10760 CLI and MCP test analyzes the same TypeScript owner and test.for rows that Vitest executes. The Rust mcp_stdio target owns the replay.",
+        );
+    }
     if path.starts_with("fixtures/")
         && (path.ends_with(".ts")
             || path.ends_with(".tsx")
@@ -23410,6 +23458,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     {
         return Some(
             "Fixture workspaces may contain TypeScript / JavaScript / Python source as analyzed inputs for the Campaign 27 preview adapters (RIPR-SPEC-0027 / RIPR-SPEC-0028).",
+        );
+    }
+
+    if path.starts_with("fixtures/go-judged-corpus/input/") && path.ends_with(".go") {
+        return Some(
+            "The governed Go synthetic corpus must keep its subjects and tests as Go source: they are content-pinned, never executed inputs whose exact spans and tree hashes `cargo xtask check-fixture-contracts` validates (RIPR-SPEC-0414, #6545).",
         );
     }
 

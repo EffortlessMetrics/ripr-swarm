@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: an exact assertion on state a changed side-effect statement cannot write (for example `expect(log).toEqual([..])` while the edit deletes `audit(..)`, which never touches `log`) no longer reads the edit as `exposed`. It reads `weakly_exposed`; an assertion on the state the statement writes, directly or through a helper in the same file, stays `exposed` (#18059).

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 use super::*;
 use std::path::PathBuf;
 
@@ -161,7 +162,10 @@ fn limited_journey_mcp_preserves_shared_guidance_and_refusal() -> Result<(), Str
     ));
     let item = GapItem::from_finding(finding, &root)?;
     let expected = crate::output::next_step::reconcile_next_step(finding);
-    assert!(expected.contains("Tests cannot close this static-analysis limitation"));
+    assert!(
+        expected
+            .contains("Tests through the public API cannot close this static-analysis limitation")
+    );
     assert!(expected.contains("entry `outer` -> owner `inner`"));
     assert_ne!(
         finding.recommended_next_step.as_deref(),
@@ -2208,6 +2212,46 @@ fn gap_projection_keeps_an_out_of_root_file_stable() -> Result<(), String> {
     assert_eq!(item.file, expected);
     assert_eq!(item.list_summary["file"], expected.as_str());
     assert_eq!(item.evidence_core["location"]["file"], expected.as_str());
+    Ok(())
+}
+
+/// #19768: `changed_behavior.owner` is the probe owner without its path
+/// prefix on a finding without a canonical gap, and absent when the probe
+/// recorded none. (A canonical gap keeps its bytes: see below.)
+#[test]
+fn get_gap_names_the_probe_owner_in_changed_behavior() -> Result<(), String> {
+    let mut finding = finding()?;
+    finding.canonical_gap = None;
+    finding.probe.owner = Some(crate::domain::SymbolId("src/lru.ts::insert".to_string()));
+    let root = Path::new("repo");
+    let core = gap_evidence_core(&finding, "gap:test:1", root, &ready_readiness())?;
+    if core["changed_behavior"]["owner"] != "insert" {
+        return Err(format!("owner not named: {}", core["changed_behavior"]));
+    }
+    // A canonical gap names its owner in `causal_attribution`; its evidence
+    // bytes (and so its digest and snapshot id) stay as they were.
+    let mut canonical = finding.clone();
+    canonical.canonical_gap = Some(crate::domain::FindingCanonicalGap {
+        id: "gap:rust:src/lib.rs:insert:predicate_boundary:predicate:x==1".to_string(),
+        language: "rust".to_string(),
+        file: "src/lib.rs".to_string(),
+        owner: "insert".to_string(),
+        behavior_kind: "predicate_boundary".to_string(),
+        probe_kind: "predicate".to_string(),
+        normalized_discriminator: "x==1".to_string(),
+    });
+    let core = gap_evidence_core(&canonical, "gap:test:1", root, &ready_readiness())?;
+    if core["changed_behavior"].get("owner").is_some() {
+        return Err(format!(
+            "canonical gap bytes changed: {}",
+            core["changed_behavior"]
+        ));
+    }
+    finding.probe.owner = None;
+    let core = gap_evidence_core(&finding, "gap:test:1", root, &ready_readiness())?;
+    if core["changed_behavior"].get("owner").is_some() {
+        return Err(format!("owner invented: {}", core["changed_behavior"]));
+    }
     Ok(())
 }
 

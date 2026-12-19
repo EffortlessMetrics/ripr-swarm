@@ -21,6 +21,13 @@
 //! the guard with a value no test passes), and the changed line must hold
 //! no brace of its own. Any other shape is unknown, and unknown never names
 //! the guard.
+//!
+//! The repo seam view reads the same guard for a seam inside an `if` block
+//! (#18636) through [`GuardEntry::establish_enclosing_branch`]: there the
+//! block may also be the plain `else` of a one-comparison `if`, and the
+//! parameter may be an `f32`/`f64` compared with a float literal. Both
+//! widenings stay out of the changed-side-effect reading above, which names a
+//! missing discriminator; the seam view only moves activation to unknown.
 
 use super::{
     function_parameters, integer_value, is_identifier, line_starts_of, owner_calls_in,
@@ -52,7 +59,21 @@ impl Comparison {
         }
     }
 
-    fn holds(self, value: i128, bound: i128) -> bool {
+    /// The comparison that holds exactly when this one does not, for a
+    /// value that is not NaN (no literal is): the `else` of `if x > 10` runs
+    /// when `x <= 10`.
+    fn negated(self) -> Self {
+        match self {
+            Comparison::Less => Comparison::GreaterEqual,
+            Comparison::LessEqual => Comparison::Greater,
+            Comparison::Greater => Comparison::LessEqual,
+            Comparison::GreaterEqual => Comparison::Less,
+            Comparison::Equal => Comparison::NotEqual,
+            Comparison::NotEqual => Comparison::Equal,
+        }
+    }
+
+    fn holds<T: PartialOrd>(self, value: T, bound: T) -> bool {
         match self {
             Comparison::Less => value < bound,
             Comparison::LessEqual => value <= bound,
@@ -74,9 +95,51 @@ pub(in crate::analysis) struct GuardEntry {
     parameter: String,
     index: usize,
     comparison: Comparison,
-    bound: i128,
-    range: (i128, i128),
+    domain: Domain,
     condition: String,
+    branch: Branch,
+}
+
+/// Which block of the `if` holds the guarded line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Branch {
+    /// The block right after the condition: it runs when the condition holds.
+    Then,
+    /// The plain `else` block of an `if` that is not itself an `else if`: it
+    /// runs when the condition does not hold. Only the seam view reads it.
+    Else,
+    /// The code after an `if` whose block always returns, in the same block
+    /// as that `if` (#18657): it runs only when the condition does not hold.
+    /// Only the seam view reads it.
+    AfterReturn,
+}
+
+/// The guarded parameter's value type and the bound in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Domain {
+    /// A primitive integer type: the values it holds and the bound.
+    Integer { bound: i128, range: (i128, i128) },
+    /// `f64`, or `f32` when `single`: the bound as the compiler rounds the
+    /// literal. Only the seam view reads it.
+    Float { bound: f64, single: bool },
+}
+
+impl Domain {
+    /// Whether the literal `text` enters a guard of `comparison` in this
+    /// domain, or `None` when it is not a literal of this type or (for an
+    /// integer) falls outside the type: a value that wraps at runtime makes
+    /// the comparison unread, not provably false.
+    fn enters(self, comparison: Comparison, text: &str) -> Option<bool> {
+        match self {
+            Domain::Integer { bound, range } => {
+                let value = integer_value(text)?;
+                fits(value, range).then(|| comparison.holds(value, bound))
+            }
+            Domain::Float { bound, single } => {
+                Some(comparison.holds(float_value(text, single)?, bound))
+            }
+        }
+    }
 }
 
 impl GuardEntry {
@@ -96,6 +159,65 @@ impl GuardEntry {
             condition.as_str(),
             guard_line_offset,
             resolve_bound,
+            Branch::Then,
+            false,
+        )
+    }
+
+    /// The repo seam view's guard (#18636): the `if` whose block is the
+    /// innermost block around the probe's line, read as
+    /// [`GuardEntry::establish`] reads it, where the block may also be the
+    /// plain `else` of that `if` (the comparison is then read negated) and
+    /// the parameter may be an `f32`/`f64` compared with a float literal.
+    /// An `else` whose `if` is itself an `else if`, or an `else if` chain's
+    /// final `else`, is unread: earlier conditions decide it too.
+    pub(in crate::analysis) fn establish_enclosing_branch(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        resolve_bound: impl FnOnce(&str) -> Option<i128>,
+    ) -> Option<Self> {
+        let (condition, guard_line_offset, branch) = Self::enclosing_branch(probe, owner)?;
+        Self::read(
+            probe,
+            owner,
+            condition.as_str(),
+            guard_line_offset,
+            resolve_bound,
+            branch,
+            true,
+        )
+    }
+
+    /// The repo seam view's early-return guard (#18657): the closest `if`
+    /// before the probe's line, at the top level of the innermost block
+    /// around that line, whose block holds no nested block and ends in a
+    /// `return` statement. The line runs only when that condition does not
+    /// hold, so the comparison is read negated, as for a plain `else`. The
+    /// `if` must start a statement (not an `else if`, not a `let` value).
+    /// Every other reading of [`GuardEntry::establish_enclosing_branch`]
+    /// still holds.
+    pub(in crate::analysis) fn establish_after_early_return(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        resolve_bound: impl FnOnce(&str) -> Option<i128>,
+    ) -> Option<Self> {
+        let (masked, brace) = Self::innermost_block(probe, owner)?;
+        let relative = probe.location.line.checked_sub(owner.start_line)?;
+        let line_offset = masked
+            .split_inclusive('\n')
+            .take(relative)
+            .map(str::len)
+            .sum::<usize>();
+        let segment = masked.get(brace + 1..line_offset)?;
+        let (condition, keyword) = closest_early_return(segment)?;
+        Self::read(
+            probe,
+            owner,
+            condition.as_str(),
+            brace + 1 + keyword,
+            resolve_bound,
+            Branch::AfterReturn,
+            true,
         )
     }
 
@@ -141,12 +263,17 @@ impl GuardEntry {
             probe.expression.trim(),
             line_offset,
             resolve_bound,
+            Branch::Then,
+            false,
         )
     }
 
-    /// The condition of the innermost `if` enclosing the probe's line, when
-    /// that block is one this module reads.
-    fn enclosing_condition(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize)> {
+    /// The masked owner body and the offset of the innermost `{` still open
+    /// at the start of the probe's line: the eligibility rule both enclosing
+    /// readings share. `None` when the line is outside the body or holds a
+    /// brace of its own (`} else { small(v); }`, `if y { v.push(x) }`): the
+    /// line then opens or closes a block the scan does not see.
+    fn innermost_block(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize)> {
         let relative = probe.location.line.checked_sub(owner.start_line)?;
         let masked = mask_comments_and_strings(&owner.body);
         let line_offset = masked
@@ -157,9 +284,6 @@ impl GuardEntry {
         if line_offset == 0 || line_offset > masked.len() {
             return None;
         }
-        // A brace on the changed line itself (`} else { small(v); }`,
-        // `if y { v.push(x) }`) means the line opens or closes a block the
-        // scan below does not see, so the enclosing `if` is not read.
         let probe_line = masked
             .get(line_offset..)?
             .lines()
@@ -168,23 +292,45 @@ impl GuardEntry {
         if probe_line.contains(['{', '}']) {
             return None;
         }
-        let before = masked.get(..line_offset)?;
-        let brace = innermost_open_brace(before)?;
-        let head = before.get(..brace)?;
-        let keyword = *whole_word_offsets(head, "if").last()?;
-        // The rebinding prelude ends at the guard's own line: the condition
-        // mentions the parameter by design, so it is never read as a
-        // rebinding (#12414 regression guard).
-        let guard_line_offset = masked[..keyword]
-            .rfind("\n")
-            .map_or(0, |newline| newline + 1);
-        let condition = head.get(keyword + "if".len()..)?.trim();
-        // The `if` must open this very block: text with a statement end,
-        // a block, or an arm arrow between them belongs to something else.
-        if condition.is_empty() || condition.contains(['{', '}', ';']) || condition.contains("=>") {
+        let brace = innermost_open_brace(masked.get(..line_offset)?)?;
+        Some((masked, brace))
+    }
+
+    /// The condition of the innermost `if` enclosing the probe's line, when
+    /// that block is one this module reads.
+    fn enclosing_condition(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize)> {
+        let (masked, brace) = Self::innermost_block(probe, owner)?;
+        if_condition_opening(masked.get(..brace)?)
+    }
+
+    /// [`GuardEntry::enclosing_condition`] for the seam view: the innermost
+    /// block may also be the plain `else` of a one-condition `if`.
+    fn enclosing_branch(probe: &Probe, owner: &FunctionSummary) -> Option<(String, usize, Branch)> {
+        let (masked, brace) = Self::innermost_block(probe, owner)?;
+        let head = masked.get(..brace)?.trim_end();
+        let Some(rest) = head.strip_suffix("else") else {
+            let (condition, offset) = if_condition_opening(head)?;
+            return Some((condition, offset, Branch::Then));
+        };
+        // `} else {`: the block before the `else` must be the `if`'s own
+        // block, and that `if` must not be an `else if` (an earlier
+        // condition also decides whether this `else` runs).
+        if rest.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
             return None;
         }
-        Some((condition.to_string(), guard_line_offset))
+        let rest = rest.trim_end();
+        let close = rest.len().checked_sub(1)?;
+        if !rest.ends_with('}') {
+            return None;
+        }
+        let open = matching_open_brace(rest, close)?;
+        let then_head = rest.get(..open)?;
+        let (condition, offset) = if_condition_opening(then_head)?;
+        let keyword = *whole_word_offsets(then_head, "if").last()?;
+        if then_head[..keyword].trim_end().ends_with("else") {
+            return None;
+        }
+        Some((condition, offset, Branch::Else))
     }
 
     /// The guard whose condition is `condition`, for the changed line of
@@ -196,6 +342,8 @@ impl GuardEntry {
         condition: &str,
         guard_line_offset: usize,
         resolve_bound: impl FnOnce(&str) -> Option<i128>,
+        branch: Branch,
+        floats: bool,
     ) -> Option<Self> {
         if owner.name.is_empty() {
             return None;
@@ -226,10 +374,10 @@ impl GuardEntry {
         if line_offset == 0 || line_offset > masked.len() {
             return None;
         }
-        // Nothing before the guard's own line may rebind the parameter: the
-        // prelude ends at the guard's line start, so the condition itself
-        // (which mentions the parameter by design) is never scanned as a
-        // rebinding.
+        // Nothing before the guard may rebind the parameter: the prelude
+        // ends at the guard's `if` keyword (or, for an inserted predicate,
+        // its line start), so the condition itself (which mentions the
+        // parameter by design) is never scanned as a rebinding.
         let prelude = masked.get(body_start..guard_line_offset)?;
         if declared.mutable || may_rebind_before(prelude, &parameter) {
             return None;
@@ -240,9 +388,31 @@ impl GuardEntry {
         if declared.qualified {
             return None;
         }
-        let range = integer_range(declared.type_name.as_deref()?)?;
+        let type_name = declared.type_name.as_deref()?;
+        let float_type = match type_name {
+            "f64" if floats => Some(false),
+            "f32" if floats => Some(true),
+            _ => None,
+        };
+        if let Some(single) = float_type {
+            // A float guard reads only a float literal bound: a named bound
+            // or an integer literal (which does not type-check against a
+            // float) is unread.
+            let Bound::Float(text) = bound else {
+                return None;
+            };
+            let domain = Domain::Float {
+                bound: float_value(&text, single)?,
+                single,
+            };
+            return Some(Self::built(
+                owner, parameter, index, comparison, domain, condition, branch,
+            ));
+        }
+        let range = integer_range(type_name)?;
         let bound = match bound {
             Bound::Literal(value) => value,
+            Bound::Float(_) => return None,
             Bound::Named(name) => {
                 // The guard must be the owner's only mention of the name: a
                 // parameter, local `let` or nested `const` of that name
@@ -260,6 +430,26 @@ impl GuardEntry {
         if !fits(bound, range) {
             return None;
         }
+        Some(Self::built(
+            owner,
+            parameter,
+            index,
+            comparison,
+            Domain::Integer { bound, range },
+            condition,
+            branch,
+        ))
+    }
+
+    fn built(
+        owner: &FunctionSummary,
+        parameter: String,
+        index: usize,
+        comparison: Comparison,
+        domain: Domain,
+        condition: &str,
+        branch: Branch,
+    ) -> Self {
         let method = owner.item.has_self_param || super::owner_has_self_parameter(owner);
         let mut local_roots = ["crate", "self", "super", "Self"]
             .map(str::to_string)
@@ -274,22 +464,43 @@ impl GuardEntry {
         {
             local_roots.push(type_name.to_string());
         }
-        Some(Self {
+        // The `else` block runs exactly when the condition does not hold.
+        let comparison = match branch {
+            Branch::Then => comparison,
+            Branch::Else | Branch::AfterReturn => comparison.negated(),
+        };
+        Self {
             owner: owner.name.clone(),
             method,
             local_roots,
             parameter,
             index,
             comparison,
-            bound,
-            range,
+            domain,
             condition: condition.split_whitespace().collect::<Vec<_>>().join(" "),
-        })
+            branch,
+        }
     }
 
     /// The guard's condition as written, whitespace collapsed.
     pub(in crate::analysis) fn condition(&self) -> &str {
         &self.condition
+    }
+
+    /// The guarded block as a reader names it: `if <condition>`, or `else`
+    /// of `if <condition>`.
+    pub(in crate::analysis) fn block(&self) -> String {
+        match self.branch {
+            Branch::Then => format!("if {}", self.condition),
+            Branch::Else => format!("else of if {}", self.condition),
+            Branch::AfterReturn => format!("if {}", self.condition),
+        }
+    }
+
+    /// Whether the guarded line follows an early-returning `if` rather than
+    /// sitting inside one of its blocks (#18657).
+    pub(in crate::analysis) fn follows_early_return(&self) -> bool {
+        self.branch == Branch::AfterReturn
     }
 
     /// The guarded parameter's name.
@@ -326,7 +537,7 @@ impl GuardEntry {
                 .find('\n')
                 .map_or(test.body.len(), |offset| line_start + offset);
             let line = &test.body[line_start..line_end];
-            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots);
+            let calls = owner_calls_in(line, &self.owner, self.method, &self.local_roots, None);
             let line_mentions = mentions
                 .iter()
                 .filter(|offset| (line_start..line_end).contains(*offset))
@@ -339,22 +550,22 @@ impl GuardEntry {
                     Some(argument) => argument.trim(),
                     None => return GuardEntryEvidence::Unreadable,
                 };
-                let (value, shown) = match integer_value(input) {
-                    Some(value) => (value, input.to_string()),
-                    None => match let_bound_integer(test, &masked, input) {
-                        Some(value) => {
+                let (enters, shown) = match self.domain.enters(self.comparison, input) {
+                    Some(enters) => (enters, input.to_string()),
+                    None => match let_bound_literal(test, &masked, input).and_then(|literal| {
+                        Some((self.domain.enters(self.comparison, literal)?, literal))
+                    }) {
+                        Some((enters, literal)) => {
                             *named_arguments.entry(input).or_default() += 1;
-                            (value, format!("{input} = {value}"))
+                            (enters, format!("{input} = {literal}"))
                         }
+                        // Not a literal of the parameter's type, or a value
+                        // outside an integer type (it wraps at runtime): the
+                        // comparison is unread, not provably false.
                         None => return GuardEntryEvidence::Unreadable,
                     },
                 };
-                if !fits(value, self.range) {
-                    // A value outside the parameter's type wraps at runtime:
-                    // the comparison is unread, not provably false.
-                    return GuardEntryEvidence::Unreadable;
-                }
-                if self.comparison.holds(value, self.bound) {
+                if enters {
                     return GuardEntryEvidence::Enters;
                 }
                 inputs.push(shown);
@@ -385,13 +596,13 @@ pub(in crate::analysis) enum GuardEntryEvidence {
     Unreadable,
 }
 
-/// The value of `name` when the test binds it exactly once, before any
+/// The literal text `name` holds when the test binds it exactly once, before any
 /// other mention, with an immutable `let name = <integer literal>;` (an
 /// optional plain type annotation allowed) as a statement of the test's own
 /// body block. A test with a nested `fn` refuses: an item there resolves
 /// `name` without the local. The caller checks the binding's other
 /// mentions are all read owner-call arguments.
-fn let_bound_integer(test: &TestSummary, masked: &str, name: &str) -> Option<i128> {
+fn let_bound_literal<'m>(test: &TestSummary, masked: &'m str, name: &str) -> Option<&'m str> {
     if !is_identifier(name) || !test.nested_fn_names.is_empty() {
         return None;
     }
@@ -423,7 +634,133 @@ fn let_bound_integer(test: &TestSummary, masked: &str, name: &str) -> Option<i12
     if value.starts_with('=') {
         return None;
     }
-    integer_value(value.trim())
+    Some(value.trim())
+}
+
+/// The value of a float literal (`0.5`, `-2.5e3`, `1_000.0`, `0.2_f64`) as
+/// the compiler rounds it for an `f64`, or for an `f32` when `single`. A
+/// suffix of the other float type, any other spelling, or a value that is
+/// not finite is `None`.
+fn float_value(text: &str, single: bool) -> Option<f64> {
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, text),
+    };
+    let digits = match (digits.strip_suffix("f32"), digits.strip_suffix("f64")) {
+        (Some(rest), _) if single => rest,
+        (_, Some(rest)) if !single => rest,
+        (Some(_), _) | (_, Some(_)) => return None,
+        (None, None) => digits,
+    };
+    let cleaned = digits.replace('_', "");
+    if !cleaned.starts_with(|ch: char| ch.is_ascii_digit())
+        || !cleaned
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, '.' | 'e' | 'E' | '+' | '-'))
+    {
+        return None;
+    }
+    let value = if single {
+        f64::from(cleaned.parse::<f32>().ok()?)
+    } else {
+        cleaned.parse::<f64>().ok()?
+    };
+    value
+        .is_finite()
+        .then_some(if negative { -value } else { value })
+}
+
+/// Whether `text` is a float literal of either float type.
+fn is_float_literal(text: &str) -> bool {
+    float_value(text, false).is_some() || float_value(text, true).is_some()
+}
+
+/// The condition of the `if` that opens the block whose `{` ends `head`,
+/// and the offset of its `if` keyword: the rebinding prelude ends there, so
+/// the condition, which mentions the parameter by design, is never scanned
+/// as a rebinding (#12414 regression guard), while a statement before the
+/// `if` on its own line (`let x = 9; if x > 5 {`) still is (#18656 review).
+/// A `let x = if x > 5 {` therefore reads as a rebinding and is refused,
+/// which keeps the previous reading. `None` when the text between the last
+/// `if` and the brace holds a statement end, a block or an arm arrow: it
+/// belongs to something else.
+fn if_condition_opening(head: &str) -> Option<(String, usize)> {
+    let keyword = *whole_word_offsets(head, "if").last()?;
+    let condition = head.get(keyword + "if".len()..)?.trim();
+    if condition.is_empty() || condition.contains(['{', '}', ';']) || condition.contains("=>") {
+        return None;
+    }
+    Some((condition.to_string(), keyword))
+}
+
+/// The condition and `if` keyword offset of the closest top-level statement
+/// `if <condition> { ...; return ...; }` in `segment` (the masked text of a
+/// block from its `{` to the probe's line), #18657. Only a top-level `}`
+/// (outside any parenthesis, bracket or nested block) closes a candidate;
+/// its block must hold no brace and its last statement must be a `return`,
+/// and its `if` must start a statement. A closer candidate that does not
+/// qualify is skipped: an earlier early return the calls all take still
+/// leaves the line unrun.
+fn closest_early_return(segment: &str) -> Option<(String, usize)> {
+    let bytes = segment.as_bytes();
+    let mut depth = 0usize;
+    let mut position = bytes.len();
+    while position > 0 {
+        position -= 1;
+        match bytes[position] {
+            b')' | b']' => depth += 1,
+            b'(' | b'[' | b'{' => depth = depth.checked_sub(1)?,
+            b'}' if depth > 0 => depth += 1,
+            b'}' => {
+                let open = matching_open_brace(segment, position)?;
+                if let Some(found) = early_return_guard(segment, open, position) {
+                    return Some(found);
+                }
+                position = open;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The condition and `if` offset when `segment[open..=close]` is the block
+/// of a statement-starting `if` that holds no nested block and ends in a
+/// `return` statement.
+fn early_return_guard(segment: &str, open: usize, close: usize) -> Option<(String, usize)> {
+    let block = segment.get(open + 1..close)?;
+    if block.contains(['{', '}']) {
+        return None;
+    }
+    let last = block
+        .split(';')
+        .map(str::trim)
+        .rfind(|statement| !statement.is_empty())?;
+    if whole_word_offsets(last, "return").first() != Some(&0) {
+        return None;
+    }
+    let head = segment.get(..open)?;
+    let (condition, keyword) = if_condition_opening(head)?;
+    let before = head.get(..keyword)?.trim_end();
+    if !(before.is_empty() || before.ends_with([';', '{', '}'])) {
+        return None;
+    }
+    Some((condition, keyword))
+}
+
+/// The offset of the `{` that the `}` at `close` closes, counting only
+/// braces (comments and strings are already masked).
+fn matching_open_brace(text: &str, close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, byte) in text.as_bytes().get(..close)?.iter().enumerate().rev() {
+        match byte {
+            b'}' => depth += 1,
+            b'{' if depth == 0 => return Some(index),
+            b'{' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The values a primitive integer type holds, or `None` for any other type
@@ -477,6 +814,8 @@ fn innermost_open_brace(before: &str) -> Option<usize> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Bound {
     Literal(i128),
+    /// A float literal, as written; read only against a float parameter.
+    Float(String),
     Named(String),
 }
 
@@ -521,6 +860,16 @@ fn parameter_comparison(condition: &str) -> Option<(String, Comparison, Bound)> 
             right.to_string(),
             comparison.flipped(),
             Bound::Literal(bound),
+        )),
+        (None, None) if is_identifier(left) && is_float_literal(right) => Some((
+            left.to_string(),
+            comparison,
+            Bound::Float(right.to_string()),
+        )),
+        (None, None) if is_identifier(right) && is_float_literal(left) => Some((
+            right.to_string(),
+            comparison.flipped(),
+            Bound::Float(left.to_string()),
         )),
         (None, None) if named(right, left) => Some((
             left.to_string(),
