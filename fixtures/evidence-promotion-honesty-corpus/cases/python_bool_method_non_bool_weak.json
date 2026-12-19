@@ -1,0 +1,23 @@
+{
+  "id": "python_bool_method_non_bool_weak",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_bool_method_non_bool_weak",
+  "vector": "bare_bool_method_assert_on_a_method_without_a_provable_bool_return",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
