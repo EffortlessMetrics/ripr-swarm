@@ -165,13 +165,15 @@ fn mutating_a_function_body_recomputes_verified_polling_helpers() {
     let helper_position = index
         .functions()
         .iter()
-        .position(|function| function.name == "block_on")
-        .expect("block_on must be indexed");
-    index.function_at_mut(helper_position).body =
-        SourceText::owned(HELPER.replace("return v;", "return v + 1;"));
-    assert!(
-        !verified_polling_helpers(&index).contains("block_on"),
-        "a changed helper body must drop the name"
-    );
-    assert_eq!(take_polling_helper_discovery_scans(), 1, "one recompute");
+        .position(|function| function.name == "block_on");
+    assert!(helper_position.is_some(), "block_on must be indexed");
+    if let Some(helper_position) = helper_position {
+        index.function_at_mut(helper_position).body =
+            SourceText::owned(HELPER.replace("return v;", "return v + 1;"));
+        assert!(
+            !verified_polling_helpers(&index).contains("block_on"),
+            "a changed helper body must drop the name"
+        );
+        assert_eq!(take_polling_helper_discovery_scans(), 1, "one recompute");
+    }
 }
