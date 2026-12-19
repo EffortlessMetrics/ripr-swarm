@@ -742,6 +742,45 @@ fn a_store_the_scan_cannot_fully_read_does_not_replace_the_key() -> Result<(), S
     Ok(())
 }
 
+/// #19808 review, second pass: a walrus-bound value stored back, an inline
+/// exit, and a multi-line string before an enclosing `try` keep the key;
+/// a duplicate key in one display still replaces it inside a `try`.
+#[test]
+fn walrus_stores_inline_exits_and_multiline_strings_keep_the_key() -> Result<(), String> {
+    let kept = Some(vec!["k".to_string()]);
+    let cases: [(&str, usize, &str); 4] = [
+        (
+            "class View:\n    def build(self):\n        r = {'k': (v := [7, 8])}\n        r['k'] = v\n        return r\n",
+            3,
+            "        r = {'k': (v := [8, 7])}",
+        ),
+        (
+            "class View:\n    def build(self, stop):\n        r = {}\n        for item in [0]:\n            r['k'] = [7, 8]\n            if stop: break\n            r['k'] = [9]\n        return r\n",
+            5,
+            "            r['k'] = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self, stop):\n        r = {}\n        for item in [0]:\n            r['k'] = [7, 8]\n            if stop: continue\n            r['k'] = [9]\n        return r\n",
+            5,
+            "            r['k'] = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self, text):\n        try:\n            note = \"\"\"\ntext\n\"\"\"\n            r = {'k': [7, 8]}\n            int(text)\n            r['k'] = [9]\n        except ValueError:\n            pass\n        return r\n",
+            7,
+            "            r = {'k': [8, 7]}",
+        ),
+    ];
+    for (source, line, old) in cases {
+        assert_eq!(selectors_in(source, line, old)?, kept, "{source}");
+    }
+    let in_try = "class View:\n    def build(self):\n        try:\n            return {\n                'k': [7, 8],\n                'k': [9],\n            }\n        except ValueError:\n            return {}\n";
+    assert_eq!(
+        selectors_in(in_try, 5, "                'k': [8, 7],")?,
+        Some(vec![])
+    );
+    Ok(())
+}
+
 /// #19801: when every key the changed line writes is replaced, no read of
 /// the local observes the change, not even a whole-result comparison.
 #[test]

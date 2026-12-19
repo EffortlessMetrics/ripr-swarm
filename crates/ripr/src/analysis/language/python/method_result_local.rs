@@ -233,10 +233,15 @@ fn replaced_later(
     // A `try` or `with` around the changed statement can catch an exception
     // raised before a later store and still return the earlier value, so no
     // later store replaces it (#19808 review).
-    if enclosed_by_try_or_with(source, owner, line, indentation(statement)) {
-        return replaced;
-    }
-    let base = statement_base(statement);
+    // A later store also replaces nothing when the changed line binds a
+    // name with `:=` (the store may write that name back), or when a
+    // multi-line string in the owner makes physical lines unreliable as
+    // statements (#19808 review). Later entries of the same display still
+    // replace.
+    let stores_replace = !walrus
+        && !enclosed_by_try_or_with(source, owner, line, indentation(statement))
+        && !spans_multiline_string(source, owner);
+    let base = statement_base(statement).filter(|_| stores_replace);
     let mut min_depth = indentation(statement);
     let mut in_display = !start_nesting.is_empty() && !walrus;
     let mut at_start = scan_line(line_text, start_nesting).1;
@@ -264,12 +269,12 @@ fn replaced_later(
             continue;
         }
         in_display = false;
+        // An exit anywhere on the line, including an inline suite such as
+        // `if stop: break`, ends the scan (#19808 review).
+        let (_, blank) = code_and_blank(text);
         if ["return", "raise", "yield", "break", "continue"]
             .iter()
-            .any(|word| {
-                code.strip_prefix(word)
-                    .is_some_and(|rest| !rest.starts_with(is_python_identifier_char))
-            })
+            .any(|word| super::module_constants::mentions_identifier(&blank, word))
         {
             break;
         }
@@ -287,6 +292,16 @@ fn replaced_later(
         }
     }
     replaced
+}
+
+/// Whether a triple-quoted string in the owner spans lines: a line holding
+/// an odd number of triple quotes opens or closes one.
+fn spans_multiline_string(source: &str, owner: &PythonOwner) -> bool {
+    source
+        .lines()
+        .take(owner.end_line)
+        .skip(owner.start_line.saturating_sub(1))
+        .any(|text| (text.matches("\"\"\"").count() + text.matches("'''").count()) % 2 == 1)
 }
 
 /// Whether a `try:` or `with` block encloses the statement at `line` with
