@@ -19,3 +19,18 @@ fn i64_literal_rejects_malformed_suffix() {
     assert_eq!(twin_i64_from_numeric_literal("20_u32"), Some(20));
     assert_eq!(twin_i64_from_numeric_literal("12abc"), None);
 }
+
+#[test]
+fn literal_args_keeps_else_arm_for_tail_if_without_dropping_prefix() {
+    let body = "fn cond_bag(x: i32) -> Bag { if x > 100 { let mut b = Bag::new(); b.add(x); b } else { raw_bag(x as u32) } }";
+    let narrowed = twin_body_for_literal_args(body, &[String::from("20")]);
+    assert!(narrowed.contains("raw_bag"));
+    assert!(!narrowed.contains("b.add"));
+}
+
+#[test]
+fn literal_args_refuses_if_else_with_owner_before_branch() {
+    let body = "fn f(x: i32) -> Bag { let mut b = Bag::new(); b.add(x); if x > 100 { raw_bag(x as u32) } else { raw_bag(x as u32) } b }";
+    let args = vec![String::from("20")];
+    assert_eq!(twin_body_for_literal_args(body, &args), body);
+}

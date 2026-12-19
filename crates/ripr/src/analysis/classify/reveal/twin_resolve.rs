@@ -131,8 +131,10 @@ pub(super) fn twin_local_closure_rhs(test_body: &str, name: &str) -> Option<Stri
 }
 
 /// When `body` is a single-parameter function and `args[0]` is a numeric
-/// literal, keep only the branch that can run (`if x > N` with `x` below `N`
-/// keeps the `else` arm).
+/// literal, narrow to the `else` arm of a tail `if param > N` when the literal
+/// cannot take the then-branch. Keeps prefix/suffix statements so owner calls
+/// outside the if/else are not dropped; refuses when the if/else is not the
+/// body's tail expression or `else` is not brace-matched to the then-block.
 pub(super) fn twin_body_for_literal_args(body: &str, args: &[String]) -> String {
     let first_arg = args.first().map(|arg| arg.trim());
     let Some(first_arg) = first_arg else {
@@ -149,31 +151,56 @@ pub(super) fn twin_body_for_literal_args(body: &str, args: &[String]) -> String 
     let Some(if_at) = masked.find(&if_arm) else {
         return body.to_string();
     };
-    let Some(threshold) = masked[if_at..].strip_prefix(&if_arm).and_then(|rest| {
-        rest.split_whitespace()
-            .next()
-            .and_then(twin_i64_from_numeric_literal)
-    }) else {
+    let lit_start = skip_ascii_whitespace(&masked, if_at + if_arm.len());
+    let lit_end = lit_start
+        + masked[lit_start..]
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(masked.len() - lit_start);
+    let Some(threshold) = twin_i64_from_numeric_literal(&masked[lit_start..lit_end]) else {
         return body.to_string();
     };
     if arg_value > threshold {
         return body.to_string();
     }
-    let Some(else_rel) = masked[if_at..].find("else") else {
+    let then_open = skip_ascii_whitespace(&masked, lit_end);
+    if masked.as_bytes().get(then_open) != Some(&b'{') {
+        return body.to_string();
+    }
+    let Some(then_close) = matching_brace(&masked, then_open) else {
         return body.to_string();
     };
-    let else_at = if_at + else_rel;
-    let after_else_start = skip_ascii_whitespace(&masked, else_at + "else".len());
-    let (start, end) = if masked.as_bytes().get(after_else_start) == Some(&b'{') {
+    let else_at = skip_ascii_whitespace(&masked, then_close + 1);
+    if !masked[else_at..].starts_with("else") {
+        return body.to_string();
+    }
+    let after_else_keyword = else_at + "else".len();
+    if masked
+        .as_bytes()
+        .get(after_else_keyword)
+        .is_some_and(|next| next.is_ascii_alphanumeric() || *next == b'_')
+    {
+        return body.to_string();
+    }
+    let after_else_start = skip_ascii_whitespace(&masked, after_else_keyword);
+    let (start, end, resume) = if masked.as_bytes().get(after_else_start) == Some(&b'{') {
         let Some(close) = matching_brace(&masked, after_else_start) else {
             return body.to_string();
         };
-        (after_else_start + 1, close)
+        (after_else_start + 1, close, close + 1)
     } else {
         let stmt_len = twin_statement(&masked[after_else_start..]).len();
-        (after_else_start, after_else_start + stmt_len)
+        let end = after_else_start + stmt_len;
+        (after_else_start, end, end)
     };
-    twin_unmasked_range(body, start, end)
+    let tail = masked[resume..].trim();
+    if !(tail.is_empty() || tail == "}") {
+        return body.to_string();
+    }
+    let (Some(prefix), Some(suffix)) = (body.get(..if_at), body.get(resume..)) else {
+        return body.to_string();
+    };
+    let arm = twin_unmasked_range(body, start, end);
+    format!("{prefix}{arm}{suffix}")
 }
 
 fn twin_fn_first_param(body: &str) -> Option<String> {
