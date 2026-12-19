@@ -47,6 +47,8 @@ Linked issues:
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #19460 (class prototype written by its own source file; rule 29. Static
   property or second export beside a class whole export; rule 19)
+- #19486 (class prototype reached through an escaped prototype or class, a
+  late alias, `__proto__` or `.constructor.prototype`; rule 29)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
@@ -2028,6 +2030,34 @@ a `__proto__` assignment, an assignment to a class's `prototype` property
 itself (not writable), and the read-only calls listed below. Known limit: a
 source file that re-parents an instance onto another class
 (`Object.setPrototypeOf(this, Other.prototype)`) keeps its relation.
+
+Amended 2026-12-13 (#19486), same scan and same reading. A member written on
+any prototype-shaped base names the method it withholds, in any scope:
+`C.prototype.NAME = ...` on a parameter or inside a function body,
+`x.__proto__.NAME = ...`, `x.constructor.prototype.NAME = ...`,
+`Object.getPrototypeOf(x).NAME = ...`. A bare name assigned a prototype
+after its declaration (`var p; p = Class.prototype;`) is an alias like a
+declared one. A prototype handed to code the scan does not follow withholds
+every instance method: a call argument other than a first argument that a
+second one follows (`patch(Class.prototype)`, `patch('m', Class.prototype)`)
+and an array-literal element (`[Class.prototype].forEach(...)`). Exempt
+calls, by their intrinsic receiver: the read-only calls listed below,
+`Object.keys`, `Object.values`, `Object.entries`,
+`Object.getOwnPropertySymbols`, `Object.getPrototypeOf`,
+`Reflect.getPrototypeOf`, `Reflect.ownKeys`, `Object.isFrozen`,
+`Object.isSealed`, `Object.isExtensible`, `Object.freeze`, `Object.seal`,
+`Object.preventExtensions`, `setPrototypeOf` and a later argument of
+`Object.assign`; a parenthesis after `if`, `typeof`, `return` and the other
+statement keywords is not a call, and a `typeof` operand is not handed over.
+A member write on the prototype of a name the file declares as a class or a
+function, or imports (`Class.prototype.NAME = ...`), stays with the statement
+rule above, which keeps a wrap of the original
+(`Cart.prototype.total = wrap(Cart.prototype.total)`); a variable that may
+alias the class (`var C = Class; C.prototype.NAME = ...`) is not exempt.
+Known limits: a
+prototype that leaves through a `return`, an object-literal value, a default
+parameter or a member (`this.p = Class.prototype`) is not followed; a class
+handed to another module is not followed.
 
 Rule 29 also applies to the test file (#18227): a class-method relation is
 withheld (`no_static_path`) when the related test file, anywhere including
@@ -4485,6 +4515,22 @@ keys); do not take the next number.
   Vitest) are in the test comments. The fixture
   `fixtures/javascript_class_source_prototype_assign_withheld` and its
   honesty-corpus case pin the `Object.assign` row at `no_static_path`.
+- #19486 (rule 29, prototype escapes and late aliases): the same test file
+  runs fifteen more source spellings that replace `first` (a prototype as a
+  call argument in three positions, through an alias and through
+  `Object.getPrototypeOf`, a prototype or the class in an array literal, the
+  class as a call argument or through a variable, a late alias, `__proto__`,
+  `.constructor.prototype`, `Object.getPrototypeOf(x).first` and
+  `this.prototype.first` in a static): each reads `no_static_path` and names
+  the prototype write. Seventeen controls keep `exposed`: the same spellings
+  naming `other`, a late alias that only reads, a class handed to a call
+  that writes no prototype member, and prototype reads (`Object.keys`,
+  `Object.getPrototypeOf`, one-argument `Object.create`, `Object.freeze`, a
+  comparison, an `if` condition, `typeof (...)`). Jest 29.7 and Vitest
+  old/new columns are in the test comments. The fixture
+  `fixtures/javascript_class_source_prototype_escape_withheld` and its
+  honesty-corpus case pin the `patch(Negotiator.prototype)` row at
+  `no_static_path`.
 - #16349 (rule 19, anonymous default class):
   `crates/ripr/src/analysis/language/typescript/tests/anonymous_default_class_tests.rs`
   runs `analyze_diff` on a method of `export default class {}` (also
