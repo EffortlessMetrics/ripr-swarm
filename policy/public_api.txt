@@ -81,7 +81,10 @@ pub const ripr::output::start_here_state::START_HERE_UNSAFE_COMMAND # unstable
 pub const ripr::output::start_here_state::START_HERE_UNSAFE_PATH # unstable
 pub const ripr::output::start_here_state::START_HERE_UNSUPPORTED_SCHEMA # unstable
 pub const ripr::output::start_here_state::START_HERE_WRONG_ROOT # unstable
+pub const ripr::analysis::latency_phase_status::REVIEW_EVIDENCE_WINDOW_EVALUATED_PRODUCER # unstable
+pub const ripr::analysis::latency_phase_status::REVIEW_EVIDENCE_WINDOW_PHASE # unstable
 pub enum ripr::analysis::AnalysisMode # unstable
+pub enum ripr::analysis::latency_phase_status::ReviewEvidenceWindowStatus # unstable
 pub enum ripr::app::Mode # unstable
 pub enum ripr::domain::language_availability::AutoDetectionPolicy # unstable
 pub enum ripr::domain::language_availability::AvailabilityState # unstable
@@ -103,6 +106,10 @@ pub enum ripr::domain::guarded_edit::GuardedEditUnavailableReason # unstable
 pub enum ripr::domain::guarded_edit::GuardedEditValidationStatus # unstable
 pub fn ripr::analysis::run_analysis # unstable
 pub fn ripr::analysis::run_repo_analysis # unstable
+pub fn ripr::analysis::latency_phase_status::classify_review_evidence_window_status # unstable
+pub fn ripr::analysis::latency_phase_status::parse_latency_trace_fields # unstable
+pub fn ripr::analysis::latency_phase_status::review_evidence_window_evaluated_status # unstable
+pub fn ripr::analysis::latency_phase_status::try_parse_review_evidence_window_evaluated_from_line # unstable
 pub fn ripr::app::pr_evidence::reject_pr_evidence_error_packet # unstable
 pub fn ripr::app::qualify_legacy_ripr_plus_receipt # unstable
 pub fn ripr::app::repair_card_usability::repair_card_usability_report # unstable
@@ -186,6 +193,7 @@ pub fn ripr::set_verbose # unstable
 # cargo xtask check-public-api.
 pub fn ripr::set_stderr_diagnostics # unstable
 pub mod ripr::analysis # unstable
+pub mod ripr::analysis::latency_phase_status # unstable
 pub mod ripr::app # unstable
 pub mod ripr::app::pr_evidence # unstable
 pub mod ripr::app::pr_summary # unstable
@@ -215,6 +223,8 @@ pub mod ripr::output::start_here_state # unstable
 pub mod ripr::provider_contract # unstable
 pub struct ripr::analysis::AnalysisOptions # unstable
 pub struct ripr::analysis::AnalysisResult # unstable
+pub struct ripr::analysis::latency_phase_status::ParsedLatencyTraceFields # unstable
+pub struct ripr::analysis::latency_phase_status::ReviewEvidenceWindowEvaluatedCounts # unstable
 pub struct ripr::analysis::PreviewLanguageAdvisory # unstable
 pub struct ripr::app::CheckInput # unstable
 pub struct ripr::app::CheckOutput # unstable
