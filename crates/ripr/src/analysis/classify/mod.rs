@@ -80,6 +80,8 @@ mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
 mod reveal;
+mod self_copy_comparison;
+pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 mod scanner_transfer;
 mod slice_boundary;
 mod slice_counter_boundary;

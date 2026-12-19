@@ -12803,6 +12803,258 @@ fn derived_equality<'a>(
     (!manual).then_some((facts, &*declaring_file.data().source))
 }
 
+/// Whether `type_name` is declared once in the workspace with a hand-written
+/// `PartialEq` impl and without a derived `PartialEq` that would make a copy
+/// comparison reflexive under the #16154 cap.
+pub(in crate::analysis::classify) fn manual_partial_eq_type(
+    type_name: &str,
+    index: &RustIndex,
+) -> bool {
+    derived_equality(type_name, index).is_none()
+        && index
+            .files()
+            .values()
+            .filter(|facts| {
+                !facts.used_lexical_fallback
+                    && declares_type(&mask_comments_and_strings(&facts.source), type_name)
+            })
+            .take(2)
+            .count()
+            == 1
+        && index.files().values().any(|file| {
+            trait_impl_self_types(&file.source, "PartialEq")
+                .iter()
+                .any(|self_ty| path_base_name(strip_type_arguments(self_ty)) == Some(type_name))
+        })
+}
+
+/// #16227 owner-side: a `side_effect` probe whose only effect is one `push`
+/// into a `&mut Vec<f64>` parameter with a same-operand `f64` division payload.
+pub(in crate::analysis::classify) fn non_reflexive_f64_push_receiver(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<String> {
+    use super::propagation_witness::direct_collection_mutation_receiver;
+    if !owner.item.has_body {
+        return None;
+    }
+    let receiver = direct_collection_mutation_receiver(&probe.expression)?.to_string();
+    let argument = push_argument(&probe.expression)?;
+    let dividend = same_operand_float_division(argument)?;
+    if !owner_parameter_matches(owner, &receiver, "Vec<f64>")
+        || !owner_parameter_matches(owner, &dividend, "f64")
+    {
+        return None;
+    }
+    if index
+        .files()
+        .get(&owner.file)
+        .is_some_and(|facts| facts.used_lexical_fallback)
+    {
+        return None;
+    }
+    single_unconditional_push(owner, &receiver, argument).map(|()| receiver)
+}
+
+/// #16227 owner-side: a `field_construction` probe on the returned literal of a
+/// type whose `PartialEq` is hand-written, outside the #6692 clone-field route.
+pub(in crate::analysis::classify) fn hand_written_return_field_type(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<String> {
+    if !owner.item.has_body
+        || index
+            .files()
+            .get(&owner.file)
+            .is_none_or(|facts| facts.used_lexical_fallback)
+    {
+        return None;
+    }
+    let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+    let field = initialized_field_name(&probe.expression)?;
+    let tail = whole_value_tail(&owner.body, changed_line, field, &probe.expression)?;
+    let type_name = if tail.type_name == "Self" {
+        match &owner.item.container {
+            FunctionContainer::Inherent { self_ty }
+            | FunctionContainer::TraitImpl { self_ty, .. }
+                if !self_ty.contains('<') =>
+            {
+                path_base_name(self_ty)?.to_string()
+            }
+            _ => return None,
+        }
+    } else {
+        tail.type_name
+    };
+    let declared = declared_return_type(&owner.body)?;
+    let names_type = |ty: &str| ty == type_name || ty == "Self";
+    let declared_matches = match tail.wrapper {
+        None => names_type(&declared),
+        Some(wrapper) => {
+            let (path, arguments) = declared.split_once('<')?;
+            let arguments = arguments.strip_suffix('>')?;
+            let first = top_level_arguments(arguments).into_iter().next()?;
+            let container = if wrapper == "Ok" { "Result" } else { "Option" };
+            path_base_name(path) == Some(container)
+                && !type_declared_in_workspace(container, index)
+                && names_type(first.trim())
+        }
+    };
+    if !declared_matches || !manual_partial_eq_type(&type_name, index) {
+        return None;
+    }
+    let owner_source = &index.files().get(&owner.file)?.source;
+    if declaring_file_rebinds(owner_source, &type_name, true, index)
+        || tail
+            .wrapper
+            .into_iter()
+            .chain(tail.early_exit)
+            .any(|constructor| wrapper_may_be_rebound(constructor, index))
+    {
+        return None;
+    }
+    if other_definition_competes(owner, index, pin_call(owner, index)?.kind(), None) {
+        return None;
+    }
+    Some(type_name)
+}
+
+/// #16227 test-side: `let value = owner(..); assert_eq!(value, value.clone())`
+/// for a hand-written-equality return field pin.
+pub(in crate::analysis::classify) fn hand_written_self_copy_assertion_admits(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    owner: &FunctionSummary,
+    type_name: &str,
+    index: &RustIndex,
+) -> bool {
+    let Some(place) = super::reveal::self_copy_compared_place(&assertion.text) else {
+        return false;
+    };
+    let Some(root) = place.split('.').next() else {
+        return false;
+    };
+    if !is_plain_identifier(root) || place.contains('.') {
+        return false;
+    }
+    index.files().get(&owner.file).is_some_and(|facts| {
+        !declaring_file_rebinds(&facts.source, type_name, true, index)
+            && let_bound_owner_call(test, assertion, root, "", &owner.name, false, false).is_some()
+    })
+}
+
+fn push_argument(expression: &str) -> Option<&str> {
+    let trimmed = expression.trim().trim_end_matches([';', ',']);
+    let open = trimmed.find('(')?;
+    let close = trimmed.rfind(')')?;
+    let args = trimmed.get(open + 1..close)?.trim();
+    if args.contains(',') {
+        return None;
+    }
+    Some(args)
+}
+
+fn same_operand_float_division(argument: &str) -> Option<String> {
+    let compact: String = argument.split_whitespace().collect();
+    let (left, right) = compact.split_once('/')?;
+    let left = left.trim();
+    let right = right.trim();
+    (left == right && is_plain_identifier(left)).then(|| left.to_string())
+}
+
+fn owner_parameter_matches(owner: &FunctionSummary, name: &str, ty: &str) -> bool {
+    use crate::analysis::syntax::parse_clean_source_file;
+    let Some(function) = parse_clean_source_file(&owner.body) else {
+        return false;
+    };
+    let Some(function) = function
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)
+    else {
+        return false;
+    };
+    let Some(param_list) = function.param_list() else {
+        return false;
+    };
+    let parameters: Vec<_> = param_list.params().collect();
+    parameters.iter().any(|parameter| {
+        let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+            return false;
+        };
+        let Some(pattern_name) = pattern.name() else {
+            return false;
+        };
+        if pattern_name.text() != name {
+            return false;
+        }
+        let Some(parameter_ty) = parameter.ty() else {
+            return false;
+        };
+        parameter_type_matches(&parameter_ty.syntax().text().to_string(), ty)
+    })
+}
+
+fn parameter_type_matches(declared: &str, expected: &str) -> bool {
+    let declared = normalize_type_text(declared);
+    let expected = normalize_type_text(expected);
+    if declared == expected {
+        return true;
+    }
+    // `v: &mut Vec<f64>` satisfies a `Vec<f64>` collection payload check.
+    if expected == "Vec<f64>" {
+        return declared == "&mutVec<f64>" || declared == "&Vec<f64>";
+    }
+    false
+}
+
+fn normalize_type_text(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+fn single_unconditional_push(
+    owner: &FunctionSummary,
+    receiver: &str,
+    argument: &str,
+) -> Option<()> {
+    use crate::analysis::syntax::parse_clean_source_file;
+    let body = parse_clean_source_file(&owner.body)?;
+    let function = body.tree().syntax().descendants().find_map(ast::Fn::cast)?;
+    let stmt_list = function.body()?.stmt_list()?;
+    if stmt_list.tail_expr().is_some() || stmt_list.statements().count() != 1 {
+        return None;
+    }
+    let statement = stmt_list.statements().next()?;
+    let expression = match statement {
+        ast::Stmt::ExprStmt(expr) => expr.expr()?,
+        _ => return None,
+    };
+    let ast::Expr::MethodCallExpr(push) = expression else {
+        return None;
+    };
+    let name = push.name_ref()?;
+    let push_receiver = push.receiver()?;
+    let arg_list = push.arg_list()?;
+    if name.text() != "push"
+        || push_receiver.syntax().text().to_string().trim() != receiver
+        || arg_list.args().count() != 1
+    {
+        return None;
+    }
+    let pushed = arg_list
+        .args()
+        .next()?
+        .syntax()
+        .text()
+        .to_string()
+        .replace(' ', "");
+    let argument = argument.replace(' ', "");
+    (pushed == argument).then_some(())
+}
+
 /// #7063: whether an early error-variant pin may read `qualifier` as the
 /// owner's own error enum and `variant` and `siblings` as its variants:
 /// - the owner's file names the one workspace declaration (no import or

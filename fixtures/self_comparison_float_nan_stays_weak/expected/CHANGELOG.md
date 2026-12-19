@@ -1,5 +1,18 @@
 # Golden Output Changes
 
+## Pending — self_comparison_float_nan_stays_weak (#16227)
+
+Reason:
+#16227: non-reflexive `f64` push on `side_effect` admits the copy self-comparison through owner-side authority (`exposed`); `call_deletion` stays `weakly_exposed`.
+
+Command:
+`cargo xtask goldens bless self_comparison_float_nan_stays_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
 ## Pending — self_comparison_float_nan_stays_weak (1)
 
 Reason:
