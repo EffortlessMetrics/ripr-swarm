@@ -1463,6 +1463,7 @@ impl<T> Alt for T {
         "pub use crate::Alt::{self as Hidden};",
         "pub use crate::Alt::self as Hidden;",
         "pub use crate::{Alt::{self as Hidden}};",
+        "pub use crate::Alt::{\n    self as Hidden,\n};",
     ] {
         let unit_self_renamed = unit("BufMut, BytesMut, Hidden").replacen(
             "#[cfg(test)]",
