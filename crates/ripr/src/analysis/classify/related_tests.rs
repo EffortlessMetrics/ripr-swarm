@@ -9816,9 +9816,9 @@ fn scope_has_unplaceable_local_use(
 /// call. Only the test's innermost item scope is read: Rust modules do not
 /// inherit their parent module's items, so production declarations outside
 /// that scope are not evidence that the trait is in scope. A mention of the
-/// trait, any wildcard use, a macro that may splice an import, a package
-/// rename of the trait, or an unplaceable local use leaf keeps the answer
-/// unknown.
+/// trait, any wildcard use, an item/statement macro anywhere in the indexed
+/// package that may splice an import or re-export, a package rename of the
+/// trait, or an unplaceable local use leaf keeps the answer unknown.
 fn factory_trait_definitely_not_in_scope(
     index: &RustIndex,
     test: &TestSummary,
@@ -9830,11 +9830,14 @@ fn factory_trait_definitely_not_in_scope(
     let Some(home) = enclosing_item_container(function.syntax()) else {
         return false;
     };
-    let Some(facts) = index.files().get(&test.file) else {
+    let Some(_facts) = index.files().get(&test.file) else {
         return false;
     };
     if package_use_may_rename_trait(index, trait_leaf)
-        || super::macro_item_names::MacroSites::scan(&facts.source).may_splice_items()
+        || index
+            .files()
+            .values()
+            .any(|facts| super::macro_item_names::macro_may_splice_items(&facts.source))
     {
         return false;
     }

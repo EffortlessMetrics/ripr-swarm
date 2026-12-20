@@ -261,6 +261,22 @@ pub(in crate::analysis) fn macro_may_define_item_named(source: &str, name: &str)
     .may_define(name)
 }
 
+/// Whether the file invokes an item- or statement-position macro whose
+/// expansion may splice items, riding the same per-file scan memo as
+/// [`macro_may_define_item_named`].
+pub(in crate::analysis) fn macro_may_splice_items(source: &str) -> bool {
+    if !source.contains('!') {
+        return false;
+    }
+    crate::analysis::syntax::run_memo::memoize(
+        crate::analysis::syntax::run_memo::Product::MacroSites,
+        0,
+        source,
+        || std::rc::Rc::new(MacroSites::scan(source)),
+    )
+    .may_splice_items()
+}
+
 /// Whether the file invokes an item- or statement-position macro whose body
 /// is not in the indexed source, so it may emit items the scan never reads
 /// (#7160).

@@ -1545,6 +1545,40 @@ impl<T> Alt for T {
         )?);
     }
 
+    // A macro in the library root can generate the renamed re-export. Its
+    // literal body names only `$path`/`$alias`; the invocation carries
+    // `Alt`, so a package-local lexical read cannot prove the rival absent.
+    let macro_reexport = format!(
+        "macro_rules! reexport_trait {{\n    ($path:path, $alias:ident) => {{\n        pub use $path as $alias;\n    }};\n}}\n\
+        reexport_trait!(crate::Alt, Hidden);\n{production}"
+    );
+    let macro_hidden = parsed_package(
+        &[
+            ("src/lib.rs", &macro_reexport),
+            ("tests/test_writer.rs", &test("BufMut, BytesMut, Hidden")),
+        ],
+        "bytes",
+    )?;
+    assert!(!direct_in(
+        &macro_hidden,
+        "impl std::io::Write for Writer::write_all"
+    )?);
+
+    // An `include!` in the package can splice the same re-export from text
+    // this bounded index does not read as part of the including file.
+    let include_reexport = format!("include!(\"reexport.rs\");\n{production}");
+    let include_hidden = parsed_package(
+        &[
+            ("src/lib.rs", &include_reexport),
+            ("tests/test_writer.rs", &test("BufMut, BytesMut, Hidden")),
+        ],
+        "bytes",
+    )?;
+    assert!(!direct_in(
+        &include_hidden,
+        "impl std::io::Write for Writer::write_all"
+    )?);
+
     // An item-position macro can splice the import into the test module. The
     // resolver need not expand the macro, but it must leave scope unknown.
     let unit_macro = unit("BufMut, BytesMut")
