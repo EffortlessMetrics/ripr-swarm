@@ -3941,15 +3941,23 @@ pub mod b {
     std::fs::write(root.join("src/lib.rs"), lib).map_err(|e| e.to_string())?;
     let sources = vec![PathBuf::from("src/lib.rs")];
     let index = crate::analysis::facts::build_index(&root, &sources)?;
+    let owner_module = vec!["a".to_string()];
+    let rival_module = vec!["b".to_string()];
     let owner = index
         .functions()
         .iter()
-        .find(|function| function.name == "check" && function.start_line == 5)
+        .find(|function| {
+            function.name == "check"
+                && super::module_path_of(function, true).as_ref() == Some(&owner_module)
+        })
         .ok_or("owner")?;
     let rival = index
         .functions()
         .iter()
-        .find(|function| function.name == "check" && function.start_line != owner.start_line)
+        .find(|function| {
+            function.name == "check"
+                && super::module_path_of(function, true).as_ref() == Some(&rival_module)
+        })
         .ok_or("rival")?;
     let withholds = super::test_file_type::production_rival_method_withholds_credit(&index, rival);
     let names_rival = super::every_type_path_call_names_a_rival_impl(
