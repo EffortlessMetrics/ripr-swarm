@@ -1472,15 +1472,23 @@ fn is_dual_block_and_item_level_path_load(
         .components()
         .any(|part| matches!(part, std::path::Component::Normal(name) if name == "tests"))
         && {
-            let parents: BTreeSet<_> = owners.iter().map(|(parent, _, _, _, _)| parent).collect();
-            parents.len() == 1
+            let mut parents = owners.iter().map(|(parent, _, _, _, _)| parent);
+            match parents.next() {
+                Some(first) => parents.all(|parent| parent == first),
+                None => false,
+            }
         }
         && {
-            let block_levels: BTreeSet<_> = owners
-                .iter()
-                .map(|(_, _, _, _, block_level)| *block_level)
-                .collect();
-            block_levels.len() == 2 && block_levels.contains(&false) && block_levels.contains(&true)
+            let mut has_false = false;
+            let mut has_true = false;
+            for (_, _, _, _, block_level) in owners {
+                if *block_level {
+                    has_true = true;
+                } else {
+                    has_false = true;
+                }
+            }
+            has_true && has_false
         }
 }
 
@@ -1501,7 +1509,7 @@ fn is_shared_integration_test_module(
     declarations.all(|other| other == first)
         && owners.iter().all(|(parent, _, _, _, _)| {
             parent.parent() == Some(tests_dir)
-                && parent.extension().and_then(|ext| ext.to_str()) == Some("rs")
+                && parent.extension().is_some_and(|ext| ext == "rs")
                 && !candidates.contains_key(parent)
         })
 }

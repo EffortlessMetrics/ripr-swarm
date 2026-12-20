@@ -1183,7 +1183,7 @@ fn module_declaration_facts(
             Some(_) => false,
         };
         declarations.push(ModuleDeclarationFact {
-            name: name.text().trim_start_matches("r#").to_string(),
+            name: name.text().to_string(),
             line,
             path_target,
             requires_test: cfg_predicates::attributes_require_test(

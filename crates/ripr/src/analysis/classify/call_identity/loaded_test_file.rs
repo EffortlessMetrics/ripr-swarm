@@ -131,18 +131,24 @@ fn parent_edge(index: &RustIndex, file: &Path) -> ParentEdge {
     {
         return ParentEdge::Doubt;
     }
-    let module_edges_only: Vec<_> = module_edges
+    let mut non_block_module_edges = module_edges
         .iter()
-        .filter(|edge| edge.kind == SourceRoleProvenanceEdgeKind::Module)
-        .collect();
-    match module_edges_only.as_slice() {
-        [] if facts.role_provenance.edges.is_empty() => ParentEdge::Root,
-        [edge] if !edge.block_level => ParentEdge::Loaded(edge.parent.clone()),
-        edges => edges
-            .iter()
-            .find(|edge| !edge.block_level)
-            .map(|edge| ParentEdge::Loaded(edge.parent.clone()))
-            .unwrap_or(ParentEdge::Doubt),
+        .filter(|edge| edge.kind == SourceRoleProvenanceEdgeKind::Module && !edge.block_level);
+    match non_block_module_edges.next() {
+        Some(edge) if non_block_module_edges.next().is_none() => {
+            ParentEdge::Loaded(edge.parent.clone())
+        }
+        Some(_) => ParentEdge::Doubt,
+        None => {
+            let has_module_edge = module_edges
+                .iter()
+                .any(|edge| edge.kind == SourceRoleProvenanceEdgeKind::Module);
+            if !has_module_edge && facts.role_provenance.edges.is_empty() {
+                ParentEdge::Root
+            } else {
+                ParentEdge::Doubt
+            }
+        }
     }
 }
 
@@ -206,7 +212,7 @@ fn parent_loads_unconditionally(index: &RustIndex, parent: &Path, child: &Path) 
             .any(|candidate| super::super::related_tests::normalize_path(candidate) == child_text)
         })
     };
-    let loaders: Vec<_> = parent_facts
+    let mut loaders = parent_facts
         .module_declarations
         .iter()
         .filter(|declaration| {
@@ -216,10 +222,11 @@ fn parent_loads_unconditionally(index: &RustIndex, parent: &Path, child: &Path) 
                         super::super::related_tests::normalize_path(&target) == child_text
                     })
             })
-        })
-        .collect();
-    let block_only_path =
-        !loaders.is_empty() && loaders.iter().all(|declaration| declaration.block_level);
+        });
+    let block_only_path = match loaders.next() {
+        Some(first) => first.block_level && loaders.all(|declaration| declaration.block_level),
+        None => false,
+    };
     let named = loads
         .loads
         .iter()
