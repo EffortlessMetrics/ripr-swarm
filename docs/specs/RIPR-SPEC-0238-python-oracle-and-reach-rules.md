@@ -1414,10 +1414,13 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    own key, `r"k"` and `u"k"` spell `"k"`, and an f-string key is no key,
    #18742), or, for a changed condition, one
    its own branches store and no unconditional later store at the
-   condition's depth overwrites, or, for a changed `name = ...`, one whose
+   condition's depth overwrites: a header split across lines before its
+   closing `):` (`if (status >= 500` / `):`) still reaches those branch
+   stores, #19558, or, for a changed `name = ...`, one whose
    stored value reads `name` before a later rebinding of `name` that does
    not read `name` itself, or that the branches of a later condition naming
-   `name` store, #18730, #18742; a key the changed line writes does not
+   `name` store, including when the read sits only on a continuation line
+   of the store's parenthesized right-hand side, #19558, #18730, #18742; a key the changed line writes does not
    count when a later write replaces it before the owner can return: a
    later duplicate key in the same display, or a later plain
    `name[KEY] = ...` or `name.attr = ...` store into the name the changed
