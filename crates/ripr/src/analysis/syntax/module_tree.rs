@@ -256,6 +256,7 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
                 }
                 _ => {
                     scan.complete = false;
+                    scan.items_complete = false;
                 }
             }
             continue;
