@@ -1351,6 +1351,71 @@ fn a_blanket_shared_factory_beats_the_mutable_inherent_one() -> Result<(), Strin
     Ok(())
 }
 
+/// Rust probes a shared-reference blanket factory before a mutable-reference
+/// trait default. A compiled blanket trait that the test did not import is no
+/// rival, while the same trait in scope is the method that actually runs.
+#[test]
+fn a_blanket_factory_rival_respects_trait_scope() -> Result<(), String> {
+    let production = r#"pub struct Writer;
+impl std::io::Write for Writer {
+    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }
+    fn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+pub struct Limit;
+impl std::io::Write for Limit {
+    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }
+    fn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+pub struct BytesMut;
+impl BytesMut {
+    pub fn new() -> BytesMut { BytesMut }
+}
+pub trait BufMut {
+    fn advance_mut(&mut self);
+    fn writer(&mut self) -> Writer { Writer }
+}
+impl BufMut for BytesMut {
+    fn advance_mut(&mut self) {}
+}
+pub trait Alt {
+    fn writer(&self) -> Limit;
+}
+impl<T> Alt for T {
+    fn writer(&self) -> Limit { Limit }
+}
+"#;
+    let test = |imports: &str| {
+        format!(
+            "#![cfg(feature = \"std\")]\nuse std::io::Write;\nuse bytes::{{{imports}}};\n\n#[test]\nfn write_all() {{\n    let mut buf = BytesMut::new();\n    let mut w = buf.writer();\n    w.write_all(b\"hi\").unwrap();\n}}\n"
+        )
+    };
+    let without_alt = parsed_package(
+        &[
+            ("src/lib.rs", production),
+            ("tests/test_writer.rs", &test("BufMut, BytesMut")),
+        ],
+        "bytes",
+    )?;
+    assert!(direct_in(
+        &without_alt,
+        "impl std::io::Write for Writer::write_all"
+    )?);
+    let with_alt = parsed_package(
+        &[
+            ("src/lib.rs", production),
+            ("tests/test_writer.rs", &test("Alt, BufMut, BytesMut")),
+        ],
+        "bytes",
+    )?;
+    assert!(!direct_in(
+        &with_alt,
+        "impl std::io::Write for Writer::write_all"
+    )?);
+    Ok(())
+}
+
 /// The final method owner's callback type is not evidence for the factory
 /// receiver. Here the callback really receives `Writer`; only the hidden
 /// macro-written factory on that type runs, so the indexed `BytesMut` factory

@@ -9626,18 +9626,31 @@ fn method_return_initializer_names_type(
             .find(|(function, _)| function.id == selected.id)
             .and_then(|(_, mode)| factory_receiver_priority(*mode));
         let blanket_beats_selected = methods.iter().any(|(function, _)| {
-            let unranked_everywhere = match &function.item.container {
+            let blanket_trait = match &function.item.container {
                 FunctionContainer::TraitImpl {
                     trait_path,
                     impl_generics,
                     ..
-                } => {
-                    impl_generics.is_some()
-                        && Some(impl_trait_name_from_path(trait_path)) != selected_trait
+                } if impl_generics.is_some() => {
+                    let trait_name = impl_trait_name_from_path(trait_path);
+                    (Some(trait_name) != selected_trait).then_some(trait_name)
                 }
-                _ => false,
+                _ => None,
             };
-            unranked_everywhere
+            let Some(blanket_trait) = blanket_trait else {
+                return false;
+            };
+            // Scope decides whether the blanket row can run at all. A
+            // definitely absent trait is no rival; an unreadable scope stays
+            // a rival because the row may be the one Rust selects.
+            let may_be_in_scope =
+                factory_trait_in_scope(context.index, context.test, blanket_trait)
+                    || !factory_trait_definitely_not_in_scope(
+                        context.index,
+                        context.test,
+                        blanket_trait,
+                    );
+            may_be_in_scope
                 && !receiver_ranked
                     .iter()
                     .any(|(ranked, _)| ranked.id == function.id)
@@ -9668,6 +9681,48 @@ fn method_return_initializer_names_type(
         *proof.borrow_mut() = Some(returned_type);
     }
     true
+}
+
+/// Whether `ident` appears in `text` as a whole identifier.
+fn text_mentions_identifier(text: &str, ident: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.match_indices(ident).any(|(at, _)| {
+        let end = at + ident.len();
+        (at == 0 || !is_ident_byte(bytes[at - 1]))
+            && (end == bytes.len() || !is_ident_byte(bytes[end]))
+    })
+}
+
+/// Whether the bounded scope read can rule out `trait_leaf` in the test file.
+/// Rust modules do not inherit a parent module's items, so a trait that is
+/// never named in the test file can only enter scope through a wildcard
+/// import. Comments and strings are masked for the name scan; any wildcard
+/// use keeps the answer unknown rather than positive evidence of absence.
+fn factory_trait_definitely_not_in_scope(
+    index: &RustIndex,
+    test: &TestSummary,
+    trait_leaf: &str,
+) -> bool {
+    let Some(facts) = index.files().get(&test.file) else {
+        return false;
+    };
+    let leaf = trait_leaf.trim_start_matches("r#");
+    let masked = mask_comments_and_strings(&facts.data().source);
+    if text_mentions_identifier(&masked, leaf) {
+        return false;
+    }
+    let Some(tree) = index
+        .source_syntax
+        .get(index, &test.file)
+        .and_then(|s| s.tree())
+    else {
+        return false;
+    };
+    !tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .any(|tree| tree.star_token().is_some())
 }
 
 /// Whether the trait named `trait_leaf` is established in scope at the test's
