@@ -26,7 +26,8 @@ use super::ra::{
     std_macro_root_is_unrebound,
 };
 use crate::analysis::facts::cfg_predicates::{
-    attribute_introduces_only_test, attribute_test_build_availability,
+    attribute_carries_unestablished_cfg_gate, attribute_introduces_only_test,
+    attribute_test_build_availability,
 };
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextSize,
@@ -6378,8 +6379,9 @@ fn module_declaration_unestablished_gate_uncached(
         let text = attr.syntax().text().to_string();
         match attribute_test_build_availability(&text) {
             Some(true) => {}
-            None if text.starts_with("#[cfg(") => gated = true,
-            _ => return None,
+            Some(false) => return None,
+            None if attribute_carries_unestablished_cfg_gate(&text) == Some(true) => gated = true,
+            None => return None,
         }
     }
     Some(gated)
