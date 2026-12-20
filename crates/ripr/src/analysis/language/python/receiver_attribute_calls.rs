@@ -396,9 +396,14 @@ pub(super) fn receiver_method_callees(
             };
             let method_name = method.attr.as_str();
             match method.value.as_ref() {
-                // `wrapper.indent_only(...)` on a typed local or parameter
-                // (#11914).
+                // `wrapper.indent_only(...)` on a typed local (#11914). Same-class
+                // `self._split(...)` stays on the same-class caller route (#18332);
+                // recording it here would spuriously mark the enclosing method as
+                // an unfollowed receiver-attribute caller.
                 Expr::Name(receiver) => {
+                    if self_class.is_some() && first_parameter(args) == Some(receiver.id.as_str()) {
+                        return;
+                    }
                     let Some((_, receiver_class, _)) = receivers.iter().find(|(name, _, from)| {
                         *name == receiver.id.as_str() && call.range().start() >= *from
                     }) else {
