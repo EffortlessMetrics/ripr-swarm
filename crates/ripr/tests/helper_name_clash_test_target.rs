@@ -696,3 +696,81 @@ fn production_chain_keeps_its_real_test_beside_a_member_test_helper() -> Result<
     assert_ne!(classification, "static_unknown");
     Ok(())
 }
+
+/// A package whose public `leaf` no production function calls, beside a
+/// private `score` reached through `pub fn total`. The integration test has
+/// its own unused `score` that calls `leaf`; `{HELPER}` is that helper's name.
+const SPLICE_MANIFEST: &str =
+    "[package]\nname = \"clash\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+const SPLICE_LIB: &str = "pub fn leaf(x: i32) -> i32 {\n    x + 2\n}\n\nfn score(x: i32) -> i32 {\n    x + 100\n}\n\npub fn total(x: i32) -> i32 {\n    score(x)\n}\n";
+const SPLICE_TEST: &str = "use clash::{leaf, total};\n\n#[allow(dead_code)]\nfn {HELPER}(x: i32) -> i32 {\n    leaf(x)\n}\n\n#[test]\nfn total_adds_a_hundred() {\n    assert_eq!(total(11), 111);\n}\n";
+const SPLICE_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn leaf(x: i32) -> i32 {\n-    x + 1\n+    x + 2\n }\n";
+
+/// The class and related test names of the finding on `leaf`'s changed body
+/// when the integration test's helper is named `helper`.
+fn splice_outcome(helper: &str) -> Result<(String, Vec<String>), String> {
+    let scratch = Scratch::create()?;
+    scratch.write("Cargo.toml", SPLICE_MANIFEST)?;
+    scratch.write("src/lib.rs", SPLICE_LIB)?;
+    scratch.write("tests/api.rs", &SPLICE_TEST.replace("{HELPER}", helper))?;
+    scratch.write("change.diff", SPLICE_DIFF)?;
+    let expected = if helper == "score" { 2 } else { 1 };
+    let found = definitions_of(&scratch, "score", &["src/lib.rs", "tests/api.rs"])?;
+    if found != expected {
+        return Err(format!(
+            "expected {expected} `fn score` definitions, found {found}"
+        ));
+    }
+    let report = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(scratch.0.join("change.diff")),
+        mode: Mode::Fast,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
+        .map_err(|error| error.to_string())?;
+    let finding = json["findings"]
+        .as_array()
+        .ok_or("missing findings")?
+        .iter()
+        .find(|finding| {
+            finding["probe"]["expression"]
+                .as_str()
+                .is_some_and(|expression| expression.contains("x + 2"))
+        })
+        .ok_or_else(|| format!("no finding for the changed leaf body: {json}"))?;
+    let related = finding["related_tests"]
+        .as_array()
+        .map(|tests| {
+            tests
+                .iter()
+                .filter_map(|test| test["name"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok((
+        finding["classification"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        related,
+    ))
+}
+
+#[test]
+fn test_target_caller_does_not_inherit_the_production_functions_callers() -> Result<(), String> {
+    // `total` calls the private production `score`, never `leaf`. The test
+    // target's own `score` calls `leaf` but no test calls it. Climbing from
+    // that helper by its name must not continue through the production
+    // `score` into `total`, which would relate `total_adds_a_hundred` to a
+    // function it never runs. The renamed helper is the same shape without
+    // the shared name.
+    for helper in ["score", "helper_score"] {
+        let (classification, related) = splice_outcome(helper)?;
+        assert!(related.is_empty(), "{helper}: {related:?}");
+        assert_eq!(classification, "no_static_path", "{helper}");
+    }
+    Ok(())
+}

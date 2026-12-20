@@ -289,7 +289,10 @@ can only hint that a caller "may lead here" without changing anything.
   discovery, the member-package check, call-site binding): index order is
   file order, so a first match could be a member package's test helper
   (`crates/support/tests/api.rs` sorts before `src/lib.rs`), whose own
-  tests must never be related to the production function. A `pub`
+  tests must never be related to the production function. The admission
+  holds for that definition only: a chain whose caller is the test target's
+  same-named function does not climb above it by name, so the production
+  function's callers are never placed above a hop they do not reach. A `pub`
   definition, two production definitions, or an unreadable placement keep
   the refusal. The refusal
   names its definitions as `path:line` (ordered by path then numeric line,

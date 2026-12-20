@@ -869,6 +869,21 @@ pub(crate) fn callee_is_unique_in_production_chain(callee_name: &str, index: &Ru
     production_chain_callee(callee_name, index).is_some()
 }
 
+/// Whether the chain may climb above `caller` by its name (#18829). The
+/// climb reads callers of `caller.name`; when that name is admitted only for
+/// its one private production definition ([`production_chain_callee`]),
+/// those are callers of that definition. A same-named function of an
+/// integration-test target is another entity, so climbing from it would
+/// splice the production function's callers above a hop they never reach.
+fn caller_is_its_names_chain_definition(caller: &FunctionSummary, index: &RustIndex) -> bool {
+    if callee_is_unique(&caller.name, index) {
+        return true;
+    }
+    production_chain_callee(&caller.name, index).is_none_or(|definition| {
+        definition.file == caller.file && definition.start_line == caller.start_line
+    })
+}
+
 /// [`callee_is_unique`] memoized for a fixed [`RustIndex`] within a run memo
 /// scope (#7088): `test_call_is_shadowed` asks this once per callee, not once
 /// per wrapper call.
@@ -1528,7 +1543,9 @@ fn resolve_multi_caller(
             visited,
         );
         let mut entries: Vec<&FunctionSummary> = vec![caller];
-        let above = if chain.hops.is_empty() {
+        let above = if !caller_is_its_names_chain_definition(caller, index) {
+            Vec::new()
+        } else if chain.hops.is_empty() {
             let mut next_visited = visited.to_vec();
             next_visited.push(callee_name.to_string());
             resolve_chain_typed(
@@ -2399,13 +2416,22 @@ fn extend_chain(
     let HelperChain {
         mut hops,
         stop_above,
-    } = resolve_chain_typed(
-        &caller.name,
-        inherent_self_type_of(caller),
-        index,
-        workspace_complete,
-        &next_visited,
-    );
+    } = if caller_is_its_names_chain_definition(caller, index) {
+        resolve_chain_typed(
+            &caller.name,
+            inherent_self_type_of(caller),
+            index,
+            workspace_complete,
+            &next_visited,
+        )
+    } else {
+        // The name is admitted for another definition; this caller keeps the
+        // uniqueness stop it had before that admission.
+        HelperChain {
+            hops: Vec::new(),
+            stop_above: Some(uniqueness_stop_edge(&caller.name)),
+        }
+    };
     // #18342: nothing spells a `Display`/`Debug` `fmt`, so the name-based
     // chain stops at it. The one production function that formats the
     // impl's type in the same file is the edge above it, carried as reach
