@@ -196,13 +196,50 @@ fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
         "console.log(n + 1);",
         "console.log(...n);",
         "console.log(-n);",
+        "console.log(n);",
+        "console.log('%j', 1);",
     ] {
         assert_eq!(class("", statement, "", &test)?, "exposed", "{statement}");
     }
     assert_eq!(
-        class("", "console.log('x', n, 1);", "", &test)?,
+        class("", "console.log('x', 1, true);", "", &test)?,
         "weakly_exposed"
     );
+    // An owner file where a line is not a whole statement: deleting the
+    // call could hand the next statement to the `if` above it, or join two
+    // lines a missing semicolon kept apart.
+    for (before, after) in [
+        ("if (n > 5)\n  ", "console.warn('y');\n  "),
+        (
+            "const k = n\n  ",
+            "[n].forEach(() => console.warn('y'));\n  ",
+        ),
+    ] {
+        let old = format!(
+            "export function process(n: number): number {{\n  {before}console.log('x');\n  {after}return n * 2;\n}}\n"
+        );
+        assert_eq!(
+            class_in(&old, "console.log('x');", &test)?,
+            "exposed",
+            "{before}"
+        );
+    }
+    // An owner file that reaches the console another way, patches the
+    // output stream, or reads its own text.
+    for prelude in [
+        "const g: any = globalThis;\n",
+        "const key = 'con' + 'sole';\nconst table: any = {};\ntable[key] = 1;\n",
+        "process.stdout.write('');\n",
+        "export const size = (): number => String(process).length;\n",
+        "export const text = (): string => process.toString();\n",
+        "import os from 'node:os';\n",
+    ] {
+        assert_eq!(
+            class(prelude, "console.log('x');", "", &test)?,
+            "exposed",
+            "{prelude}"
+        );
+    }
     // An owner file that reads a call stack can print a shifted line number.
     let reads_stack = "function where(): string {\n  return String(new Error().stack);\n}\n";
     assert_eq!(

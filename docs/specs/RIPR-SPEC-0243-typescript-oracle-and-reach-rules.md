@@ -2264,12 +2264,21 @@ StaticUnknown families always pass it.
   `with`), assignment, update, template or generic, non-null or tagged call,
   keeps the callee and its `(` on one line, and is a `console.log`, `info`,
   `debug`, `warn` or `error` call while the spy is on another `console`
-  method, with arguments that are only literals and plain names, in an owner
-  file that uses `console` only as the receiver of direct calls and spells no
-  stack word (`stack`, `trace`, `captureStackTrace`, `prepareStackTrace`: a
-  deleted line shifts later line numbers). An argument with a member read,
-  an operator, a spread or a nested call can throw on the test's input, and
-  so can a helper or a global conversion (`BigInt('x')`), so each keeps the
+  method, with arguments that are only string, number, `true`, `false` or
+  `null` literals and no `%` (a `%j` format can throw), in an owner file that
+  uses `console` only as the receiver of direct calls. That file must also
+  pass the name allow-list above, spell no word of indirect access, no
+  `toString` and no stack word (`stack`, `trace`, `captureStackTrace`,
+  `prepareStackTrace`: a deleted line shifts later line numbers), hold no
+  backslash in code or non-ASCII literal text, and keep every code line a
+  whole statement: a lone `;`, or a line that begins with a name, a quote or
+  `}` and ends with `;`, `{` or `}`. A brace-less `if`, `else` or loop head
+  would take the next statement once the call is deleted, and a line without
+  its semicolon could join the next one. A name declared as a function or
+  class, or bound to one, is only called there too (`String(run)` is its
+  source text). An argument that is a name, a member read, an operator, a
+  spread or a nested call can throw on the test's input, and so can a helper
+  or a global conversion (`BigInt('x')`), so each keeps the
   reading. A computed or call-result callee, a `new`, a method on any other
   receiver (including `this` and `super`), any other `console` method
   (`trace`, `assert`, `table` and the timers write through `error`, `warn` or
@@ -2283,8 +2292,7 @@ StaticUnknown families always pass it.
   `calledTwice`, `calledThrice`, `args`); a test file that spells an order
   or stack member (`invocationCallOrder`, `callId`, `calledBefore`, `stack`
   and the like) keeps the reading, because a silenced sibling spy shares
-  that counter. Getters, `toString` conversions and proxies on a plain-name
-  argument are outside the static model, and so is a file other than the
+  that counter. Outside the static model is a file other than the
   owner's and the test's (a
   setup file, a module either one imports) that forwards one method of the
   receiver to another. Only

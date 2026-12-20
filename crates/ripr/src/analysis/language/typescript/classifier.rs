@@ -1899,10 +1899,15 @@ fn ts_effect_observed_may_reach_changed_statement(
             .and_then(|root| std::fs::read_to_string(root.join(&test.file)).ok())
             .is_some_and(|text| {
                 effect_target::receiver_is_only_spied_in_test_file(&text, receiver_root, &root)
-                    && super::spy_test_file_names::test_file_names_are_known(
+                    && super::spy_test_file_names::file_names_are_known(
                         &text,
                         std::path::Path::new(&test.file),
                     )
+            })
+            // The owner's file is held to the same name allow-list: it
+            // could patch the output stream or read its own text.
+            && source.as_deref().is_some_and(|text| {
+                super::spy_test_file_names::file_names_are_known(text, &owner.file)
             });
         if test_file_is_quiet
             && !effect_target::changed_statement_may_call_spied_method(

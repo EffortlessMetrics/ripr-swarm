@@ -1167,17 +1167,35 @@ fn call_cannot_run_spied(call: &Call, source: &str, spied_receiver: &str, method
         && console_is_only_called(source)
 }
 
-/// `true` when the argument list `arguments` (masked) holds only literals
-/// and plain names: evaluating it cannot throw for any input the test
-/// passes. A member read, an operator, a spread or a nested call can
-/// (`s.length` on `undefined`, `s + 1n`).
+/// `true` when the argument list `arguments` (masked) holds only string,
+/// number and `true`/`false`/`null` literals: evaluating it cannot throw. A
+/// name can (an unbound or not yet initialised one), and so can a member
+/// read, an operator, a spread or a nested call.
 fn arguments_cannot_throw(arguments: &str) -> bool {
     arguments
         .chars()
         .all(|ch| ident_char(ch) || ch.is_whitespace() || matches!(ch, ',' | '\'' | '"'))
-        && identifiers(arguments)
-            .iter()
-            .all(|word| !KEYWORDS.contains(word) && !FLOW_WORDS.contains(word))
+        && identifiers(arguments).iter().all(|word| {
+            matches!(*word, "true" | "false" | "null")
+                || word.starts_with(|ch: char| ch.is_ascii_digit())
+        })
+}
+
+/// `true` when every code line of the owner's file (masked) starts a
+/// statement and ends one: it is a lone `;`, or begins with a name, a quote
+/// or `}` and ends with `;`, `{` or `}`. Deleting a whole call statement from such a file
+/// cannot hand the next statement to a brace-less `if`, `else` or loop head
+/// above it, and cannot join two lines that a missing semicolon kept apart.
+fn every_line_is_a_whole_statement(masked_source: &str) -> bool {
+    masked_source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .all(|line| {
+            line == ";"
+                || (line.starts_with(|ch: char| ident_char(ch) || matches!(ch, '}' | '\'' | '"'))
+                    && line.ends_with([';', '{', '}']))
+        })
 }
 
 /// Words in the owner's file that read the call stack: a deleted line shifts
@@ -1191,8 +1209,9 @@ const STACK_WORDS: &[&str] = &["stack", "trace", "captureStackTrace", "prepareSt
 /// `false` only when the changed line is one whole call statement that can
 /// neither call the method, change what later code does, nor throw: a
 /// `console` writer other than the spied `console` method whose arguments
-/// are literals and plain names, in an owner file that never reads a call
-/// stack. Anything else keeps the reading.
+/// are literals with no `%`, in an owner file where every line is a whole
+/// statement and no word reads a call stack or reaches a global
+/// indirectly. Anything else keeps the reading.
 pub(super) fn changed_statement_may_call_spied_method(
     spied_receiver: &str,
     method: &str,
@@ -1226,10 +1245,17 @@ pub(super) fn changed_statement_may_call_spied_method(
         .iter()
         .collect();
     let masked_source = ts_mask_literals_and_comments(source);
+    // A `%j` in a format string serialises its argument and can throw.
     if !arguments_cannot_throw(&arguments)
-        || identifiers(&masked_source)
-            .iter()
-            .any(|word| STACK_WORDS.contains(word))
+        || changed_line.contains('%')
+        || masked_source.len() != source.len()
+        || masked_source.contains('\\')
+        || !every_line_is_a_whole_statement(&masked_source)
+        || identifiers(&masked_source).iter().any(|word| {
+            STACK_WORDS.contains(word)
+                || INDIRECT_ACCESS_WORDS.contains(word)
+                || *word == "toString"
+        })
     {
         return true;
     }

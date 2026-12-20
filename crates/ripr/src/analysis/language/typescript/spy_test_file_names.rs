@@ -13,14 +13,14 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use oxc_ast::ast::{
-    Argument, AssignmentTargetPropertyProperty, BindingIdentifier, BindingProperty, CallExpression,
-    Class, ComputedMemberExpression, ExportAllDeclaration, ExportNamedDeclaration, Expression,
-    FormalParameters, Function, FunctionBody, IdentifierReference, ImportDeclaration,
+    Argument, AssignmentTargetPropertyProperty, BindingIdentifier, BindingPattern, BindingProperty,
+    CallExpression, Class, ComputedMemberExpression, ExportAllDeclaration, ExportNamedDeclaration,
+    Expression, FormalParameters, Function, FunctionBody, IdentifierReference, ImportDeclaration,
     ImportDeclarationSpecifier, ImportExpression, MetaProperty, NewExpression, ObjectProperty,
     StaticMemberExpression, Super, TSClassImplements, TSEnumDeclaration, TSImportEqualsDeclaration,
     TSInterfaceDeclaration, TSModuleDeclaration, TSType, TSTypeAliasDeclaration, TSTypeAnnotation,
     TSTypeParameterDeclaration, TSTypeParameterInstantiation, ThisExpression, VariableDeclaration,
-    WithStatement,
+    VariableDeclarator, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
@@ -152,7 +152,7 @@ const KNOWN_PACKAGES: &[&str] = &[
 /// value imported from a relative module is only called, and a callback
 /// handed to a runner function takes no parameter. A file that
 /// does not parse is not known.
-pub(super) fn test_file_names_are_known(source: &str, file: &Path) -> bool {
+pub(super) fn file_names_are_known(source: &str, file: &Path) -> bool {
     let allocator = oxc_allocator::Allocator::default();
     let ret = oxc_parser::Parser::new(&allocator, source, super::source_type_for(file)).parse();
     if ret.panicked || !ret.errors.is_empty() {
@@ -162,6 +162,7 @@ pub(super) fn test_file_names_are_known(source: &str, file: &Path) -> bool {
     names.visit_program(&ret.program);
     !names.refused
         && names.scopes.is_empty()
+        && names.value_reads.is_disjoint(&names.call_only)
         && names
             .free
             .iter()
@@ -179,7 +180,12 @@ struct Names {
     scopes: Vec<Scope>,
     free: BTreeSet<String>,
     in_parameters: usize,
-    relative_imports: BTreeSet<String>,
+    /// Names that may only be called: values imported from relative
+    /// modules and functions or classes the file declares. Read as a value,
+    /// one gives its source text (`String(run)`).
+    call_only: BTreeSet<String>,
+    /// Every name read anywhere but as a direct callee.
+    value_reads: BTreeSet<String>,
     refused: bool,
 }
 
@@ -224,7 +230,7 @@ impl Names {
                 // A namespace object is not a callee.
                 self.refused = true;
             }
-            self.relative_imports.insert(local.to_string());
+            self.call_only.insert(local.to_string());
         } else if imported.is_none_or(|name| name != local && name != "default")
             || !KNOWN_IMPORTS.contains(&local)
         {
@@ -251,12 +257,10 @@ impl<'a> Visit<'a> for Names {
         // A framework object or a relatively imported value reaches here
         // only when it is not `framework.member` or a direct callee: it is
         // being stored, passed along or turned into text.
-        if self.in_parameters > 0
-            || FRAMEWORK_ROOTS.contains(&it.name.as_str())
-            || self.relative_imports.contains(it.name.as_str())
-        {
+        if self.in_parameters > 0 || FRAMEWORK_ROOTS.contains(&it.name.as_str()) {
             self.refused = true;
         }
+        self.value_reads.insert(it.name.to_string());
         self.read(it.name.as_str());
     }
 
@@ -272,6 +276,7 @@ impl<'a> Visit<'a> for Names {
             && let Some(id) = &it.id
         {
             self.bind(id.name.as_str());
+            self.call_only.insert(id.name.to_string());
         }
         walk::walk_function(self, it, flags);
     }
@@ -306,6 +311,9 @@ impl<'a> Visit<'a> for Names {
             walk::walk_class(self, it);
             self.close_scope();
         } else {
+            if let Some(id) = &it.id {
+                self.call_only.insert(id.name.to_string());
+            }
             walk::walk_class(self, it);
         }
     }
@@ -315,6 +323,23 @@ impl<'a> Visit<'a> for Names {
             self.refused = true;
         }
         walk::walk_variable_declaration(self, it);
+    }
+
+    fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        // `const run = () => ..` holds a function like a declaration does.
+        if let BindingPattern::BindingIdentifier(id) = &it.id
+            && matches!(
+                it.init.as_ref().map(Expression::without_parentheses),
+                Some(
+                    Expression::ArrowFunctionExpression(_)
+                        | Expression::FunctionExpression(_)
+                        | Expression::ClassExpression(_)
+                )
+            )
+        {
+            self.call_only.insert(id.name.to_string());
+        }
+        walk::walk_variable_declarator(self, it);
     }
 
     fn visit_ts_enum_declaration(&mut self, it: &TSEnumDeclaration<'a>) {
@@ -421,9 +446,8 @@ impl<'a> Visit<'a> for Names {
         }
         // A value imported from a relative module (the owner under test)
         // may only be called: `String(run)` reads its source text.
-        if let Expression::Identifier(callee) = &it.callee
-            && self.relative_imports.contains(callee.name.as_str())
-        {
+        if let Expression::Identifier(callee) = &it.callee {
+            // A direct callee is not a value read.
             self.read(callee.name.as_str());
             self.visit_arguments(&it.arguments);
             return;
@@ -432,9 +456,8 @@ impl<'a> Visit<'a> for Names {
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
-        if let Expression::Identifier(callee) = &it.callee
-            && self.relative_imports.contains(callee.name.as_str())
-        {
+        if let Expression::Identifier(callee) = &it.callee {
+            // A direct callee is not a value read.
             self.read(callee.name.as_str());
             self.visit_arguments(&it.arguments);
             return;
