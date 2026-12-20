@@ -18,11 +18,12 @@ struct Declarations {
 }
 
 struct BindingSite {
-    name_at: usize,
     pattern_start: usize,
     depth: usize,
+    mutable_binding: bool,
 }
 
+#[derive(Clone, Copy)]
 struct Initializer {
     annotation_start: usize,
     equals: usize,
@@ -87,10 +88,15 @@ impl TestBody {
             .declarations
             .get_or_init(|| index_declarations(&self.tokens));
         let binding = declarations.get(name)?;
-        let init = binding
-            .initializer
-            .get_or_init(|| binding.resolve(&self.tokens, vis_token, visibility_byte.is_some()))
-            .as_ref()?;
+        let init = if visibility_byte.is_some() {
+            binding.resolve(&self.tokens, vis_token, true)?
+        } else {
+            binding
+                .initializer
+                .get_or_init(|| binding.resolve(&self.tokens, vis_token, false))
+                .as_ref()
+                .copied()?
+        };
         Some((
             &self.tokens[init.annotation_start..init.equals],
             &self.tokens[init.equals + 1..init.end],
@@ -103,16 +109,12 @@ fn tokenize_with_starts(source: &str) -> (Vec<Tok>, Vec<usize>) {
     let mut starts = Vec::new();
     let mut current = String::new();
     let mut current_start = 0usize;
-    let mut index = 0usize;
-    let bytes = source.as_bytes();
-    while index < bytes.len() {
-        let ch = bytes[index] as char;
+    for (byte_index, ch) in source.char_indices() {
         if ch.is_ascii_alphanumeric() || ch == '_' {
             if current.is_empty() {
-                current_start = index;
+                current_start = byte_index;
             }
             current.push(ch);
-            index += 1;
             continue;
         }
         if !current.is_empty() {
@@ -120,10 +122,9 @@ fn tokenize_with_starts(source: &str) -> (Vec<Tok>, Vec<usize>) {
             tokens.push(Tok::Ident(std::mem::take(&mut current)));
         }
         if !ch.is_whitespace() {
-            starts.push(index);
+            starts.push(byte_index);
             tokens.push(Tok::Punct(ch));
         }
-        index += 1;
     }
     if !current.is_empty() {
         starts.push(current_start);
@@ -144,7 +145,8 @@ fn index_declarations(body: &[Tok]) -> BTreeMap<String, Declarations> {
         }
         let depth = brace_depth_before(body, index);
         let mut at = index + 1;
-        if ident(body, at) == Some("mut") {
+        let pattern_mutable = ident(body, at) == Some("mut");
+        if pattern_mutable {
             at += 1;
         }
         if punct(body, at, '(') {
@@ -154,15 +156,20 @@ fn index_declarations(body: &[Tok]) -> BTreeMap<String, Declarations> {
             let pattern_start = at;
             let mut cursor = at + 1;
             while cursor < close {
+                let mut mutable_binding = pattern_mutable;
+                if ident(body, cursor) == Some("mut") {
+                    cursor += 1;
+                    mutable_binding = true;
+                }
                 if let Some(name) = ident(body, cursor) {
                     declarations
                         .entry(name.to_owned())
                         .or_default()
                         .sites
                         .push(BindingSite {
-                            name_at: cursor,
                             pattern_start,
                             depth,
+                            mutable_binding,
                         });
                 }
                 cursor += 1;
@@ -175,9 +182,9 @@ fn index_declarations(body: &[Tok]) -> BTreeMap<String, Declarations> {
                 .or_default()
                 .sites
                 .push(BindingSite {
-                    name_at: at,
                     pattern_start: at,
                     depth,
+                    mutable_binding: pattern_mutable,
                 });
         }
     }
@@ -188,13 +195,14 @@ impl Declarations {
     fn resolve(&self, body: &[Tok], vis_token: usize, scoped: bool) -> Option<Initializer> {
         let mut found = None;
         for site in &self.sites {
-            if ident(body, site.name_at.saturating_sub(1)) == Some("mut")
-                && initializer_after(body, site.pattern_start).is_none()
-            {
-                if scoped {
-                    continue;
+            if site.mutable_binding {
+                if !scoped {
+                    return None;
                 }
-                return None;
+                if binding_in_scope(body, site, vis_token) {
+                    return None;
+                }
+                continue;
             }
             if scoped && !binding_in_scope(body, site, vis_token) {
                 continue;

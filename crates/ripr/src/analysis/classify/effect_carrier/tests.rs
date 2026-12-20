@@ -987,6 +987,44 @@ fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
     }
 }
 
+#[test]
+fn scoped_initializer_lookup_uses_assertion_visibility_not_stale_cache() {
+    let source = "let x = 1;\nassert!(x == 0);\nlet x = 2;\nassert!(x == 0);\n";
+    let body = TestBody::from_source(source);
+    let first_assert = Some(body.byte_offset_for_line(0, 2));
+    let second_assert = Some(body.byte_offset_for_line(0, 4));
+    let rhs_at = |vis| {
+        body.single_let_initializer_at("x", vis)
+            .map(|(_, rhs)| rhs.to_vec())
+    };
+    let want_one = tokenize("1");
+    let want_two = tokenize("2");
+    assert_eq!(rhs_at(second_assert), Some(want_two.clone()));
+    assert_eq!(rhs_at(first_assert), Some(want_one.clone()));
+    assert_eq!(rhs_at(first_assert), Some(want_one));
+    assert_eq!(rhs_at(second_assert), Some(want_two));
+}
+
+#[test]
+fn mutable_bindings_refuse_initializer_lookup_even_after_reassignment() {
+    let direct = TestBody::new(tokenize("let mut x = s.history(); x = s.is_low();"));
+    assert!(direct.single_let_initializer("x").is_none());
+    let tuple_mut = TestBody::new(tokenize("let (mut a, b) = (s.history(), 1);"));
+    assert!(tuple_mut.single_let_initializer("a").is_none());
+    assert!(tuple_mut.single_let_initializer("b").is_some());
+}
+
+#[test]
+fn utf8_source_byte_offsets_align_with_token_starts() {
+    let source = "let x = 1;\n// café\nlet y = 2;\n";
+    let body = TestBody::from_source(source);
+    let vis = Some(body.byte_offset_for_line(0, 3));
+    let (_, rhs) = body
+        .single_let_initializer_at("y", vis)
+        .expect("y is in scope at the third line");
+    assert_eq!(rhs, tokenize("2").as_slice());
+}
+
 /// #6579: a free `callee(self)` helper with `&mut Inventory` uses the same
 /// carrier as `self.refresh_low_stock(sku)`.
 const LEDGER_FREE_HELPER: &str = r#"use std::collections::{BTreeMap, BTreeSet};
@@ -1866,6 +1904,20 @@ mod tests {
 }
 "#;
         assert!(admit(TUPLE_TEST, "assert_eq!(h, true);"));
+        const MUT_REASSIGN: &str = r#"#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t() {
+        let mut s = Store::default();
+        s.receive(3);
+        let mut x = s.history();
+        x = s.is_low();
+        assert_eq!(x, true);
+    }
+}
+"#;
+        assert!(admit(MUT_REASSIGN, "assert_eq!(x, true);"));
         assert!(admit(
             TEST,
             "assert_eq!(s, Store { stock: 3, low: true, log: vec![Event::Received { qty: 3 }] });"
