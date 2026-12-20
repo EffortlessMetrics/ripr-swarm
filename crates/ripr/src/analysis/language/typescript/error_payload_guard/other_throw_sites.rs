@@ -10,61 +10,154 @@
 use super::*;
 
 /// The source text of every `throw` statement and `reject` call in the
-/// owner except one changed site: the first statement that holds a line
-/// equal to `changed_line`. `None` when the owner source is unread, ripr
-/// cannot map its masked text back to the source, or the owner rebinds a
-/// built-in error class name (a parameter or declaration named `Error`), so
-/// `new Error('x')` there need not carry `'x'`.
+/// owner except the changed site. When `changed_file_line` and
+/// `owner_source_start_line` are set, the changed site is the sole throw
+/// whose span covers that 1-based file line; when several throws share
+/// that line, ripr refuses the owner (fail closed). Otherwise the changed
+/// site is the first statement that holds a source line equal to
+/// `changed_line`. `None` when the owner source is unread, ripr cannot map
+/// its masked text back to the source, the owner rebinds a built-in error
+/// class name (a parameter or declaration named `Error`), so
+/// `new Error('x')` there need not carry `'x'`, or several throws share
+/// the changed line.
 pub(super) fn other_throw_sites(
     owner_source: &str,
     owner_params: &[String],
     changed_line: &str,
+    changed_file_line: Option<usize>,
+    owner_source_start_line: Option<usize>,
 ) -> Option<Vec<String>> {
     let masked = ts_mask_literals_and_comments(owner_source);
     if masked.len() != owner_source.len() || rebinds_builtin_error_class(&masked, owner_params) {
         return None;
     }
+    let starts = keyword_starts(&masked, "throw")
+        .into_iter()
+        .chain(keyword_starts(&masked, "reject"))
+        .collect::<Vec<_>>();
+    let skip = changed_site_skip(
+        owner_source,
+        &masked,
+        changed_line,
+        changed_file_line,
+        owner_source_start_line,
+        &starts,
+    )?;
     let changed = changed_line.trim();
     let mut skipped_changed = false;
     let mut sites = Vec::new();
-    for start in keyword_starts(&masked, "throw")
-        .into_iter()
-        .chain(keyword_starts(&masked, "reject"))
-    {
-        let mut end = statement_end(&masked, start);
-        // A line break ends a statement only when the next line cannot
-        // continue it: `throw 'invalid '` followed by `+ kind` is one throw.
-        let mut joined = false;
-        while let Some(resume) = continuation_start(&masked, end) {
-            end = statement_end(&masked, resume);
-            joined = true;
-        }
-        let text = owner_source.get(start..end)?;
-        // The tokenizer stops at a `//`, so a comment before a joined line
-        // would hide the continuation (`throw 'invalid ' // note` then
-        // `+ kind`). Such a site is kept as a bare `throw`, which may carry
-        // any message.
-        let text = if joined && (text.contains("//") || text.contains("/*")) {
-            "throw"
-        } else {
-            text
+    for start in starts {
+        let (end, text) = throw_site_text(owner_source, &masked, start)?;
+        let skip_this = match skip {
+            ChangedSiteSkip::ByOffset(changed_start) => start == changed_start,
+            ChangedSiteSkip::ByText => {
+                let line_start = owner_source[..start].rfind('\n').map_or(0, |at| at + 1);
+                let line_end = owner_source[end..]
+                    .find('\n')
+                    .map_or(owner_source.len(), |at| end + at);
+                owner_source[line_start..line_end]
+                    .lines()
+                    .any(|line| line.trim() == changed)
+            }
         };
-        // A statement holds the changed line when one of the source lines
-        // it touches is that line.
-        let line_start = owner_source[..start].rfind('\n').map_or(0, |at| at + 1);
-        let line_end = owner_source[end..]
-            .find('\n')
-            .map_or(owner_source.len(), |at| end + at);
-        let holds_changed = owner_source[line_start..line_end]
-            .lines()
-            .any(|line| line.trim() == changed);
-        if holds_changed && !skipped_changed {
+        if skip_this && !skipped_changed {
             skipped_changed = true;
             continue;
         }
-        sites.push(text.to_string());
+        sites.push(text);
     }
     Some(sites)
+}
+
+enum ChangedSiteSkip {
+    ByOffset(usize),
+    ByText,
+}
+
+/// Which changed throw to leave out, or `None` when the owner is unread.
+fn changed_site_skip(
+    owner_source: &str,
+    masked: &str,
+    _changed_line: &str,
+    changed_file_line: Option<usize>,
+    owner_source_start_line: Option<usize>,
+    starts: &[usize],
+) -> Option<ChangedSiteSkip> {
+    let (Some(target_line), Some(origin_line)) = (changed_file_line, owner_source_start_line)
+    else {
+        return Some(ChangedSiteSkip::ByText);
+    };
+    let matching = starts
+        .iter()
+        .filter(|&&start| {
+            throw_site_span(owner_source, masked, start).is_some_and(|(_, end, _)| {
+                throw_span_covers_file_line(owner_source, origin_line, start, end, target_line)
+            })
+        })
+        .copied()
+        .collect::<Vec<_>>();
+    match matching.len() {
+        0 => Some(ChangedSiteSkip::ByText),
+        1 => throw_site_span(owner_source, masked, matching[0]).and_then(|(start, end, _)| {
+            let (_, last_line) = throw_file_line_range(owner_source, origin_line, start, end);
+            // A throw that continues past the changed line can pass on both versions
+            // without reaching the edited literal; the owner is unread for this guard.
+            (last_line <= target_line).then_some(ChangedSiteSkip::ByOffset(start))
+        }),
+        _ => None,
+    }
+}
+
+/// 1-based first and last file lines a throw span covers.
+fn throw_file_line_range(
+    owner_source: &str,
+    origin_line: usize,
+    start: usize,
+    end: usize,
+) -> (usize, usize) {
+    let first_line = origin_line + owner_source[..start].matches('\n').count();
+    let stmt = owner_source.get(start..end).unwrap_or("");
+    let mut extra_lines = stmt.matches('\n').count();
+    if stmt.ends_with('\n') {
+        extra_lines = extra_lines.saturating_sub(1);
+    }
+    (first_line, first_line + extra_lines)
+}
+
+fn throw_site_text(owner_source: &str, masked: &str, start: usize) -> Option<(usize, String)> {
+    let (_, end, text) = throw_site_span(owner_source, masked, start)?;
+    Some((end, text))
+}
+
+fn throw_site_span(
+    owner_source: &str,
+    masked: &str,
+    start: usize,
+) -> Option<(usize, usize, String)> {
+    let mut end = statement_end(masked, start);
+    let mut joined = false;
+    while let Some(resume) = continuation_start(masked, end) {
+        end = statement_end(masked, resume);
+        joined = true;
+    }
+    let text = owner_source.get(start..end)?;
+    let text = if joined && (text.contains("//") || text.contains("/*")) {
+        "throw".to_string()
+    } else {
+        text.to_string()
+    };
+    Some((start, end, text))
+}
+
+fn throw_span_covers_file_line(
+    owner_source: &str,
+    origin_line: usize,
+    start: usize,
+    end: usize,
+    target_line: usize,
+) -> bool {
+    let (first_line, last_line) = throw_file_line_range(owner_source, origin_line, start, end);
+    first_line <= target_line && target_line <= last_line
 }
 
 /// Whether a thrown or rejected site may carry `message`. A site is ruled

@@ -314,6 +314,22 @@ when all of the following conditions hold:
   changes an expected value or a title;
 - the file contains no `\u` escape, and at most eight calls expand per file.
 
+A top-level call with an inline arrow callback also expands when its same-file
+wrapper invokes that callback exactly once with a named runner import
+(`it`/`test`, including renamed imports), or with a local helper that forwards
+the title and supplied test body to that import. An optional enclosing
+`describe` must be a named import from the same runner and must pass the suite
+title through unchanged. The supplied callback must contain only direct
+registrations through its parameter, with literal titles and inline bodies.
+An adapter that instead calls the supplied body with a plain object of
+functions from inside the runner callback supplies reach only: no assertion in
+that body is credited, and its assertion admission is unresolved. Guards,
+substituted or dropped bodies, rebinding, unresolved forwarding and cross-file
+wrappers do not expand. Unindexed runner calls keep their existing disclosure;
+a relative wrapper called with a titled inline callback that uses an `it` or
+`test` parameter in registration position is disclosed without resolving the
+other file. These calls share the same eight-expansion budget.
+
 A local Vitest table helper can supply a related-test location without expanding
 its rows (#18542). The file must call the helper directly with an imported
 function. A `describe` callback must iterate the supplied table and register an
@@ -1110,8 +1126,10 @@ compared only when it is plain decimal digits (`0x10` is the message
 `16`), a following line that can only continue the expression belongs to
 the site, and an owner that rebinds a built-in error class name (a
 parameter or declaration named `Error`) is unread (amended 2026-12-13,
-#18868). An
-anchored regex credits only when ripr can match it as a plain literal
+#18868). The changed throw is left out of the owner's other sites by
+the changed file line when the owner source line is known; when several
+throws share that line, the owner is unread for this guard (amended
+2026-12-20, #19522). An anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
 `node:assert` tests the regex against `String(err)`: ripr knows it as
@@ -1549,8 +1567,9 @@ Candidates come from the first non-empty tier:
    reach, observe and discriminate are unknown, the first missing line says
    reach through more than 32 importers was not checked, and the
    discriminate summary and next step say so and offer no repair packet (an
-   empty relation set past the limit is not the confident negative). The
-   limit is carried on every changed-line path, deleted lines included. When
+   empty relation set past the limit is not the confident negative). Its stop
+   reason is unmodeled transitive reach, not an assertion in an unresolved
+   callback (#18376). The limit is carried on every changed-line path, deleted lines included. When
    some related tests reach the owner through same-module callers and others
    through other modules' exports, the text names both ("same-module or
    cross-module callers"); the class follows the same-module rule because not

@@ -389,7 +389,7 @@ pub(super) fn static_limit_for_focused_change(
             kind: StaticLimitKind::UnsupportedSyntax,
             evidence: "static_limit unsupported_syntax: related test compares through an `approx` tolerance band"
                 .to_string(),
-            missing: "Static limit `unsupported_syntax`: a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance.".to_string(),
+            missing: "Static limit `unsupported_syntax`: a related Python test compares the result with `approx(...)` (an explicit `rel=`/`abs=` band, or pytest's default `rel=1e-6`, `abs=1e-12`); the preview adapter does not evaluate the tolerance band here, so it cannot tell whether a numeric edit stays inside it. Verify with a runtime test or tighten the tolerance.".to_string(),
         });
     }
     // #15250: for a logging-only edit the selection keeps a result-pin shape

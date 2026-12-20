@@ -130,6 +130,7 @@ pub(crate) fn inline_test_helpers(
         source: finish(source, rewritten),
         call_lines: Vec::new(),
         covered: Vec::new(),
+        reach_only_starts: Vec::new(),
     })
 }
 

@@ -52,22 +52,53 @@ use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 
+/// How a changed `self.<field>` store can reach the owner's returned value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) enum FieldStoreCarry {
+    /// The line is not a field store, the owner is not a method, or a read
+    /// of a stored field reaches the returned value: credit unchanged.
+    #[default]
+    Carried,
+    /// No `return`/`yield` able to follow the store carries the field: the
+    /// bound-receiver credit is withheld (#19409).
+    Unreturned,
+    /// Only a returned `self` carries the stored fields (named here): the
+    /// result is the receiver, so an assertion observes the store only when
+    /// it reads one of these fields (#19495 item 2: `assert r == c` compares
+    /// the receiver with itself on both versions).
+    SelfOnly(Vec<String>),
+}
+
 /// Whether the changed `line_text` of method owner `owner` stores to a
 /// `self.<field>` that no part of the owner can carry into its returned
 /// value. `owner_source` is the owner's file; answers `false` (credit
 /// unchanged) when the line is not part of a field store or the owner is not a
 /// method, and `true` (credit withheld) when the owner cannot be parsed and
 /// the changed text itself is a field store.
+#[cfg(test)]
 pub(super) fn unreturned_field_store(
     owner_source: &str,
     owner: &PythonOwner,
     line: usize,
     line_text: &str,
 ) -> bool {
+    field_store_carry(owner_source, owner, line, line_text) == FieldStoreCarry::Unreturned
+}
+
+/// How the changed `line_text` of method owner `owner` reaches its returned
+/// value when it stores a `self.<field>` (see [`FieldStoreCarry`]).
+/// `owner_source` is the owner's file. An owner that cannot be parsed reads
+/// `Unreturned` when the changed text itself is a field store.
+pub(super) fn field_store_carry(
+    owner_source: &str,
+    owner: &PythonOwner,
+    line: usize,
+    line_text: &str,
+) -> FieldStoreCarry {
     if !matches!(owner.owner_kind, Some(OwnerKind::Method))
         || !(owner.start_line..=owner.end_line).contains(&line)
     {
-        return false;
+        return FieldStoreCarry::Carried;
     }
     let text_field = stored_field(line_text.trim());
     let span = owner_source
@@ -94,7 +125,11 @@ pub(super) fn unreturned_field_store(
     };
     // Unparsable: withhold only when the changed text itself is a store.
     let Some(body) = body else {
-        return text_field.is_some();
+        return if text_field.is_some() {
+            FieldStoreCarry::Unreturned
+        } else {
+            FieldStoreCarry::Carried
+        };
     };
     let line_of = |offset: usize| {
         owner.start_line + wrapped[..offset.min(wrapped.len())].matches('\n').count() - 1
@@ -104,6 +139,11 @@ pub(super) fn unreturned_field_store(
     // tuple or annotated target, or a one-line `if x: self.f = v` is read
     // from the parse, not from the line text.
     let mut fields: BTreeSet<&str> = BTreeSet::new();
+    // A store statement that also binds a local (`result, self.total = ...`)
+    // can hand the change back through that local, which the field reads
+    // below do not follow, so it never narrows to a returned `self`
+    // (#19905 review).
+    let mut binds_local = false;
     for statement in leaf_statements(body) {
         let range = statement.range();
         let (first, last) = (
@@ -111,6 +151,7 @@ pub(super) fn unreturned_field_store(
             line_of(usize::from(range.end())),
         );
         if (first..=last).contains(&line) {
+            binds_local |= store_binds_local(statement);
             stored_self_fields(statement, &mut fields);
         }
     }
@@ -124,14 +165,55 @@ pub(super) fn unreturned_field_store(
     if !held && let Some(field) = text_field {
         fields.insert(field);
     }
-    !fields.is_empty()
-        && (store_is_dead(body, line, &line_of)
-            || !fields.iter().any(|field| {
-                let member_reads = |member: &str, called: bool| {
-                    class_member_reads_field(owner_source, owner, member, called, field)
-                };
-                field_reaches_result(body, field, line, &line_of, &member_reads)
-            }))
+    if fields.is_empty() {
+        return FieldStoreCarry::Carried;
+    }
+    if store_is_dead(body, line, &line_of) {
+        return FieldStoreCarry::Unreturned;
+    }
+    let reaches: Vec<Reach> = fields
+        .iter()
+        .map(|field| {
+            let member_reads = |member: &str, called: bool| {
+                class_member_reads_field(owner_source, owner, member, called, field)
+            };
+            field_reaches_result(body, field, line, &line_of, &member_reads)
+        })
+        .collect();
+    if reaches.contains(&Reach::Read) || (binds_local && reaches.contains(&Reach::SelfOnly)) {
+        FieldStoreCarry::Carried
+    } else if reaches.contains(&Reach::SelfOnly) {
+        FieldStoreCarry::SelfOnly(fields.iter().map(|field| (*field).to_string()).collect())
+    } else {
+        FieldStoreCarry::Unreturned
+    }
+}
+
+/// How one stored field reaches the owner's result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// No result that can follow the store carries it.
+    None,
+    /// Only a returned `self` carries it.
+    SelfOnly,
+    /// A read of the field (or of a member that reads it) reaches a result.
+    Read,
+}
+
+/// Whether an assertion's text reads one of `fields` as an attribute
+/// (`.total`), the only way an assertion on a returned receiver can tell a
+/// changed field store apart (#19495 item 2). Text inside strings counts,
+/// which only keeps the credit a plain-text reader already gave.
+pub(super) fn assertion_reads_field(text: &str, fields: &[String]) -> bool {
+    fields.iter().any(|field| {
+        let needle = format!(".{field}");
+        text.match_indices(&needle).any(|(at, _)| {
+            !text[at + needle.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_python_identifier_char)
+        })
+    })
 }
 
 /// The `self.<field>` names a store statement writes: each target (a
@@ -146,6 +228,26 @@ fn stored_self_fields<'a>(statement: &'a Stmt, fields: &mut BTreeSet<&'a str>) {
     };
     for target in targets {
         target_self_fields(target, fields);
+    }
+}
+
+/// Whether an assignment statement binds a plain local name in any target
+/// (a tuple/list/starred element included).
+fn store_binds_local(statement: &Stmt) -> bool {
+    fn binds(target: &Expr) -> bool {
+        match target {
+            Expr::Name(_) => true,
+            Expr::Tuple(tuple) => tuple.elts.iter().any(binds),
+            Expr::List(list) => list.elts.iter().any(binds),
+            Expr::Starred(starred) => binds(&starred.value),
+            _ => false,
+        }
+    }
+    match statement {
+        Stmt::Assign(stmt) => stmt.targets.iter().any(binds),
+        Stmt::AugAssign(stmt) => binds(&stmt.target),
+        Stmt::AnnAssign(stmt) => binds(&stmt.target),
+        _ => false,
     }
 }
 
@@ -577,7 +679,7 @@ fn field_reaches_result(
     changed_line: usize,
     line_of: &dyn Fn(usize) -> usize,
     member_reads: &dyn Fn(&str, bool) -> bool,
-) -> bool {
+) -> Reach {
     let mut flow = OwnerFlow::default();
     let mut returns_self = false;
     let mut bound_once = BTreeSet::new();
@@ -725,10 +827,10 @@ fn field_reaches_result(
             _ => {}
         });
     }
-    if returns_self || result_names.contains(&None) {
-        return true;
+    if result_names.contains(&None) {
+        return Reach::Read;
     }
-    flow.assigns.iter().any(|(names, value, first)| {
+    let read_through_local = flow.assigns.iter().any(|(names, value, first)| {
         carries(*first)
             && names.iter().any(|name| {
                 result_names.contains(&Some((*name).to_string()))
@@ -745,7 +847,14 @@ fn field_reaches_result(
                 });
                 read
             }
-    })
+    });
+    if read_through_local {
+        Reach::Read
+    } else if returns_self {
+        Reach::SelfOnly
+    } else {
+        Reach::None
+    }
 }
 
 fn reads_self_field(attribute: &ast::ExprAttribute, field: &str) -> bool {
