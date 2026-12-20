@@ -1158,6 +1158,45 @@ fn method_return_factory_resolution_respects_receiver_priority() -> Result<(), S
     Ok(())
 }
 
+/// A feature-gated impl may or may not supply the trait's by-value default
+/// factory. When that default returns another type than the inherent autoref
+/// factory it would outrank, the receiver type is uncertain even though the
+/// disabled build would select the inherent factory.
+#[test]
+fn an_unknown_gated_factory_impl_keeps_the_receiver_untyped() -> Result<(), String> {
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.store_all(b\"hi\");";
+    let inverted = concrete_store_all_fixture().replacen(
+        "fn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }",
+        "fn writer(self) -> Limit where Self: Sized { Limit::of(0) }",
+        1,
+    );
+    assert_ne!(inverted, concrete_store_all_fixture());
+    let fixture = format!(
+        "{inverted}impl BytesMut {{\n    pub fn writer(&self) -> Writer<BytesMut> {{ Writer {{ buf: BytesMut::new() }} }}\n}}\n\
+        impl StoreAll for Limit {{\n    fn store_all(&mut self, src: &[u8]) {{ let _ = src; }}\n}}\n"
+    );
+    let bufmut_impl = "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n";
+
+    // Compiled, the by-value default wins and produces `Limit`, not the
+    // writer type the test names.
+    assert!(!direct(&fixture, CONCRETE_STORE_OWNER, body)?);
+    // Definitely absent, it does not compete: the inherent autoref factory
+    // produces the writer type.
+    let unavailable = fixture.replacen(bufmut_impl, &format!("#[cfg(any())]\n{bufmut_impl}"), 1);
+    assert_ne!(unavailable, fixture);
+    assert!(direct(&unavailable, CONCRETE_STORE_OWNER, body)?);
+    // Feature-gated, either lookup can be the real one. The direct relation
+    // must be withheld rather than assuming the disabled build.
+    let unknown = fixture.replacen(
+        bufmut_impl,
+        &format!("#[cfg(feature = \"buf\")]\n{bufmut_impl}"),
+        1,
+    );
+    assert_ne!(unknown, fixture);
+    assert!(!direct(&unknown, CONCRETE_STORE_OWNER, body)?);
+    Ok(())
+}
+
 /// Review probes on #19557 (threads 4905667473 and 4905667545), checked there
 /// against `cargo test`: `BytesMut` has an inherent `writer(&self) -> Limit`
 /// beside the trait's by-value `writer(self) -> Writer<Self>`. With the
