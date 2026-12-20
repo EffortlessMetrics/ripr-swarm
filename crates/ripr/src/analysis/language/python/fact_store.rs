@@ -109,7 +109,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `39`: each assertion records whether a unittest truthiness call's class
 /// visibly keeps unittest's own asserts (#17344, #17880); `38` entries lack
 /// it.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "39";
+/// `40`: each owner records the names it calls through a local alias
+/// (`alias_callees`, #19035); `39` entries lack them, so the caller walk
+/// makes no edge through such a call.
+/// `42`: a bare boolean call on a method records its receiver
+/// (`bare_bool_call.receiver`, #18687); `40` entries lack it. `41` is
+/// reserved by another open PR (#17949).
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "42";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

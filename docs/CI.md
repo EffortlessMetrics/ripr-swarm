@@ -37,9 +37,16 @@ Opted-in `run-context.txt` declares
 `command_semantics=normalized-test-selection` and
 `native_list_supervision=native-list-v1`. Its `command` is the selected test
 set, not the full argv. The verifier requires the exact scoped configuration
-and NUL-delimited actual argv for the partition list, full list on shard 1, and
-run. Ephemeral configuration paths may differ between shards; each shard must
-use one path consistently. The same four commit-bound input blobs remain
+and a NUL-delimited argv receipt for the partition list, full list on shard 1,
+and run. Each receipt is the step's declaration, written with `printf` just
+before the native call. It is not an observation of the process that ran
+(#17205). The verifier requires each declaration to equal the canonical argv,
+and `xtask/tests/rust_gate_workflow_contract.rs` requires the three native call
+lines in the committed step to be the canonical commands, so the declared and
+executed text agree in the authenticated workflow blob. Nothing in the lane
+records the argv a selection command received; the `discovery/` frames observe
+the listing of each test binary only. Ephemeral configuration paths may differ
+between shards; each shard must use one path consistently. The same four commit-bound input blobs remain
 mandatory. The required verifier caller supplies
 `--require-native-list-supervision`, so removing both mode fields cannot select
 the legacy contract. Unchanged legacy callers keep their original options and
@@ -234,6 +241,20 @@ The admission job also refuses a `merge-ready` pull-request request whose PR has
 unresolved review threads, naming each thread, so the author learns in seconds
 instead of after the roughly hour-long run. It is an early courtesy only: a read
 failure is a warning, and the late recheck above remains the authority.
+
+When `Admit PR Candidate` fails on a same-repository `merge-ready` request, the
+`Remove merge-ready after an admission refusal` hygiene job in the same run
+removes only the `merge-ready` label from that PR and posts the first refusal
+line as a comment. The structured candidate or hard-cut verdict supplies that
+line when admission recorded one; otherwise the first failure annotation of the
+`Admit PR Candidate` job does (for example the source-review attestation
+refusal). A hidden marker keyed by the requested head and the refusal text
+limits this to one comment per distinct refusal, so repeated events cannot
+spam the PR. This stops a refused request from re-requesting qualification
+every few minutes (PR #19868). The job never adds a label, closes or drafts
+anything, is not in the Result's `needs`, and changes neither admission nor
+queue settings; re-applying `merge-ready` after fixing the refusal remains the
+request route.
 
 Source review disposition (#8157): a `merge-ready` request also needs a current-head
 source review attestation, read by `review_disposition.py` from the immutable trusted
@@ -1485,6 +1506,9 @@ Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses local `precommit`;
 advisory artifacts remain non-blocking and release packaging stays separate.
+The docs gate job may run for 90 minutes: a merge group restores no cache and
+`precommit` builds with one cargo job on the hosted runner, and the earlier 45
+minute limit cancelled a docs-only entry during Clippy (#19791).
 
 The docs gate freezes the fetched protected-main commit, event base and
 checked-out integration before selecting work (#14488, #14644). One shared

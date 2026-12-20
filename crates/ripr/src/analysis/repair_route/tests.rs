@@ -2,9 +2,10 @@ mod case_identity;
 
 use super::{
     COLLECTION_CONTENTS_CHECK_EVIDENCE, ClassifiedSeam, RepairPacketIneligibility,
-    RepairTargetSelection, collection_contents_check_suggestion,
-    cross_language_oracle_visibility_unresolved, discriminator_fact_matches, humanize_evidence,
-    is_safe_for_repair_packet, repair_packet_eligibility, repair_packet_queue_visible,
+    RepairTargetSelection, SAFE_TEST_TARGET_EVIDENCE, collection_contents_check_suggestion,
+    cross_language_oracle_visibility_unresolved, discriminator_fact_matches,
+    first_plain_missing_check, humanize_evidence, is_safe_for_repair_packet,
+    repair_packet_eligibility, repair_packet_queue_visible,
 };
 use crate::analysis::new_test_target::{
     NewTestKind, NewTestProposalProvenance, NewTestTargetAdmission, NewTestTargetProposal,
@@ -56,6 +57,27 @@ fn rust_related_test(relation_reason: RelationReason) -> RelatedTestGrip {
         oracle_strength: OracleStrength::Strong,
         evidence_summary: "exact value assertion".to_string(),
         relation_reason,
+        relation_confidence: RelationConfidence::High,
+    }
+}
+
+fn other_arm_error_pin_related_test() -> RelatedTestGrip {
+    RelatedTestGrip {
+        assertion_targets_non_function: None,
+        test_name: "pins_the_err_arm".to_string(),
+        file: PathBuf::from("tests/pricing.rs"),
+        line: 12,
+        test_target: Some(TestTargetEvidence::fixture(
+            "pins_the_err_arm",
+            Path::new("tests/pricing.rs"),
+            12,
+        )),
+        oracle_kind: OracleKind::ExactErrorVariant,
+        oracle_strength: OracleStrength::None,
+        evidence_summary:
+            "exact error-variant assertion on a different arm than this seam's returned value"
+                .to_string(),
+        relation_reason: RelationReason::DirectOwnerCall,
         relation_confidence: RelationConfidence::High,
     }
 }
@@ -388,6 +410,59 @@ fn humanize_evidence_maps_each_evidence_stage_to_plain_words() -> Result<(), Str
         }
     }
     Ok(())
+}
+
+/// #19156: the first missing evidence a reader can act on. Placement codes,
+/// the opaque stage and the collection-contents sentence are skipped, in any
+/// position, and a list of only those names nothing.
+#[test]
+fn first_plain_missing_check_skips_codes_that_name_no_check() {
+    let list = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        first_plain_missing_check(&list(&[
+            SAFE_TEST_TARGET_EVIDENCE,
+            "incomplete evidence stage: opaque",
+            COLLECTION_CONTENTS_CHECK_EVIDENCE,
+            "producer-owned missing discriminator fact: field_value",
+            "producer-owned missing discriminator fact: return_value",
+        ])),
+        Some("a test assertion that checks the changed field value".to_string())
+    );
+    assert_eq!(
+        first_plain_missing_check(&list(&["incomplete evidence stage: propagation"])),
+        Some("a test that follows the changed value through to something it can check".to_string())
+    );
+    assert_eq!(
+        first_plain_missing_check(&list(&[
+            SAFE_TEST_TARGET_EVIDENCE,
+            "new test proposal blocked: file collision",
+            "incomplete evidence stage: opaque",
+            COLLECTION_CONTENTS_CHECK_EVIDENCE,
+        ])),
+        None
+    );
+    assert_eq!(first_plain_missing_check(&[]), None);
+}
+
+/// A missing activation stage is named before an earlier discriminator: the
+/// calls ripr saw do not reach the change, so an assertion on them cannot
+/// tell it apart (#19167 review).
+#[test]
+fn first_plain_missing_check_names_missing_activation_before_an_assertion() {
+    let missing = [
+        "producer-owned missing discriminator fact: boundary_value",
+        "incomplete evidence stage: activation",
+    ]
+    .map(str::to_string);
+    assert_eq!(
+        first_plain_missing_check(&missing),
+        Some("a test input that reaches the changed code".to_string())
+    );
 }
 
 #[test]
@@ -912,4 +987,38 @@ fn non_boundary_matching_requires_exact_producer_text() {
         &required,
         "discount_threshold_cache_key"
     ));
+}
+
+#[test]
+fn current_oracle_withholds_a_lone_different_arm_error_pin() -> Result<(), String> {
+    let entry = classified_with(
+        boundary_seam(),
+        SeamGripClass::WeaklyGripped,
+        vec![other_arm_error_pin_related_test()],
+    );
+    assert!(
+        repair_packet_eligibility(&entry)
+            .readiness
+            .current_oracle
+            .is_none(),
+        "a different-arm pin is not an oracle example to follow"
+    );
+    Ok(())
+}
+
+#[test]
+fn current_oracle_prefers_a_followable_test_over_a_different_arm_pin() -> Result<(), String> {
+    let mut followable = rust_related_test(RelationReason::DirectOwnerCall);
+    followable.oracle_strength = OracleStrength::Weak;
+    let kind = followable.oracle_kind.clone();
+    let entry = classified_with(
+        boundary_seam(),
+        SeamGripClass::WeaklyGripped,
+        vec![other_arm_error_pin_related_test(), followable],
+    );
+    assert_eq!(
+        repair_packet_eligibility(&entry).readiness.current_oracle,
+        Some(kind)
+    );
+    Ok(())
 }

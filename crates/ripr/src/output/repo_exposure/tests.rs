@@ -50,15 +50,15 @@ fn list_compact_family_entries(root: &std::path::Path) -> Result<Vec<std::path::
     Ok(out)
 }
 
-/// #12506: a classified cold walk must publish the compact-classified
-/// cache family this summary renderer reads. Before dual-publish the
-/// classified run wrote only the full classified family, so a following
-/// summary-json run found no compact entry, cold-walked every seam on a
-/// workspace whose sibling formats were already warm, and re-derived the
-/// file facts behind the re-emitted advisories.
+/// #19043: the compact-classified family has had no production reader since
+/// #18294 (the summary renders from the complete classified report), so a
+/// classified walk must not derive or publish it, cold or warm. #12506 made
+/// the cold walk publish it for the summary reader that is now gone; the
+/// derivation re-walked every seam's evidence for an entry no run read.
 #[test]
-fn classified_cold_run_publishes_compact_family_and_summary_json_hits_warm() -> Result<(), String> {
-    let root = make_tempdir("compact-dual-publish")?;
+fn classified_run_publishes_no_compact_family_and_summary_renders_from_the_full_report()
+-> Result<(), String> {
+    let root = make_tempdir("compact-not-published")?;
     struct OwnedRoot(std::path::PathBuf);
     impl Drop for OwnedRoot {
         fn drop(&mut self) {
@@ -84,90 +84,45 @@ pub fn surcharge(total: i32) -> Result<i32, String> {
 }
 "#,
     )?;
-    // Enough production files that the cold walk pays real parse and
-    // evidence work, so the warm hit's latency receipt separates from
-    // scheduler noise.
-    for i in 0..80 {
-        write_fixture_file(
-            &root.join(format!("src/gen_{i:03}.rs")),
-            &format!("pub fn gen_{i}(value: i32) -> bool {{ value > {i} }}\n"),
-        )?;
-    }
     let config = crate::config::RiprConfig::default();
 
-    // Cold-walk baseline: summary-json renders from a compact cold
-    // walk on a cache-free tree. The walk itself stores a compact
-    // entry, so every cache family is reset afterwards.
-    let cold_started = std::time::Instant::now();
-    let baseline_seams =
-        crate::analysis::inventory_compact_classified_seams_at_with_config(&root, &config)?;
-    let baseline_summary = render_repo_exposure_summary_json(&baseline_seams, &root, None, "check");
-    let cold_elapsed = cold_started.elapsed();
+    let cold = crate::analysis::inventory_classified_seams_report_at_with_config(&root, &config)?;
     assert!(
-        !baseline_summary.is_empty(),
-        "cold-walk baseline summary must render"
-    );
-    let cache_root = root.join("target").join("ripr").join("cache");
-    std::fs::remove_dir_all(&cache_root)
-        .map_err(|err| format!("reset cache {}: {err}", cache_root.display()))?;
-
-    // The classified cold walk. It must now publish the compact
-    // family it previously never wrote.
-    let classified =
-        crate::analysis::inventory_classified_seams_report_at_with_config(&root, &config)?;
-    assert!(
-        !classified.classified.is_empty(),
+        !cold.classified.is_empty(),
         "fixture must retain classified seams"
     );
-    let compact_entries = list_compact_family_entries(&root)?;
+    let cold_summary = render_repo_exposure_summary_json(&cold.classified, &root, None, "check");
     assert_eq!(
-        compact_entries.len(),
-        1,
-        "classified cold walk must publish exactly one compact-family entry, found {compact_entries:?}"
+        list_compact_family_entries(&root)?,
+        Vec::<std::path::PathBuf>::new(),
+        "a cold classified walk must not publish a compact-family entry"
+    );
+    let sharded = root.join("target/ripr/cache/repo-compact-classified-seams-sharded");
+    assert!(
+        !sharded.exists(),
+        "a cold classified walk must not publish a sharded compact generation"
     );
 
-    // Warm summary-json: the compact hit renders the byte-identical
-    // summary, and the latency receipt shows the hit inside a bounded
-    // budget (the cold walk rebuilt an index; the hit decodes one
-    // entry). The first warm run absorbs process-lazy costs, the
-    // measured steady-state hit runs twice, and the smaller receipt
-    // is the one bounded against the cold walk.
-    let warm_first_started = std::time::Instant::now();
-    let warm_seams =
-        crate::analysis::inventory_compact_classified_seams_at_with_config(&root, &config)?;
-    let warm_summary = render_repo_exposure_summary_json(&warm_seams, &root, None, "check");
-    let warm_first = warm_first_started.elapsed();
-    let warm_second_started = std::time::Instant::now();
-    let warm_seams_again =
-        crate::analysis::inventory_compact_classified_seams_at_with_config(&root, &config)?;
-    let warm_summary_again =
-        render_repo_exposure_summary_json(&warm_seams_again, &root, None, "check");
-    let warm_second = warm_second_started.elapsed();
-    let warm_elapsed = warm_first.min(warm_second);
+    let warm = crate::analysis::inventory_classified_seams_report_at_with_config(&root, &config)?;
     assert_eq!(
-        list_compact_family_entries(&root)?.len(),
-        1,
-        "warm hit must load the published entry, not re-store"
+        render_repo_exposure_summary_json(&warm.classified, &root, None, "check"),
+        cold_summary,
+        "the warm classified hit must render the byte-identical summary"
     );
     assert_eq!(
-        warm_summary, baseline_summary,
-        "warm compact hit must render the byte-identical summary"
+        list_compact_family_entries(&root)?,
+        Vec::<std::path::PathBuf>::new(),
+        "a warm classified hit must not publish a compact-family entry"
     );
-    assert_eq!(
-        warm_summary_again, baseline_summary,
-        "steady-state warm compact hit must render the byte-identical summary"
-    );
-    assert!(
-        warm_elapsed < cold_elapsed,
-        "warm compact hit must complete inside a bounded latency receipt (cold={cold_elapsed:?} warm_first={warm_first:?} warm_second={warm_second:?})"
-    );
+    assert!(!sharded.exists());
     Ok(())
 }
 
-/// A repair start classifies the same seams as the ordinary walk but does not
-/// derive the compact family only the badge and summary renderers read.
+/// A repair start classifies the same seams as the ordinary walk, and neither
+/// derives the compact family (#19043: no production format reads it).
 #[test]
-fn repair_inventory_skips_the_compact_family_the_ordinary_walk_publishes() -> Result<(), String> {
+fn repair_inventory_classifies_like_the_ordinary_walk_and_neither_publishes_compact()
+-> Result<(), String> {
     let _seam_limit_mutators = crate::analysis::hold_seam_limit_mutators();
     if std::env::var_os(crate::analysis::REPO_EXPOSURE_SEAM_LIMIT_ENV).is_some() {
         return Ok(());
@@ -209,11 +164,7 @@ fn repair_inventory_skips_the_compact_family_the_ordinary_walk_publishes() -> Re
         classified[0], classified[1],
         "repair must classify identically"
     );
-    assert_eq!(
-        published,
-        vec![1, 0],
-        "only the ordinary walk publishes compact"
-    );
+    assert_eq!(published, vec![0, 0], "neither walk publishes compact");
     Ok(())
 }
 

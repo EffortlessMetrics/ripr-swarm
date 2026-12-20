@@ -283,7 +283,7 @@ pub(crate) fn resolve_package_discovery(
     // Read the package.json at that root (capped: an over-limit manifest is
     // disclosed as its own named limitation, not conflated with "not found").
     let pkg_json_path = pkg_root.join("package.json");
-    let pkg_json_text = match read_config_capped(&pkg_json_path) {
+    let pkg_json_text = match read_config_capped(workspace_root, &pkg_json_path) {
         Ok(text) => text,
         Err(err) => {
             let limitation = if err.is_size_limit() {
@@ -499,7 +499,11 @@ fn test_script_cannot_forward_file(script: &str) -> bool {
 /// `node:test`, or registers through a harness global, is not a `node:test`
 /// suite. Only `.js`/`.mjs`/`.cjs` files count: a TypeScript file needs a
 /// loader (`--import tsx`) that the manifest does not name.
-fn js_test_registered_through_node_test(path: &Path, test_line: usize) -> bool {
+fn js_test_registered_through_node_test(
+    workspace_root: &Path,
+    path: &Path,
+    test_line: usize,
+) -> bool {
     let is_js = path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -507,7 +511,7 @@ fn js_test_registered_through_node_test(path: &Path, test_line: usize) -> bool {
     if !is_js || test_line == 0 {
         return false;
     }
-    let Ok(text) = read_config_capped(path) else {
+    let Ok(text) = read_config_capped(workspace_root, path) else {
         return false;
     };
     let bindings = node_test_registration_bindings(&text);
@@ -643,7 +647,7 @@ fn find_workspace_root(pkg_root: &Path, stop_at: &Path) -> Option<PathBuf> {
         if current.join("pnpm-workspace.yaml").is_file() {
             return Some(current.clone());
         }
-        if let Ok(text) = read_config_capped(&current.join("package.json"))
+        if let Ok(text) = read_config_capped(stop_at, &current.join("package.json"))
             && json_declares_workspace(&text)
         {
             return Some(current.clone());
@@ -665,7 +669,7 @@ fn find_workspace_root(pkg_root: &Path, stop_at: &Path) -> Option<PathBuf> {
 /// then config-file markers, then the bun lockfile. Fail-closed: `None` when
 /// no signal matches — callers must report "not detected", never guess.
 pub(crate) fn detect_framework_for_root(root: &Path) -> Option<TsFramework> {
-    if let Ok(pkg_json) = read_config_capped(&root.join("package.json"))
+    if let Ok(pkg_json) = read_config_capped(root, &root.join("package.json"))
         && let Some(framework) = detect_framework(&pkg_json)
     {
         return Some(framework);
@@ -1253,7 +1257,7 @@ pub(crate) fn verify_command_for_test_file(
 ) -> Option<String> {
     if discovery.framework_hint.is_none()
         && discovery.test_script_rejects_file_arg
-        && js_test_registered_through_node_test(&root.join(test_file), test_line)
+        && js_test_registered_through_node_test(root, &root.join(test_file), test_line)
     {
         let file_str = package_relative_file_arg(discovery, test_file)?;
         return Some(format!("node --test {file_str}"));

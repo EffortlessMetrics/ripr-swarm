@@ -34,6 +34,7 @@ use super::{
     candidate_call_rows, owner_call_names,
 };
 use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names, nested_blocks};
+use crate::analysis::language::python::call_chain::signature_runs_code;
 use crate::analysis::language::python::module_constants::{
     visit_exprs_in_statements, visit_statements, walk_expr,
 };
@@ -455,37 +456,73 @@ fn standard_dataclass_decorator(module: &Mod, decorator: &str) -> bool {
 /// Whether the module imports from `typing`, `typing_extensions` or
 /// `dataclasses` under another name, at any statement depth and over any
 /// number of lines (`from typing import (\n    ClassVar as CV,\n)`, #18123
-/// review).
-fn imports_marker_module_as(module: &Mod) -> bool {
+/// review), and spells that name again somewhere in the file (#19745).
+fn imports_marker_module_as(module: &Mod, lines: &[&str]) -> bool {
     let marker_module = |module: &str| {
         ["typing", "typing_extensions", "dataclasses"]
             .iter()
-            .any(|root| module == *root || module.starts_with(&format!("{root}.")))
+            .any(|root| {
+                module
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
     };
-    let mut renamed = false;
+    let mut aliases: Vec<String> = Vec::new();
     if let Mod::Module(module) = module {
         visit_statements(&module.body, &mut |statement| match statement {
             Stmt::Import(import) => {
-                renamed |= import
-                    .names
-                    .iter()
-                    .any(|alias| alias.asname.is_some() && marker_module(&alias.name));
+                aliases.extend(
+                    import
+                        .names
+                        .iter()
+                        .filter(|alias| marker_module(&alias.name))
+                        .filter_map(|alias| alias.asname.as_ref().map(|name| name.to_string())),
+                );
             }
-            Stmt::ImportFrom(import) => {
-                renamed |= import.module.as_deref().is_some_and(&marker_module)
-                    && import.names.iter().any(|alias| alias.asname.is_some());
+            Stmt::ImportFrom(import) if import.module.as_deref().is_some_and(&marker_module) => {
+                aliases.extend(
+                    import
+                        .names
+                        .iter()
+                        .filter_map(|alias| alias.asname.as_ref().map(|name| name.to_string())),
+                );
             }
             _ => {}
         });
     }
-    renamed
+    // An alias spelled nowhere but its own import binds nothing the class
+    // reads (#19745: `from dataclasses import dataclass, field as f` with no
+    // `f(...)`), so only an alias spelled again, anywhere in the file,
+    // strings and comments included, makes the rows unsure.
+    aliases.iter().any(|alias| {
+        let mut spellings = 0;
+        lines.iter().any(|line| {
+            spellings += identifier_spellings(line, alias);
+            spellings > 1
+        })
+    })
+}
+
+/// How many times `line` spells `word` as a whole identifier, inside
+/// strings and comments too.
+fn identifier_spellings(line: &str, word: &str) -> usize {
+    let is_identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    line.match_indices(word)
+        .filter(|(at, _)| {
+            !line[..*at].chars().next_back().is_some_and(is_identifier)
+                && !line[at + word.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_identifier)
+        })
+        .count()
 }
 
 /// Whether the module imports a dataclass pseudo-field marker module under
 /// another name, or a top-level line binds a module-level name to an
 /// expression that mentions a dataclass pseudo-field marker.
 fn renames_field_marker(module: &Mod, lines: &[&str]) -> bool {
-    if imports_marker_module_as(module) {
+    if imports_marker_module_as(module, lines) {
         return true;
     }
     lines.iter().any(|line| {
@@ -551,9 +588,14 @@ fn method_stores(
     // change the value a store writes (`__setattr__` clamping `retries`,
     // #18123 review).
     let definition = class_definition(&module, class)?;
-    // Any explicit base abstains, `object` included: the module can rebind
-    // that name to a class with hooks (#18123 review).
-    if !definition.bases.is_empty()
+    // An explicit base abstains unless it is inert: `object` or a class of
+    // this module holding only plain methods, with no other mention of its
+    // name anywhere in the module (a rebinding, a patch or a hook would
+    // mention it) (#18123 review, #19864).
+    if !definition
+        .bases
+        .iter()
+        .all(|base| inert_base(&module, owner_source, class, base))
         || !definition.keywords.is_empty()
         || (owner.name == "__init__" && !definition.decorator_list.is_empty())
         // A class-level `match` can rebind a field through a capture
@@ -606,6 +648,109 @@ fn class_definition<'m>(module: &'m Mod, class: &str) -> Option<&'m ast::StmtCla
         (Some(definition), None) => Some(definition),
         _ => None,
     }
+}
+
+/// Whether a base of `class <class>` adds no behavior: `object`, or a
+/// top-level class of this module with no bases, keywords or decorators
+/// whose body holds only a docstring, `pass`, `...` and plain methods. A
+/// plain method is an undecorated `def` or `async def` whose name is not a
+/// dunder (so it is no hook, constructor or `__init_subclass__`), whose
+/// signature runs no code when the class body runs (no default, only bare
+/// name or string annotations), and whose name is spelled nowhere else in
+/// the source, so nothing in this module calls,
+/// reads or reassigns it (#19864 review: a base with helper methods kept
+/// the on-boundary constructor test from its credit). The source must
+/// mention the base's name only in class base lists (and, for a module
+/// class, its own header), so nothing rebinds, patches, deletes or imports
+/// it, and no `global` in a function can reach it. A string or comment that
+/// spells either name only makes the reader abstain (#19864).
+fn inert_base(module: &Mod, source: &str, class: &str, base: &Expr) -> bool {
+    let Expr::Name(base) = base else {
+        return false;
+    };
+    let name = base.id.as_str();
+    if name == class {
+        return false;
+    }
+    let Mod::Module(body) = module else {
+        return false;
+    };
+    let mut base_uses = 0usize;
+    visit_statements(&body.body, &mut |statement| {
+        if let Stmt::ClassDef(definition) = statement {
+            base_uses += definition
+                .bases
+                .iter()
+                .filter(|listed| matches!(listed, Expr::Name(listed) if listed.id.as_str() == name))
+                .count();
+        }
+    });
+    let own_header = if name == "object" {
+        0
+    } else {
+        let Some(definition) = class_definition(module, name) else {
+            return false;
+        };
+        // A default or a computed annotation runs while the base's body
+        // runs, so it could bind a hook such as `__new__` in the base's
+        // namespace (`allocator=(__new__ := ...)`) without spelling it as a
+        // method (#19895 review).
+        let plain_method = |name: &str,
+                            decorators: &[Expr],
+                            arguments: &ast::Arguments,
+                            returns: Option<&Expr>| {
+            decorators.is_empty()
+                && !(name.starts_with("__") && name.ends_with("__"))
+                && identifier_mentions(source, name) == 1
+                && !signature_runs_code(arguments, returns)
+        };
+        let inert_body = definition.body.iter().all(|statement| match statement {
+            Stmt::Pass(_) => true,
+            Stmt::Expr(expression) => matches!(
+                expression.value.as_ref(),
+                Expr::Constant(constant)
+                    if matches!(constant.value, ast::Constant::Str(_) | ast::Constant::Ellipsis)
+            ),
+            Stmt::FunctionDef(function) => plain_method(
+                function.name.as_str(),
+                &function.decorator_list,
+                &function.args,
+                function.returns.as_deref(),
+            ),
+            Stmt::AsyncFunctionDef(function) => plain_method(
+                function.name.as_str(),
+                &function.decorator_list,
+                &function.args,
+                function.returns.as_deref(),
+            ),
+            _ => false,
+        });
+        if !definition.bases.is_empty()
+            || !definition.keywords.is_empty()
+            || !definition.decorator_list.is_empty()
+            || !inert_body
+        {
+            return false;
+        }
+        1
+    };
+    identifier_mentions(source, name) == base_uses + own_header
+}
+
+/// How many times `name` appears in `text` as a whole identifier.
+fn identifier_mentions(text: &str, name: &str) -> usize {
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    text.match_indices(name)
+        .filter(|(start, _)| {
+            let end = start + name.len();
+            !text
+                .get(..*start)
+                .is_some_and(|before| before.chars().next_back().is_some_and(is_word))
+                && !text
+                    .get(end..)
+                    .is_some_and(|after| after.chars().next().is_some_and(is_word))
+        })
+        .count()
 }
 
 /// Whether the method body calls a method on `self`, or uses a `self.<attr>`
@@ -1141,8 +1286,8 @@ fn may_build_otherwise(test: &PythonTest, names: &[String]) -> bool {
 
 /// Whether building the owner's class runs the owner (#17856): `__init__` of
 /// a plain top-level class with no bases and no `__new__`, or a `self`-only
-/// `__post_init__` of a plain `@dataclass` that defines neither `__init__` nor
-/// `__new__`. A base, decorator or metaclass could replace construction, so
+/// plain synchronous, non-generator `__post_init__` of a plain standard-library
+/// `@dataclass` that defines neither `__init__` nor `__new__` (#19746). A base, decorator or metaclass could replace construction, so
 /// anything else is read as not run.
 pub(in crate::analysis::language::python) fn construction_runs_owner(
     owner: &PythonOwner,
@@ -1164,26 +1309,61 @@ pub(in crate::analysis::language::python) fn construction_runs_owner(
         "__init__" => owner.class_facts.plain && owner.class_facts.no_bases,
         "__post_init__" => {
             let lines: Vec<&str> = owner_source.lines().collect();
-            owner.parameters.len() == 1
-                && !owner
+            if owner.parameters.len() != 1
+                || owner
                     .class_facts
                     .methods
                     .iter()
                     .any(|name| name == "__init__")
-                && plain_dataclass_header(&lines, class).is_some()
-                // The header scan stops at a blank or comment line; the
-                // parsed class must carry that single decorator (#18123
-                // review).
-                && parse_module_result(&owner.file, owner_source)
-                    .ok()
-                    .and_then(|module| {
-                        class_definition(&module, class)
-                            .map(|definition| definition.decorator_list.len() == 1)
+            {
+                return false;
+            }
+            let Some(header) = plain_dataclass_header(&lines, class) else {
+                return false;
+            };
+            let Ok(module) = parse_module_result(&owner.file, owner_source) else {
+                return false;
+            };
+            let Some(definition) = class_definition(&module, class) else {
+                return false;
+            };
+            // The header scan stops at a blank or comment line; the parsed
+            // class must carry that single decorator (#18123 review), and
+            // the decorator must be the standard library's: a module-level
+            // `def dataclass(cls)` may pass `init=False`, and then nothing
+            // calls `__post_init__` (#19746).
+            definition.decorator_list.len() == 1
+                && header
+                    .checked_sub(1)
+                    .and_then(|above| lines.get(above))
+                    .is_some_and(|decorator| {
+                        standard_dataclass_decorator(&module, decorator.trim())
                     })
-                    .unwrap_or(false)
+                && post_init_body_runs(definition)
         }
         _ => false,
     }
+}
+
+/// Whether the generated `__init__`'s call of `__post_init__` runs its
+/// body (#19746): the class defines it once, as a plain `def` with no
+/// `yield` or `yield from` anywhere in it. An `async def` or a generator
+/// returns a coroutine or generator unrun, so its raise never happens on
+/// construction. A `yield` in a nested scope withholds too (fail-closed).
+fn post_init_body_runs(definition: &ast::StmtClassDef) -> bool {
+    let mut definitions = definition.body.iter().filter(|statement| match statement {
+        Stmt::FunctionDef(function) => function.name.as_str() == "__post_init__",
+        Stmt::AsyncFunctionDef(function) => function.name.as_str() == "__post_init__",
+        _ => false,
+    });
+    let (Some(Stmt::FunctionDef(function)), None) = (definitions.next(), definitions.next()) else {
+        return false;
+    };
+    let mut yields = false;
+    visit_exprs_in_statements(&function.body, &mut |expression| {
+        yields |= matches!(expression, Expr::Yield(_) | Expr::YieldFrom(_));
+    });
+    !yields
 }
 
 /// The line of the sole top-level `class <class>` header with no bases,

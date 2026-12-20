@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_method_result_local_rebound_value_weak (2)
+
+Reason:
+RIPR-SPEC-0238: an overwritten changed value is named instead of asking for another output assertion (#19856 review)
+
+Command:
+`cargo xtask goldens bless python_method_result_local_rebound_value_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -2,8 +2,40 @@
 
 use super::*;
 
+/// The changed line is the owner's only throw site, so no other site can
+/// throw the pinned message (#18868).
 fn credits(text: &str, old: &str, new: &str) -> bool {
-    exact_message_payload_credits(text, &ErrorChangeFacts::read(Some(old), new))
+    let owner = format!("function f (a) {{\n{new}\n}}");
+    credits_in(text, old, new, &owner)
+}
+
+fn credits_in(text: &str, old: &str, new: &str, owner: &str) -> bool {
+    let facts =
+        ErrorChangeFacts::read(Some(old), new).with_owner_source(Some(owner), &[], new, None, None);
+    exact_message_payload_credits(text, &facts)
+}
+
+#[test]
+fn another_site_that_may_throw_the_pinned_message_withholds_the_credit() {
+    // #18868 on the #17576 payload forms: the test can pass on both
+    // versions by reaching the other site.
+    let (old, new) = (
+        "    throw new TypeError('invalid media type')",
+        "    throw new TypeError('invalid media-type')",
+    );
+    let owner_with = |other: &str| format!("function f (a) {{\n  if (a) {other}\n{new}\n}}");
+    for payload in [
+        "new TypeError('invalid media type')",
+        "{ message: 'invalid media type' }",
+        "{ instanceOf: TypeError, message: 'invalid media type' }",
+    ] {
+        let same = owner_with("throw new TypeError('invalid media type')");
+        assert!(!credits_in(payload, old, new, &same), "{payload}");
+        let unread = owner_with("throw wrap(a)");
+        assert!(!credits_in(payload, old, new, &unread), "{payload}");
+        let distinct = owner_with("throw new TypeError('no header')");
+        assert!(credits_in(payload, old, new, &distinct), "{payload}");
+    }
 }
 
 #[test]

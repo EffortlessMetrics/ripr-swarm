@@ -300,16 +300,32 @@ fn a_declined_multi_comparison_gap_names_the_reason_and_rows() {
 }
 
 #[test]
+fn a_generic_no_card_decline_carries_the_shared_explanation() {
+    let owner = "is not agent-packet eligible: not_repairable".to_string();
+    let mut finding = complete_finding();
+    finding.activation.missing_discriminators.clear();
+    finding.missing = vec![
+        "A strong Python oracle reaches `pack`, but its assertion does not observe the changed owner's output.".to_string(),
+    ];
+    assert_eq!(
+        python_not_ready_reason(&finding, &no_card_record(), owner.clone()),
+        format!(
+            "{owner} ({})",
+            crate::output::human::python_no_card_generic_reason(&finding.missing)
+        )
+    );
+    finding.missing.clear();
+    assert_eq!(
+        python_not_ready_reason(&finding, &no_card_record(), owner.clone()),
+        format!("{owner} (static evidence names no concrete missing check)")
+    );
+}
+
+#[test]
 fn other_declines_keep_the_owner_reason_unchanged() {
     let owner = "is not agent-packet eligible: not_repairable".to_string();
     let mut finding = complete_finding();
     finding.activation.missing_discriminators.clear();
-    // No multi-comparison Missing check: unchanged.
-    finding.missing = vec!["static evidence names no concrete missing check".to_string()];
-    assert_eq!(
-        python_not_ready_reason(&finding, &no_card_record(), owner.clone()),
-        owner
-    );
     // A record that is not the no-repair-card decline: unchanged, even
     // when the Missing check names several comparisons.
     finding.missing = vec![MULTI_MISSING.to_string()];

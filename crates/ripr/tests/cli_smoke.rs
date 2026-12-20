@@ -3192,6 +3192,62 @@ fn config_validate_discovers_parent_config_from_nested_directory() -> Result<(),
 }
 
 #[test]
+fn config_show_widens_implicit_root_from_subdirectory_and_fails_on_invalid_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    let bin = env!("CARGO_BIN_EXE_ripr");
+    let root = unique_temp_workspace("config-show-implicit-root");
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    let nested = root.join("crates/member/src");
+    std::fs::create_dir_all(&nested)?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/member\"]\nresolver = \"2\"\n",
+    )?;
+    std::fs::write(
+        root.join("crates/member/Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n\n[analysis]\nmode = \"fast\"\n",
+    )?;
+
+    let output = run_command(bin, Some(&nested), &["config", "show", "--json"])?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(doc["schema_version"], "0.1");
+    assert_eq!(doc["kind"], "config_show");
+    assert_eq!(doc["source"]["kind"], "file");
+    assert_eq!(doc["languages"]["enabled"], serde_json::json!(["rust"]));
+    assert_eq!(doc["languages"]["provenance"], "explicit");
+    assert_eq!(doc["analysis"]["mode"], "fast");
+    let canonical_root = printed_path(&root.canonicalize()?);
+    let reported_root = doc["root"].as_str().unwrap_or_default();
+    let reported_canonical = printed_path(&Path::new(reported_root).canonicalize()?);
+    assert_eq!(
+        reported_canonical, canonical_root,
+        "implicit config show from subdirectory must widen to workspace root: {doc}"
+    );
+
+    // Invalid config must exit 2.
+    std::fs::write(root.join("ripr.toml"), "[analysis\n")?;
+    let invalid = run_command(bin, Some(&nested), &["config", "show", "--json"])?;
+    assert_eq!(
+        invalid.status.code(),
+        Some(2),
+        "invalid config must exit 2: stdout={} stderr={}",
+        String::from_utf8_lossy(&invalid.stdout),
+        String::from_utf8_lossy(&invalid.stderr)
+    );
+    Ok(())
+}
+
+#[test]
 fn selector_location_misses_explain_syntax_and_preserve_retry_scope()
 -> Result<(), Box<dyn std::error::Error>> {
     let (root, diff) = agent_brief_sample_workspace("selector-location-recovery")?;
@@ -4399,6 +4455,174 @@ fn write_exception_ledger(
     );
     std::fs::write(&path, ledger).map_err(|err| format!("write {}: {err}", path.display()))?;
     Ok(path)
+}
+
+#[test]
+fn gate_evaluate_rejected_canonical_delta_prints_recovery() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("target/ripr/pr");
+    std::fs::create_dir_all(&dir)?;
+    let delta = dir.join("canonical-delta.json");
+    let guidance = root.path().join("guidance.json");
+    std::fs::write(&guidance, SMOKE_PR_GUIDANCE_JSON)?;
+    let evaluate = || {
+        run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(root.path()),
+            &[
+                "gate",
+                "evaluate",
+                "--root",
+                ".",
+                "--pr-guidance",
+                "guidance.json",
+            ],
+        )
+    };
+
+    for input in ["{", r#"{"schema_version":"9"}"#] {
+        std::fs::write(&delta, input)?;
+        let output = evaluate()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains("`ripr pr-evidence --canonical-delta`"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("remove `target/ripr/pr/canonical-delta.json`"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("ripr check"), "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&std::fs::read(
+            root.path().join("target/ripr/reports/gate-decision.json"),
+        )?)?;
+        assert_eq!(report["status"], "config_error");
+        assert_eq!(report["decisions"], serde_json::json!([]));
+    }
+    std::fs::remove_file(delta)?;
+    assert_success(&evaluate()?);
+    Ok(())
+}
+
+#[test]
+fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    init_producer_fixture_repo(root)?;
+    run_git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    let file = root.join("src/lib.rs");
+    std::fs::write(&file, std::fs::read_to_string(&file)?.replace(">=", ">"))?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    advance_fixture_head(root, "change boundary")?;
+
+    let dir = root.join("target/ripr/pr");
+    std::fs::create_dir_all(&dir)?;
+    let delta = dir.join("canonical-delta.json");
+    std::fs::write(&delta, "{broken")?;
+    let cli = |args: &[&str]| run_command(env!("CARGO_BIN_EXE_ripr"), Some(root), args);
+    let pilot = cli(&["pilot", "--out", "target/pilot"])?;
+    assert_success(&pilot);
+    let message = String::from_utf8(pilot.stderr)?;
+    let command = message
+        .split_once("Run `")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .ok_or_else(|| format!("missing repair command: {message}"))?
+        .0;
+    let args: Vec<_> = command
+        .strip_prefix("ripr ")
+        .ok_or(command)?
+        .split_whitespace()
+        .collect();
+    assert_success(&cli(&["pr-evidence"])?);
+    assert_eq!(std::fs::read_to_string(&delta)?, "{broken");
+    let redirected = run_command_with_env(
+        env!("CARGO_BIN_EXE_ripr"),
+        root,
+        &args,
+        &[("GIT_DIR", "unrelated.git")],
+    )?;
+    assert!(!redirected.status.success());
+    assert!(String::from_utf8(redirected.stderr)?.contains("unset GIT_DIR"));
+    assert_eq!(std::fs::read_to_string(&delta)?, "{broken");
+    let refused = cli(&[
+        "pr-evidence",
+        "--canonical-delta",
+        "--head",
+        "missing-16509",
+    ])?;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8(refused.stderr)?.contains("missing-16509"));
+    assert_eq!(std::fs::read_to_string(&delta)?, "{broken");
+
+    assert_success(&cli(&args)?);
+    let artifact: serde_json::Value = serde_json::from_slice(&std::fs::read(&delta)?)?;
+    assert_eq!(artifact["schema_version"], "0.1");
+    assert_eq!(
+        artifact["base"]["revision"],
+        git_stdout(root, &["rev-parse", "HEAD^"])?
+    );
+    assert_eq!(
+        artifact["head"]["revision"],
+        git_stdout(root, &["rev-parse", "HEAD"])?
+    );
+    // #18061: consumers apply the file only to the commits it records, so
+    // the repair command must record them or its output is ignored.
+    assert_eq!(
+        artifact["base"]["commit"],
+        git_stdout(root, &["rev-parse", "HEAD^"])?
+    );
+    assert_eq!(
+        artifact["head"]["commit"],
+        git_stdout(root, &["rev-parse", "HEAD"])?
+    );
+    assert_eq!(artifact["base"]["available"], true);
+    assert_eq!(artifact["head"]["available"], true);
+    assert!(
+        !artifact["deltas"]
+            .as_array()
+            .ok_or("missing deltas")?
+            .is_empty()
+    );
+    let repaired = cli(&["pilot", "--out", "target/pilot"])?;
+    assert_success(&repaired);
+    let repaired_stderr = String::from_utf8(repaired.stderr)?;
+    assert!(!repaired_stderr.contains("artifact omitted from projection"));
+    assert!(
+        !repaired_stderr.contains("canonical-delta.json ignored"),
+        "{repaired_stderr}"
+    );
+    // The consumer applied the repaired file, not merely stayed quiet: the
+    // seam packets carry the comparison only when they received it.
+    let packets: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        root.join("target/pilot/agent-seam-packets.json"),
+    )?)?;
+    assert_eq!(packets["causal_comparison"]["available"], true, "{packets}");
+    assert_eq!(
+        packets["causal_comparison"]["coverage"]["head_items"],
+        artifact["coverage"]["head_items"]
+    );
+    // Running from a nested workspace must compare its complete subtree just
+    // like selecting it explicitly from the repository root.
+    assert_success(&cli(&[
+        "pr-evidence",
+        "--canonical-delta",
+        "--root",
+        "src",
+    ])?);
+    let member = root.join("src");
+    let member_delta = member.join("target/ripr/pr/canonical-delta.json");
+    let expected = std::fs::read(&member_delta)?;
+    std::fs::remove_file(&member_delta)?;
+    assert_success(&run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&member),
+        &args,
+    )?);
+    assert_eq!(std::fs::read(&member_delta)?, expected);
+    Ok(())
 }
 
 #[test]

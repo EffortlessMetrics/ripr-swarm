@@ -7,9 +7,42 @@ use super::super::runner_test_exclude::{
 };
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const SCRIPT: &str = "const args = process.argv.slice(2)\nrequire('../runner').run(args)\n";
 const TEST: &str = "test('runs', () => { expect(1).toBe(1) })\n";
+
+fn excluded_with_overlay(
+    entries: Vec<(&'static str, Option<&'static [u8]>)>,
+    files: &[(&str, &str)],
+) -> Result<BTreeSet<String>, String> {
+    let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let mut workspace_files = Vec::new();
+    let mut sources = HashMap::new();
+    for (path, text) in files {
+        let full = dir.path().join(path);
+        let parent = full.parent().ok_or("fixture path has no parent")?;
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        std::fs::write(&full, text).map_err(|err| err.to_string())?;
+        let relative = PathBuf::from(path);
+        if !path.ends_with(".json") {
+            workspace_files.push(relative.clone());
+            sources.insert(relative, (*text).to_string());
+        }
+    }
+    workspace_files.sort();
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        dir.path(),
+        entries,
+    );
+    crate::analysis::committed_source::with_overlay(Some(Arc::new(overlay)), || {
+        Ok(jest_excluded_name_only_tests(
+            dir.path(),
+            &workspace_files,
+            &sources,
+        ))
+    })
+}
 
 fn excluded(files: &[(&str, &str)]) -> Result<BTreeSet<String>, String> {
     let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
@@ -608,6 +641,92 @@ fn an_edit_elsewhere_does_not_hide_a_name_only_skip() -> Result<(), String> {
     assert_eq!(
         name_only_limitation_paths("name-only-behavior", &[script, behavior])?,
         ["src/scripts/test.js"]
+    );
+    Ok(())
+}
+
+#[test]
+fn committed_diff_jest_config_follows_head_not_worktree_test_match() -> Result<(), String> {
+    let out = excluded_with_overlay(
+        vec![(
+            "jest.config.js",
+            Some(br#"module.exports = {testMatch: ['**/__tests__/**/*.js']}"#.as_slice()),
+        )],
+        &[
+            (
+                "jest.config.js",
+                "module.exports = {testMatch: ['**/scripts/**/*.js']}",
+            ),
+            ("src/scripts/test.js", SCRIPT),
+        ],
+    )?;
+    assert_eq!(out, set(&["src/scripts/test.js"]));
+    Ok(())
+}
+
+#[test]
+fn committed_diff_package_json_jest_follows_head_not_worktree() -> Result<(), String> {
+    let out = excluded_with_overlay(
+        vec![(
+            "package.json",
+            Some(br#"{"jest":{"testMatch":["**/__tests__/**/*.js"]}}"#.as_slice()),
+        )],
+        &[
+            (
+                "package.json",
+                r#"{"jest":{"testMatch":["**/scripts/**/*.js"]}}"#,
+            ),
+            ("src/scripts/test.js", SCRIPT),
+        ],
+    )?;
+    assert_eq!(out, set(&["src/scripts/test.js"]));
+    Ok(())
+}
+
+#[test]
+fn worktree_only_jest_config_is_ignored_in_committed_diff_mode() -> Result<(), String> {
+    let out = excluded_with_overlay(
+        vec![("jest.config.js", None)],
+        &[
+            (
+                "jest.config.js",
+                "module.exports = {testMatch: ['**/__tests__/**/*.js']}",
+            ),
+            ("src/scripts/test.js", SCRIPT),
+        ],
+    )?;
+    assert!(
+        out.is_empty(),
+        "untracked config must not reclassify: {out:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn committed_jest_config_deleted_on_disk_still_reads_from_head() -> Result<(), String> {
+    let out = excluded_with_overlay(
+        vec![(
+            "jest.config.js",
+            Some(br#"module.exports = {testMatch: ['**/__tests__/**/*.js']}"#.as_slice()),
+        )],
+        &[("src/scripts/test.js", SCRIPT)],
+    )?;
+    assert_eq!(out, set(&["src/scripts/test.js"]));
+    Ok(())
+}
+
+#[test]
+fn worktree_run_still_reads_working_tree_jest_config() -> Result<(), String> {
+    let out = excluded(&[
+        (
+            "jest.config.js",
+            "module.exports = {testMatch: ['**/scripts/**/*.js']}",
+        ),
+        ("src/scripts/test.js", SCRIPT),
+    ])?;
+    assert!(
+        out.is_empty(),
+        "worktree config must keep the test reading: {out:?}"
     );
     Ok(())
 }

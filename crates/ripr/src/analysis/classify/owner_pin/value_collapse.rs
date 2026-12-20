@@ -82,7 +82,13 @@ pub(super) fn both_versions_change(
     index: &RustIndex,
     owner_file_changed_lines: Option<&[usize]>,
 ) -> Option<PointerReturnChange> {
-    let plain = PointerReturnChange::new(owner, probe.before.as_deref(), &probe.expression);
+    let integer_names_trusted = super::owner_file_keeps_integer_names(owner, index);
+    let plain = PointerReturnChange::new(
+        owner,
+        probe.before.as_deref(),
+        &probe.expression,
+        integer_names_trusted,
+    );
     if plain
         .as_ref()
         .is_some_and(PointerReturnChange::folds_both_versions)
@@ -95,6 +101,7 @@ pub(super) fn both_versions_change(
                 owner,
                 probe.before.as_deref(),
                 &probe.expression,
+                index,
                 || {
                     let file = index.files().get(&owner.file)?;
                     Some(&*file.data().source)
@@ -104,6 +111,26 @@ pub(super) fn both_versions_change(
         })
         .filter(PointerReturnChange::folds_both_versions)
         .or(plain)
+}
+
+/// #17872: whether a collapsing step around the changed part leaves the fold
+/// unproven on both versions (#19786: untrusted integer spellings included).
+#[cfg(test)]
+fn change_may_collapse_unproven(
+    owner: &FunctionSummary,
+    expression: &str,
+    before: Option<&str>,
+    index: &RustIndex,
+) -> bool {
+    let Some(before) = before else {
+        return false;
+    };
+    if !changed_part_may_collapse(expression, before) {
+        return false;
+    }
+    let integer_names_trusted = super::owner_file_keeps_integer_names(owner, index);
+    !PointerReturnChange::new(owner, Some(before), expression, integer_names_trusted)
+        .is_some_and(|change| change.folds_both_versions())
 }
 
 /// The `name(..)` call text of an operand that is one call of the bare owner

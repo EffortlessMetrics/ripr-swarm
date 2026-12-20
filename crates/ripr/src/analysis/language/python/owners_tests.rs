@@ -762,6 +762,11 @@ fn owner_from_function(
         (Vec::new(), Vec::new())
     };
     let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
+    let alias_callees = if transparent_decorators || click_command || routed_handler {
+        super::module_callees::own_scope_alias_calls(body, &parameters)
+    } else {
+        Vec::new()
+    };
     let constructs_own_class = context.class_context.is_some()
         && classmethod_only
         && super::owner_method_result::constructs_own_class(
@@ -806,6 +811,7 @@ fn owner_from_function(
         route_scope_callees,
         route_scope_awaited_callees,
         value_refs,
+        alias_callees,
         module_attribute_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
@@ -960,6 +966,7 @@ fn owner_from_class(
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
+        alias_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -1015,6 +1022,7 @@ pub(super) fn module_owner(
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
+        alias_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -1203,7 +1211,7 @@ fn almost_receiver<'a>(
 
 /// Preserve each assertion's native byte position inside the exact test slice.
 /// Assertions after an early exit the body is known to take are not read
-/// (#18853).
+/// (#18853); that exit is returned when it hides an assertion (#19498).
 fn test_assertions(
     statements: &[Stmt],
     exit_scope: &super::oracles::taken_exit::ExitScope<'_>,
@@ -1211,10 +1219,28 @@ fn test_assertions(
     test_range: TextRange,
     standard_unittest_list: bool,
     almost_receiver: Option<&str>,
-) -> Vec<super::PythonAssertion> {
+) -> (
+    Vec<super::PythonAssertion>,
+    Option<super::oracles::taken_exit::TakenExit>,
+) {
     let live = super::oracles::taken_exit::live_statements(statements, exit_scope);
     let mut assertions =
         collect_assertions_from_statements(&live, source, standard_unittest_list, almost_receiver);
+    let taken_exit = match &live {
+        std::borrow::Cow::Owned(_)
+            if collect_assertions_from_statements(
+                statements,
+                source,
+                standard_unittest_list,
+                almost_receiver,
+            )
+            .len()
+                > assertions.len() =>
+        {
+            super::oracles::taken_exit::taken_exit(statements, exit_scope)
+        }
+        _ => None,
+    };
     for assertion in &mut assertions {
         assertion.source_range = assertion.source_range.and_then(|range| {
             (range.start() >= test_range.start() && range.end() <= test_range.end()).then(|| {
@@ -1235,7 +1261,7 @@ fn test_assertions(
             true
         });
     }
-    assertions
+    (assertions, taken_exit)
 }
 
 /// Follow the default pytest `python_functions` and unittest
@@ -1341,7 +1367,7 @@ pub(super) fn collect_tests_from_statements(
                     file,
                     source,
                 };
-                let mut assertions = test_assertions(
+                let (mut assertions, taken_exit) = test_assertions(
                     &function.body,
                     &exit_scope,
                     source,
@@ -1370,6 +1396,21 @@ pub(super) fn collect_tests_from_statements(
                             && !generated_inputs.iter().any(|generated| generated == name)
                     },
                 );
+                // The function text is only read to settle a method receiver.
+                if assertions.iter().any(|assertion| {
+                    assertion
+                        .bare_bool_call
+                        .as_ref()
+                        .is_some_and(|call| call.receiver.is_some())
+                }) {
+                    super::bool_oracle::settle_method_receivers(
+                        &mut assertions,
+                        &function.body,
+                        &function.args,
+                        function.range,
+                        &text_for_range(source, function.range),
+                    );
+                }
                 let parametrize = pytest_cases.or_else(|| {
                     super::hypothesis::example_cases(
                         source,
@@ -1473,6 +1514,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &text_for_range(source, function.range),
                     ),
+                    taken_exit,
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1522,7 +1564,7 @@ pub(super) fn collect_tests_from_statements(
                     file,
                     source,
                 };
-                let mut assertions = test_assertions(
+                let (mut assertions, taken_exit) = test_assertions(
                     &function.body,
                     &exit_scope,
                     source,
@@ -1547,6 +1589,21 @@ pub(super) fn collect_tests_from_statements(
                             && !generated_inputs.iter().any(|generated| generated == name)
                     },
                 );
+                // The function text is only read to settle a method receiver.
+                if assertions.iter().any(|assertion| {
+                    assertion
+                        .bare_bool_call
+                        .as_ref()
+                        .is_some_and(|call| call.receiver.is_some())
+                }) {
+                    super::bool_oracle::settle_method_receivers(
+                        &mut assertions,
+                        &function.body,
+                        &function.args,
+                        function.range,
+                        &text_for_range(source, function.range),
+                    );
+                }
                 let parametrize = pytest_cases.or_else(|| {
                     super::hypothesis::example_cases(
                         source,
@@ -1650,6 +1707,7 @@ pub(super) fn collect_tests_from_statements(
                         &function.body,
                         &text_for_range(source, function.range),
                     ),
+                    taken_exit,
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {

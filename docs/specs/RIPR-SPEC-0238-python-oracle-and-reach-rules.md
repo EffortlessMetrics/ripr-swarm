@@ -388,7 +388,19 @@ one changed raise only (#12952); the general class-only table row stays weak.
    conditions above, with no cause, and the owner holds no `try` or `with`
    block; an f-string or computed message, a pattern with regex syntax, the
    callable form, a comparison joined after the body and a body with only
-   literal arguments keep the existing verdict.
+   literal arguments keep the existing verdict. A changed `raise` line
+   (#19721) reads the same way, except that the old line must itself be a
+   single-line `raise Exc("literal")` and its message counts as one of the
+   owner's: a pattern that matches the old message fails after the edit, so
+   it keeps its credit. Any other old line keeps the existing verdict.
+   The class-build credit (`strong_oracle_observes_constructor_call`,
+   RIPR-SPEC-0028) also requires the exception body to be that one
+   construction, bare or bound to a plain name. Any other statement or
+   expression around it (`check_retries(-1); Config(retries=-1)`,
+   `[int("x"), Config(retries=-1)]`) can raise the expected error before
+   the class is built, or after a constructor that no longer raises, so the
+   assertion passes with either version and the credit is withheld
+   (#19746).
    The two-step form reads the same way: when the changed line is a plain
    `name = "..."` assignment (one name, one string literal on each side, the
    same name) and the owner function mentions `name` as a whole identifier
@@ -1258,12 +1270,33 @@ else `orthogonal`. When the token delta is empty and the changed line is
 control flow, the delta falls back to the line's tokens without the plain name
 a function or method owner's line assigns (`code = 200 if ok else 503`): that
 name is the owner's local, which no test reads, so `response.code` in an
-assertion is another object's field (#17644). The fallback also leaves out the
+assertion is another object's field (#17644). A name the owner's own
+scope declares `global` is module state: an assertion credits it only through
+a module spelling the test's own imports give (`app.status.code` after
+`import app.status`). Another object's `response.code`, a test local rebinding
+the module's name, and a `from app.status import code` copy do not observe
+it, and `nonlocal` state, which no test can name, is not credited. The fallback also leaves out the
 owner's parameter names: a test local or a pass-through field such as `e.doc`
 for `self.doc = doc` matches a parameter name without observing which branch
 ran (#17434). An exact error-variant assertion still reads the parameter
 names, because it observes whether the guarded raise fired; the argument-raise
-gate (#18850) then checks the message it expects. A free-function owner's identity, delta-token and
+gate (#18850) then checks the message it expects. A changed plain local store
+that the owner rebinds before any read (`code = 20` to `code = 21`, then
+`code = 7` and `return {"stable": code}`) reaches no result, so no branch
+that reads the call's result credits it (#18742). The proof is narrow and
+fails open to the existing credit: the old and new lines store inert values
+(one parameter name, one plain string, or literals where only numbers are
+joined by `+ - *` and comparisons, never a keyword such as `yield` or
+`await`) into the same name as
+a statement of the owner's own body; the owner declares the name neither
+`global` nor `nonlocal` and holds no `del`, no nested `def`, `class` or
+`lambda`, no mention of `locals`, `vars`, `eval` or `exec`, and no multi-line
+string; no bracket is open across lines at the changed line or the rebinding
+(a keyword argument is not a store); and the
+first later line that mentions the name (a `#` inside a string is not a
+comment) rebinds it at the same depth, on one line, without reading it. Its
+missing-check text says the changed value is replaced before it is read,
+instead of asking for another assertion on the same output. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
@@ -1324,15 +1357,32 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must
    read `r` whole or through a key, index or attribute the changed line
    writes (a quoted key is a string, a decimal integer key is an integer,
-   and no other key spelling is read), or, for a changed condition, one
+   in a subscript store or a display alike, #19558, and no other key
+   spelling is read; an attribute is never a string key of the same name,
+   while a keyword argument is read as either, a bytes key `b"k"` is its
+   own key, `r"k"` and `u"k"` spell `"k"`, and an f-string key is no key,
+   #18742), or, for a changed condition, one
    its own branches store and no unconditional later store at the
    condition's depth overwrites, or, for a changed `name = ...`, one whose
    stored value reads `name` before a later rebinding of `name` that does
    not read `name` itself, or that the branches of a later condition naming
-   `name` store, #18730, #18742; a key
+   `name` store, #18730, #18742; a key the changed line writes does not
+   count when a later write replaces it before the owner can return: a
+   later duplicate key in the same display, or a later plain
+   `name[KEY] = ...` or `name.attr = ...` store into the name the changed
+   statement builds or stores into, at a depth that runs on every path
+   after it, whose value does not read that name, with no `return`,
+   `raise`, `yield`, `break`, `continue` or other use of the name between
+   them; when every key is replaced, no read of `r` counts, #19801; a key
    or keyword counts only at the top level of the result, so a change
    inside a nested display or a nested call's arguments selects the key
    that holds it, never a same-named key of the result, #18920;
+   a read that goes on below that key, index or attribute
+   (`r["outer"]["b"]`, `r.get("outer").get("b")`, `r.status.code`) must
+   name, at every level, a member the changed line re-values inside a dict
+   literal or keyword call that both versions of the line spell out, so a
+   sibling member, a computed key or a value the line does not spell out
+   withholds, while a method called on the member reads all of it, #19685;
    the test must not change `r` in place or pass it, positionally, starred
    or by keyword, to any call other than a bare read-only builtin such as
    `len` that neither the test nor its module rebinds, or a unittest
@@ -1373,7 +1423,11 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `self.<field>` can reach the returned value: the read sits in a `return` or
    `yield` expression, or in the right side of the one assignment to a local
    name that such an expression reads (`t = self.total` then `return t`), or
-   the owner returns `self` (alone or inside a tuple or list). A read of
+   the owner returns `self` (alone or inside a tuple or list). When only a
+   returned `self` carries the stored field, the assertion must read it as
+   an attribute (`r.total`, `c.add(3).total`): comparing the returned
+   receiver with itself (`r == c`, `c.add(3) is c`) passes on both versions
+   and keeps the credit withheld (#19495 item 2). A read of
    `self.<member>` in that position counts as a read of the field when the
    owner's own class defines `<member>` once, as an exact `@property` read
    bare or an undecorated method called (`self.doubled()`), and the member's
@@ -1564,7 +1618,41 @@ mutant calibrates the rule; ripr reports only the static shape.
     is a direct, settled pytest parametrize argname of the test with
     recorded cases, rebound nowhere in the test body (no statement binding
     and no `:=`) and not a Hypothesis input (#15310); every other name keeps
-    the assertion smoke. Native Python repo analysis uses this same bare-call
+    the assertion smoke. The same credit applies to `assert recv.m(lit, ..)`
+    when `recv` provably is an instance of the one workspace class that owns
+    the undecorated method `m`: an inline `Cls(..)`, or a local bound exactly
+    once, at the test's top level before the assertion, to `Cls(..)` and
+    used nowhere else in the test function but as the receiver of such
+    assertions on the same method (no alias, container, argument, attribute
+    read or write, or call of another method on it, asserted or not). Every constructor argument must be a
+    literal; no fixture, parameter, attribute or factory receiver qualifies.
+    The class is imported from its owner module and has no keyword, base other
+    than `object`, `__new__` or `__getattribute__`, and the owner module does
+    not replace the method (`X.m = ..`, `del X.m`, `setattr(`) (#18687). A
+    class `__init__` must only store a parameter or a literal in
+    `self.<name>`: a call, control flow or `super()` there refuses. Any
+    attribute write named like the method or a dunder (`X.__new__ = ..`,
+    `X.__init__ = ..`), any attribute write whose target path starts at the
+    class or an alias of it (`X.at = ..`, `X.a.b = ..`; an alias is a plain
+    or annotated `A = X` or an import `as A` of it), an attribute write
+    named like the class (`impl.X = Replacement` rebinds the module's
+    export), and the text
+    `__class__`, `setattr(`, `__setattr__` or `__dict__` refuse when found
+    anywhere in the owner module, the whole test file or an
+    `__init__.py` in any directory above the owner file (a namespace
+    subpackage without one does not end the walk). A
+    known-bool builtin is a `bool` operand unless the owner module binds its
+    name or contains any `:=`, and so is a string-predicate call
+    on a `str` or `bytes` literal. A string predicate on a name or attribute
+    is not read: a parameter holds whatever the assertion passes, so
+    `suffix.startswith("/")` asserted with `123` raises. For the same reason
+    `startswith` / `endswith` take one literal of the receiver's kind or a
+    tuple of them, and the other predicates take no argument. Residual, not
+    established: a custom `__eq__` returning a non-bool, a lying `-> bool`
+    annotation, rewrites from a module other than those three, and
+    writes through an expression that only evaluates to the class
+    (`[X][0].at = ..`, `type(x).at = ..`).
+    Native Python repo analysis uses this same bare-call
     rule when the selected inventory is complete and the source identifies
     the callee. A capped or incomplete inventory cannot establish uniqueness
     for this credit (#10945).
@@ -1989,7 +2077,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     read for a class another class of the file subclasses or a mixin member,
     where a subclass may rebind it; a write from another file is not seen
     (`python_class_flag_early_return_weak`,
-    `python_class_flag_early_return_exposed`).
+    `python_class_flag_early_return_exposed`). When such an exit hides an
+    assertion of the test the repair card suggests, the card's current test
+    evidence, its recommended test shape and the next step name the exit
+    (`path:line` and its `if` condition) and say the assertions after it
+    never run, instead of asking to strengthen an assertion that already
+    exists (#19498). The class is unchanged.
 24. **A test the collector skips is activation-controlled.** A parametrize
     decorator over an empty literal table (`[]` or `()`) and an
     unconditional module-level `pytest.importorskip(...)`,
@@ -2929,6 +3022,16 @@ rejected alternative. Any can be reversed later without touching the rest.
     `functools.cached_property` is unchanged. Rejected: make `@property`
     transparent, because the earlier lift alone (#8551) read a direct
     property assertion as a false actionable `weakly_exposed`.
+    Amended (#15490, membership getter): when the changed line is a literal
+    membership test of `self.<attr>` (rule 34), the class stores one
+    `__init__` parameter in `<attr>` and no other store of `<attr>` exists in
+    the class, a `property_read` test places the literal it passes for that
+    parameter (positional, keyword or a literal default) on the attribute. An
+    altered member that no such construction passes, with the old and new
+    membership results differing, lifts the limit and reads `weakly_exposed`
+    naming `self.<attr> == <member>`, whatever the assertion shape; an
+    argument that is not a literal is unread and does not hit. With every
+    altered member passed, or any gate failing, the verdict is the one above.
 11. **`and` chains.** Adopted (2026-10-05, #6599): rule 15, the strongest
     conjunct. The first draft kept example 5's `smoke_only` reading, but
     the corpus case `py-spec0233-ex05-and-chain` fails on its mutant, so
