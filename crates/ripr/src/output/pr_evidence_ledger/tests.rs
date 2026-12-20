@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     PrEvidenceLedgerInput, build_pr_evidence_ledger_report, render_pr_evidence_ledger_json,
     render_pr_evidence_ledger_jsonl_record, render_pr_evidence_ledger_markdown,
@@ -1082,4 +1083,88 @@ fn fixture_path(repo_root: &Path, path: &Path) -> String {
         Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
         Err(_) => path.to_string_lossy().replace('\\', "/"),
     }
+}
+
+#[test]
+fn seam_only_agent_receipt_takes_its_canonical_gap_id_from_the_ledger() -> Result<(), String> {
+    // #16329 audit row 12: a loop receipt names only its seam, so
+    // repair_receipts[].canonical_gap_id stayed null even when the supplied
+    // gap ledger maps that seam to exactly one canonical gap.
+    let record = |seam: &str, canonical: &str| {
+        serde_json::json!({
+            "gap_id": format!("gap:pr:{seam}"),
+            "canonical_gap_id": canonical,
+            "seam_id": seam,
+            "gap_state": "actionable",
+            "repairability": "not_repairable",
+        })
+    };
+    let receipt_gap_id = |records: Vec<Value>, receipt: &str| -> Result<Value, String> {
+        let gap_ledger = serde_json::json!({
+            "schema_version": "0.1",
+            "kind": "gap_decision_ledger",
+            "records": records,
+        });
+        let report = build_pr_evidence_ledger_report(PrEvidenceLedgerInput {
+            root: ".".to_string(),
+            generated_at: "unix_ms:1000".to_string(),
+            pr_number: "123".to_string(),
+            base: "base".to_string(),
+            head: "head".to_string(),
+            labels: Vec::new(),
+            gate_path: None,
+            baseline_delta_path: None,
+            zero_status_path: None,
+            pr_guidance_path: None,
+            gap_ledger_path: Some("gap-ledger.json".to_string()),
+            recommendation_calibration_path: None,
+            agent_receipt_path: Some("agent-receipt.json".to_string()),
+            coverage_path: None,
+            history_path: None,
+            gate_json: None,
+            baseline_delta_json: None,
+            zero_status_json: None,
+            pr_guidance_json: None,
+            gap_ledger_json: Some(Ok(gap_ledger.to_string())),
+            recommendation_calibration_json: None,
+            agent_receipt_json: Some(Ok(receipt.to_string())),
+            coverage_json: None,
+            history_json: None,
+        });
+        let rendered: Value = serde_json::from_str(&render_pr_evidence_ledger_json(&report)?)
+            .map_err(|error| error.to_string())?;
+        Ok(rendered["repair_receipts"][0]["canonical_gap_id"].clone())
+    };
+    let seam_only = r#"{"provenance": {"seam_id": "new", "movement": "improved"}}"#;
+
+    let mapped = receipt_gap_id(
+        vec![
+            record("new", "gap:rust:pricing:new"),
+            record("other", "gap:rust:pricing:other"),
+        ],
+        seam_only,
+    )?;
+    assert_eq!(mapped, Value::String("gap:rust:pricing:new".to_string()));
+
+    // Two canonical ids for one seam: no guess.
+    let ambiguous = receipt_gap_id(
+        vec![
+            record("new", "gap:rust:pricing:new"),
+            record("new", "gap:rust:pricing:new-other"),
+        ],
+        seam_only,
+    )?;
+    assert_eq!(ambiguous, Value::Null);
+
+    // The ledger does not map the receipt's seam.
+    let unmapped = receipt_gap_id(vec![record("other", "gap:rust:pricing:other")], seam_only)?;
+    assert_eq!(unmapped, Value::Null);
+
+    // A receipt that names its own canonical id keeps it.
+    let own = receipt_gap_id(
+        vec![record("new", "gap:rust:pricing:new")],
+        r#"{"provenance": {"seam_id": "new", "canonical_gap_id": "gap:rust:pricing:own", "movement": "improved"}}"#,
+    )?;
+    assert_eq!(own, Value::String("gap:rust:pricing:own".to_string()));
+    Ok(())
 }

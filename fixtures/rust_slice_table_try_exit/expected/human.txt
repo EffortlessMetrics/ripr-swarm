@@ -11,11 +11,11 @@ Start here:
   State: ripr cannot tell from reading the code whether tests would notice this
   Safe next action: look at the reason below before adding a test
   File: ./src/lib.rs:18
-  Static exposure: unknown (severity: warning, confidence 0.66)
+  Static exposure: unknown (severity: warning, confidence 0.51)
   Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
   Gap ID (for scripts): gap:rust:src/lib.rs:mean_latency:predicate_boundary:predicate:samples.len==0
   Changed behavior: samples.len() == 0
-  Missing check (1 of 2): Changed boundary input is unresolved: slice length `samples.len()` is
+  Missing check (1 of 4): Changed boundary input is unresolved: slice length `samples.len()` is
     outside the bounded eager immutable literal table family; not every input cardinality is
     established; activation/infection is unknown
   No discriminating test identified: the retained rows do not identify an observer (6 matched before the display limit).
@@ -25,7 +25,7 @@ Start here:
     would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or
     tighten a test only if this finds a gap; compare old and new code with the project's configured
     test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
-  Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
+  Evidence: reach yes · infection unknown · propagation yes · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach mean_latency: mean_lies_between_min_and_max
     - propagation yes: Changed behavior appears to influence returned value: 0

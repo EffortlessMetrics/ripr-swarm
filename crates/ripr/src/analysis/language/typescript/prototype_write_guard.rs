@@ -96,6 +96,61 @@ pub(crate) fn prototype_writes(source: &str) -> PrototypeWrites {
     writes
 }
 
+/// The members a class's own source file may replace on a prototype in a
+/// form `overwritten_methods::top_level_replaced_members` does not read
+/// (#19460): `Object.assign(X.prototype, {...})`, `X.prototype[k] = ...`,
+/// `Object.getPrototypeOf(x)[k] = ...`, a destructured `prototype`, and a
+/// member written through an alias (`const p = X.prototype; p.total = ...`,
+/// recorded by name).
+///
+/// Narrower than [`prototype_writes`], because source files re-parent
+/// objects without replacing a method: a bare `setPrototypeOf(..)` call
+/// (`Object.setPrototypeOf(this, new.target.prototype)` in an `Error`
+/// subclass) and a `__proto__` assignment are not member writes, and an
+/// assignment to a class's `prototype` property itself does nothing (the
+/// property is not writable).
+pub(crate) fn source_prototype_member_writes(source: &str) -> PrototypeWrites {
+    let mut writes = PrototypeWrites::default();
+    if !["prototype", "__proto__", "getPrototypeOf"]
+        .iter()
+        .any(|word| source.contains(word))
+    {
+        return writes;
+    }
+    let aliases = prototype_aliases(source);
+    let called = prototype_passed_to_call(source, &aliases, &mut writes.named);
+    let indexed = prototype_index_written(source, &aliases, &mut writes.named);
+    alias_members_written(source, &aliases, &mut writes.named);
+    writes.dynamic = called || indexed || prototype_destructured(source);
+    writes
+}
+
+/// Pushes `NAME` for every `alias.NAME = ...` (any assignment form) through
+/// a prototype alias.
+fn alias_members_written(source: &str, aliases: &[String], named: &mut Vec<String>) {
+    for alias in aliases {
+        let key = format!("{alias}.");
+        for (idx, _) in source.match_indices(&key) {
+            if source[..idx]
+                .chars()
+                .next_back()
+                .is_some_and(|ch| is_javascript_identifier_char(ch) || ch == '.')
+            {
+                continue;
+            }
+            let rest = &source[idx + key.len()..];
+            let name_len: usize = rest
+                .chars()
+                .take_while(|ch| is_javascript_identifier_char(*ch))
+                .map(char::len_utf8)
+                .sum();
+            if name_len > 0 && assignment_follows(&rest[name_len..]) {
+                named.push(rest[..name_len].to_string());
+            }
+        }
+    }
+}
+
 /// `true` for an expression that evaluates to a prototype object.
 fn prototype_shaped(expr: &str, aliases: &[String]) -> bool {
     let mut text = expr.trim();

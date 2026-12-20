@@ -16,6 +16,14 @@
 //!   `conftest.py` files on the way to the test; pytest-django sets Django
 //!   up itself.
 //!
+//! #18643: a settings write, `settings.configure(` call or `django.setup()`
+//! call counts only where loading the file runs it
+//! (`import_scan::ImportFacts::django_settings`). A function nothing calls
+//! on import, a method, and an `if __name__ == "__main__":` suite configure
+//! nothing for an imported test module, `__init__.py` or `conftest.py`; a
+//! `conftest.py` hook (`pytest_configure`) does, and so does the guard of
+//! the `manage.py` the route runs as a script.
+//!
 //! When the test imports `django` and none of that is present, the route
 //! confidence drops to `low` and a
 //! `suggested_verify_django_settings: unconfigured` line says why. A project
@@ -79,7 +87,7 @@ pub(super) fn route_through_manage_py(
         return;
     };
     let imports_django = |path: &Path| {
-        std::fs::read_to_string(path)
+        crate::bounded_input::read_repository_artifact(path)
             .ok()
             .and_then(|text| import_scan::scan(&text))
             .filter(|facts| facts.heads.iter().any(|head| head == "django"))
@@ -92,7 +100,10 @@ pub(super) fn route_through_manage_py(
     // Naming settings alone leaves the app registry unloaded (#17837), which
     // `manage.py test` does load.
     if settings_configured(project, test_file.parent(), Runner::Unittest, &test_facts)
-        || !imports_django(&project.join("manage.py")).is_some_and(|facts| facts.django_settings)
+        // `python manage.py` runs the file as the script, so its
+        // `__main__` guard counts here and nowhere else (#18643).
+        || !imports_django(&project.join("manage.py"))
+            .is_some_and(|facts| facts.django_settings_as_script)
     {
         return;
     }
@@ -179,7 +190,7 @@ pub(super) fn cap_unconfigured_django(
 }
 
 fn scan_file(path: &Path) -> Option<import_scan::ImportFacts> {
-    std::fs::read_to_string(path)
+    crate::bounded_input::read_repository_artifact(path)
         .ok()
         .and_then(|text| import_scan::scan(&text))
 }
@@ -218,7 +229,9 @@ fn settings_configured(
             test_facts.django_settings
                 || pytest_config_names_settings(&dirs)
                 || dirs.iter().any(|dir| {
-                    scan_file(&dir.join("conftest.py")).is_some_and(|facts| facts.django_settings)
+                    // pytest also calls a conftest's `pytest_*` hooks (#18643).
+                    scan_file(&dir.join("conftest.py"))
+                        .is_some_and(|facts| facts.django_settings_as_conftest)
                 })
         }
     }
@@ -256,15 +269,17 @@ fn selected_pytest_config(dir: &Path) -> Option<String> {
     ];
     if let Some(text) = ALWAYS
         .iter()
-        .find_map(|file| std::fs::read_to_string(dir.join(file)).ok())
+        .find_map(|file| crate::bounded_input::read_repository_artifact(dir.join(file)).ok())
     {
         return Some(text);
     }
     SECTIONED.iter().find_map(|(file, headers)| {
-        std::fs::read_to_string(dir.join(file)).ok().filter(|text| {
-            text.lines()
-                .any(|line| headers.contains(&section_header(line)))
-        })
+        crate::bounded_input::read_repository_artifact(dir.join(file))
+            .ok()
+            .filter(|text| {
+                text.lines()
+                    .any(|line| headers.contains(&section_header(line)))
+            })
     })
 }
 

@@ -114,6 +114,29 @@ pub(crate) fn conditional_assertion_credit_limitation(
     }
 }
 
+/// Build the `typescript_conditional_assertion_withheld` named limitation from
+/// one site whose assertions the collector withheld (#17987): an `if`,
+/// early `return` or `switch` on the process environment, or a loop over an
+/// empty array literal (`environment_gate`).
+///
+/// Fail-closed: the assertions earn no credit, so a finding that consults the
+/// test can read `weakly_exposed` where an unconditional assertion would have
+/// been credited. Nothing is promoted by it.
+pub(crate) fn conditional_assertion_withheld_limitation(
+    gap: &TypeScriptConditionalCreditGap,
+) -> TypeScriptNamedLimitation {
+    TypeScriptNamedLimitation {
+        name: "typescript_conditional_assertion_withheld",
+        sample_source: format!("{}:{}", normalized_path(&gap.file), gap.sample_line),
+        why_not_actionable: format!(
+            "the recognized test file `{}` holds an assertion under `{condition}`, which depends on the process environment or never runs; static analysis cannot tell that the assertion executes, so it earns no credit",
+            normalized_path(&gap.file),
+            condition = gap.condition,
+        ),
+        repair_route: "analysis/typescript-conditional-assertion-credit",
+    }
+}
+
 /// Build the `typescript_conditional_registration` named limitation from one
 /// test registered under an unevaluated `if` condition (#10438).
 ///
@@ -132,6 +155,17 @@ fn conditional_registration_named(
     line: usize,
     condition: &str,
 ) -> TypeScriptNamedLimitation {
+    if condition.contains(super::focused_registration::FOCUSED_ELSEWHERE) {
+        return TypeScriptNamedLimitation {
+            name: "typescript_conditional_registration",
+            sample_source: format!("{}:{}", normalized_path(file), line),
+            why_not_actionable: format!(
+                "the recognized test file `{}` holds a focused `.only` registration, so the runner skips the file's other tests; a skipped test is indexed for reach but its assertions earn no credit",
+                normalized_path(file),
+            ),
+            repair_route: "analysis/typescript-conditional-registration",
+        };
+    }
     TypeScriptNamedLimitation {
         name: "typescript_conditional_registration",
         sample_source: format!("{}:{}", normalized_path(file), line),
@@ -478,6 +512,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
     owner_was_credited: impl Fn(&TypeScriptTest) -> bool,
     alias_map: Option<&TsAliasMap>,
     alias_unavailable: Option<&TsAliasMapLoadGap>,
+    workspace_root: Option<&Path>,
 ) -> Option<TsAliasGapDisclosure> {
     for test in all_tests {
         if owner_was_credited(test) {
@@ -487,6 +522,12 @@ pub(crate) fn alias_gap_for_unresolved_import(
         for import in &test.imports_in_file {
             // Only non-relative specifiers are candidates for alias gap.
             if is_relative_specifier(&import.source) {
+                continue;
+            }
+            // Runner imports are never workspace path aliases to a production owner
+            // (#16971; token coincidence such as `describe` from `vitest` vs a method
+            // named `describe` is not owner-plausible).
+            if super::admission::is_runner_module_source(&import.source) {
                 continue;
             }
             // Name-matched: the imported symbol must match the owner's name.
@@ -549,6 +590,21 @@ pub(crate) fn alias_gap_for_unresolved_import(
                     None => alias_map.and_then(|map| map.workspace_package_dir_for(&import.source)),
                 }
             };
+            // A tsconfig/import map that resolves the specifier to a concrete workspace
+            // module (including a same-named decoy) is not an unresolved alias gap.
+            if package_dir.is_none() {
+                match super::related_tests::import_source_resolution(
+                    &test.file,
+                    &import.source,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ) {
+                    super::related_tests::ImportSourceResolution::OwnerModule
+                    | super::related_tests::ImportSourceResolution::OtherModule => continue,
+                    super::related_tests::ImportSourceResolution::Unresolved => {}
+                }
+            }
             let tsconfig_map = nested_map.or_else(|| alias_map.filter(|map| map.has_tsconfig()));
             let (cause_text, recovery_hint) = match (tsconfig_map, alias_unavailable) {
                 _ if nested_unavailable => (
@@ -641,12 +697,12 @@ impl TsAliasGapDisclosure {
         )
     }
 
-    /// No-reach next step: the typed recovery first, then the ordinary
-    /// add-a-test route for the case where the import is not the owner.
-    pub(crate) fn no_static_path_recommendation(&self) -> String {
+    /// Preview advisory when the unresolved import caps the verdict at
+    /// `static_unknown` (#16971).
+    pub(crate) fn static_unknown_recommendation(&self) -> String {
         format!(
-            "TypeScript preview advisory: test `{}` imports `{}` through `{}`, which ripr did not resolve; {}. If that import does not target the changed owner, add a test that calls the owner and asserts the changed behavior with `toBe` / `toEqual`.",
-            self.test_name, self.imported, self.specifier, self.recovery_hint
+            "TypeScript preview advisory: test `{}` imports `{}` through non-relative specifier `{}`, which ripr did not resolve because {}; {}. That evidence cannot show whether a related test reaches the changed owner, so check by hand. No repair packet is emitted.",
+            self.test_name, self.imported, self.specifier, self.cause, self.recovery_hint
         )
     }
 }
@@ -1417,7 +1473,7 @@ pub(crate) fn mock_names_import_module(
 /// `true` when the last path segment of an unresolved non-relative
 /// specifier (`@/fees`, `~lib/fees.js`) names the resolved module's file or
 /// directory (`src/fees`, `src/fees/index`).
-fn unresolved_specifier_tail_matches(mock: &str, module: &str) -> bool {
+pub(crate) fn unresolved_specifier_tail_matches(mock: &str, module: &str) -> bool {
     let text = specifier_text(mock);
     let Some(tail) = text.rsplit('/').find(|segment| !segment.is_empty()) else {
         return false;

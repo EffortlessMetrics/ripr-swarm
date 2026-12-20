@@ -45,11 +45,14 @@ fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
 /// the assertion passes on one version and fails on the other. An unparsed
 /// predicate may use any resolved import. A returned-value observation here
 /// requires a call through an authenticated renamed default property.
+///
+/// The second value is the index in `candidates` of the first test holding
+/// such an assertion.
 #[allow(
     clippy::too_many_arguments,
     reason = "structurally distinct finding inputs; bundling them would allocate"
 )]
-pub(crate) fn ts_changed_return_separating_pins(
+fn separating_pins_and_first_observer(
     family: &ProbeFamily,
     line: usize,
     line_text: &str,
@@ -59,25 +62,26 @@ pub(crate) fn ts_changed_return_separating_pins(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
-) -> PinFacts {
+) -> (PinFacts, Option<usize>) {
     let mut facts = PinFacts::default();
+    let mut first_observer = None;
     if !single_line_replacement
         || !matches!(
             owner.owner_kind,
             OwnerKind::Function | OwnerKind::ArrowFunction
         )
     {
-        return facts;
+        return (facts, first_observer);
     }
     let Some((old_expression, new_expression)) =
         plain_changed_return(line, line_text, old_line_text, owner, workspace_root)
     else {
-        return facts;
+        return (facts, first_observer);
     };
     if !changed_return_runs_unconditionally(line, owner, workspace_root)
         || !changed_return_is_first_statement(line, owner, workspace_root)
     {
-        return facts;
+        return (facts, first_observer);
     }
     // The evaluator folds `String`, `JSON` and `Math` as the built-in
     // globals and cannot see a module binding that rebinds one, so a grant
@@ -87,7 +91,7 @@ pub(crate) fn ts_changed_return_separating_pins(
             .any(|token| matches!(token, "String" | "JSON" | "Math"))
     };
     if mentions_global(old_expression) || mentions_global(new_expression) {
-        return facts;
+        return (facts, first_observer);
     }
     let separates = |assertion: &TypeScriptAssertion| {
         matches!(assertion.oracle_kind, OracleKind::ExactValue)
@@ -100,9 +104,12 @@ pub(crate) fn ts_changed_return_separating_pins(
                 .as_deref()
                 .is_some_and(|expected| is_scalar_literal(expected.trim()))
     };
-    for candidate in candidates
+    // Every candidate is counted before filtering, so the index also names
+    // the corresponding related-test row.
+    for (index, candidate) in candidates
         .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
+        .enumerate()
+        .filter(|(_, candidate)| candidate.relation.uses_oracle())
     {
         let test = candidate.test;
         if local_identifier_declared_in_test_body(&test.body_text, &owner.name) {
@@ -193,14 +200,79 @@ pub(crate) fn ts_changed_return_separating_pins(
             ) == Some(true)
             {
                 facts.credit(&test.file, assertion);
+                first_observer.get_or_insert(index);
                 if *family == ProbeFamily::Predicate {
                     // The predicate decision only needs one boundary witness.
-                    return facts;
+                    return (facts, first_observer);
                 }
             }
         }
     }
-    facts
+    (facts, first_observer)
+}
+
+/// The pins of [`separating_pins_and_first_observer`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "structurally distinct finding inputs; bundling them would allocate"
+)]
+pub(crate) fn ts_changed_return_separating_pins(
+    family: &ProbeFamily,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    single_line_replacement: bool,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> PinFacts {
+    separating_pins_and_first_observer(
+        family,
+        line,
+        line_text,
+        old_line_text,
+        single_line_replacement,
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+    )
+    .0
+}
+
+/// Index of the first test whose exact assertion distinguishes the two
+/// one-line returns when a predicate has no single readable boundary.
+/// The asserted call must supply literal inputs, and the expected value
+/// must equal exactly one result. `Some` exactly when
+/// [`ts_changed_return_separating_pins`] credits a pin for the predicate
+/// family, so the witness decision and the named observer cannot disagree.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "structurally distinct finding inputs; bundling them would allocate"
+)]
+pub(crate) fn ts_changed_return_observer_index(
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    single_line_replacement: bool,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<usize> {
+    separating_pins_and_first_observer(
+        &ProbeFamily::Predicate,
+        line,
+        line_text,
+        old_line_text,
+        single_line_replacement,
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+    )
+    .1
 }
 
 /// Whether the changed `return` is the owner's first statement: only
