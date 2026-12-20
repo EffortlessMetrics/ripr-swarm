@@ -33,6 +33,10 @@ pub(super) const REPAIR_CARDS_FILE: &str = "repair_cards.toml";
 /// Alignment category of one Python repair card in the corpus inventory.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum RepairCardAlignment {
+    /// A strong oracle observes the changed sink by token, but the boundary
+    /// gate found no call that places the changed input (#19864). The ledger
+    /// has no delegatable route for this pair. Never delegated.
+    ChangedSinkToken,
     /// A strong oracle observes the changed owner by name or on a bound
     /// receiver. Packet-eligible.
     Direct,
