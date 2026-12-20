@@ -228,7 +228,7 @@ fn integer_literal_value_rejects_computed_or_non_decimal_tokens() {
 }
 
 #[test]
-fn integer_literal_value_rejects_identifier_like__4() {
+fn integer_literal_value_rejects_identifier_like_underscore_4() {
     assert!(integer_literal_value("_4").is_none());
     assert!(integer_literal_value("n").is_none());
     assert_eq!(integer_literal_value("0_4"), Some(4));
