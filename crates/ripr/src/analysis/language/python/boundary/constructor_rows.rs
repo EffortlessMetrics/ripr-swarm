@@ -272,11 +272,26 @@ fn dataclass_inputs(
     {
         return None;
     }
-    if parameters
-        .iter()
-        .any(|parameter| class_scope_bindings(&module, class, &parameter.name) != 1)
-    {
-        return None;
+    // A field bound more than once in the class scope keeps the parameter
+    // when every binding is a literal (`retries = 0` after the methods): a
+    // literal cannot take the field out of `__init__` or reorder it, only
+    // change its default. The default is then unknown, so a call that
+    // passes the field still binds it and a call that leaves it out stays
+    // unread (#19864 option 2). Any other rebinding (`field(...)`,
+    // unpacking, an assignment expression) abstains. Each field must be
+    // annotated once, or the positional order is not the one read.
+    for (at, parameter) in parameters.iter_mut().enumerate() {
+        if class_scope_bindings(&module, class, &parameter.name) == 1 {
+            continue;
+        }
+        if !class_binds_only_literals(&module, class, &parameter.name)
+            || aliases[..at]
+                .iter()
+                .any(|(name, _)| *name == parameter.name)
+        {
+            return None;
+        }
+        parameter.default = None;
     }
     // The line reader must see the same fields, in the same order, as the
     // class body's annotated statements: `a: int; pad: int = 9` is two

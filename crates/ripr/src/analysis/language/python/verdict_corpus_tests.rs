@@ -3406,7 +3406,6 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (default_before_store, 5),
         (init_alias, 6),
         (post_init_alias, 11),
-        (field_rebound, 9),
         (marker_alias, 11),
         (conditional_init, 8),
         (conditional_new, 8),
@@ -3462,10 +3461,14 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // boundary input unmatched, as they do for the same class with no base,
     // and a test on the boundary keeps its credit (#19864; pytest passes on
     // both versions off the boundary and fails on the old one on it).
+    // A field rebound later in the class body to a literal keeps the rows
+    // too: the calls pass it explicitly, so its unsure default is never read
+    // (#19864 option 2).
     for (owner, line) in [
         (plain_object.as_str(), 4),
         (empty_base.as_str(), 8),
         (based.as_str(), 9),
+        (field_rebound, 9),
     ] {
         let finding = classify_finding_with_source(
             owner,
@@ -3535,6 +3538,25 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // input unmatched for the no-argument call.
     let no_argument =
         format!("{off_boundary}\n\ndef test_default():\n    assert Config().retries == 0\n");
+    // The same holds for a plain literal rebind: the rows keep the field but
+    // not the default the field reader saw, so the no-argument call leaves
+    // the input unread (#19864 option 2).
+    let finding = classify_finding_with_source(
+        field_rebound,
+        9,
+        old,
+        &test_module(imports, &no_argument),
+        false,
+        Some(field_rebound),
+    )?;
+    assert!(
+        names_unread_inputs(&finding),
+        "Config() under a literal field rebind"
+    );
+    assert!(
+        unmatched_only_as_abstention(finding),
+        "Config() under a literal field rebind"
+    );
     let finding = classify_finding_with_source(
         &field_unpacked,
         9,
