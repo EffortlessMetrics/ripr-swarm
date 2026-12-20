@@ -222,15 +222,11 @@ pub(crate) fn direct_call_start_offset_in_body(
 }
 
 /// Whole-word identifier extraction over one binding pattern's text
-/// (#3727 Slice A): maximal runs of the exact character class the shared
-/// [`pattern_contains_word`] matches against (ASCII alphanumeric plus
-/// underscore). For ASCII pattern text — all realistic Rust patterns —
-/// `extract_pattern_words(pattern).contains(callee)` is equivalent to
-/// `pattern_contains_word(pattern, callee)`, so the fact-derived and
-/// lexical decisions stay scanner-equivalent by construction. Residual
-/// (documented): the byte-level scanner can see whole-word shapes in
-/// non-ASCII identifier spellings this ASCII vocabulary does not tokenize;
-/// such spellings never produce a matching fact name.
+/// (#3727 Slice A): maximal runs of ASCII alphanumeric characters plus
+/// underscore, delimited by any other character. Residual (documented): the
+/// byte-level scanner can see whole-word shapes in non-ASCII identifier
+/// spellings this ASCII vocabulary does not tokenize; such spellings never
+/// produce a matching fact name.
 pub(crate) fn extract_pattern_words(pattern: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -419,30 +415,6 @@ pub(crate) fn body_shadows_callee_at_line(body: &str, callee: &str, body_line: u
         .filter(|byte| *byte == b'\n')
         .count();
     body_line > semicolon_line
-}
-
-/// Whole-word containment: `word` delimited by non-identifier characters on
-/// both sides.
-#[expect(
-    dead_code,
-    reason = "policy:shadow-doc: documents lexical parity with extract_pattern_words"
-)]
-fn pattern_contains_word(text: &str, word: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut search = 0usize;
-    while let Some(offset) = text[search..].find(word) {
-        let start = search + offset;
-        let end = start + word.len();
-        let before_ok =
-            start == 0 || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
-        let after_ok =
-            end >= bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
-        if before_ok && after_ok {
-            return true;
-        }
-        search = end;
-    }
-    false
 }
 
 #[cfg(test)]
