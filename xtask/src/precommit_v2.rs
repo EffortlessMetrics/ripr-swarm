@@ -537,6 +537,13 @@ fn fail_with_diagnostic_report(
                 .push(format!("Clippy for {package} was not run"));
         }
     }
+    // #19956: the Rust-only ripr library Clippy runs last, so any earlier
+    // failure, including a default-feature Clippy failure, leaves it unrun.
+    if plan_lints_rust_only_ripr(&report.impact_plan) && !is_rust_only_ripr_clippy(&command) {
+        report
+            .skipped
+            .push(RUST_ONLY_RIPR_CLIPPY_SKIPPED.to_string());
+    }
     record_failure(report, &command, &detail);
     if let Some(entry) = report.commands.last_mut() {
         entry.diagnostic = diagnostic.map(|value| redact_diagnostic(*value, root));
@@ -1344,6 +1351,15 @@ pub(crate) fn plan_lints_rust_only_ripr(plan: &ImpactPlan) -> bool {
             .impacted_packages
             .iter()
             .any(|package| package == "ripr")
+}
+
+/// Skipped-row text when an earlier failure stopped the run before the
+/// Rust-only ripr library Clippy.
+const RUST_ONLY_RIPR_CLIPPY_SKIPPED: &str =
+    "Rust-only ripr library Clippy (--no-default-features --features lang-rust) was not run";
+
+fn is_rust_only_ripr_clippy(command: &str) -> bool {
+    command.contains("clippy") && command.contains("--no-default-features")
 }
 
 /// The queue shard's exact Rust-only library Clippy command.
@@ -2642,6 +2658,8 @@ mod tests {
         for (changed, expect_rust_only) in [
             ("crates/ripr/src/lib.rs", true),
             ("crates/a/src/lib.rs", false),
+            // A workspace-wide control file widens to workspace Clippy.
+            ("clippy.toml", true),
         ] {
             let fixture = TestRepo::new()?;
             fixture.write(
