@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! #19567: the helper half of `implicit_reach` (a function with an
 //! assertion-like name, an ordinary test-class method) reaches only a test
 //! that can name something its file defines.
