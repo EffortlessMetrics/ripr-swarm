@@ -418,6 +418,10 @@ fn a_lambda_identifier_in_a_condition_header_is_not_the_lambda_keyword() -> Resu
         condition_header_suite("if pick(lambda value: value, 1): return 3"),
         Some("return 3")
     );
+    assert_eq!(
+        condition_header_suite("if any(map(lambda x: x > 1, items)): return 4"),
+        Some("return 4")
+    );
     assert_eq!(condition_header_suite("if apply(lambda: 1,"), None);
     Ok(())
 }
