@@ -86,6 +86,7 @@ const PLAIN_PHRASES: &[(&str, &str)] = &[
         "owner, related-test, oracle, and probe evidence",
         "owner, related-test, oracle, and changed-behavior evidence",
     ),
+    ("missing discriminator", "missing check"),
 ];
 
 /// The classifier's fixed "nothing strong enough notices this" entry. JSON

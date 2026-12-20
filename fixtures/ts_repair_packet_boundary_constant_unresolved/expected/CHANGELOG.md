@@ -710,3 +710,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — ts_repair_packet_boundary_constant_unresolved (55)
+
+Reason:
+RIPR-SPEC-0027: render missing discriminator as missing check in default human guidance and refresh the current first-run legend placement
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_constant_unresolved --reason "..."`
+
+Updated:
+- `expected/human.txt`

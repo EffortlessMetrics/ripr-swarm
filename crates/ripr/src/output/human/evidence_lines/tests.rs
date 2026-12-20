@@ -53,6 +53,15 @@ fn a_static_limit_wire_token_reads_as_plain_words() {
 }
 
 #[test]
+fn missing_discriminator_reads_as_missing_check_in_default_lines() {
+    let producer = "boundary constant `LIMIT` in the missing discriminator `x == LIMIT`";
+    assert_eq!(
+        plain_internal_wording(producer),
+        "boundary constant `LIMIT` in the missing check `x == LIMIT`"
+    );
+}
+
+#[test]
 fn text_that_only_looks_like_a_static_limit_label_is_unchanged() {
     for text in [
         "Static limit `Not A Token`: prose",
