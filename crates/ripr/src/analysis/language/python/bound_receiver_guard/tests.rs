@@ -2,7 +2,10 @@
 //! field store the result does not carry, or the test replaces the method.
 use super::super::classify::classify_change_with_source;
 use super::super::owners_tests::{extract_owners, extract_tests};
-use super::{test_replaces_method, unreturned_field_store};
+use super::{
+    FieldStoreCarry, assertion_reads_field, field_store_carry, test_replaces_method,
+    unreturned_field_store,
+};
 use crate::domain::{ExposureClass, Finding};
 use std::path::Path;
 
@@ -832,4 +835,93 @@ fn a_returned_class_member_that_never_reads_the_stored_field_is_not_credited() -
         )?);
     }
     Ok(())
+}
+
+const RETURNS_SELF: &str = "class Ledger:\n    def __init__(self):\n        self.total = 0\n\n    def add(self, amount):\n        self.total += amount * 2\n        return self\n";
+
+#[test]
+fn a_returned_receiver_observes_a_store_only_through_the_field() -> Result<(), String> {
+    // #19495 item 2: the result is the receiver itself, so comparing it with
+    // the receiver (or by identity) passes on both versions.
+    for body in [
+        "    c = Ledger()\n    r = c.add(3)\n    assert r == c",
+        "    c = Ledger()\n    assert c.add(3) == c",
+        "    c = Ledger()\n    assert c.add(3) is c",
+        // A field whose name only starts like the stored one is not a read.
+        "    c = Ledger()\n    assert c.add(3).total_count == 6",
+    ] {
+        assert_withheld(&ledger(RETURNS_SELF, body)?);
+    }
+    // Reading the stored field from the returned receiver keeps the credit.
+    for body in [
+        "    c = Ledger()\n    assert c.add(3).total == 6",
+        "    c = Ledger()\n    r = c.add(3)\n    assert r.total == 6",
+    ] {
+        assert_credited_by_receiver(&ledger(RETURNS_SELF, body)?);
+    }
+    // A store the result reads directly does not need the field read.
+    let tuple = RETURNS_SELF.replace("return self\n", "return self, self.total\n");
+    assert_credited_by_receiver(&ledger(
+        &tuple,
+        "    c = Ledger()\n    assert c.add(3) == (c, 6)",
+    )?);
+    Ok(())
+}
+
+#[test]
+fn the_field_store_carry_names_the_fields_only_self_returns() -> Result<(), String> {
+    let at = |source: &str, line: usize| -> Result<FieldStoreCarry, String> {
+        let owners = extract_owners(Path::new("src/ledger.py"), source);
+        let owner = owners
+            .iter()
+            .find(|owner| owner.name == "add")
+            .ok_or("expected the add owner")?;
+        let text = source.lines().nth(line - 1).ok_or("expected the line")?;
+        Ok(field_store_carry(source, owner, line, text))
+    };
+    assert_eq!(
+        at(RETURNS_SELF, 6)?,
+        FieldStoreCarry::SelfOnly(vec!["total".to_string()])
+    );
+    assert_eq!(at(LEDGER, 6)?, FieldStoreCarry::Unreturned);
+    assert_eq!(at(READBACK, 6)?, FieldStoreCarry::Carried);
+    assert_eq!(at(LOCAL_FLOW, 6)?, FieldStoreCarry::Carried);
+    assert_eq!(
+        at(
+            &RETURNS_SELF.replace("return self\n", "return self, self.total\n"),
+            6
+        )?,
+        FieldStoreCarry::Carried
+    );
+    // Not a store: credit unchanged.
+    assert_eq!(at(RETURNS_SELF, 7)?, FieldStoreCarry::Carried);
+    // A store that also binds a returned local can carry the change through
+    // it, so it keeps the earlier reading (#19905 review); a chained store
+    // into two fields still narrows.
+    let paired = RETURNS_SELF.replace(
+        "        self.total += amount * 2\n        return self\n",
+        "        result, self.total = amount * 2, amount\n        return self, result\n",
+    );
+    assert_ne!(paired, RETURNS_SELF);
+    assert_eq!(at(&paired, 6)?, FieldStoreCarry::Carried);
+    let chained = RETURNS_SELF.replace(
+        "self.total += amount * 2",
+        "self.total = self.seen = amount * 2",
+    );
+    assert_ne!(chained, RETURNS_SELF);
+    assert_eq!(
+        at(&chained, 6)?,
+        FieldStoreCarry::SelfOnly(vec!["seen".to_string(), "total".to_string()])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_field_read_is_an_attribute_spelling_of_a_stored_field() {
+    let fields = ["total".to_string()];
+    assert!(assertion_reads_field("assert r.total == 6", &fields));
+    assert!(assertion_reads_field("assert c.add(3).total", &fields));
+    assert!(!assertion_reads_field("assert r == c", &fields));
+    assert!(!assertion_reads_field("assert r.total_count == 6", &fields));
+    assert!(!assertion_reads_field("assert total == 6", &fields));
 }
