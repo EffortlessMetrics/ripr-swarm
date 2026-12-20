@@ -811,6 +811,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     let receiver_callees = super::receiver_attribute_calls::receiver_method_callees(
         &module.body,
         &module_rebound_names,
+        &imports,
     );
     if !receiver_callees.is_empty() {
         let mut names: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
