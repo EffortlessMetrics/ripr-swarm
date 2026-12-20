@@ -1396,6 +1396,21 @@ pub(super) fn collect_tests_from_statements(
                             && !generated_inputs.iter().any(|generated| generated == name)
                     },
                 );
+                // The function text is only read to settle a method receiver.
+                if assertions.iter().any(|assertion| {
+                    assertion
+                        .bare_bool_call
+                        .as_ref()
+                        .is_some_and(|call| call.receiver.is_some())
+                }) {
+                    super::bool_oracle::settle_method_receivers(
+                        &mut assertions,
+                        &function.body,
+                        &function.args,
+                        function.range,
+                        &text_for_range(source, function.range),
+                    );
+                }
                 let parametrize = pytest_cases.or_else(|| {
                     super::hypothesis::example_cases(
                         source,
@@ -1574,6 +1589,21 @@ pub(super) fn collect_tests_from_statements(
                             && !generated_inputs.iter().any(|generated| generated == name)
                     },
                 );
+                // The function text is only read to settle a method receiver.
+                if assertions.iter().any(|assertion| {
+                    assertion
+                        .bare_bool_call
+                        .as_ref()
+                        .is_some_and(|call| call.receiver.is_some())
+                }) {
+                    super::bool_oracle::settle_method_receivers(
+                        &mut assertions,
+                        &function.body,
+                        &function.args,
+                        function.range,
+                        &text_for_range(source, function.range),
+                    );
+                }
                 let parametrize = pytest_cases.or_else(|| {
                     super::hypothesis::example_cases(
                         source,

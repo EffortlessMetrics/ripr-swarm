@@ -89,6 +89,12 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_api_route_decorator_repair_gap", NoStrongOracle, 1),
     ("python_argparse_output_repair_gap", NoStrongOracle, 1),
     ("python_base_exception_sibling_message", Direct, 1),
+    ("python_bool_method_non_bool_weak", NoStrongOracle, 1),
+    (
+        "python_bool_method_unsettled_receiver_weak",
+        NoStrongOracle,
+        5,
+    ),
     (
         "python_bound_receiver_replaced_method_no_exposed_credit",
         Orthogonal,
@@ -297,6 +303,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
         1,
     ),
     (
+        "python_method_result_local_attribute_key_weak",
+        Orthogonal,
+        1,
+    ),
+    (
         "python_method_result_local_decimal_key_sibling_weak",
         Orthogonal,
         1,
@@ -344,6 +355,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_parametrized_boundary_repair_gap", NoStrongOracle, 1),
     ("python_parent_collected_test_shadow", Orthogonal, 1),
     ("python_positional_only_marker_no_exposed_credit", Direct, 1),
+    ("python_property_membership_getter", NoStrongOracle, 1),
     (
         "python_protocol_entry_both_sides_relational",
         NoStrongOracle,

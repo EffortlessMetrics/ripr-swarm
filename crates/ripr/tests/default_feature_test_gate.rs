@@ -4,6 +4,7 @@
 //! (#8780, the rule RIPR-SPEC-0279 uses for doc examples); a gate the
 //! defaults do not settle keeps the test's assertion uncredited.
 
+use ripr::domain::OracleStrength;
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -433,5 +434,122 @@ fn a_module_gate_the_default_features_do_not_settle_keeps_the_assertion_uncredit
             "the default run is not known to compile this module: {features:?} {gate:?}"
         );
     }
+    Ok(())
+}
+
+const PYTHON_GATED_DIFF: &str = "diff --git a/src/python.rs b/src/python.rs\n--- a/src/python.rs\n+++ b/src/python.rs\n@@ -1,5 +1,5 @@\n pub fn gate(value: u32) -> bool {\n-    10 <= value\n+    11 <= value\n }\n \n #[cfg(test)]\n";
+
+/// #14613 / #14537: predicate boundary inside a `lang-python` gated module with
+/// the pinning assertion spelled as `assertion` (`assert_eq` or `std::assert_eq`).
+fn predicate_in_cfg_gated_python_module(lib: &str, assertion: &str) -> Result<Finding, String> {
+    let python = format!(
+        "pub fn gate(value: u32) -> bool {{\n    10 <= value\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn pins() {{\n        {assertion}!(gate(10), true);\n    }}\n}}\n"
+    );
+    let fixture = Fixture::with_files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[features]\nlang-python = []\n\n[workspace]\n",
+        ),
+        ("src/lib.rs", lib),
+        ("src/python.rs", &python),
+        ("diff.patch", PYTHON_GATED_DIFF),
+    ])?;
+    let output = check_workspace(CheckInput {
+        root: fixture.0.clone(),
+        diff_file: Some(fixture.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    output
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding.probe.location.file.ends_with("src/python.rs")
+                && finding.probe.family == ProbeFamily::Predicate
+        })
+        .ok_or_else(|| "missing changed predicate probe in src/python.rs".to_string())
+}
+
+/// #14613: qualified `std::assert_eq!` must credit the equality oracle on the
+/// same terms as bare `assert_eq!` for the #14537 gated-`mod` shape.
+#[test]
+fn a_qualified_std_assert_eq_in_a_cfg_gated_mod_matches_bare_assert_eq_admission()
+-> Result<(), String> {
+    let lib = "#[cfg(feature = \"lang-python\")]\nmod python;\n";
+    let bare = predicate_in_cfg_gated_python_module(lib, "assert_eq")?;
+    let qualified = predicate_in_cfg_gated_python_module(lib, "std::assert_eq")?;
+    let bare_test = bare
+        .related_tests
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("bare run: missing related test `pins`")?;
+    let qualified_test = qualified
+        .related_tests
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("qualified run: missing related test `pins`")?;
+    assert_eq!(
+        bare_test.oracle_strength,
+        OracleStrength::Strong,
+        "bare control must credit the strong equality oracle"
+    );
+    assert_eq!(
+        qualified_test.oracle_strength,
+        OracleStrength::Strong,
+        "qualified std::assert_eq! must match bare assert_eq! admission"
+    );
+    assert_eq!(
+        qualified.class, bare.class,
+        "classification must match between spellings"
+    );
+    assert_eq!(
+        qualified.class,
+        ExposureClass::PropagationUnknown,
+        "the gated-module propagation limit is unchanged"
+    );
+    Ok(())
+}
+
+/// #14613: `#[cfg(any())]` modules still refuse the qualified spelling.
+#[test]
+fn a_qualified_std_assert_eq_in_a_cfg_any_module_stays_uncredited() -> Result<(), String> {
+    let lib =
+        "#[cfg(any())]\nmod python;\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    const PYTHON: &str = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn pins() {\n        std::assert_eq!(crate::gate(10), true);\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -3,4 +3,4 @@ mod python;\n \n pub fn gate(value: u32) -> bool {\n-    10 <= value\n+    11 <= value\n }\n";
+    let fixture = Fixture::with_files(&[
+        (
+            "Cargo.toml",
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        ),
+        ("src/lib.rs", lib),
+        ("src/python.rs", PYTHON),
+        ("diff.patch", diff),
+    ])?;
+    let output = check_workspace(CheckInput {
+        root: fixture.0.clone(),
+        diff_file: Some(fixture.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let finding = output
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding.probe.location.file.ends_with("src/lib.rs")
+                && finding.probe.family == ProbeFamily::Predicate
+        })
+        .ok_or_else(|| "missing changed predicate probe in src/lib.rs".to_string())?;
+    assert!(
+        !finding
+            .related_tests
+            .iter()
+            .any(|test| test.oracle_strength == OracleStrength::Strong),
+        "a provably-disabled module must not credit any strong qualified equality oracle"
+    );
     Ok(())
 }

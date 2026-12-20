@@ -151,8 +151,17 @@ fn membership_parse_failures_stay_with_their_file() -> Result<(), String> {
             (OWNER_FILE, valid, true),
         ] {
             let sites = memo.membership_sites(Path::new(path));
-            let gap =
-                python_membership_member_gap(&sites, owner, source, line, new, old, &[], &focus);
+            let gap = python_membership_member_gap(
+                &sites,
+                owner,
+                source,
+                line,
+                new,
+                old,
+                None,
+                &[],
+                &focus,
+            );
             assert_eq!(gap.is_some(), expected, "{path}:{line}");
         }
     }
