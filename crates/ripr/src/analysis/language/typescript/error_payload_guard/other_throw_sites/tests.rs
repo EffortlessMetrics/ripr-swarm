@@ -41,6 +41,35 @@ fn a_template_or_unknown_helper_argument_may_carry_the_pin() {
 }
 
 #[test]
+fn custom_or_factory_throw_sites_fail_closed_under_site_may_carry() {
+    for site in [
+        "throw new CustomError('other')",
+        "throw makeError('other')",
+        "reject(new CustomError('other'))",
+    ] {
+        assert!(site_may_carry(site, "other"), "{site}");
+    }
+}
+
+#[test]
+fn a_zero_argument_helper_call_fails_closed() {
+    assert!(site_may_carry("fail()", "invalid media type"));
+}
+
+#[test]
+fn utf8_before_a_helper_call_keeps_the_site_on_owner_source_bytes() {
+    let owner = "function parse (header) {\n  // note 🎬\n  const label = '🎬'\n  if (header.length === 0) {\n    fail('invalid media type')\n  }\n  throw new TypeError('invalid media-type')\n}";
+    let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')")
+        .expect("mask length matches owner source");
+    assert!(
+        sites
+            .iter()
+            .any(|site| site == "fail('invalid media type')"),
+        "sites: {sites:?}"
+    );
+}
+
+#[test]
 fn pure_math_calls_are_not_other_throw_sites() {
     let owner = "function parse (n) {\n  if (n < 0) {\n    Math.floor(n)\n  }\n  throw new TypeError('invalid media-type')\n}";
     let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')")
