@@ -284,25 +284,31 @@ fn extract_tests_expanding_suite_factories(
         if !ret.errors.is_empty() {
             return (Vec::new(), None, None);
         }
-        if expand
-            && let Some(expansion) =
-                super::suite_factory::expand_suite_factories(&ret.program.body, source)
-        {
-            return (Vec::new(), None, Some(expansion));
-        }
-        // A top-level test's call to a same-file assertion helper reads as
-        // the helper's assertions (#9636); rerun on the rewritten source.
-        if expand
-            && let Some(inlined) =
+        if expand {
+            let source_type = source_type_for(file);
+            if let Some(inlined) =
                 super::helper_inline::inline_test_helpers(&ret.program.body, source)
-            // Defence in depth: a rewrite that fails to parse degrades to the
-            // original source (unknown), never to a file with no tests.
-            && Parser::new(allocator, &inlined.source, source_type_for(file))
-                .parse()
-                .errors
-                .is_empty()
-        {
-            return (Vec::new(), None, Some(inlined));
+            {
+                let ret = Parser::new(allocator, &inlined.source, source_type).parse();
+                if ret.errors.is_empty() {
+                    let expansion = super::suite_factory::expand_suite_factories(
+                        &ret.program.body,
+                        &inlined.source,
+                    )
+                    .filter(|expanded| {
+                        Parser::new(allocator, &expanded.source, source_type)
+                            .parse()
+                            .errors
+                            .is_empty()
+                    });
+                    return (Vec::new(), None, Some(expansion.unwrap_or(inlined)));
+                }
+            }
+            if let Some(expansion) =
+                super::suite_factory::expand_suite_factories(&ret.program.body, source)
+            {
+                return (Vec::new(), None, Some(expansion));
+            }
         }
         let imports = extract_imports_for_test_file(&ret.program.body);
         let mocks = extract_mocks_from_statements(&ret.program.body, &imports);

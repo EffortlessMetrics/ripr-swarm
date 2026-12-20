@@ -282,6 +282,21 @@ const CALLBACK_WRAPPER: &str = "const describe = (name, fn) => vDescribe(name, (
 const CUSTOM_WRAPPER: &str = "const describe = (name, fn) => vDescribe(name, () => {\n  const register = (label, body) => vIt(label, () => body({ true: value => expect(value).toBe(true) }));\n  fn(register);\n});\n";
 
 #[test]
+fn callback_wrapper_preserves_value_helper_in_a_direct_test() -> Result<(), String> {
+    let source = format!(
+        "{CALLBACK_HEADER}import {{ test }} from 'vitest';\nfunction value() {{ return sumAll([2, 3, 4]); }}\ntest('direct', () => {{ expect(value()).toBe(9); }});\n{CALLBACK_WRAPPER}describe('suite', it => {{ it('wrapped', () => {{}}); }});"
+    );
+    let got = pipeline("wrapper-and-value-helper", &source, &[])?;
+    assert_eq!(got.tests.len(), 2);
+    assert_eq!(got.tests[0].name, "direct");
+    assert!(got.tests[0].body_text.contains("expect(sumAll([2, 3, 4]))"));
+    assert_eq!(got.tests[0].assertions.len(), 1);
+    assert_eq!(got.tests[1].name, "suite wrapped");
+    assert!(got.gap.is_none());
+    Ok(())
+}
+
+#[test]
 fn callback_parameter_wrappers_preserve_proven_registrations() -> Result<(), String> {
     let written = written_out_class()?;
     for wrapper in [
