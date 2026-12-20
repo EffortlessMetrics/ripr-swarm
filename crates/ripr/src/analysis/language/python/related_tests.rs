@@ -1598,7 +1598,9 @@ fn cross_module_owner_binding<'o>(
 }
 
 /// Top-level functions of other modules that bare-call an exact binding of
-/// the owner (#12955), in workspace order. A method is not an entry: a test's
+/// the owner (#12955), in workspace order. The binding is a module-level
+/// import ([`cross_module_owner_binding`]) or one in the function's own body
+/// ([`calls_owner_through_local_import`], #19926). A method is not an entry: a test's
 /// bare call of its name is not shown to reach it. Empty unless the owner is a unique
 /// top-level function of its file.
 pub(super) fn cross_module_callers<'o>(
@@ -1614,10 +1616,25 @@ pub(super) fn cross_module_callers<'o>(
             top_level_function(caller)
                 && (cross_module_owner_binding(caller, owner, owners).is_some_and(|local| {
                     caller.module_callees.iter().any(|callee| callee == local)
-                }) || cross_module_attribute_binding(caller, owner, owners)
-                    .is_some_and(|spelled| caller.module_attribute_callees.contains(&spelled)))
+                }) || calls_owner_through_local_import(caller, owner)
+                    || cross_module_attribute_binding(caller, owner, owners)
+                        .is_some_and(|spelled| caller.module_attribute_callees.contains(&spelled)))
         })
         .collect()
+}
+
+/// Whether `caller`, in another file, calls the owner through a `from <owner
+/// module> import <owner> [as local]` of its own body that nothing else in it
+/// binds (`local_import_callees`, #19926): the import's source module must
+/// name the owner under [`import_source_module_matches_owner`], as for a
+/// module-level import. Such a local shadows any module-level binding of the
+/// same name, so the module's own bindings do not matter here.
+fn calls_owner_through_local_import(caller: &PythonOwner, owner: &PythonOwner) -> bool {
+    caller.file != owner.file
+        && caller.local_import_callees.iter().any(|import| {
+            import.imported == owner.name
+                && import_source_module_matches_owner(import, owner, &caller.file)
+        })
 }
 
 /// The `module.owner` spelling a function of another module calls the owner

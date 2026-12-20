@@ -115,11 +115,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `42`: a bare boolean call on a method records its receiver
 /// (`bare_bool_call.receiver`, #18687); `40` entries lack it. `41` is
 /// reserved by another open PR (#17949).
-/// `43`: tests record the module's instance globals and plain subclasses, and
+/// `43`: each function owner records the imports of its own body that it
+/// calls (`local_import_callees`, #19926); `42` entries lack them, so a
+/// caller that imports the helper inside its body makes no cross-module edge.
+/// `44`: tests record the module's instance globals and plain subclasses, and
 /// a class-body function records whether every path of it returns `cls(...)`
-/// (#18811); `42` entries lack them, so a repair card for a method run on such
+/// (#18811); `43` entries lack them, so a repair card for a method run on such
 /// a receiver would stay withheld.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "43";
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "44";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

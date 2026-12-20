@@ -18262,6 +18262,9 @@ spec = "docs/specs/RIPR-SPEC-0224-examined-test-miss-evidence.md"
 tests = [
   "fixtures/rust_slice_table_boundary",
   "crates/ripr/src/output/related_test_role_tests.rs::miss_mutation_never_changes_a_contributing_rows_eligibility",
+  "crates/ripr/src/analysis/language/python/local_helper_reach_tests.rs::a_helper_reaches_only_the_tests_that_can_name_it",
+  "crates/ripr/src/analysis/language/python/local_helper_reach_tests.rs::any_route_to_a_local_definition_keeps_the_helper_reach",
+  "crates/ripr/src/analysis/language/python/local_helper_reach_tests.rs::setup_the_runner_calls_reaches_every_test",
   "crates/ripr/src/output/related_test_role_tests.rs::examined_only_rows_are_excluded_whatever_miss_they_carry",
   "crates/ripr-contract/src/domain/typescript_preview_related_test/preview_row_selection_tests.rs::an_exposed_headline_abstains_only_when_distinct_rows_tie_on_rank",
   "crates/ripr/src/output/related_test_role_tests.rs::a_pre_field_artifact_keeps_every_row_eligible",
