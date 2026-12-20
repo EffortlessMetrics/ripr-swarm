@@ -180,9 +180,7 @@ pub(super) fn field_store_carry(
             field_reaches_result(body, field, line, &line_of, &member_reads)
         })
         .collect();
-    if reaches.contains(&Reach::Read) {
-        FieldStoreCarry::Carried
-    } else if reaches.contains(&Reach::SelfOnly) && binds_local {
+    if reaches.contains(&Reach::Read) || (binds_local && reaches.contains(&Reach::SelfOnly)) {
         FieldStoreCarry::Carried
     } else if reaches.contains(&Reach::SelfOnly) {
         FieldStoreCarry::SelfOnly(fields.iter().map(|field| (*field).to_string()).collect())
