@@ -3030,8 +3030,8 @@ fn ripr_artifact_ignore(
             warning: format!(
                 "~ ripr's own reports under target/ripr are ignored, but Rust repair \
                  requires Cargo's whole build directory `target/` to be Git-ignored. \
-                 Add this line to .gitignore: {}",
-                artifact_gitignore_entries(&uncovered),
+                 {}",
+                artifact_gitignore_advice(&uncovered),
             ),
         };
     }
@@ -3039,21 +3039,26 @@ fn ripr_artifact_ignore(
         warning: format!(
             "~ ripr artifacts under {} are not covered by git ignore rules; \
              `git add -A` would commit ripr's own reports into your history. \
-             Add this line to .gitignore: {}",
+             {}",
             artifact_roots_display(&uncovered),
-            artifact_gitignore_entries(&uncovered),
+            artifact_gitignore_advice(&uncovered),
         ),
     }
 }
 
-/// The exact `.gitignore` entries for the uncovered roots, one wording on
-/// every surface that names the repair.
-fn artifact_gitignore_entries(uncovered: &[String]) -> String {
-    uncovered
+/// Pasteable `.gitignore` advice for uncovered roots. One entry keeps the
+/// historical single-line wording; multiple entries are newline-separated
+/// because Git applies one pattern per line.
+fn artifact_gitignore_advice(uncovered: &[String]) -> String {
+    let entries: Vec<String> = uncovered
         .iter()
         .map(|root| analysis::artifact_root_gitignore_entry(Path::new(root)))
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect();
+    match entries.len() {
+        0 => String::new(),
+        1 => format!("Add this line to .gitignore: {}", entries[0]),
+        _ => format!("Add these lines to .gitignore:\n{}", entries.join("\n")),
+    }
 }
 
 /// The repository-relative artifact roots git positively reports as not
@@ -3154,18 +3159,17 @@ fn self_ignored_contents(root: &Path, pathspec: &str) -> Option<bool> {
 /// guidance, then `ripr pilot` leaves a `target/` tree their VCS flags, one
 /// `git add .` from being committed. Python/TypeScript templates never ignore
 /// Cargo-conventional `target/`, so probe the would-be root anyway and warn
-/// before the first write. Cargo projects keep the historical first-run
-/// silence: Rust behavior is identical. A probe that cannot establish
-/// coverage (not a git repository, git unavailable, deadline) stays
-/// `NotChecked`-quiet like the existing verdict.
+/// before the first write. A Cargo project keeps first-run silence for the
+/// default `target/ripr` tree only — the whole-`target/` convention and
+/// self-ignore cover that path — while relocated in-repository bases stay
+/// warned the same as in non-Cargo projects (#12100). A probe that cannot
+/// establish coverage (not a git repository, git unavailable, deadline)
+/// stays `NotChecked`-quiet like the existing verdict.
 fn preemptive_artifact_ignore(
     root: &Path,
     artifact_roots: &[PathBuf],
 ) -> output::doctor::DoctorArtifactIgnore {
     use output::doctor::DoctorArtifactIgnore;
-    if root.join("Cargo.toml").is_file() {
-        return DoctorArtifactIgnore::NoArtifacts;
-    }
     // The default `target/ripr` tree ignores itself the moment a command
     // first writes there (`atomic_file::write_self_ignore_file`), so
     // only a relocated in-repository writer base still needs a user rule.
@@ -3189,9 +3193,9 @@ fn preemptive_artifact_ignore(
         warning: format!(
             "~ ripr will write artifacts under {} in this project (not covered by \
              git ignore rules); `git add -A` would commit ripr's own reports \
-             into your history. Add this line to .gitignore: {}",
+             into your history. {}",
             artifact_roots_display(&uncovered),
-            artifact_gitignore_entries(&uncovered),
+            artifact_gitignore_advice(&uncovered),
         ),
     }
 }
@@ -3264,7 +3268,7 @@ pub(crate) fn first_check_artifact_ignore_note(root: &Path) -> Option<String> {
 fn note_with_tracking_probe(warning: String, probe: ArtifactTrackingProbe, root: &Path) -> String {
     match probe {
         ArtifactTrackingProbe::Tracked(tracked_roots) => format!(
-            "{warning} These files are already tracked by git, so adding the line alone \
+            "{warning}\n\nThese files are already tracked by git, so adding the line alone \
              will not remove them; untrack them with: {}",
             analysis::untrack_artifacts_command(root, &tracked_roots),
         ),

@@ -685,7 +685,18 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
         related_tests,
         activation,
         unresolved_boundary,
-        OwnerInputs::default(),
+        OwnerInputs {
+            integer_names_rebound: false,
+            owner: None,
+            literal_length_boundary: None,
+            slice_counter_boundary: None,
+            unary_tail: None,
+            literal_condition: None,
+            owner_file_source: None,
+            receiver_discriminants: None,
+            receiver_constructors: None,
+            index: &crate::analysis::RustIndex::default(),
+        },
         true,
         InputAssertionRebinding::default(),
     )
@@ -703,7 +714,7 @@ pub(in crate::analysis) struct InputAssertionRebinding {
 
 /// The changed owner and the literal byte-length read of its boundary, which
 /// travel together: both come from the owner's own source.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub(in crate::analysis) struct OwnerInputs<'a> {
     pub(in crate::analysis) integer_names_rebound: bool,
     pub(in crate::analysis) owner: Option<&'a FunctionSummary>,
@@ -729,6 +740,7 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// the owner reads a receiver field and they are established.
     pub(in crate::analysis) receiver_constructors:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+    pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
 }
 
 /// #17347: the owner's indexed file, read lazily. The index read is traced
@@ -1012,6 +1024,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         owner_file_source,
         receiver_discriminants,
         receiver_constructors,
+        index,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1144,6 +1157,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     related_tests,
                     owner_has_other_callers,
                     assertion_rebinding.possible,
+                    index,
                 )
             } else if activation
                 .missing_discriminators
@@ -1460,6 +1474,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     related_tests,
                     owner_has_other_callers,
                     assertion_rebinding.possible,
+                    index,
                 )
             } else if let Some((before, after, kind)) = probe.before.as_deref().and_then(|before| {
                 // A match-arm probe carries only the arm head (`_ =>`) even
@@ -1474,6 +1489,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     kind,
                     related_tests,
                     owner_has_other_callers,
+                    index,
                 )
             } else {
                 StageEvidence::new(
@@ -1499,6 +1515,7 @@ fn unary_tail_infection(
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
     assertion_macros_rebound: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{
         RangeChangeVisibility, every_owner_call_separates, owner_change_visibility,
@@ -1525,6 +1542,7 @@ fn unary_tail_infection(
         &change.baseline,
         related_tests,
         owner_has_other_callers,
+        Some(index),
     ) {
         RangeChangeVisibility::ExactInputSeparates(call) => StageEvidence::new(
             StageState::Yes,
@@ -1552,6 +1570,7 @@ fn unary_tail_infection(
             &change.baseline,
             related_tests,
             owner_has_other_callers,
+            Some(index),
         ) {
             Some(call) => StageEvidence::new(
                 StageState::Yes,
@@ -1584,6 +1603,7 @@ fn literal_condition_infection(
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
     assertion_macros_rebound: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{
         RangeChangeVisibility, every_owner_call_separates, owner_change_visibility,
@@ -1602,6 +1622,7 @@ fn literal_condition_infection(
         &change.baseline,
         related_tests,
         owner_has_other_callers,
+        Some(index),
     ) {
         RangeChangeVisibility::ExactInputSeparates(call) => StageEvidence::new(
             StageState::Yes,
@@ -1629,6 +1650,7 @@ fn literal_condition_infection(
             &change.baseline,
             related_tests,
             owner_has_other_callers,
+            Some(index),
         ) {
             Some(call) => StageEvidence::new(
                 StageState::Yes,
@@ -1666,10 +1688,18 @@ fn range_bound_infection(
     kind: RangeConsumer,
     related_tests: &[&TestSummary],
     owner_has_other_callers: bool,
+    index: &crate::analysis::RustIndex,
 ) -> StageEvidence {
     use crate::analysis::test_grip_evidence::{RangeChangeVisibility, range_change_visibility};
     match owner.map(|owner| {
-        range_change_visibility(owner, before, after, related_tests, owner_has_other_callers)
+        range_change_visibility(
+            owner,
+            before,
+            after,
+            related_tests,
+            owner_has_other_callers,
+            Some(index),
+        )
     }) {
         Some(RangeChangeVisibility::ExactInputSeparates(call)) => StageEvidence::new(
             StageState::Yes,
