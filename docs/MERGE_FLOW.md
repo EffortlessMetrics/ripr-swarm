@@ -840,11 +840,14 @@ It fetches live `main` and passes when that is still `M`, or when `M` is an
 ancestor of it, it is at most 10 commits past `M`, and it still merges with
 `H` without conflict (a local `git merge-tree`, not GitHub's mergeable flag).
 Otherwise it refuses and the check is repeated on the new tip. Up to 10
-commits can therefore land with `H` without having been compiled against it;
-the first merge-queue group after the landing is the first hosted run of that
-tree. Both commands are local operator checks, not hosted proof and not a
-lease on `main`: a landing in the seconds between the guard and the merge is
-not covered.
+commits can therefore land with `H` without having been compiled against it.
+A true-merge landing under a protection exception creates no merge-queue group
+of its own, so that tree gets its first hosted run only when a later
+merge-queue group builds on it, if one does. A gate that runs longer than one
+hour is stopped and counts as failed, and a scratch worktree that cannot be
+removed is not a pass. Both commands are local operator checks that no workflow
+invokes, not hosted proof and not a lease on `main`: a landing in the seconds
+between the guard and the merge is not covered.
 
 A validated subject is admitted as `history_sync_admitted`, past the size caps
 only. Claim identity, competing candidates, the hard-cut packet, unresolved

@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
-from history_sync_landing import GATES, MAX_AHEAD, Refused, check, guard, live_tip, main
+from history_sync_landing import (GATE_TIMEOUT_SECONDS, GATES, MAX_AHEAD, Refused, check, guard,
+                                  live_tip, main, run_gate)
 
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_SYSTEM=os.devnull,
            GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@invalid',
@@ -137,10 +140,69 @@ class LandingCompositionTests(unittest.TestCase):
         with self.assertRaisesRegex(Refused, 'already in main'):
             check(self.repo.path, tip, self.repo.head, self.runner())
 
+    def test_a_worktree_that_cannot_be_removed_is_not_a_pass(self):
+        tip = git(self.repo.path, 'rev-parse', 'main')
+
+        def lock(gate, cwd):
+            # A locked worktree refuses `worktree remove --force` (it needs two).
+            git(self.repo.path, 'worktree', 'lock', str(cwd))
+            self.locked = cwd
+            return 0
+        with self.assertRaisesRegex(Refused, 'worktree could not be removed'):
+            check(self.repo.path, tip, self.repo.head, lock, gates=GATES[:1])
+        git(self.repo.path, 'worktree', 'unlock', str(self.locked))
+        git(self.repo.path, 'worktree', 'prune')
+
+    def test_a_failed_gate_is_reported_even_when_removal_also_fails(self):
+        tip = git(self.repo.path, 'rev-parse', 'main')
+
+        def lock_and_fail(gate, cwd):
+            git(self.repo.path, 'worktree', 'lock', str(cwd))
+            self.locked = cwd
+            return 1
+        with self.assertRaisesRegex(Refused, 'failed on main'):
+            check(self.repo.path, tip, self.repo.head, lock_and_fail, gates=GATES[:1])
+        git(self.repo.path, 'worktree', 'unlock', str(self.locked))
+        git(self.repo.path, 'worktree', 'prune')
+
     def test_empty_gate_list_refuses(self):
         tip = git(self.repo.path, 'rev-parse', 'main')
         with self.assertRaisesRegex(Refused, 'no gate was selected'):
             check(self.repo.path, tip, self.repo.head, self.runner(), gates=())
+
+
+class GateRunnerTests(unittest.TestCase):
+    def test_default_limit_is_one_hour(self):
+        self.assertEqual(GATE_TIMEOUT_SECONDS, 3600)
+
+    def test_exit_status_is_returned(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            self.assertEqual(run_gate((sys.executable, '-c', 'raise SystemExit(0)'), Path(cwd)), 0)
+            self.assertEqual(run_gate((sys.executable, '-c', 'raise SystemExit(7)'), Path(cwd)), 7)
+
+    def test_a_hung_gate_and_its_child_are_stopped_and_fail(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            marker = Path(cwd) / 'child-survived'
+            # The gate starts a child that would write the marker after the limit.
+            child = f"import time; time.sleep(1.5); open({str(marker)!r}, 'w').close()"
+            hung = ('import subprocess, sys, time; '
+                    f'subprocess.Popen([sys.executable, "-c", {child!r}]); time.sleep(60)')
+            started = time.monotonic()
+            status = run_gate((sys.executable, '-c', hung), Path(cwd), timeout=0.5)
+            self.assertEqual(status, 124)
+            self.assertLess(time.monotonic() - started, 10)
+            time.sleep(2)
+            self.assertFalse(marker.exists(), 'the gate child outlived the timeout')
+
+    def test_a_timed_out_gate_refuses_the_check(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            repo = Repo(scratch)
+            tip = git(repo.path, 'rev-parse', 'main')
+            with self.assertRaisesRegex(Refused, 'failed on main'):
+                check(repo.path, tip, repo.head,
+                      lambda gate, cwd: run_gate((sys.executable, '-c', 'import time; time.sleep(60)'),
+                                                 cwd, timeout=0.3),
+                      gates=GATES[:1])
 
 
 class LandingGuardTests(unittest.TestCase):

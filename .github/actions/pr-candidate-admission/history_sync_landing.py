@@ -21,7 +21,9 @@ does not remove it.
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -35,6 +37,9 @@ GATES: tuple[tuple[str, ...], ...] = (
     ('cargo', 'xtask', 'check-architecture'),
 )
 MAX_AHEAD = 10
+# One gate may run this long. A cold single-job workspace check took about 25
+# minutes; a hung gate must refuse instead of holding the landing open.
+GATE_TIMEOUT_SECONDS = 3600
 IDENTITY = ('-c', 'user.name=history-sync-landing', '-c', 'user.email=landing@invalid')
 
 Runner = Callable[[Sequence[str], Path], int]
@@ -55,8 +60,20 @@ def git(repo: Path, *args: str) -> tuple[int, str]:
     return done.returncode, done.stdout.strip()
 
 
-def run_gate(command: Sequence[str], cwd: Path) -> int:
-    return subprocess.run(tuple(command), cwd=cwd, check=False).returncode
+def run_gate(command: Sequence[str], cwd: Path,
+             timeout: float = GATE_TIMEOUT_SECONDS) -> int:
+    """Run one gate in its own process group; a timeout kills the group and fails."""
+    child = subprocess.Popen(tuple(command), cwd=cwd, start_new_session=True)
+    try:
+        return child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
+        print(f"`{' '.join(command)}` exceeded {timeout:g}s and was stopped", file=sys.stderr)
+        return 124
 
 
 def check(repo: Path, main: str, head: str, runner: Runner = run_gate,
@@ -86,8 +103,13 @@ def check(repo: Path, main: str, head: str, runner: Runner = run_gate,
                 require(type(status) is int and status == 0,
                         f"`{' '.join(gate)}` failed on main {main} merged with head {head}")
         finally:
-            git(repo, 'worktree', 'remove', '--force', str(tree_dir))
-            git(repo, 'worktree', 'prune')
+            removed, _ = git(repo, 'worktree', 'remove', '--force', str(tree_dir))
+            pruned, _ = git(repo, 'worktree', 'prune')
+        # Reached only when every gate passed: a gate refusal above is the
+        # reason that is reported. A scratch tree left registered is not a pass.
+        require(removed == 0 and pruned == 0 and not tree_dir.exists(),
+                'the composition worktree could not be removed; '
+                'run `git worktree prune` and repeat the check')
     return dict(main=main, head=head, tree=tree, gates=str(len(gates)))
 
 
