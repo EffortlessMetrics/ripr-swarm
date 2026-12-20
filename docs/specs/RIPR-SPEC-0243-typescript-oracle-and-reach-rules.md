@@ -2238,7 +2238,14 @@ StaticUnknown families always pass it.
   `with`, ambient `declare`, overload signature, namespace, re-export,
   `import =`, computed property key, parameter default that reads a name or
   holds a function, or member access whose key is not a number literal. A name
-  the file does not bind could be the global object under another name. A
+  the file does not bind could be the global object under another name. Both
+  files are read through one more check: the text mask the textual scans use
+  must agree with the parser, byte for byte, about what is code (every
+  comment and string body blanked, everything outside comments, strings,
+  regexes and templates unchanged), so a `/` or a quote the mask misjudges
+  cannot hide a statement from them. The test file also spells no `try`,
+  `catch`, `finally`, `then`, `allSettled`, `rejects`, `throws` or
+  `toThrow`, and `Promise` is not a known global. A
   framework object (`vi`, `jest`, `sinon`, `mock`, `chai`) appears only as
   `name.member` with a member that makes, restores or resets spies (`spyOn`,
   `fn`, `spy`, `stub`, `method`, `restore`, `restoreAll`, `reset`,
@@ -2276,9 +2283,10 @@ StaticUnknown families always pass it.
   would take the next statement once the call is deleted, and a line without
   its semicolon could join the next one, so the changed line itself ends
   with `;`. The file holds no template literal (the changed line could be
-  text inside one), no `try`, `catch` or `finally` (a handler can measure
-  how deep a recursion got, which one call fewer per frame moves) and no
-  class. A name declared as a function, or bound to one, is only called
+  text inside one), no `try`, `catch`, `finally`, `then`, `async`, `await`,
+  `yield` or `Promise` (a handler or a rejection can absorb a stack overflow
+  and so measure how deep a recursion got, which one call fewer per frame
+  moves) and no class. A name declared as a function, or bound to one, is only called
   there too (`String(run)` is its source text), and every function
   expression or arrow in the owner's file is the whole initializer of a
   variable: one held by an array, an object or an argument list is readable

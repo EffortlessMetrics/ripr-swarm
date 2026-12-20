@@ -1199,17 +1199,18 @@ fn every_line_is_a_whole_statement(masked_source: &str) -> bool {
 }
 
 /// Words in the owner's file that read the call stack: a deleted line shifts
-/// every later line number, which such code can print. A handler can also
-/// measure the depth at which a recursion overflowed, which a call fewer per
-/// frame moves.
+/// every later line number, which such code can print. An async function or a
+/// generator can absorb the overflow of a recursion and so measure its depth,
+/// which one call fewer per frame moves (`try` is an indirect-access word).
 const STACK_WORDS: &[&str] = &[
     "stack",
     "trace",
     "captureStackTrace",
     "prepareStackTrace",
-    "try",
-    "catch",
-    "finally",
+    "async",
+    "await",
+    "yield",
+    "Promise",
 ];
 
 /// `true` when the changed statement may move the call record of a spy made
@@ -1350,6 +1351,15 @@ const INDIRECT_ACCESS_WORDS: &[&str] = &[
     "contexts",
     "instances",
     "thisValues",
+    "try",
+    "catch",
+    "finally",
+    "then",
+    "allSettled",
+    "rejects",
+    "throws",
+    "toThrow",
+    "toThrowError",
     "document",
     "top",
     "parent",

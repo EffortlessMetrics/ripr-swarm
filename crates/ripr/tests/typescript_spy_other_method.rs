@@ -231,6 +231,24 @@ fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
         class(arrow, "console.log('x');", "", &test)?,
         "weakly_exposed"
     );
+    // Code the text mask would take for a regex or a comment: the text
+    // checks read only a mask the parser agrees with.
+    for line in [
+        "const o = {} / (console.log = console.warn) / 1;",
+        "if (n > 0) ';//' ; console.log = console.warn;",
+    ] {
+        let old = format!(
+            "export function process(n: number): number {{\n  {line}\n  console.log('x');\n  return n * 2;\n}}\n"
+        );
+        assert_eq!(
+            class_in(&old, "console.log('x');", &test)?,
+            "exposed",
+            "{line}"
+        );
+    }
+    // An async owner can absorb a stack overflow and report its depth.
+    let old = "export async function process(n: number): Promise<number> {\n  console.log('x');\n  return n * 2;\n}\n";
+    assert_eq!(class_in(old, "console.log('x');", &test)?, "exposed");
     // An owner file that reaches the console another way, patches the
     // output stream, or reads its own text.
     for prelude in [
@@ -576,6 +594,10 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         // A runner callback that takes the runner's context.
         "}); afterEach((context) => { keep(context);",
         "}); test.each([1])('row', (n) => { keep(n);",
+        // Hidden from the text mask as a regex body.
+        "const q = {} / (keep(1)) / 1;",
+        // A handler or a two-callback `then` absorbs what the owner throws.
+        "try { fwd(); } catch { keep(1); }",
         "keep(String(process));",
         "const again = process; keep(again);",
         // A name the scan would take for bound while it reads a global.

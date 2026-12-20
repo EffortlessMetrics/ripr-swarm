@@ -17,10 +17,11 @@ use oxc_ast::ast::{
     BindingPattern, BindingProperty, CallExpression, Class, ComputedMemberExpression,
     ExportAllDeclaration, ExportNamedDeclaration, Expression, FormalParameters, Function,
     FunctionBody, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier,
-    ImportExpression, MetaProperty, NewExpression, ObjectProperty, StaticMemberExpression, Super,
-    TSClassImplements, TSEnumDeclaration, TSImportEqualsDeclaration, TSInterfaceDeclaration,
-    TSModuleDeclaration, TSType, TSTypeAliasDeclaration, TSTypeAnnotation,
-    TSTypeParameterDeclaration, TSTypeParameterInstantiation, ThisExpression, VariableDeclaration,
+    ImportExpression, MetaProperty, NewExpression, ObjectProperty, RegExpLiteral,
+    StaticMemberExpression, StringLiteral, Super, TSClassImplements, TSEnumDeclaration,
+    TSImportEqualsDeclaration, TSInterfaceDeclaration, TSModuleDeclaration, TSType,
+    TSTypeAliasDeclaration, TSTypeAnnotation, TSTypeParameterDeclaration,
+    TSTypeParameterInstantiation, TemplateLiteral, ThisExpression, VariableDeclaration,
     VariableDeclarator, WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -55,7 +56,6 @@ const KNOWN_GLOBALS: &[&str] = &[
     "Boolean",
     "Array",
     "Error",
-    "Promise",
 ];
 
 /// Test-framework objects. A file may use one only as `name.member` with a
@@ -178,13 +178,51 @@ fn names_are_known(source: &str, file: &Path, owner: bool) -> bool {
         ..Names::default()
     };
     names.visit_program(&ret.program);
+    for comment in &ret.program.comments {
+        names
+            .text_spans
+            .push((comment.span.start, comment.span.end, true));
+    }
     !names.refused
+        && text_mask_agrees(source, &names.text_spans)
         && names.scopes.is_empty()
         && names.value_reads.is_disjoint(&names.call_only)
         && names
             .free
             .iter()
             .all(|name| KNOWN_GLOBALS.contains(&name.as_str()))
+}
+
+/// `true` when the text mask the sibling textual checks read
+/// ([`super::classifier::ts_mask_literals_and_comments`]) agrees with the
+/// parser about what is code. `spans` are the parser's comments and string
+/// literals (`true`: must be blanked) and its regex and template literals
+/// (`false`: either reading is safe). Every byte outside them must reach the
+/// textual checks unchanged: the text mask guesses where strings, comments
+/// and regexes start, and a wrong guess (`{} / (code) / 1` read as a regex,
+/// a quote after `)` not read as a string) would hide real code from them.
+fn text_mask_agrees(source: &str, spans: &[(u32, u32, bool)]) -> bool {
+    let masked = super::classifier::ts_mask_literals_and_comments(source);
+    if masked.len() != source.len() {
+        return false;
+    }
+    // 0: code, 1: blanked text, 2: either.
+    let mut kind = vec![0u8; source.len()];
+    for (start, end, blanked) in spans {
+        let Some(range) = kind.get_mut(*start as usize..*end as usize) else {
+            return false;
+        };
+        range.fill(if *blanked { 1 } else { 2 });
+    }
+    source
+        .bytes()
+        .zip(masked.bytes())
+        .zip(kind)
+        .all(|((raw, shown), kind)| match kind {
+            0 => raw == shown,
+            1 => shown == raw && raw.is_ascii_whitespace() || shown == b' ',
+            _ => true,
+        })
 }
 
 #[derive(Default)]
@@ -198,6 +236,8 @@ struct Names {
     scopes: Vec<Scope>,
     free: BTreeSet<String>,
     in_parameters: usize,
+    /// Parser spans of text that is not code: see [`text_mask_agrees`].
+    text_spans: Vec<(u32, u32, bool)>,
     /// The file holds the changed line: see [`owner_file_names_are_known`].
     owner: bool,
     /// The next function expression is a variable's whole initializer.
@@ -398,7 +438,23 @@ impl<'a> Visit<'a> for Names {
         walk::walk_ts_enum_declaration(self, it);
     }
 
+    fn visit_string_literal(&mut self, it: &StringLiteral<'a>) {
+        // The quotes stay; the contents are blanked.
+        self.text_spans
+            .push((it.span.start + 1, it.span.end.saturating_sub(1), true));
+    }
+
+    fn visit_reg_exp_literal(&mut self, it: &RegExpLiteral<'a>) {
+        self.text_spans.push((it.span.start, it.span.end, false));
+    }
+
+    fn visit_template_literal(&mut self, it: &TemplateLiteral<'a>) {
+        self.text_spans.push((it.span.start, it.span.end, false));
+        walk::walk_template_literal(self, it);
+    }
+
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+        self.visit_string_literal(&it.source);
         let source = it.source.value.as_str();
         let relative = source.starts_with("./") || source.starts_with("../");
         if !(relative || KNOWN_PACKAGES.contains(&source)) || it.phase.is_some() {
