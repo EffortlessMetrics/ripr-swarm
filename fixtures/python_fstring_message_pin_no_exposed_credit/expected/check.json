@@ -60,7 +60,7 @@
       "flow_sinks": [
         {"kind":"error_variant","text":"f\"end must be -1 (to end of line) or nonnegative, got {end}\")","line":5}
       ],
-      "evidence": ["owner: clip", "owner_kind: function", "missing_discriminator: message \"end must be -1 (to end of line) or nonnegative, got {...}\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_clip.py", "suggested_test_name: test_clip_keeps_a_prefix", "suggested_test_node_id: tests/test_clip.py::test_clip_keeps_a_prefix", "suggested_verify_command: python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_clip_keeps_a_prefix)", "test_verify_command: python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix (test_clip_keeps_a_prefix)", "related_test_relation: syntactic_call (test_clip_keeps_a_prefix)", "test_oracle_shape: no_error_path_relevant_assertion (test_clip_keeps_a_prefix)", "test_framework: pytest (test_clip_rejects_a_negative_end)", "test_verify_command: python -m pytest tests/test_clip.py::test_clip_rejects_a_negative_end (test_clip_rejects_a_negative_end)", "related_test_relation: syntactic_call (test_clip_rejects_a_negative_end)", "test_oracle: exact_error_variant strong (test_clip_rejects_a_negative_end)", "test_oracle_shape: exception_assertion (test_clip_rejects_a_negative_end)"],
+      "evidence": ["owner: clip", "owner_kind: function", "missing_discriminator: message \"end must be -1 (to end of line) or nonnegative, got {...}\"", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_clip.py", "suggested_test_name: test_clip_rejects_a_negative_end", "suggested_test_node_id: tests/test_clip.py::test_clip_rejects_a_negative_end", "suggested_verify_command: python -m pytest tests/test_clip.py::test_clip_rejects_a_negative_end", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_clip_keeps_a_prefix)", "test_verify_command: python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix (test_clip_keeps_a_prefix)", "related_test_relation: syntactic_call (test_clip_keeps_a_prefix)", "test_oracle_shape: no_error_path_relevant_assertion (test_clip_keeps_a_prefix)", "test_framework: pytest (test_clip_rejects_a_negative_end)", "test_verify_command: python -m pytest tests/test_clip.py::test_clip_rejects_a_negative_end (test_clip_rejects_a_negative_end)", "related_test_relation: syntactic_call (test_clip_rejects_a_negative_end)", "test_oracle: exact_error_variant strong (test_clip_rejects_a_negative_end)", "test_oracle_shape: exception_assertion (test_clip_rejects_a_negative_end)"],
       "missing": ["A strong Python oracle reaches `clip`, but every strong related error assertion pins `ValueError` with a literal message pattern (`end must be -1`) that matches the old message \"end must be -1 (to end of line) or non-negative, got {...}\" and the new message \"end must be -1 (to end of line) or nonnegative, got {...}\" alike, so it pins only the exception class. Add a `match=` pattern that the old message does not satisfy."],
       "assertion_texts": {
       },
@@ -107,9 +107,9 @@
       ],
       "repair_placement": {
         "suggested_test_file": "tests/test_clip.py",
-        "suggested_test_name": "test_clip_keeps_a_prefix",
-        "suggested_test_node_id": "tests/test_clip.py::test_clip_keeps_a_prefix",
-        "verify_command": "python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix",
+        "suggested_test_name": "test_clip_rejects_a_negative_end",
+        "suggested_test_node_id": "tests/test_clip.py::test_clip_rejects_a_negative_end",
+        "verify_command": "python -m pytest tests/test_clip.py::test_clip_rejects_a_negative_end",
         "verify_command_confidence": "high"
        },
       "python_repair_card": {
@@ -122,17 +122,17 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "clip",
         "changed_behavior": "exception_path changed at src/clip.py:5: `f\"end must be -1 (to end of line) or nonnegative, got {end}\")`",
-        "current_test_evidence": "tests/test_clip.py:6 test_clip_keeps_a_prefix currently has oracle_strength=unknown, oracle_kind=unknown",
+        "current_test_evidence": "tests/test_clip.py:10 test_clip_rejects_a_negative_end currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match=\"end must be -1\")",
         "missing_discriminator": "message \"end must be -1 (to end of line) or nonnegative, got {...}\"",
         "recommended_test_shape": "Strengthen the existing pytest exception assertion for `message \"end must be -1 (to end of line) or nonnegative, got {...}\"`.",
         "suggested_assertion": "with pytest.raises(<expected exception>): ...",
         "suggested_location": {
           "test_file": "tests/test_clip.py",
-          "test_name": "test_clip_keeps_a_prefix",
-          "pytest_node_id": "tests/test_clip.py::test_clip_keeps_a_prefix"
+          "test_name": "test_clip_rejects_a_negative_end",
+          "pytest_node_id": "tests/test_clip.py::test_clip_rejects_a_negative_end"
          },
         "verify": {
-          "command": "python -m pytest tests/test_clip.py::test_clip_keeps_a_prefix",
+          "command": "python -m pytest tests/test_clip.py::test_clip_rejects_a_negative_end",
           "confidence": "high"
          },
         "receipt": {

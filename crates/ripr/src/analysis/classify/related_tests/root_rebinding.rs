@@ -12,14 +12,15 @@
 //! - an import or glob rooted outside the workspace (`use std::iter::*;`)
 //!   may supply the name when nothing of the workspace is imported under it.
 //!
-//! A type alias anywhere in the file (`type Sender<T> = Receiver<T>;`), or a
-//! rename to the type's name, likewise makes an annotation spell another
-//! type. That check applies to annotations only: a factory call's declared
+//! A type alias in a scope that reaches the test (`type Sender<T> =
+//! Receiver<T>;` at module level or in the test's own body, not in a sibling
+//! test, #19509), or a rename to the type's name anywhere in the file,
+//! likewise makes an annotation spell another type. That check applies to annotations only: a factory call's declared
 //! return type is the workspace type whatever the test file aliases (#8917).
 //! Both readings fail closed: a refusal only withholds the receiver
 //! relation.
 
-use crate::analysis::rust_index::RustIndex;
+use crate::analysis::rust_index::{RustIndex, TestSummary};
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
     ast::{self, HasAttrs, HasName},
@@ -161,9 +162,24 @@ pub(super) fn file_root_rebinds_free_function(index: &RustIndex, file: &Path, na
 }
 
 /// Whether `file` declares a type alias named `ty` outside an `impl`/`trait`
-/// body, or renames another item to `ty`, in any of its scopes. A file the
-/// index does not hold has nothing to read and respells nothing.
-pub(super) fn file_respells_type(index: &RustIndex, file: &Path, ty: &str) -> bool {
+/// body in a scope that can reach `test`, or renames another item to `ty`
+/// anywhere in the file. A file the index does not
+/// hold has nothing to read and respells nothing.
+///
+/// #19509: a type alias inside a function body is block-scoped, so one
+/// inside a sibling test (a test-attributed function wholly outside this
+/// test's lines, which this test's body does not name) cannot reach this
+/// test. Module-level aliases count wherever they are, and so do aliases in
+/// any other function, since a helper's annotations can be read with the
+/// helper's own lines, and every alias for a macro-generated test, whose
+/// lines are the invocation's. Renames are read file-wide as before: other
+/// receiver readers refuse a `use .. as` in a sibling body too.
+pub(super) fn file_respells_type(
+    index: &RustIndex,
+    file: &Path,
+    ty: &str,
+    test: &TestSummary,
+) -> bool {
     let Some(source) = index
         .files()
         .get(file)
@@ -178,6 +194,39 @@ pub(super) fn file_respells_type(index: &RustIndex, file: &Path, ty: &str) -> bo
     let Some(tree) = index.source_syntax.get(index, file).and_then(|s| s.tree()) else {
         return false;
     };
+    let line_of = |offset: usize| {
+        source
+            .get(..offset)
+            .map_or(0, |before| before.matches('\n').count() + 1)
+    };
+    // The alias's nearest enclosing function is another test, wholly
+    // outside this one and not called by it, so its block scope cannot hold
+    // the annotation this test reads.
+    let test_lines = test
+        .generated
+        .is_none()
+        .then_some((test.start_line, test.end_line));
+    let out_of_reach = |node: &SyntaxNode| {
+        test_lines.is_some_and(|(first, last)| {
+            node.ancestors()
+                .find_map(ast::Fn::cast)
+                .is_some_and(|function| {
+                    let range = function.syntax().text_range();
+                    let (start, end) = (
+                        line_of(usize::from(range.start())),
+                        line_of(usize::from(range.end())),
+                    );
+                    (end < first || start > last)
+                        && crate::analysis::syntax::ra::has_test_attribute(&function)
+                        && function.name().is_some_and(|name| {
+                            !test
+                                .body
+                                .as_str()
+                                .contains(name.text().trim_start_matches("r#"))
+                        })
+                })
+        })
+    };
     tree.syntax().descendants().any(|node| {
         if let Some(alias) = ast::TypeAlias::cast(node.clone()) {
             return alias
@@ -186,7 +235,8 @@ pub(super) fn file_respells_type(index: &RustIndex, file: &Path, ty: &str) -> bo
                 && !alias
                     .syntax()
                     .parent()
-                    .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()));
+                    .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()))
+                && !out_of_reach(&node);
         }
         ast::Use::cast(node).is_some_and(|item| {
             crate::analysis::classify::reveal::flattened_use_paths(

@@ -3157,11 +3157,15 @@ because type text cannot show what a path names: `type Slot<'a> = &'a mut
 bool` or a struct holding `&'a mut bool` lets `*slot = f(v)` write through an
 immutable binding. Read-only by value are primitives, `String`, the helper's
 own type parameters, and tuples, arrays and slices of those; behind a shared
-reference any path is read-only unless its text names `mut`, `impl` or `dyn`.
-A by-value parameter of a workspace type therefore reads as unlendable. A
-write through interior mutability
-behind a shared borrow of an allowlisted parameter (`f(&value)`) is the
-documented residual. A local `let check = Flags::contains;` called in the helper is not a
+reference any path is read-only unless its text names `mut`, `impl`, `dyn`,
+or a known interior-mutable type (`Cell`, `RefCell`, `Mutex`, `RwLock`,
+`Atomic*`, `OnceCell`, `OnceLock`, `UnsafeCell`, and nested or generic
+combinations such as `&(Cell<bool>, u32)` or `&Arc<Mutex<bool>>`). A
+by-value parameter of a workspace type therefore reads as unlendable. An
+assertion that reads a free identifier resolving to a module-visible `static`
+item is not copied either (`static STORE: Mutex<bool>` written by the opaque
+parameter call, #18658). A `const` of immutable type remains free to read. A
+local `let check = Flags::contains;` called in the helper is not a
 parameter and keeps the helper closed.
 
 This adds reach and observation facts only. The function value is not read
@@ -5303,3 +5307,26 @@ helper whose parameter or return type differs from the owner's return type, an
 `assert!(inc(weight(4)) == 13)`, a helper in a parent module reached through a
 glob and a helper another module imports by name all keep `weakly_exposed`.
 The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.
+
+### An asserted operand that reads the owner's value through other code (#17872)
+
+For a changed comparison, an equality whose operand holds the owner call
+inside arithmetic or a method (`assert_eq!(size(100).max(5), 5)`) is
+checked by folding the operand.
+
+When the owner declares a primitive integer return, the call's arguments are
+literals and the operand folds, the operand is evaluated at the owner's
+baseline value and at its changed value. Equal results mean the assertion
+passes on both versions, so it is not an exact observation of the change.
+Different results, or anything that does not fold (`size(100).abs()`, a
+receiver, a test local in the operand), keep the exact reading.
+
+A boolean test of the value is one more folded method, not a rule of its own.
+`assert_eq!(size(100).is_positive(), true)` is capped because both versions
+answer `true`. An `is_*()` test the fold cannot evaluate keeps its reading:
+`assert_eq!(pick(10).is_some(), true)` on an owner that moves from `None` to
+`Some(10)` stays exact, since `is_some` is the bit that tells the versions
+apart.
+
+The rule only withholds the exact reading. The tests are
+`crates/ripr/tests/collapsed_owner_operand.rs`.

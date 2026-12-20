@@ -1,0 +1,911 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_bool_method_unsettled_receiver_weak/input",
+  "config_path": "<cwd>/fixtures/python_bool_method_unsettled_receiver_weak/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":5,"findings":5,"exposed":0,"weakly_exposed":5,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":5}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:c6f52b23f52a12d5f5cc8417f9c1cd00de85e1566f8d7dac3ac3083f0994173f","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":5,"changed_line_count":10,"candidate_line_count":5,"probe_count":5,"finding_count":5},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:fake.py:python_preview:c9553a7e",
+      "canonical_gap_id": "gap:python:fake.py:Fake.is_dir:return_value:return_value:self.at==/",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:fake.py:Fake.is_dir:return_value:return_value:self.at==/",
+        "language": "python",
+        "file": "fake.py",
+        "owner": "Fake.is_dir",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "self.at==/"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:fake.py:python_preview:c9553a7e",
+        "family": "return_value",
+        "delta": "value",
+        "file": "fake.py",
+        "line": 6,
+        "expression": "        return self.at == \"/\"",
+        "owner": "python:fake.py::Fake.is_dir"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"5 related Python test(s) found for owner `is_dir`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return self.at == \"/\"`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `smoke_only` (rank 2)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 5 related Python test(s) found for owner `is_dir`", "infection yes: Changed Python return expression can alter the owner return value: `return self.at == \"/\"`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return self.at == \"/\" (line 6)", "related test tests/test_rules.py:13 test_fake_constructor_argument uses smoke only oracle: assert Fake(FakeAt()).is_dir()", "related test tests/test_rules.py:21 test_fixture_receiver uses smoke only oracle: assert tmp_path.is_dir()", "related test tests/test_rules.py:25 test_new_rewritten_outside_the_class uses smoke only oracle: assert Reborn().is_dir()", "related test tests/test_rules.py:29 test_package_init_rewrites_the_method uses smoke only oracle: assert Packaged(\"\").is_dir()", "related test tests/test_rules.py:17 test_replaced_method uses smoke only oracle: assert Swapped().is_dir()", "missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return self.at == \"/\"","line":6}
+      ],
+      "evidence": ["owner: Fake.is_dir", "owner_kind: method", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_rules.py", "suggested_test_name: test_fake_constructor_argument", "suggested_test_node_id: tests/test_rules.py::test_fake_constructor_argument", "suggested_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_fake_constructor_argument)", "test_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument (test_fake_constructor_argument)", "related_test_relation: syntactic_call (test_fake_constructor_argument)", "test_oracle: smoke_only smoke (test_fake_constructor_argument)", "test_oracle_shape: broad_smoke_assertion (test_fake_constructor_argument)", "test_framework: pytest (test_fixture_receiver)", "test_fixtures: tmp_path (test_fixture_receiver)", "test_verify_command: python -m pytest tests/test_rules.py::test_fixture_receiver (test_fixture_receiver)", "related_test_relation: syntactic_call (test_fixture_receiver)", "test_oracle: smoke_only smoke (test_fixture_receiver)", "test_oracle_shape: broad_smoke_assertion (test_fixture_receiver)", "test_framework: pytest (test_new_rewritten_outside_the_class)", "test_verify_command: python -m pytest tests/test_rules.py::test_new_rewritten_outside_the_class (test_new_rewritten_outside_the_class)", "related_test_relation: syntactic_call (test_new_rewritten_outside_the_class)", "test_oracle: smoke_only smoke (test_new_rewritten_outside_the_class)", "test_oracle_shape: broad_smoke_assertion (test_new_rewritten_outside_the_class)", "test_framework: pytest (test_package_init_rewrites_the_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method (test_package_init_rewrites_the_method)", "related_test_relation: syntactic_call (test_package_init_rewrites_the_method)", "test_oracle: smoke_only smoke (test_package_init_rewrites_the_method)", "test_oracle_shape: broad_smoke_assertion (test_package_init_rewrites_the_method)", "test_framework: pytest (test_replaced_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_replaced_method (test_replaced_method)", "related_test_relation: syntactic_call (test_replaced_method)", "test_oracle: smoke_only smoke (test_replaced_method)", "test_oracle_shape: broad_smoke_assertion (test_replaced_method)"],
+      "missing": ["Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <expected value>",
+            "reason": "changed Python returned-value at line 6 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return self.at == \"/\"","line":6}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <expected value>",
+          "reason": "changed Python returned-value at line 6 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return self.at == \"/\"","line":6}
+        }
+      ],
+      "related_tests_total": 5,
+      "related_tests": [
+        {
+          "name": "test_fake_constructor_argument",
+          "file": "tests/test_rules.py",
+          "line": 13,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Fake(FakeAt()).is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_fixture_receiver",
+          "file": "tests/test_rules.py",
+          "line": 21,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert tmp_path.is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_new_rewritten_outside_the_class",
+          "file": "tests/test_rules.py",
+          "line": 25,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Reborn().is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_package_init_rewrites_the_method",
+          "file": "tests/test_rules.py",
+          "line": 29,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Packaged(\"\").is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_replaced_method",
+          "file": "tests/test_rules.py",
+          "line": 17,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Swapped().is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_rules.py",
+        "suggested_test_name": "test_fake_constructor_argument",
+        "suggested_test_node_id": "tests/test_rules.py::test_fake_constructor_argument",
+        "verify_command": "python -m pytest tests/test_rules.py::test_fake_constructor_argument",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:fake.py:Fake.is_dir:return_value:return_value:self.at==/",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "Fake.is_dir",
+        "changed_behavior": "return_value changed at fake.py:6: `return self.at == \"/\"`",
+        "current_test_evidence": "tests/test_rules.py:13 test_fake_constructor_argument currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Fake(FakeAt()).is_dir()",
+        "missing_discriminator": "return value == <expected value>",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_rules.py",
+          "test_name": "test_fake_constructor_argument",
+          "pytest_node_id": "tests/test_rules.py::test_fake_constructor_argument"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_rules.py::test_fake_constructor_argument",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "smoke_only",
+      "oracle_strength": "smoke",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:pkg_impl.py:python_preview:ff70816e",
+      "canonical_gap_id": "gap:python:pkg/impl.py:Packaged.is_dir:return_value:return_value:self.at==/",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:pkg/impl.py:Packaged.is_dir:return_value:return_value:self.at==/",
+        "language": "python",
+        "file": "pkg/impl.py",
+        "owner": "Packaged.is_dir",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "self.at==/"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:pkg_impl.py:python_preview:ff70816e",
+        "family": "return_value",
+        "delta": "value",
+        "file": "pkg/impl.py",
+        "line": 6,
+        "expression": "        return self.at == \"/\"",
+        "owner": "python:pkg/impl.py::Packaged.is_dir"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"5 related Python test(s) found for owner `is_dir`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return self.at == \"/\"`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `smoke_only` (rank 2)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 5 related Python test(s) found for owner `is_dir`", "infection yes: Changed Python return expression can alter the owner return value: `return self.at == \"/\"`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == <expected value>`.", "local flow reaches returned value: return self.at == \"/\" (line 6)", "related test tests/test_rules.py:13 test_fake_constructor_argument uses smoke only oracle: assert Fake(FakeAt()).is_dir()", "related test tests/test_rules.py:21 test_fixture_receiver uses smoke only oracle: assert tmp_path.is_dir()", "related test tests/test_rules.py:25 test_new_rewritten_outside_the_class uses smoke only oracle: assert Reborn().is_dir()", "related test tests/test_rules.py:29 test_package_init_rewrites_the_method uses smoke only oracle: assert Packaged(\"\").is_dir()", "related test tests/test_rules.py:17 test_replaced_method uses smoke only oracle: assert Swapped().is_dir()", "missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return self.at == \"/\"","line":6}
+      ],
+      "evidence": ["owner: Packaged.is_dir", "owner_kind: method", "missing_discriminator: return value == <expected value>", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_rules.py", "suggested_test_name: test_fake_constructor_argument", "suggested_test_node_id: tests/test_rules.py::test_fake_constructor_argument", "suggested_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_fake_constructor_argument)", "test_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument (test_fake_constructor_argument)", "related_test_relation: syntactic_call (test_fake_constructor_argument)", "test_oracle: smoke_only smoke (test_fake_constructor_argument)", "test_oracle_shape: broad_smoke_assertion (test_fake_constructor_argument)", "test_framework: pytest (test_fixture_receiver)", "test_fixtures: tmp_path (test_fixture_receiver)", "test_verify_command: python -m pytest tests/test_rules.py::test_fixture_receiver (test_fixture_receiver)", "related_test_relation: syntactic_call (test_fixture_receiver)", "test_oracle: smoke_only smoke (test_fixture_receiver)", "test_oracle_shape: broad_smoke_assertion (test_fixture_receiver)", "test_framework: pytest (test_new_rewritten_outside_the_class)", "test_verify_command: python -m pytest tests/test_rules.py::test_new_rewritten_outside_the_class (test_new_rewritten_outside_the_class)", "related_test_relation: syntactic_call (test_new_rewritten_outside_the_class)", "test_oracle: smoke_only smoke (test_new_rewritten_outside_the_class)", "test_oracle_shape: broad_smoke_assertion (test_new_rewritten_outside_the_class)", "test_framework: pytest (test_package_init_rewrites_the_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method (test_package_init_rewrites_the_method)", "related_test_relation: syntactic_call (test_package_init_rewrites_the_method)", "test_oracle: smoke_only smoke (test_package_init_rewrites_the_method)", "test_oracle_shape: broad_smoke_assertion (test_package_init_rewrites_the_method)", "test_framework: pytest (test_replaced_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_replaced_method (test_replaced_method)", "related_test_relation: syntactic_call (test_replaced_method)", "test_oracle: smoke_only smoke (test_replaced_method)", "test_oracle_shape: broad_smoke_assertion (test_replaced_method)"],
+      "missing": ["Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == <expected value>",
+            "reason": "changed Python returned-value at line 6 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return self.at == \"/\"","line":6}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == <expected value>",
+          "reason": "changed Python returned-value at line 6 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return self.at == \"/\"","line":6}
+        }
+      ],
+      "related_tests_total": 5,
+      "related_tests": [
+        {
+          "name": "test_fake_constructor_argument",
+          "file": "tests/test_rules.py",
+          "line": 13,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Fake(FakeAt()).is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_fixture_receiver",
+          "file": "tests/test_rules.py",
+          "line": 21,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert tmp_path.is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_new_rewritten_outside_the_class",
+          "file": "tests/test_rules.py",
+          "line": 25,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Reborn().is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_package_init_rewrites_the_method",
+          "file": "tests/test_rules.py",
+          "line": 29,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Packaged(\"\").is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_replaced_method",
+          "file": "tests/test_rules.py",
+          "line": 17,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Swapped().is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_rules.py",
+        "suggested_test_name": "test_fake_constructor_argument",
+        "suggested_test_node_id": "tests/test_rules.py::test_fake_constructor_argument",
+        "verify_command": "python -m pytest tests/test_rules.py::test_fake_constructor_argument",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:pkg/impl.py:Packaged.is_dir:return_value:return_value:self.at==/",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "Packaged.is_dir",
+        "changed_behavior": "return_value changed at pkg/impl.py:6: `return self.at == \"/\"`",
+        "current_test_evidence": "tests/test_rules.py:13 test_fake_constructor_argument currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Fake(FakeAt()).is_dir()",
+        "missing_discriminator": "return value == <expected value>",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == <expected value>`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_rules.py",
+          "test_name": "test_fake_constructor_argument",
+          "pytest_node_id": "tests/test_rules.py::test_fake_constructor_argument"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_rules.py::test_fake_constructor_argument",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "smoke_only",
+      "oracle_strength": "smoke",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:reborn.py:python_preview:3dfd7713",
+      "canonical_gap_id": "gap:python:reborn.py:Reborn.is_dir:return_value:return_value:true",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:reborn.py:Reborn.is_dir:return_value:return_value:true",
+        "language": "python",
+        "file": "reborn.py",
+        "owner": "Reborn.is_dir",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "true"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:reborn.py:python_preview:3dfd7713",
+        "family": "return_value",
+        "delta": "value",
+        "file": "reborn.py",
+        "line": 8,
+        "expression": "        return True",
+        "owner": "python:reborn.py::Reborn.is_dir"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"5 related Python test(s) found for owner `is_dir`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return True`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `smoke_only` (rank 2)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `return value == True`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 5 related Python test(s) found for owner `is_dir`", "infection yes: Changed Python return expression can alter the owner return value: `return True`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == True`.", "local flow reaches returned value: return True (line 8)", "related test tests/test_rules.py:13 test_fake_constructor_argument uses smoke only oracle: assert Fake(FakeAt()).is_dir()", "related test tests/test_rules.py:21 test_fixture_receiver uses smoke only oracle: assert tmp_path.is_dir()", "related test tests/test_rules.py:25 test_new_rewritten_outside_the_class uses smoke only oracle: assert Reborn().is_dir()", "related test tests/test_rules.py:29 test_package_init_rewrites_the_method uses smoke only oracle: assert Packaged(\"\").is_dir()", "related test tests/test_rules.py:17 test_replaced_method uses smoke only oracle: assert Swapped().is_dir()", "missing discriminator return value == True: changed Python returned-value at line 8 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return True","line":8}
+      ],
+      "evidence": ["owner: Reborn.is_dir", "owner_kind: method", "missing_discriminator: return value == True", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_rules.py", "suggested_test_name: test_fake_constructor_argument", "suggested_test_node_id: tests/test_rules.py::test_fake_constructor_argument", "suggested_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_fake_constructor_argument)", "test_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument (test_fake_constructor_argument)", "related_test_relation: syntactic_call (test_fake_constructor_argument)", "test_oracle: smoke_only smoke (test_fake_constructor_argument)", "test_oracle_shape: broad_smoke_assertion (test_fake_constructor_argument)", "test_framework: pytest (test_fixture_receiver)", "test_fixtures: tmp_path (test_fixture_receiver)", "test_verify_command: python -m pytest tests/test_rules.py::test_fixture_receiver (test_fixture_receiver)", "related_test_relation: syntactic_call (test_fixture_receiver)", "test_oracle: smoke_only smoke (test_fixture_receiver)", "test_oracle_shape: broad_smoke_assertion (test_fixture_receiver)", "test_framework: pytest (test_new_rewritten_outside_the_class)", "test_verify_command: python -m pytest tests/test_rules.py::test_new_rewritten_outside_the_class (test_new_rewritten_outside_the_class)", "related_test_relation: syntactic_call (test_new_rewritten_outside_the_class)", "test_oracle: smoke_only smoke (test_new_rewritten_outside_the_class)", "test_oracle_shape: broad_smoke_assertion (test_new_rewritten_outside_the_class)", "test_framework: pytest (test_package_init_rewrites_the_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method (test_package_init_rewrites_the_method)", "related_test_relation: syntactic_call (test_package_init_rewrites_the_method)", "test_oracle: smoke_only smoke (test_package_init_rewrites_the_method)", "test_oracle_shape: broad_smoke_assertion (test_package_init_rewrites_the_method)", "test_framework: pytest (test_replaced_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_replaced_method (test_replaced_method)", "related_test_relation: syntactic_call (test_replaced_method)", "test_oracle: smoke_only smoke (test_replaced_method)", "test_oracle_shape: broad_smoke_assertion (test_replaced_method)"],
+      "missing": ["Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == True",
+            "reason": "changed Python returned-value at line 8 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return True","line":8}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == True",
+          "reason": "changed Python returned-value at line 8 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return True","line":8}
+        }
+      ],
+      "related_tests_total": 5,
+      "related_tests": [
+        {
+          "name": "test_fake_constructor_argument",
+          "file": "tests/test_rules.py",
+          "line": 13,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Fake(FakeAt()).is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_fixture_receiver",
+          "file": "tests/test_rules.py",
+          "line": 21,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert tmp_path.is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_new_rewritten_outside_the_class",
+          "file": "tests/test_rules.py",
+          "line": 25,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Reborn().is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_package_init_rewrites_the_method",
+          "file": "tests/test_rules.py",
+          "line": 29,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Packaged(\"\").is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_replaced_method",
+          "file": "tests/test_rules.py",
+          "line": 17,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Swapped().is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_rules.py",
+        "suggested_test_name": "test_fake_constructor_argument",
+        "suggested_test_node_id": "tests/test_rules.py::test_fake_constructor_argument",
+        "verify_command": "python -m pytest tests/test_rules.py::test_fake_constructor_argument",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:reborn.py:Reborn.is_dir:return_value:return_value:true",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "Reborn.is_dir",
+        "changed_behavior": "return_value changed at reborn.py:8: `return True`",
+        "current_test_evidence": "tests/test_rules.py:13 test_fake_constructor_argument currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Fake(FakeAt()).is_dir()",
+        "missing_discriminator": "return value == True",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == True`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_rules.py",
+          "test_name": "test_fake_constructor_argument",
+          "pytest_node_id": "tests/test_rules.py::test_fake_constructor_argument"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_rules.py::test_fake_constructor_argument",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "smoke_only",
+      "oracle_strength": "smoke",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:swapped.py:python_preview:b0d284c8",
+      "canonical_gap_id": "gap:python:swapped.py:Swapped.is_dir:return_value:return_value:true",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:swapped.py:Swapped.is_dir:return_value:return_value:true",
+        "language": "python",
+        "file": "swapped.py",
+        "owner": "Swapped.is_dir",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "true"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:swapped.py:python_preview:b0d284c8",
+        "family": "return_value",
+        "delta": "value",
+        "file": "swapped.py",
+        "line": 3,
+        "expression": "        return True",
+        "owner": "python:swapped.py::Swapped.is_dir"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"5 related Python test(s) found for owner `is_dir`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return True`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `smoke_only` (rank 2)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `return value == True`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 5 related Python test(s) found for owner `is_dir`", "infection yes: Changed Python return expression can alter the owner return value: `return True`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == True`.", "local flow reaches returned value: return True (line 3)", "related test tests/test_rules.py:13 test_fake_constructor_argument uses smoke only oracle: assert Fake(FakeAt()).is_dir()", "related test tests/test_rules.py:21 test_fixture_receiver uses smoke only oracle: assert tmp_path.is_dir()", "related test tests/test_rules.py:25 test_new_rewritten_outside_the_class uses smoke only oracle: assert Reborn().is_dir()", "related test tests/test_rules.py:29 test_package_init_rewrites_the_method uses smoke only oracle: assert Packaged(\"\").is_dir()", "related test tests/test_rules.py:17 test_replaced_method uses smoke only oracle: assert Swapped().is_dir()", "missing discriminator return value == True: changed Python returned-value at line 3 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return True","line":3}
+      ],
+      "evidence": ["owner: Swapped.is_dir", "owner_kind: method", "missing_discriminator: return value == True", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_rules.py", "suggested_test_name: test_fake_constructor_argument", "suggested_test_node_id: tests/test_rules.py::test_fake_constructor_argument", "suggested_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_fake_constructor_argument)", "test_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument (test_fake_constructor_argument)", "related_test_relation: syntactic_call (test_fake_constructor_argument)", "test_oracle: smoke_only smoke (test_fake_constructor_argument)", "test_oracle_shape: broad_smoke_assertion (test_fake_constructor_argument)", "test_framework: pytest (test_fixture_receiver)", "test_fixtures: tmp_path (test_fixture_receiver)", "test_verify_command: python -m pytest tests/test_rules.py::test_fixture_receiver (test_fixture_receiver)", "related_test_relation: syntactic_call (test_fixture_receiver)", "test_oracle: smoke_only smoke (test_fixture_receiver)", "test_oracle_shape: broad_smoke_assertion (test_fixture_receiver)", "test_framework: pytest (test_new_rewritten_outside_the_class)", "test_verify_command: python -m pytest tests/test_rules.py::test_new_rewritten_outside_the_class (test_new_rewritten_outside_the_class)", "related_test_relation: syntactic_call (test_new_rewritten_outside_the_class)", "test_oracle: smoke_only smoke (test_new_rewritten_outside_the_class)", "test_oracle_shape: broad_smoke_assertion (test_new_rewritten_outside_the_class)", "test_framework: pytest (test_package_init_rewrites_the_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method (test_package_init_rewrites_the_method)", "related_test_relation: syntactic_call (test_package_init_rewrites_the_method)", "test_oracle: smoke_only smoke (test_package_init_rewrites_the_method)", "test_oracle_shape: broad_smoke_assertion (test_package_init_rewrites_the_method)", "test_framework: pytest (test_replaced_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_replaced_method (test_replaced_method)", "related_test_relation: syntactic_call (test_replaced_method)", "test_oracle: smoke_only smoke (test_replaced_method)", "test_oracle_shape: broad_smoke_assertion (test_replaced_method)"],
+      "missing": ["Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == True",
+            "reason": "changed Python returned-value at line 3 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return True","line":3}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == True",
+          "reason": "changed Python returned-value at line 3 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return True","line":3}
+        }
+      ],
+      "related_tests_total": 5,
+      "related_tests": [
+        {
+          "name": "test_fake_constructor_argument",
+          "file": "tests/test_rules.py",
+          "line": 13,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Fake(FakeAt()).is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_fixture_receiver",
+          "file": "tests/test_rules.py",
+          "line": 21,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert tmp_path.is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_new_rewritten_outside_the_class",
+          "file": "tests/test_rules.py",
+          "line": 25,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Reborn().is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_package_init_rewrites_the_method",
+          "file": "tests/test_rules.py",
+          "line": 29,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Packaged(\"\").is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_replaced_method",
+          "file": "tests/test_rules.py",
+          "line": 17,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Swapped().is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_rules.py",
+        "suggested_test_name": "test_fake_constructor_argument",
+        "suggested_test_node_id": "tests/test_rules.py::test_fake_constructor_argument",
+        "verify_command": "python -m pytest tests/test_rules.py::test_fake_constructor_argument",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:swapped.py:Swapped.is_dir:return_value:return_value:true",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "Swapped.is_dir",
+        "changed_behavior": "return_value changed at swapped.py:3: `return True`",
+        "current_test_evidence": "tests/test_rules.py:13 test_fake_constructor_argument currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Fake(FakeAt()).is_dir()",
+        "missing_discriminator": "return value == True",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == True`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_rules.py",
+          "test_name": "test_fake_constructor_argument",
+          "pytest_node_id": "tests/test_rules.py::test_fake_constructor_argument"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_rules.py::test_fake_constructor_argument",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "smoke_only",
+      "oracle_strength": "smoke",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:workspace.py:python_preview:e67f4e61",
+      "canonical_gap_id": "gap:python:workspace.py:Workspace.is_dir:return_value:return_value:true",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:workspace.py:Workspace.is_dir:return_value:return_value:true",
+        "language": "python",
+        "file": "workspace.py",
+        "owner": "Workspace.is_dir",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "true"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:workspace.py:python_preview:e67f4e61",
+        "family": "return_value",
+        "delta": "value",
+        "file": "workspace.py",
+        "line": 3,
+        "expression": "        return True",
+        "owner": "python:workspace.py::Workspace.is_dir"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"5 related Python test(s) found for owner `is_dir`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return True`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `smoke_only` (rank 2)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; missing proof: `return value == True`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 5 related Python test(s) found for owner `is_dir`", "infection yes: Changed Python return expression can alter the owner return value: `return True`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `smoke_only` (rank 2)", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `return value == True`.", "local flow reaches returned value: return True (line 3)", "related test tests/test_rules.py:13 test_fake_constructor_argument uses smoke only oracle: assert Fake(FakeAt()).is_dir()", "related test tests/test_rules.py:21 test_fixture_receiver uses smoke only oracle: assert tmp_path.is_dir()", "related test tests/test_rules.py:25 test_new_rewritten_outside_the_class uses smoke only oracle: assert Reborn().is_dir()", "related test tests/test_rules.py:29 test_package_init_rewrites_the_method uses smoke only oracle: assert Packaged(\"\").is_dir()", "related test tests/test_rules.py:17 test_replaced_method uses smoke only oracle: assert Swapped().is_dir()", "missing discriminator return value == True: changed Python returned-value at line 3 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return True","line":3}
+      ],
+      "evidence": ["owner: Workspace.is_dir", "owner_kind: method", "missing_discriminator: return value == True", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_rules.py", "suggested_test_name: test_fake_constructor_argument", "suggested_test_node_id: tests/test_rules.py::test_fake_constructor_argument", "suggested_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_fake_constructor_argument)", "test_verify_command: python -m pytest tests/test_rules.py::test_fake_constructor_argument (test_fake_constructor_argument)", "related_test_relation: syntactic_call (test_fake_constructor_argument)", "test_oracle: smoke_only smoke (test_fake_constructor_argument)", "test_oracle_shape: broad_smoke_assertion (test_fake_constructor_argument)", "test_framework: pytest (test_fixture_receiver)", "test_fixtures: tmp_path (test_fixture_receiver)", "test_verify_command: python -m pytest tests/test_rules.py::test_fixture_receiver (test_fixture_receiver)", "related_test_relation: syntactic_call (test_fixture_receiver)", "test_oracle: smoke_only smoke (test_fixture_receiver)", "test_oracle_shape: broad_smoke_assertion (test_fixture_receiver)", "test_framework: pytest (test_new_rewritten_outside_the_class)", "test_verify_command: python -m pytest tests/test_rules.py::test_new_rewritten_outside_the_class (test_new_rewritten_outside_the_class)", "related_test_relation: syntactic_call (test_new_rewritten_outside_the_class)", "test_oracle: smoke_only smoke (test_new_rewritten_outside_the_class)", "test_oracle_shape: broad_smoke_assertion (test_new_rewritten_outside_the_class)", "test_framework: pytest (test_package_init_rewrites_the_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_package_init_rewrites_the_method (test_package_init_rewrites_the_method)", "related_test_relation: syntactic_call (test_package_init_rewrites_the_method)", "test_oracle: smoke_only smoke (test_package_init_rewrites_the_method)", "test_oracle_shape: broad_smoke_assertion (test_package_init_rewrites_the_method)", "test_framework: pytest (test_replaced_method)", "test_verify_command: python -m pytest tests/test_rules.py::test_replaced_method (test_replaced_method)", "related_test_relation: syntactic_call (test_replaced_method)", "test_oracle: smoke_only smoke (test_replaced_method)", "test_oracle_shape: broad_smoke_assertion (test_replaced_method)"],
+      "missing": ["Related Python test reaches `is_dir` but the strongest extracted oracle is `smoke_only`; add or strengthen a focused assertion for the returned value."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "return value == True",
+            "reason": "changed Python returned-value at line 3 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"return_value","text":"return True","line":3}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "return value == True",
+          "reason": "changed Python returned-value at line 3 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"return_value","text":"return True","line":3}
+        }
+      ],
+      "related_tests_total": 5,
+      "related_tests": [
+        {
+          "name": "test_fake_constructor_argument",
+          "file": "tests/test_rules.py",
+          "line": 13,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Fake(FakeAt()).is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_fixture_receiver",
+          "file": "tests/test_rules.py",
+          "line": 21,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert tmp_path.is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_new_rewritten_outside_the_class",
+          "file": "tests/test_rules.py",
+          "line": 25,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Reborn().is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_package_init_rewrites_the_method",
+          "file": "tests/test_rules.py",
+          "line": 29,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Packaged(\"\").is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        },
+        {
+          "name": "test_replaced_method",
+          "file": "tests/test_rules.py",
+          "line": 17,
+          "oracle_strength": "smoke",
+          "oracle_kind": "smoke_only",
+          "oracle": "assert Swapped().is_dir()",
+          "miss": "weak_assertion",
+          "why": "assertion too weak to tell the old behavior from the new"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_rules.py",
+        "suggested_test_name": "test_fake_constructor_argument",
+        "suggested_test_node_id": "tests/test_rules.py::test_fake_constructor_argument",
+        "verify_command": "python -m pytest tests/test_rules.py::test_fake_constructor_argument",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:workspace.py:Workspace.is_dir:return_value:return_value:true",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "Workspace.is_dir",
+        "changed_behavior": "return_value changed at workspace.py:3: `return True`",
+        "current_test_evidence": "tests/test_rules.py:13 test_fake_constructor_argument currently has oracle_strength=smoke, oracle_kind=smoke_only: assert Fake(FakeAt()).is_dir()",
+        "missing_discriminator": "return value == True",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `return value == True`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_rules.py",
+          "test_name": "test_fake_constructor_argument",
+          "pytest_node_id": "tests/test_rules.py::test_fake_constructor_argument"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_rules.py::test_fake_constructor_argument",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "smoke_only",
+      "oracle_strength": "smoke",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == True`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 5,
+      "sample_paths": ["fake.py", "pkg/impl.py", "reborn.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"fake.py","digest":"sha256:022d2154585ec3f32383d8dd984e6a63abd122dbd5e5133dea3e8080f64a5494"},{"path":"pkg/impl.py","digest":"sha256:fbd0093686f008443048cbeacfdc850134b63f554112f7908a431ce4cf2ef245"},{"path":"reborn.py","digest":"sha256:bd218d7ca11e7693a348477dcb7864bbfc77e338153c5132e9bd9e242ebf2552"},{"path":"swapped.py","digest":"sha256:554f4dfa57c5070a18382de0f4b7d8a94a9c7abf8602d0ec0f1b3b834b9925ad"},{"path":"tests/test_rules.py","digest":"sha256:e64d324ab8298b18f2c3b7a7bfeeef14bbf2af4f7fe0ca9c560400905273bb2e"},{"path":"workspace.py","digest":"sha256:4c3ed252ad1203581c1094c321d8c38dc28f5284a06cf345ed327a020d456859"}]}
+}

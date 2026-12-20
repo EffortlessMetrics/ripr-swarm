@@ -231,14 +231,21 @@ Operands wrapped alike on both sides are judged as the unwrapped operands
 readers `X.len()`, `X[N]` with the same integer literal `N`, and
 `X.iter().collect::<Vec<_>>()` (#19658). The same pure reader of equal or
 co-moving values keeps them so, which is enough for a refusal, and the forms
-may nest eight deep. A side that is a local the test binds once with a
+may nest eight deep. When the owner-fed side is a count read (`.len()` or
+`.is_empty()`), the same refusal applies if the other side reaches the owner
+through a helper inside a block, `if` or `match`
+(`assert_eq!(c.items.len(), { make_bag(20).items.len() })`,
+`assert_eq!(c.items.len(), (if true { make_bag(20).items.len() } else { 0 }))`,
+#19093). A side that is a local the test binds once with a
 plain `let NAME = ..;` (no `mut`, no pattern, no shadowing) is read as its
 initializer, so `let exp = format!("{:?}", make_bag(20).items);` then
 `assert_eq!(format!("{:?}", c.items), exp)` is judged like the inline form
-(#19658). Only a refusal is added, and only on a
-test's last assertion, because the wrapped operands read as a possible
-rewrite of the binding for any assertion after them, so a later pin earns
-nothing on its own: a wrapper on one side
+(#19658). Only a refusal is added, wherever the assertion sits in the test:
+a later assertion does not lift it, and the wrapped operands do not read as a
+rewrite of the binding for a later pin, because a later argument of a
+formatting or assertion macro (`format!("{:?}", c.items)`), `.as_slice()` and
+a literal index (`c.items[0]`) are reads in rule 3's window (#19658). A
+wrapper on one side
 only, a different or unreadable format, an operand calling a function through
 a module path (`other::make_bag(20)`, which may not be the helper that runs
 the owner), and every other wrapper (`.first()`, a variable index) keep the plain

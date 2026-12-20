@@ -14,7 +14,9 @@ use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion
 use super::boundary::construction_runs_owner;
 use super::related_tests::{PythonRelatedCandidate, exception_body_calls, owner_class_locals};
 use super::{PythonAssertion, PythonOwner, PythonTest};
+use crate::analysis::language::python::expr_full_name;
 use crate::domain::{OracleKind, OracleStrength, ProbeFamily};
+use rustpython_parser::ast::{Expr, Stmt};
 
 pub(super) struct ConstructorRaiseCredit<'a> {
     pub(super) test: &'a PythonTest,
@@ -51,6 +53,10 @@ pub(super) fn constructor_raise_credit<'a>(
             owner,
             Some(owner_source),
             line,
+            // No old line text reaches this reader, so it keeps the guard
+            // reading: the changed raise's old message is not counted, which
+            // withholds more, never less (#19721).
+            super::message_pin::argument_raise::ChangedLine::Guard,
             candidates,
             focus,
         )
@@ -82,6 +88,7 @@ pub(super) fn constructor_raise_credit<'a>(
             {
                 return None;
             }
+            let body = super::message_pin::argument_raise::exception_body_statements(selected)?;
             owner_class_locals(test, owner, class)
                 .iter()
                 .any(|local| {
@@ -90,11 +97,50 @@ pub(super) fn constructor_raise_credit<'a>(
                         &selected.text,
                         selected.exception_body_end,
                         local,
-                    )
+                    ) && body_only_builds_the_class(&body, local)
                 })
                 .then_some(ConstructorRaiseCredit {
                     test,
                     assertion: selected,
                 })
         })
+}
+
+/// Whether the exception body is one statement that builds the class
+/// through `local`: the bare call, or its result bound to a plain name. Any
+/// other statement may raise the expected error before the constructor runs
+/// (`check_retries(-1); Config(retries=-1)`) or after a constructor that no
+/// longer raises, so the assertion passes with or without the changed raise
+/// and is not shown to observe it (#19746 item 3). Missed credit for a
+/// longer body is the fail-closed side.
+fn body_only_builds_the_class(body: &[Stmt], local: &str) -> bool {
+    let [statement] = body else {
+        return false;
+    };
+    let value = match statement {
+        Stmt::Expr(expression) => expression.value.as_ref(),
+        Stmt::Assign(assign)
+            if assign
+                .targets
+                .iter()
+                .all(|target| matches!(target, Expr::Name(_))) =>
+        {
+            assign.value.as_ref()
+        }
+        _ => return false,
+    };
+    // `Config(...)()` calls the built object: only a plain name or dotted
+    // attribute callee is the class build itself.
+    matches!(value, Expr::Call(call) if plain_callee(&call.func)
+        && expr_full_name(&call.func).as_deref() == Some(local))
+}
+
+/// Whether `callee` is a name or a chain of attributes on a name, with no
+/// call anywhere in it.
+fn plain_callee(callee: &Expr) -> bool {
+    match callee {
+        Expr::Name(_) => true,
+        Expr::Attribute(attribute) => plain_callee(&attribute.value),
+        _ => false,
+    }
 }

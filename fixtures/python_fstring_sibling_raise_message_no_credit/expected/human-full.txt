@@ -61,14 +61,14 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: parse
   changed behavior: exception_path changed at src/version.py:10: `raise ValueError(f"{version} is not a valid version string")`
-  current test evidence: tests/test_version.py:6 test_parse_accepts_a_version currently has oracle_strength=unknown, oracle_kind=unknown
+  current test evidence: tests/test_version.py:10 test_parse_rejects_a_long_version currently has oracle_strength=strong, oracle_kind=exact_error_variant: pytest.raises(ValueError, match="maximum length")
   missing discriminator: message "{...} is not a valid version string"
   recommended test shape: Strengthen the existing pytest exception assertion for `message "{...} is not a valid version string"`.
   suggested assertion: with pytest.raises(<expected exception>): ...
   suggested file: tests/test_version.py
-  suggested test: test_parse_accepts_a_version
-  pytest node: tests/test_version.py::test_parse_accepts_a_version
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_fstring_sibling_raise_message_no_credit/input && python -m pytest tests/test_version.py::test_parse_accepts_a_version) (high)
+  suggested test: test_parse_rejects_a_long_version
+  pytest node: tests/test_version.py::test_parse_rejects_a_long_version
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_fstring_sibling_raise_message_no_credit/input && python -m pytest tests/test_version.py::test_parse_rejects_a_long_version) (high)
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

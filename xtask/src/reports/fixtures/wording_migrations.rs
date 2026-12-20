@@ -48,6 +48,18 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         old: "the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the",
         new: "the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the",
     },
+    // #17363: a startable preview finding read from a bare `--diff` names the
+    // missing base instead of the incomplete-packet reason.
+    WordingMigration {
+        issue: 17363,
+        old: "no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
+        new: "no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this TypeScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints",
+    },
+    WordingMigration {
+        issue: 17363,
+        old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
+        new: "no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this JavaScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints",
+    },
 ];
 
 /// One approved wording change whose old line holds a path. The expected
@@ -63,7 +75,21 @@ pub(super) struct LineMigration {
 }
 
 /// Active line rules, oldest first.
-pub(super) const LINE_MIGRATIONS: &[LineMigration] = &[];
+pub(super) const LINE_MIGRATIONS: &[LineMigration] = &[
+    // #17363: a startable Python finding read from a bare `--diff` names the
+    // missing base instead of the Rust-only spot-list reason. #17401 (PR
+    // #17605): every other Python finding with no start says ripr has no
+    // startable repair packet for it yet, also without the Rust-only reason.
+    LineMigration {
+        issue: 17363,
+        old_prefix: "no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `",
+        old_suffix: "` has no spot to start a repair from; this is a terminal state of the delegated loop, not a stale id. The gap, test node and verify command that `ripr check` prints are the manual route: add the missing check to that test by hand and run the printed verify command",
+        new: &[
+            "no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this Python finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints",
+            "no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`",
+        ],
+    },
+];
 
 fn migrate_with(migrations: &[WordingMigration], expected: &str) -> Option<String> {
     let mut text: Option<String> = None;

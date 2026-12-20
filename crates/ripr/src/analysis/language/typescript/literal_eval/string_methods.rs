@@ -101,7 +101,7 @@ pub(super) fn slice(text: &str, start: f64, end: Option<f64>) -> Option<String> 
 
 /// Printable ASCII only (space through `~`): no control character, so the
 /// space is the only character a trim removes.
-fn is_plain_ascii(text: &str) -> bool {
+pub(super) fn is_plain_ascii(text: &str) -> bool {
     text.chars().all(|ch| (' '..='~').contains(&ch))
 }
 

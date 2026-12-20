@@ -187,7 +187,7 @@ fn runner_setup_mocks(
     config_dirs.insert(String::new());
     for config_dir in config_dirs {
         for (name, key) in [("package.json", Some("jest")), ("jest.config.json", None)] {
-            let Ok(text) = read_config_capped(&root.join(&config_dir).join(name)) else {
+            let Ok(text) = read_config_capped(root, &root.join(&config_dir).join(name)) else {
                 continue;
             };
             if !SETUP_KEYS.iter().any(|key| text.contains(key)) {
@@ -338,7 +338,7 @@ fn setup_file_facts(
     let source: &str = match sources.get(file) {
         Some(source) => source,
         None => {
-            owned = read_config_capped(&root.join(file)).ok()?;
+            owned = read_config_capped(root, &root.join(file)).ok()?;
             &owned
         }
     };

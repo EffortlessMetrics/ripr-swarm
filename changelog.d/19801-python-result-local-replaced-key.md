@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an assertion on a method-result local no longer counts as observing a changed key that the owner replaces before it returns. A later duplicate key in the same dict display (`{'k': [7, 8], 'k': [1]}`), or a later plain store such as `r['k'] = [9]` or `r[16] = [9]` into the same name, now reads `weakly_exposed`, since both versions return the same value there. A later store that reads the key, such as `r['k'] = r['k'] + [9]`, still carries the change and keeps `exposed` (#19801).

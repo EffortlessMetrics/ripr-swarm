@@ -136,6 +136,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// to such a helper is masked for a predicate probe.
     pub(in crate::analysis) owner_value_helper_ignores_argument:
         &'a dyn Fn(&TestSummary, &str) -> bool,
+    /// #17872: whether this assertion compares the owner's result only
+    /// through arithmetic that folds to one value on the baseline and on the
+    /// change (`test_grip_evidence::asserted_operand_collapses_change`), so
+    /// relative to this probe it is masked like a discarded call.
+    pub(in crate::analysis) asserted_operand_collapses_change:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// Whether a function of this name transitively calls the changed
     /// owner. An equality whose one side calls the owner and whose other
     /// side reaches it computes its expected value through the changed
@@ -225,6 +231,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// `log::` sink the test installs before calling the owner.
     pub(in crate::analysis) captured_log_exact_membership_confirms:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #16227: an owner-established non-reflexive or hand-written-equality
+    /// authority admits this copy self-comparison for the current probe.
+    pub(in crate::analysis) self_copy_comparison_admitted:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
 }
 
 #[cfg(test)]
@@ -269,6 +279,7 @@ fn reveal_evidence_closed_constant(
             closed_constant_call,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -287,6 +298,7 @@ fn reveal_evidence_closed_constant(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -327,6 +339,7 @@ fn reveal_evidence_with_exit(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -345,6 +358,7 @@ fn reveal_evidence_with_exit(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -405,6 +419,7 @@ fn reveal_evidence_proximity_reach_pinning(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -422,6 +437,7 @@ fn reveal_evidence_proximity_reach_pinning(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            self_copy_comparison_admitted: &|_, _| false,
             out_parameter_read: &|_, _| None,
         },
         None,
@@ -922,6 +938,12 @@ fn field_collection_compared_side_owner_dependent(
                             owner_fed.get(read.binding.as_str()) == Some(&read.getter.as_deref())
                         },
                     )
+                    || (super::propagation_witness::reads_only_count(side)
+                        && super::propagation_witness::subject_field_collection_read(side, path)
+                            .is_some_and(|read| {
+                                owner_fed.get(read.binding.as_str())
+                                    == Some(&read.getter.as_deref())
+                            }))
             };
             // A plain field read of another binding (`d.items`) is judged
             // below by that binding's own history, which sees a rewrite after
@@ -931,13 +953,19 @@ fn field_collection_compared_side_owner_dependent(
                 super::propagation_witness::whole_collection_read(side, path)
                     .is_some_and(|read| reads.iter().any(|seen| seen.binding == read.binding))
             };
-            let other = match (owner_side(left), owner_side(right)) {
-                (true, false) => Some(right),
-                (false, true) => Some(left),
+            let owner_other = match (owner_side(left), owner_side(right)) {
+                (true, false) => Some((left, right)),
+                (false, true) => Some((right, left)),
                 _ => None,
             }
-            .filter(|operand| !binding_read(operand));
-            if other.is_some_and(|operand| !independence.compared_operand_independent(operand)) {
+            .filter(|(_, other)| !binding_read(other));
+            // #19093 / #19658: a `.len()` compare whose expected side reaches
+            // the owner through a helper, block or `if` is refused wherever it
+            // sits; the count read is not a rewrite, so a later pin that tells
+            // the versions apart keeps its own credit.
+            if owner_other
+                .is_some_and(|(_, other)| !independence.compared_operand_independent(other))
+            {
                 return true;
             }
         }
@@ -997,19 +1025,11 @@ fn field_collection_wrapped_side_owner_dependent(
     }) else {
         return false;
     };
-    // The wrapped operands sit between the owner call and any later
-    // assertion, where `owner_call_reaches_read_unrewritten` reads them as a
-    // possible rewrite of the binding. A later pin that does tell the
-    // versions apart then earns nothing on its own, so withholding this
-    // assertion would lower a test that notices the change. Only the test's
-    // last assertion is withheld.
-    if test
-        .assertions
-        .iter()
-        .any(|other| other.line >= assertion.line && !std::ptr::eq(other, assertion))
-    {
-        return false;
-    }
+    // #19658: the wrapped operands may sit between the owner call and a later
+    // assertion. `owner_call_reaches_read_unrewritten` reads them as reads
+    // (a formatting-macro argument, `.as_slice()`, a literal index), so a
+    // later pin that tells the versions apart keeps its own credit, and this
+    // assertion is withheld wherever it sits in the test.
     // A module-qualified call (`other::make_bag(20)`) may name another
     // function than the same-named helper that runs the owner; ripr cannot
     // show which, so the plain verdict stands.
@@ -3060,12 +3080,27 @@ fn only_field_reads_between(
         {
             return true;
         }
+        // #19658: the whole binding as a later argument of a formatting or
+        // assertion macro (`format!("{:?}", c)`) is taken by reference.
+        let before = window[..at].trim_end();
+        if before.ends_with(',')
+            && read_only_macro_argument(before)
+            && [",", ")", "}", "]"]
+                .iter()
+                .any(|ok| after.trim_start().starts_with(ok))
+        {
+            return true;
+        }
         let Some(rest) = after.strip_prefix(field.as_str()) else {
             return false;
         };
         if rest.starts_with(ident) {
             return false;
         }
+        // #19658: a literal index (`binding.path[0]`) is judged like the
+        // bare field: what follows it decides whether it is a read.
+        let indexed = literal_index_rest(rest);
+        let rest = indexed.unwrap_or(rest);
         match rest.strip_prefix('.') {
             Some(method) => [
                 "len(",
@@ -3075,6 +3110,7 @@ fn only_field_reads_between(
                 "last(",
                 "get(",
                 "contains(",
+                "as_slice(",
             ]
             .iter()
             .any(|read| method.starts_with(read)),
@@ -3084,7 +3120,10 @@ fn only_field_reads_between(
                 // `&mut` / `ref mut` borrows (possibly parenthesized) and
                 // place-taking macros (`write!(o.log, ..)`) may rewrite it;
                 // only a statement end, a comparison, a shared borrow or an
-                // assertion argument is a read.
+                // assertion argument is a read. A literal-indexed element
+                // on the right of `=` (`let f = o.log[0];`) is a copy: a
+                // non-`Copy` element cannot be moved out of an index. A
+                // `ref` pattern (`let ref mut f = o.log[0];`) aliases it.
                 let pre = window[..at].trim_end();
                 let next = rest.trim_start();
                 let shared_borrow = pre.ends_with('&') && !pre.ends_with("&&");
@@ -3094,6 +3133,9 @@ fn only_field_reads_between(
                         name.starts_with("assert") || name.starts_with("debug_assert")
                     })
                 });
+                // #19658: a later argument of a formatting or assertion
+                // macro (`format!("{:?}", o.log)`) is taken by reference.
+                let macro_argument = pre.ends_with(',') && read_only_macro_argument(pre);
                 let compared = next.starts_with("==")
                     || next.starts_with("!=")
                     || ((next.starts_with('<') || next.starts_with('>'))
@@ -3103,13 +3145,87 @@ fn only_field_reads_between(
                         && !next.starts_with(">="));
                 !pre.ends_with("ref mut")
                     && !pre.ends_with("&mut")
-                    && ((next.starts_with(';') && !pre.ends_with('='))
+                    && ((next.starts_with(';')
+                        && (!pre.ends_with('=')
+                            || (indexed.is_some() && !binds_by_reference(pre))))
                         || compared
-                        || ((shared_borrow || assert_argument)
-                            && [",", ")", "}"].iter().any(|ok| next.starts_with(ok))))
+                        || ((shared_borrow || assert_argument || macro_argument)
+                            && [",", ")", "}", "]"].iter().any(|ok| next.starts_with(ok))))
             }
         }
     })
+}
+
+/// Whether the statement that `pre` ends binds its right-hand side through a
+/// `ref` pattern (`let ref mut first = `), which aliases instead of copying.
+fn binds_by_reference(pre: &str) -> bool {
+    let statement = pre
+        .rfind([';', '{', '}'])
+        .map_or(pre, |end| &pre[end + 1..]);
+    statement
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .any(|word| word == "ref")
+}
+
+/// What follows a literal index `[N]` at the start of `rest`, if `rest`
+/// starts with one (`[0]`, `[ 12 ]`).
+fn literal_index_rest(rest: &str) -> Option<&str> {
+    let inner = rest.strip_prefix('[')?;
+    let close = inner.find(']')?;
+    let index = inner[..close].trim();
+    (!index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| &inner[close + 1..])
+}
+
+/// The macros whose later arguments (after the first comma) are only read:
+/// formatting macros take their arguments by reference, and so do the
+/// assertion macros. `write!`/`writeln!` take a place first, which is not a
+/// later argument.
+const READ_ONLY_ARGUMENT_MACROS: &[&str] = &[
+    "format",
+    "format_args",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "write",
+    "writeln",
+    "panic",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+];
+
+/// Whether the masked code `before`, which ends with the comma before an
+/// operand, leaves that operand as a top-level argument of a macro in
+/// [`READ_ONLY_ARGUMENT_MACROS`] (`format!("{:?}", ` before `o.log`).
+fn read_only_macro_argument(before: &str) -> bool {
+    let mut depth = 0usize;
+    for (at, ch) in before.char_indices().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' => {
+                if depth > 0 {
+                    depth -= 1;
+                    continue;
+                }
+                let Some(name) = before[..at].trim_end().strip_suffix('!') else {
+                    return false;
+                };
+                let name = name
+                    .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .next()
+                    .unwrap_or("");
+                return READ_ONLY_ARGUMENT_MACROS.contains(&name);
+            }
+            ';' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// RIPR-SPEC-0228 keyed reads: whether `assertion` reads back the entry the
@@ -5345,8 +5461,10 @@ fn analyze_related_assertions(
             // weak, never confirming. The one exception is the #6692
             // clone-field pin, which establishes the derived `PartialEq` and
             // the hand-written `clone` it tests.
-            let compared_with_own_copy =
-                matched && !owner_pinned && compares_value_with_its_own_copy(&assertion.text);
+            let compared_with_own_copy = matched
+                && !owner_pinned
+                && !(return_admission.self_copy_comparison_admitted)(test, assertion)
+                && compares_value_with_its_own_copy(&assertion.text);
             let self_computed = self_computed
                 || empty_after_skipped_push
                 || seeded_after_skipped_push
@@ -5413,7 +5531,13 @@ fn analyze_related_assertions(
                                 (return_admission.owner_value_helper_ignores_argument)(test, name)
                             },
                         ) == OwnerValueFlow::Masked
-                    });
+                    })
+                    // #17872: the operand carries the value through
+                    // arithmetic that collapses both versions to one.
+                    // A boolean test of the value (`.is_positive()`) is
+                    // capped the same way, by the fold and not by spelling.
+                    || (predicate_family
+                        && (return_admission.asserted_operand_collapses_change)(test, assertion));
                 // #19097: the whole-object effect observer must refuse what
                 // the field-collection read refuses: a compared side the
                 // owner may have written through a helper inside a struct
@@ -5457,6 +5581,12 @@ fn analyze_related_assertions(
                     test,
                     assertion,
                 );
+                // #16227: an admitted non-reflexive push self-comparison reads the
+                // same `&mut` collection the owner mutated; only `side_effect`
+                // probes, never `call_deletion` or shape-only credit.
+                let self_copy_side_effect_confirmed =
+                    matches!(probe.family, ProbeFamily::SideEffect)
+                        && (return_admission.self_copy_comparison_admitted)(test, assertion);
                 let observation_confirmed = !self_computed
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
@@ -5465,8 +5595,10 @@ fn analyze_related_assertions(
                             && field_write.is_none()
                             && direct_collection_mutation_receiver(&probe.expression).is_none())
                         || field_collection_read
-                        || direct_collection_read)
+                        || direct_collection_read
+                        || self_copy_side_effect_confirmed)
                     && (!confirm_required
+                        || self_copy_side_effect_confirmed
                         || (confirms_observation
                             && (direct_collection_read || field_collection_read
                                 || collection_argument_read
@@ -6166,9 +6298,13 @@ mod tuple_operand_read;
 /// relation at extraction (RIPR-SPEC-0231 step 3); this reads the copy forms
 /// relative to a probe, so the #6692 clone-field pin can still admit them.
 pub(crate) fn compares_value_with_its_own_copy(assertion: &str) -> bool {
+    self_copy_compared_place(assertion).is_some()
+}
+
+/// The stable place both operands of a copy self-comparison read, when
+/// [`compares_value_with_its_own_copy`] would admit the assertion.
+pub(in crate::analysis::classify) fn self_copy_compared_place(assertion: &str) -> Option<String> {
     fn place(operand: &str) -> Option<String> {
-        // #16154 review: spacing is not part of a place (`b.0.clone ()`,
-        // `b . 0`), but two words in a row are (`&mut x`), so those refuse.
         let tokens: Vec<&str> = operand.split_whitespace().collect();
         let word_edge = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
         if tokens
@@ -6205,9 +6341,8 @@ pub(crate) fn compares_value_with_its_own_copy(assertion: &str) -> bool {
             }))
         .then(|| segments.join("."))
     }
-    equality_operands(&with_parenthesized_equality_macro(assertion)).is_some_and(|[left, right]| {
-        place(&left).is_some_and(|left| place(&right).is_some_and(|right| left == right))
-    })
+    let [left, right] = equality_operands(&with_parenthesized_equality_macro(assertion))?;
+    place(&left).filter(|left| place(&right).as_ref() == Some(left))
 }
 
 /// #16154 review: `assert_eq![a, b]` and `assert_eq!{a, b}` are the same
@@ -7489,7 +7624,7 @@ fn assertion_matches_probe_detail(
 /// its terminating `;` — the callee-independent half of
 /// `use_statements_import_foreign_callee_name`, so one scan of a file serves every
 /// callee and every probe (see `FileUseStatements`).
-pub(in crate::analysis::classify) fn file_use_statements(source: &str) -> Vec<String> {
+pub(in crate::analysis) fn file_use_statements(source: &str) -> Vec<String> {
     let masked = crate::analysis::extract::mask_comments_and_strings(source);
     all_use_statements(&masked)
         .iter()
@@ -7795,10 +7930,7 @@ pub(in crate::analysis::classify) fn use_statement_first_segment(statement: &str
 /// terminal `::` segment of a brace-less path, or any brace-list item
 /// (nested brace lists recurse). `as` renames bind the alias; `*` and
 /// `self` bind nothing nameable here.
-pub(in crate::analysis::classify) fn use_statement_binds_name(
-    statement: &str,
-    callee: &str,
-) -> bool {
+pub(in crate::analysis) fn use_statement_binds_name(statement: &str, callee: &str) -> bool {
     let Some(rest) = statement.trim_start().strip_prefix("use") else {
         return false;
     };

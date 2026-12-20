@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_base_exception_sibling_message (2)
+
+Reason:
+RIPR-SPEC-0122: patch-only --diff check names the missing base for a gap-bound start (#17584 after #18561 landed)
+
+Command:
+`cargo xtask goldens bless python_base_exception_sibling_message --reason "..."`
+
+Updated:
+- `expected/human.txt`
