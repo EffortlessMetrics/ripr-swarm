@@ -1114,6 +1114,64 @@ fn a_brace_list_rival_import_does_not_supply_a_separating_input() -> Result<(), 
     Ok(())
 }
 
+#[test]
+fn an_import_from_an_inline_test_file_module_does_not_supply_a_separating_input()
+-> Result<(), String> {
+    // `sum_to` here is the test crate's own `common::sum_to`, never the owner.
+    let test = "mod common {\n    pub fn sum_to(n: u32) -> u32 {\n        n + 6\n    }\n}\n\nuse common::sum_to;\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(4), 10);\n}\n";
+    let findings = findings_on_changed_line(
+        &sum_to("(0..=n).sum()"),
+        "    (0..=n).sum()",
+        "    (0..n).sum()",
+        test,
+    )?;
+    assert_ne!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn a_crate_root_reexport_of_the_owner_still_credits_an_inline_test() -> Result<(), String> {
+    // `pub use real::sum_to;` beside `mod real;` names the owner through a
+    // module of the crate, not an outside crate; the inline test module
+    // reaches it through `use super::*;`.
+    let real = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n";
+    let lib = "mod real;\npub use real::sum_to;\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(sum_to(4), 10);\n    }\n}\n";
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-range-bound-reexport-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let repo = TempRepo { root };
+    std::fs::create_dir_all(repo.root.join("src"))
+        .map_err(|error| format!("create source directory failed: {error}"))?;
+    let write = |path: &str, text: &str| {
+        std::fs::write(repo.root.join(path), text)
+            .map_err(|error| format!("write {path} failed: {error}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"ranges\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )?;
+    write("src/lib.rs", lib)?;
+    write("src/real.rs", real)?;
+    write(
+        "diff.patch",
+        "diff --git a/src/real.rs b/src/real.rs\nindex 0000000..1111111 100644\n--- a/src/real.rs\n+++ b/src/real.rs\n@@ -2,3 +2,3 @@\n pub fn sum_to(n: u32) -> u32 {\n-    (0..n).sum()\n+    (0..=n).sum()\n }\n",
+    )?;
+    let findings: Vec<Finding> = repo
+        .check()?
+        .findings
+        .into_iter()
+        .filter(|finding| finding.probe.location.line == 3)
+        .collect();
+    if findings.is_empty() {
+        return Err("no finding on line 3".to_string());
+    }
+    assert_eq!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
 /// Infection states on the changed `sum_to` line of member `ranges` in a
 /// virtual workspace whose other member `rivals` defines `rival_lib`, with
 /// `test` as `ranges/tests/it.rs`.

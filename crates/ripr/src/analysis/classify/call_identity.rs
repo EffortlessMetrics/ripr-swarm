@@ -955,6 +955,17 @@ fn shared_call_identity(
     built
 }
 
+/// [`shared_owner_call_identity`], or the solo identity when the owner has no
+/// same-named rival in its crate: a bare call then settles on the owner
+/// exactly when the name in scope is bound to the owner's module (#14466).
+pub(in crate::analysis) fn owner_or_solo_call_identity(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+) -> Option<std::sync::Arc<OwnerCallIdentity>> {
+    shared_owner_call_identity(index, owner)
+        .or_else(|| shared_solo_owner_call_identity(index, owner))
+}
+
 /// [`shared_owner_call_identity`] for an owner that may have no rival
 /// (#9218): the identity used to settle a qualified call's spelled path.
 fn shared_solo_owner_call_identity(

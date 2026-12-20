@@ -2,7 +2,7 @@
 
 use crate::analysis::classify::{
     CallTarget, file_imports_foreign_callee_name, file_use_statements, macro_may_define_item_named,
-    owner_import_crate_names, shared_owner_call_identity, use_statement_binds_name,
+    owner_import_crate_names, owner_or_solo_call_identity, use_statement_binds_name,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::rust_index::RustIndex;
@@ -56,26 +56,70 @@ fn root_level_binding_shadows_imports(
     if module_level_item_binds_owner_name(root, owner_name) {
         return true;
     }
-    // The names the test's crate imports the owner's library under: the root
-    // package alone is empty in a virtual workspace, where every
-    // `use member::owner;` would read as foreign.
-    let own_crates = owner_import_crate_names(index, Some(owner), &test.file, owner_name);
-    if file_imports_foreign_callee_name(root_use_source, owner_name, &own_crates)
-        || macro_may_define_item_named(root_non_mod_source, owner_name)
-    {
+    if macro_may_define_item_named(root_non_mod_source, owner_name) {
         return true;
     }
     if !non_glob_use_binds_name(root_use_source, owner_name) {
         return false;
     }
-    // An explicit root import of the name from this workspace. It shadows the
-    // owner only when the call identity settles the bare name on another
-    // definition. No identity means the owner has no same-named rival in its
-    // crate (or the layout is not classifiable): the import can only name the
-    // owner, as in `use ranges::{other, sum_to};`, and the prior reading
-    // stands.
-    shared_owner_call_identity(index, owner).is_some_and(|identity| {
-        matches!(identity.resolve_call(test, index, &[]), CallTarget::Other)
+    // An explicit root import of the name. The call identity reads what the
+    // bare name is bound to in the test's scope: the owner (`use
+    // ranges::{other, sum_to};`, or `pub use real::ready;` in the crate root
+    // an inline test module globs), or another definition.
+    match owner_or_solo_call_identity(index, owner)
+        .map(|identity| identity.resolve_call(test, index, &[]))
+    {
+        Some(CallTarget::Owner) => false,
+        Some(CallTarget::Other) => true,
+        // Not settled, or no identity for this layout. Two imports are still
+        // rivals: one that binds the name by renaming another item (`use
+        // fake::stub as ready;`), and one from outside the workspace. A path
+        // through a module the file declares out of line (`pub use
+        // real::ready;` beside `mod real;`) is local, and the root package alone is empty in a
+        // virtual workspace, so the own names are the ones the test's crate
+        // imports the owner's library under plus those modules.
+        Some(CallTarget::Unsettled) | None => {
+            if root_use_renames_another_item_to(root, owner_name) {
+                return true;
+            }
+            let mut own_crates =
+                owner_import_crate_names(index, Some(owner), &test.file, owner_name).into_owned();
+            own_crates.extend(root.items().filter_map(|item| match item {
+                // Out of line only: an inline `mod common { .. }` holds its
+                // own items, so `use common::sum_to;` stays a rival.
+                ast::Item::Module(module) if module.item_list().is_none() => {
+                    module.name().map(|name| name.text().to_string())
+                }
+                _ => None,
+            }));
+            file_imports_foreign_callee_name(root_use_source, owner_name, &own_crates)
+        }
+    }
+}
+
+/// Whether a root `use` binds `name` as the alias of an item with another
+/// name (`use fake::stub as ready;`, at any brace depth).
+fn root_use_renames_another_item_to(root: &ast::SourceFile, name: &str) -> bool {
+    fn tree_renames(tree: &ast::UseTree, name: &str) -> bool {
+        if let Some(list) = tree.use_tree_list() {
+            return list.use_trees().any(|tree| tree_renames(&tree, name));
+        }
+        let alias = tree
+            .rename()
+            .and_then(|rename| rename.name())
+            .is_some_and(|alias| alias.text() == name);
+        let item = tree
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|item| item.text() == name);
+        alias && !item
+    }
+    root.items().any(|item| match item {
+        ast::Item::Use(import) => import
+            .use_tree()
+            .is_some_and(|tree| tree_renames(&tree, name)),
+        _ => false,
     })
 }
 
