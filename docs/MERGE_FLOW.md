@@ -845,7 +845,9 @@ A true-merge landing under a protection exception creates no merge-queue group
 of its own, so that tree gets its first hosted run only when a later
 merge-queue group builds on it, if one does. A gate that runs longer than one
 hour is stopped and counts as failed, and a scratch worktree that cannot be
-removed is not a pass. Both commands are local operator checks that no workflow
+removed is not a pass. An interrupted check stops its running gate before it
+removes the worktree. The check runs on Linux or WSL only and refuses on
+native Windows. Both commands are local operator checks that no workflow
 invokes, not hosted proof and not a lease on `main`: a landing in the seconds
 between the guard and the merge is not covered.
 
