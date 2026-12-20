@@ -34,6 +34,7 @@ use super::{
     candidate_call_rows, owner_call_names,
 };
 use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names, nested_blocks};
+use crate::analysis::language::python::call_chain::signature_runs_code;
 use crate::analysis::language::python::module_constants::{
     visit_exprs_in_statements, visit_statements, walk_expr,
 };
@@ -587,10 +588,10 @@ fn method_stores(
     // change the value a store writes (`__setattr__` clamping `retries`,
     // #18123 review).
     let definition = class_definition(&module, class)?;
-    // An explicit base abstains unless it is inert: `object` or an empty
-    // class of this module, with no other mention of its name anywhere in
-    // the module (a rebinding, a patch or a hook would mention it) (#18123
-    // review, #19864).
+    // An explicit base abstains unless it is inert: `object` or a class of
+    // this module holding only plain methods, with no other mention of its
+    // name anywhere in the module (a rebinding, a patch or a hook would
+    // mention it) (#18123 review, #19864).
     if !definition
         .bases
         .iter()
@@ -651,11 +652,18 @@ fn class_definition<'m>(module: &'m Mod, class: &str) -> Option<&'m ast::StmtCla
 
 /// Whether a base of `class <class>` adds no behavior: `object`, or a
 /// top-level class of this module with no bases, keywords or decorators
-/// whose body holds only a docstring, `pass` or `...`. The source must
-/// mention the name only in class base lists (and, for a module class, its
-/// own header), so nothing rebinds, patches, deletes or imports it, and no
-/// `global` in a function can reach it. A string or comment that spells the
-/// name only makes the reader abstain (#19864).
+/// whose body holds only a docstring, `pass`, `...` and plain methods. A
+/// plain method is an undecorated `def` or `async def` whose name is not a
+/// dunder (so it is no hook, constructor or `__init_subclass__`), whose
+/// signature runs no code when the class body runs (no default, only bare
+/// name or string annotations), and whose name is spelled nowhere else in
+/// the source, so nothing in this module calls,
+/// reads or reassigns it (#19864 review: a base with helper methods kept
+/// the on-boundary constructor test from its credit). The source must
+/// mention the base's name only in class base lists (and, for a module
+/// class, its own header), so nothing rebinds, patches, deletes or imports
+/// it, and no `global` in a function can reach it. A string or comment that
+/// spells either name only makes the reader abstain (#19864).
 fn inert_base(module: &Mod, source: &str, class: &str, base: &Expr) -> bool {
     let Expr::Name(base) = base else {
         return false;
@@ -683,19 +691,44 @@ fn inert_base(module: &Mod, source: &str, class: &str, base: &Expr) -> bool {
         let Some(definition) = class_definition(module, name) else {
             return false;
         };
-        let empty_body = definition.body.iter().all(|statement| match statement {
+        // A default or a computed annotation runs while the base's body
+        // runs, so it could bind a hook such as `__new__` in the base's
+        // namespace (`allocator=(__new__ := ...)`) without spelling it as a
+        // method (#19895 review).
+        let plain_method = |name: &str,
+                            decorators: &[Expr],
+                            arguments: &ast::Arguments,
+                            returns: Option<&Expr>| {
+            decorators.is_empty()
+                && !(name.starts_with("__") && name.ends_with("__"))
+                && identifier_mentions(source, name) == 1
+                && !signature_runs_code(arguments, returns)
+        };
+        let inert_body = definition.body.iter().all(|statement| match statement {
             Stmt::Pass(_) => true,
             Stmt::Expr(expression) => matches!(
                 expression.value.as_ref(),
                 Expr::Constant(constant)
                     if matches!(constant.value, ast::Constant::Str(_) | ast::Constant::Ellipsis)
             ),
+            Stmt::FunctionDef(function) => plain_method(
+                function.name.as_str(),
+                &function.decorator_list,
+                &function.args,
+                function.returns.as_deref(),
+            ),
+            Stmt::AsyncFunctionDef(function) => plain_method(
+                function.name.as_str(),
+                &function.decorator_list,
+                &function.args,
+                function.returns.as_deref(),
+            ),
             _ => false,
         });
         if !definition.bases.is_empty()
             || !definition.keywords.is_empty()
             || !definition.decorator_list.is_empty()
-            || !empty_body
+            || !inert_body
         {
             return false;
         }
