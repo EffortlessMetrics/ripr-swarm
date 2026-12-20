@@ -1476,7 +1476,13 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    whose callee names `setattr`, `patch` or `monkeypatch` with a string
    constant whose last dotted segment is the method
    (`patch.object(c, "add")` over several lines, `mocker.patch("pkg.C.add")`),
-   or a `@patch(...)` decorator naming it, withholds. A test body that cannot
+   or a `@patch(...)` decorator naming it, withholds. So does a write to the
+   instance dict under the method's name or a key that is not a string
+   constant (`c.__dict__["add"] = f`, `vars(c)["add"] = f`), a patch call that
+   names the method as a keyword (`patch.multiple(c, add=f)`), and a
+   `setattr`-style call whose name argument is not a string constant
+   (`setattr(c, name, f)`) (#19495 item 3). A replacement made inside a
+   fixture or helper the test calls is not read. A test body that cannot
    be parsed withholds; an owner that cannot be parsed withholds when the
    changed line's own text is a field store (credit removed only). A store
    line with several targets keeps its credit when any of their fields
