@@ -4161,7 +4161,7 @@ pub(super) fn under_tests_dir(file: &Path) -> bool {
 /// `None`, like the file's). Only the declared entry file itself is
 /// admitted; a module it mounts keeps the path-shape reading. Without
 /// manifest authority the answer is the path-shape one.
-pub(super) fn integration_test_root(index: &RustIndex, file: &Path) -> bool {
+pub(in crate::analysis) fn integration_test_root(index: &RustIndex, file: &Path) -> bool {
     if under_tests_dir(file) {
         return true;
     }

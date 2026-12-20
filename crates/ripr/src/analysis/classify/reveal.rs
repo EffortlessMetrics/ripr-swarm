@@ -7677,24 +7677,138 @@ fn use_statements_import_foreign_callee_name(
     callee: &str,
     crate_names: &std::collections::BTreeSet<String>,
 ) -> bool {
+    use_statements_import_foreign_callee_name_in_test_file(
+        statements,
+        callee,
+        crate_names,
+        false,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// Like [`use_statements_import_foreign_callee_name`], but when
+/// `integration_test_file` is true a leading `crate::`, `self::`, or `super::`
+/// names the test crate, not the owner's library. `local_module_names` holds
+/// modules declared in that file; `inline_local_module_names` is the inline
+/// subset for bare `use common::item;` paths (#19892).
+pub(in crate::analysis) fn use_statements_import_foreign_callee_name_in_test_file(
+    statements: &[String],
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+) -> bool {
     if callee.is_empty() {
         return false;
     }
     for statement in statements {
         let statement = statement.as_str();
-        let Some(first_segment) = use_statement_first_segment(statement) else {
+        if !use_statement_binds_name(statement, callee) {
+            continue;
+        }
+        if use_statement_import_of_callee_is_foreign(
+            statement,
+            callee,
+            crate_names,
+            integration_test_file,
+            local_module_names,
+            inline_local_module_names,
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn segment_names_workspace_package(
+    segment: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+) -> bool {
+    crate_names
+        .iter()
+        .any(|name| name == segment || crate_identifier(name) == segment)
+}
+
+fn segment_names_owner_crate_in_unit_tests(segment: &str) -> bool {
+    segment == "crate" || segment == "self" || segment == "super"
+}
+
+fn use_path_binds_callee(path: &UsePath, callee: &str) -> bool {
+    if path.alias.as_deref() == Some(callee) {
+        return true;
+    }
+    let terminal = path.path.rsplit("::").next().unwrap_or(&path.path);
+    terminal == callee && terminal != "*" && terminal != "self"
+}
+
+fn use_statement_paths_binding_callee(statement: &str, callee: &str) -> Vec<String> {
+    let Some(rest) = statement.trim_start().strip_prefix("use") else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    flatten_use_items("", rest.trim(), &mut paths);
+    paths
+        .into_iter()
+        .filter(|path| use_path_binds_callee(path, callee))
+        .map(|path| path.path)
+        .collect()
+}
+
+fn use_statement_import_of_callee_is_foreign(
+    statement: &str,
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+) -> bool {
+    for path in use_statement_paths_binding_callee(statement, callee) {
+        let segments: Vec<&str> = path
+            .split("::")
+            .filter(|segment| !segment.is_empty() && *segment != "*")
+            .collect();
+        let Some(first_segment) = segments.first().copied() else {
             continue;
         };
-        // Both sides compare in crate-identifier form (#3731 review F23):
-        // a hyphenated package name (`foo-bar`) is imported through its
-        // underscore identifier (`foo_bar`), so every stored crate name
-        // admits both spellings.
-        let own = crate_names
-            .iter()
-            .any(|name| name == first_segment || crate_identifier(name) == first_segment);
-        let foreign =
-            first_segment != "crate" && first_segment != "self" && first_segment != "super" && !own;
-        if foreign && use_statement_binds_name(statement, callee) {
+        if !integration_test_file {
+            let own = segment_names_owner_crate_in_unit_tests(first_segment)
+                || segment_names_workspace_package(first_segment, crate_names);
+            if !own {
+                return true;
+            }
+            continue;
+        }
+        if segment_names_workspace_package(first_segment, crate_names) {
+            continue;
+        }
+        if segment_names_owner_crate_in_unit_tests(first_segment) {
+            let rest = &segments[1..];
+            if rest
+                .first()
+                .is_some_and(|module| local_module_names.contains(*module))
+            {
+                return true;
+            }
+            if rest == [callee] {
+                return true;
+            }
+            if rest
+                .first()
+                .is_some_and(|module| segment_names_workspace_package(module, crate_names))
+            {
+                continue;
+            }
+            return true;
+        }
+        if inline_local_module_names.contains(first_segment) {
+            return true;
+        }
+        if local_module_names.contains(first_segment) {
+            continue;
+        }
+        if !segment_names_workspace_package(first_segment, crate_names) {
             return true;
         }
     }
@@ -7709,8 +7823,34 @@ pub(in crate::analysis) fn file_imports_foreign_callee_name(
     callee: &str,
     crate_names: &std::collections::BTreeSet<String>,
 ) -> bool {
-    use_statements_import_foreign_callee_name(&file_use_statements(source), callee, crate_names)
-        // #7985: a macro that may define an item of the name rebinds it as
+    file_imports_foreign_callee_name_in_test_file(
+        source,
+        callee,
+        crate_names,
+        false,
+        &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
+    )
+}
+
+/// [`file_imports_foreign_callee_name`] with integration-test-file context
+/// (#19892).
+pub(in crate::analysis) fn file_imports_foreign_callee_name_in_test_file(
+    source: &str,
+    callee: &str,
+    crate_names: &std::collections::BTreeSet<String>,
+    integration_test_file: bool,
+    local_module_names: &std::collections::BTreeSet<String>,
+    inline_local_module_names: &std::collections::BTreeSet<String>,
+) -> bool {
+    use_statements_import_foreign_callee_name_in_test_file(
+        &file_use_statements(source),
+        callee,
+        crate_names,
+        integration_test_file,
+        local_module_names,
+        inline_local_module_names,
+    ) // #7985: a macro that may define an item of the name rebinds it as
         // an import does, for every direct caller of this shared gate.
         || super::macro_item_names::macro_may_define_item_named(source, callee)
 }

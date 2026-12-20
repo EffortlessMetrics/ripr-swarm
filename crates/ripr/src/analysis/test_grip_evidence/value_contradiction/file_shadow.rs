@@ -1,15 +1,15 @@
 //! #14466: module-level shadowing of the owner's bare name in a related test file.
 
 use crate::analysis::classify::{
-    CallTarget, TestFileRootBinding, file_imports_foreign_callee_name, file_use_statements,
-    macro_may_define_item_named, owner_import_crate_names, owner_or_solo_call_identity,
-    use_statement_binds_name,
+    CallTarget, TestFileRootBinding, file_imports_foreign_callee_name_in_test_file,
+    file_use_statements, integration_test_root, macro_may_define_item_named,
+    owner_import_crate_names, owner_or_solo_call_identity, use_statement_binds_name,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 /// Whether the test's home file binds the owner's bare name at module scope to
@@ -90,18 +90,18 @@ fn read_root_binding(
     // beside `mod real;`) is local, and the root package alone is empty in a
     // virtual workspace, so the own names are the ones the test's crate
     // imports the owner's library under plus those modules.
+    let (local_module_names, inline_local_module_names) = local_module_names_in_file(&root);
     let rival_when_unsettled = root_use_renames_another_item_to(&root, owner_name) || {
-        let mut own_crates =
+        let own_crates =
             owner_import_crate_names(index, Some(owner), &test.file, owner_name).into_owned();
-        own_crates.extend(root.items().filter_map(|item| match item {
-            // Out of line only: an inline `mod common { .. }` holds its own
-            // items, so `use common::sum_to;` stays a rival.
-            ast::Item::Module(module) if module.item_list().is_none() => {
-                module.name().map(|name| name.text().to_string())
-            }
-            _ => None,
-        }));
-        file_imports_foreign_callee_name(&root_use_source, owner_name, &own_crates)
+        file_imports_foreign_callee_name_in_test_file(
+            &root_use_source,
+            owner_name,
+            &own_crates,
+            integration_test_root(index, &test.file),
+            &local_module_names,
+            &inline_local_module_names,
+        )
     };
     TestFileRootBinding::Imported {
         rival_when_unsettled,
@@ -242,6 +242,24 @@ fn root_level_non_mod_item_source(root: &ast::SourceFile) -> String {
 }
 
 /// Top-level `const` / `static` items in the test-file root module only.
+fn local_module_names_in_file(root: &ast::SourceFile) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut all = BTreeSet::new();
+    let mut inline = BTreeSet::new();
+    for item in root.items() {
+        let ast::Item::Module(module) = item else {
+            continue;
+        };
+        let Some(name) = module.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        all.insert(name.clone());
+        if module.item_list().is_some() {
+            inline.insert(name);
+        }
+    }
+    (all, inline)
+}
+
 fn module_level_item_binds_owner_name(file: &ast::SourceFile, owner_name: &str) -> bool {
     let names_owner = |name: Option<ast::Name>| name.is_some_and(|name| name.text() == owner_name);
     file.items().any(|item| match item {
