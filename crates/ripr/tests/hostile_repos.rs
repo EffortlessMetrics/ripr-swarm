@@ -976,13 +976,13 @@ fn fifo_perl_test_files_do_not_block_doctor() -> Result<(), String> {
         .iter()
         .filter_map(|value| value.as_str())
         .collect();
-    if !names.iter().any(|name| *name == "Test::More") {
+    if !names.contains(&"Test::More") {
         return Err(format!(
             "expected Test::More among perl frameworks, got {names:?}\n{}",
             ran.stdout
         ));
     }
-    if !names.iter().any(|name| *name == "Test2::V0") {
+    if !names.contains(&"Test2::V0") {
         return Err(format!(
             "expected Test2::V0 among perl frameworks, got {names:?}\n{}",
             ran.stdout
