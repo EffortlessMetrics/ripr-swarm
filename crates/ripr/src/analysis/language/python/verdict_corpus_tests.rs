@@ -3324,7 +3324,21 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             "        self.retries = retries\n",
             "        self.retries = retries\n        fixer = self.normalize\n        fixer()\n",
         );
+    // A default runs while the base body runs and can bind a hook there
+    // (#19895 review): an assignment expression in it installs `__new__`,
+    // which can skip `__init__` for the boundary input. Any default or
+    // computed annotation abstains.
+    let base_default_hook = based.replace(
+        "def normalize(self):",
+        "def normalize(self, allocator=(__new__ := staticmethod(object.__new__))):",
+    );
+    let base_annotation_hook = based.replace(
+        "def normalize(self):",
+        "def normalize(self) -> (__new__ := staticmethod(object.__new__)):",
+    );
     for case in [
+        &base_default_hook,
+        &base_annotation_hook,
         &base_hook,
         &base_subclass_hook,
         &base_decorated,
@@ -3417,6 +3431,8 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (multiline_field.as_str(), 12),
         (setattr_hook.as_str(), 4),
         (base_hook.as_str(), 9),
+        (base_default_hook.as_str(), 9),
+        (base_annotation_hook.as_str(), 9),
         (base_subclass_hook.as_str(), 9),
         (base_decorated.as_str(), 10),
         (base_attribute.as_str(), 11),
