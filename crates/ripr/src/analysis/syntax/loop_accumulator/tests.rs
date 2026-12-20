@@ -227,6 +227,16 @@ fn integer_literal_value_rejects_computed_or_non_decimal_tokens() {
     assert_eq!(integer_literal_value("1_000"), Some(1_000));
 }
 
+#[test]
+fn loop_header_range_probe_expression_matches_only_range_iterables() {
+    assert!(is_loop_header_range_probe_expression("0..n"));
+    assert!(is_loop_header_range_probe_expression("1..=n"));
+    assert!(!is_loop_header_range_probe_expression(
+        "xs.iter().copied().find(|x| x % 2 == 0)"
+    ));
+    assert!(!is_loop_header_range_probe_expression("acc + 1"));
+}
+
 const SUM_TO_RANGE: &str = "fn sum_to(n: u32) -> u32 {
     let mut acc = 0;
     for i in 1..=n {

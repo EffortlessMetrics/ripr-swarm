@@ -16,7 +16,8 @@ use crate::analysis::canonical_gap::{
     canonical_gap_identity, probe_id_names_seam, producer_gap_id_names_seam,
 };
 use crate::analysis::repair_route::{
-    RepairPacketIneligibility, humanize_evidence, repair_packet_eligibility,
+    RepairPacketIneligibility, humanize_evidence, loop_header_range_bound_probe,
+    repair_packet_eligibility,
 };
 use crate::analysis::test_stub::{
     SAME_BOUNDARY_OUTPUT_GUIDANCE, TestStubRefusal, rust_test_stub_for_selected_classified_seam,
@@ -1354,9 +1355,15 @@ pub(crate) fn resolve_repair_start_with_progress(
         && gripped_on_change > 0
         && open_on_change == 0
         && candidates.is_empty();
+    let loop_range_only_on_change = matches!(scope, Some(ChangeScope::TouchesSeams(_)))
+        && classified
+            .iter()
+            .filter(|entry| !off_change(entry))
+            .all(|entry| loop_header_range_bound_probe(entry))
+        && classified.iter().any(|entry| !off_change(entry));
     let mut change = if all_changed_checked {
         NoEligibleChange::AlreadyChecked
-    } else if matches!(scope, Some(ChangeScope::TouchesNoSeam(_))) {
+    } else if matches!(scope, Some(ChangeScope::TouchesNoSeam(_))) || loop_range_only_on_change {
         NoEligibleChange::NoRepairableCode
     } else if matches!(scope, Some(ChangeScope::TouchesSeams(_))) && open_on_change > 0 {
         NoEligibleChange::OpenOnChange
@@ -1374,16 +1381,18 @@ pub(crate) fn resolve_repair_start_with_progress(
                 .map(|(_, reason)| reason),
         );
     } else {
-        for (reason, label, count, hints_differ) in blocked_groups {
-            let mut text = format!("{label}: {reason}");
-            if count > 1 {
-                text.push_str(&format!(" (and {} other gaps in the same state", count - 1));
-                if hints_differ {
-                    text.push_str("; the next step may differ for them, see `ripr check`");
+        if !loop_range_only_on_change {
+            for (reason, label, count, hints_differ) in blocked_groups {
+                let mut text = format!("{label}: {reason}");
+                if count > 1 {
+                    text.push_str(&format!(" (and {} other gaps in the same state", count - 1));
+                    if hints_differ {
+                        text.push_str("; the next step may differ for them, see `ripr check`");
+                    }
+                    text.push(')');
                 }
-                text.push(')');
+                changed_reasons.push(text);
             }
-            changed_reasons.push(text);
         }
         let mut gripped_off_change = 0usize;
         let mut gripped_other_check = 0usize;
@@ -1463,8 +1472,14 @@ pub(crate) fn resolve_repair_start_with_progress(
         }
         // A change on lines with no repairable code says so first, even when
         // no repairable spot elsewhere carries that lead (#11111 burn-down).
-        if eligible_off_change == 0
-            && let Some(ChangeScope::TouchesNoSeam(lines)) = &scope
+        if (eligible_off_change == 0 || loop_range_only_on_change)
+            && let Some(lines) = scope.as_ref().and_then(|scope| match scope {
+                ChangeScope::TouchesNoSeam(lines) => Some(lines.clone()),
+                ChangeScope::TouchesSeams(files) if loop_range_only_on_change => {
+                    changed_rust_production_lines(files)
+                }
+                _ => None,
+            })
         {
             lead_reasons.insert(
                 0,
@@ -1584,6 +1599,9 @@ pub(crate) fn resolve_repair_start_with_progress(
             candidates = kept;
             change = change_after_closure(change, !candidates.is_empty(), left_open, before > 0);
         }
+    }
+    if loop_range_only_on_change {
+        change = NoEligibleChange::NoRepairableCode;
     }
     if change == NoEligibleChange::AlreadyChecked && !all_changed_checked && gripped_on_change > 0 {
         // Check's closure found every changed candidate already noticed, so

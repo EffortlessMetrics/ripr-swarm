@@ -641,6 +641,25 @@ pub(crate) fn integer_literal_value(text: &str) -> Option<i128> {
     Some(if negative { -value } else { value })
 }
 
+/// Whether a seam expression is the iterable range of a counted `for` loop
+/// header (RIPR-SPEC-0370). Method chains and call sites are excluded.
+pub(crate) fn is_loop_header_range_probe_expression(expression: &str) -> bool {
+    let text = expression.trim();
+    let Some(pos) = text.find("..") else {
+        return false;
+    };
+    if text.contains('(') {
+        return false;
+    }
+    if text[..pos].contains('.') {
+        return false;
+    }
+    let after = text[pos + 2..]
+        .strip_prefix('=')
+        .unwrap_or(&text[pos + 2..]);
+    !after.contains('.')
+}
+
 /// The range-bound owner on `changed_line` when the owner has the shape.
 pub(crate) fn loop_range_bound_at(body: &str, changed_line: usize) -> Option<LoopRangeBound> {
     let parse = super::parse_clean_source_file(body)?;
