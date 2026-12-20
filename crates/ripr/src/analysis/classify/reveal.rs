@@ -6034,6 +6034,12 @@ fn analyze_related_assertions(
                     || wrapper_pinned
                     || projected_boolean_observer
                     || (return_admission.primitive_bool_projected_result_identity)(test, assertion)
+                    // #16227 joined with the #12010 identity gate: the
+                    // self-copy authority is established from the owner (its
+                    // single push into the `&mut Vec<f64>` parameter the test
+                    // passes and then compares), so an assertion it admits
+                    // is bound to the owner's effect, not to a coincidence.
+                    || (return_admission.self_copy_comparison_admitted)(test, assertion)
                     || (matches!(probe.family, ProbeFamily::Predicate)
                         && (return_admission.wrapper_return_pin)(test, assertion))
                     || implicit_observer == Some(true)
