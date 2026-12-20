@@ -9540,7 +9540,8 @@ fn method_return_initializer_names_type(
 /// that is read: a declared item of that name, or a `use` whose bound name
 /// (its `as` name, else its last segment) is the name and which did not
 /// resolve to the trait. A `use` in a nested block, a path into another file
-/// or crate, a re-export and any other glob are not read.
+/// or crate, a re-export and any other glob are not read; a second glob
+/// beside `use super::*;` refuses the pass to the parent.
 fn factory_trait_in_scope(index: &RustIndex, test: &TestSummary, trait_leaf: &str) -> bool {
     if file_imports_name_from_external_crate(index, &test.file, trait_leaf) {
         return false;
@@ -9612,6 +9613,7 @@ fn trait_scope_reading(
     let mut established = false;
     let mut bound_otherwise = false;
     let mut parent_glob = false;
+    let mut other_glob = false;
     for child in scope.children() {
         let gated = has_cfg_attribute(&child);
         let Some(item) = ast::Use::cast(child.clone()) else {
@@ -9643,6 +9645,11 @@ fn trait_scope_reading(
             }
             continue;
         }
+        other_glob |= item
+            .syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .any(|tree| tree.star_token().is_some());
         for tree in item
             .syntax()
             .descendants()
@@ -9675,6 +9682,11 @@ fn trait_scope_reading(
         TraitScope::Refused
     } else if established {
         TraitScope::Established
+    } else if parent_glob && other_glob {
+        // Another glob in the scope may bind the name to a different item,
+        // and then neither glob supplies it: the parent's trait is not
+        // established through this scope.
+        TraitScope::Refused
     } else {
         TraitScope::Open { parent_glob }
     }

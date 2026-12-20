@@ -25,11 +25,15 @@ const TYPED_CALL: &str = "let mut b = BytesMut::with_capacity(8); b.advance_mut(
 /// A parser-backed index of `production` followed by one test whose body
 /// is `test_body`, so containers and symbol ids are the pipeline's own.
 fn parsed_index(production: &str, test_body: &str) -> Result<RustIndex, String> {
-    let source = format!(
+    parsed_source(&format!(
         "{production}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{ {test_body} }}\n}}\n"
-    );
+    ))
+}
+
+/// An index over one `src/lib.rs` holding `source` as written.
+fn parsed_source(source: &str) -> Result<RustIndex, String> {
     let path = Path::new("src/lib.rs");
-    let facts = RaRustSyntaxAdapter.summarize_file(path, &source)?;
+    let facts = RaRustSyntaxAdapter.summarize_file(path, source)?;
     let mut index = RustIndex::default();
     index.extend_tests(facts.tests.iter().cloned());
     index.extend_functions(facts.functions.iter().cloned());
@@ -40,7 +44,11 @@ fn parsed_index(production: &str, test_body: &str) -> Result<RustIndex, String> 
 /// Whether `ripr check`'s owner-call relation credits the one test as a
 /// direct call of the one function whose symbol id ends in `owner_suffix`.
 fn direct(production: &str, owner_suffix: &str, test_body: &str) -> Result<bool, String> {
-    let index = parsed_index(production, test_body)?;
+    direct_in(&parsed_index(production, test_body)?, owner_suffix)
+}
+
+/// [`direct`] over an index whose one test module is written by the caller.
+fn direct_in(index: &RustIndex, owner_suffix: &str) -> Result<bool, String> {
     let functions = index.functions();
     let mut owners = functions
         .iter()
@@ -55,7 +63,7 @@ fn direct(production: &str, owner_suffix: &str, test_body: &str) -> Result<bool,
     if !test.body.contains(owner.name.as_str()) {
         return Err(format!("the test body names `{}`", owner.name));
     }
-    Ok(owner_call_is_direct(test, owner, &index))
+    Ok(owner_call_is_direct(test, owner, index))
 }
 
 /// A receiver built by an indexed associated function that returns the
@@ -1246,6 +1254,22 @@ fn a_trait_factory_needs_its_impl_compiled_and_its_trait_in_scope() -> Result<()
     // A rename of the trait itself, in a nested list, still establishes it.
     let renamed = format!("use super::extension::{{BufMut as B}}; {body}");
     assert!(direct(&out_of_scope, CONCRETE_STORE_OWNER, &renamed)?);
+
+    // Fifth review row (probe h15b). A second glob in the scope that passes
+    // the parent's names through may bind the name to another item; the
+    // trait is then not established through `use super::*;`, in either
+    // order of the two globs.
+    for globs in [
+        "use super::other::*;\n    use super::*;",
+        "use super::*;\n    use super::other::*;",
+        "use super::{other::*, *};",
+    ] {
+        let two_globs = parsed_source(&format!(
+            "{root}pub mod other {{\n    pub struct BufMut;\n}}\n\
+             #[cfg(test)]\nmod tests {{\n    {globs}\n    #[test]\n    fn t() {{ {body} }}\n}}\n"
+        ))?;
+        assert!(!direct_in(&two_globs, CONCRETE_STORE_OWNER)?, "{globs}");
+    }
     Ok(())
 }
 
