@@ -3562,13 +3562,8 @@ fn plant_fifo(path: &std::path::Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| format!("mkdir: {err}"))?;
     }
-    let made = std::process::Command::new("mkfifo")
-        .arg(path)
-        .status()
-        .map_err(|err| format!("spawn mkfifo: {err}"))?;
-    if !made.success() {
-        return Err(format!("mkfifo {} failed: {made}", path.display()));
-    }
+    nix::unistd::mkfifo(path, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|err| format!("mkfifo {} failed: {err}", path.display()))?;
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_fifo() => Ok(()),
         other => Err(format!("{} is not a FIFO: {other:?}", path.display())),
