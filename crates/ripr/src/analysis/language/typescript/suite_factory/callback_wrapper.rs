@@ -1,5 +1,5 @@
 use super::super::owners::binding_identifier_name;
-use super::{factory_call, span_text, word_occurrences};
+use super::{factory_call, span_text};
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, BindingIdentifier, CallExpression, Expression,
     FormalParameters, Function, FunctionBody, IdentifierReference, ImportDeclarationSpecifier,
@@ -333,12 +333,18 @@ fn expand_call<'a>(
         if matches!(body, Argument::FunctionExpression(function) if function.generator) {
             return None;
         }
-        let body = span_text(source, body.span())?;
-        if !callees(test, register_param)
-            || word_occurrences(&body, register_param).next().is_some()
-        {
+        if !callees(test, register_param) {
             return None;
         }
+        let mut capture = ReferencesName {
+            name: register_param,
+            found: false,
+        };
+        capture.visit_argument(body);
+        if capture.found {
+            return None;
+        }
+        let body = span_text(source, body.span())?;
         text.push_str(&format!(
             "{runner}({}, {body});\n",
             span_text(source, title.span)?
@@ -373,6 +379,17 @@ fn sole_call<'s, 'a>(stmts: &'s [Statement<'a>]) -> Option<&'s CallExpression<'a
 
 fn callees(call: &CallExpression<'_>, name: &str) -> bool {
     matches!(&call.callee, Expression::Identifier(callee) if callee.name == name)
+}
+
+struct ReferencesName<'a> {
+    name: &'a str,
+    found: bool,
+}
+
+impl<'a> Visit<'a> for ReferencesName<'a> {
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.found |= id.name == self.name;
+    }
 }
 
 fn forwarding_runner<'a>(

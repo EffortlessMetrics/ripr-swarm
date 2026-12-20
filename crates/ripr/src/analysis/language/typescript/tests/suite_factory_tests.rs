@@ -417,6 +417,21 @@ fn callback_parameter_wrappers_require_active_body_forwarding() -> Result<(), St
 const SNAPSHOT_FACTORY: &str = "import { sumAll } from '../src/sum';\n\nfunction runSuite(name: string, impl: (values: number[]) => number) {\n  describe(name, () => {\n    test('adds', () => {\n      expect(impl([2, 3, 4])).toMatchSnapshot();\n    });\n  });\n}\n";
 
 #[test]
+fn callback_runner_name_in_test_data_is_not_a_capture() -> Result<(), String> {
+    let source = format!(
+        "{CALLBACK_HEADER}{CALLBACK_WRAPPER}describe('suite', it => {{ it('wrapped', () => {{ /* it */ expect(String(sumAll([9]))).toBe('it works'); }}); }});"
+    );
+    let got = pipeline("wrapper-runner-name-in-data", &source, &[])?;
+    assert_eq!(got.tests.len(), 1);
+    assert_eq!(got.tests[0].assertions.len(), 1);
+    assert!(got.tests[0].body_text.contains("'it works'"));
+    let captured = source.replace("sumAll([9])", "sumAll([9]) + String(it)");
+    let got = pipeline("wrapper-runner-captured", &captured, &[])?;
+    assert!(got.tests.is_empty());
+    Ok(())
+}
+
+#[test]
 fn each_call_of_a_suite_factory_earns_its_own_committed_snapshot() -> Result<(), String> {
     let snapshots = [("a adds 1", "9"), ("b adds 1", "9")];
     let two = format!("{SNAPSHOT_FACTORY}runSuite('a', sumAll);\nrunSuite('b', sumAll);\n");
