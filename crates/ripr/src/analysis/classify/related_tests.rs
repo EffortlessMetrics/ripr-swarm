@@ -10252,7 +10252,8 @@ fn container_declares_ungated_trait(container: &SyntaxNode, trait_leaf: &str) ->
 }
 
 /// The path segments a leaf use tree names, with the prefix of every
-/// enclosing `{..}` list, outermost first. `None` when a part has no path.
+/// enclosing `{..}` list, outermost first. A brace-only group contributes no
+/// prefix; `None` means a leaf or path-bearing group itself is unreadable.
 fn use_tree_segments(tree: &ast::UseTree) -> Option<Vec<String>> {
     let mut trees: Vec<ast::UseTree> = tree
         .syntax()
@@ -10262,11 +10263,14 @@ fn use_tree_segments(tree: &ast::UseTree) -> Option<Vec<String>> {
     trees.reverse();
     let mut segments = Vec::new();
     for part in trees {
-        segments.extend(
-            part.path()?
-                .segments()
-                .map(|segment| segment.syntax().text().to_string()),
-        );
+        if let Some(path) = part.path() {
+            segments.extend(
+                path.segments()
+                    .map(|segment| segment.syntax().text().to_string()),
+            );
+        } else if part.use_tree_list().is_none() {
+            return None;
+        }
     }
     Some(segments)
 }

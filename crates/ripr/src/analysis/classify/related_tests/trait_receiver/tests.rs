@@ -1994,6 +1994,36 @@ fn nested_main_and_lib_module_files_use_their_stem_directories() -> Result<(), S
     Ok(())
 }
 
+/// A brace-only grouped import has no path segment of its own. When it does
+/// not bind the trait's name, it must not block a plain trait re-export.
+#[test]
+fn an_unrelated_brace_only_import_does_not_block_a_trait_reexport() -> Result<(), String> {
+    let lib = concrete_store_all_fixture();
+    let trait_decl = "pub trait BufMut {\nfn advance_mut(&mut self, cnt: usize);\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n}\n";
+    let bufmut_impl = "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n";
+    let moved = lib.replacen(trait_decl, "", 1).replacen(bufmut_impl, "", 1);
+    assert_eq!(
+        moved.len() + trait_decl.len() + bufmut_impl.len(),
+        lib.len()
+    );
+    let by_path = moved.replace("BufMut", "buf::BufMut");
+    let module = format!("use super::{{BytesMut, Writer}};\n{trait_decl}{bufmut_impl}");
+    let root = format!("use {{std::fmt}};\npub mod buf;\npub use crate::buf::BufMut;\n{by_path}");
+    let test = integration_test("use bytes::{BufMut, BytesMut, StoreAll};");
+    assert!(direct_in(
+        &parsed_package(
+            &[
+                ("src/lib.rs", &root),
+                ("src/buf.rs", &module),
+                ("tests/test_writer.rs", &test),
+            ],
+            "bytes",
+        )?,
+        CONCRETE_STORE_OWNER,
+    )?);
+    Ok(())
+}
+
 /// Repair-required review on #19557: the real factory is
 /// `#[cfg(feature = "std")] fn writer` and its test file is
 /// `#![cfg(feature = "std")]`. A test that states the same single feature
