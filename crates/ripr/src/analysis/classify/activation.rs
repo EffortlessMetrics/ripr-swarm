@@ -2415,7 +2415,7 @@ fn decode_literal_escapes(inner: &str, delimiter: char) -> Option<String> {
 
 /// The two top-level operands of a `assert_eq!(left, right, ..)` text, split
 /// on commas outside every string, char literal and bracket.
-fn assert_eq_operands(text: &str) -> Option<(String, String)> {
+pub(in crate::analysis) fn assert_eq_operands(text: &str) -> Option<(String, String)> {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
     let open = masked.find("!(")? + 1;
     let mut depth = 0_usize;

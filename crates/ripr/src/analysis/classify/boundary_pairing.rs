@@ -439,6 +439,7 @@ fn test_pairs_boundary_input_with_oracle(
         );
         if !assertion_admitted(test, assertion)
             || !(assertion_is_discriminating(assertion) || owner_pinned(test, assertion))
+            || assert_eq_compares_two_owner_calls(&operands, owner)
         {
             return false;
         }
@@ -470,9 +471,6 @@ fn test_pairs_boundary_input_with_oracle(
                 );
         }
         let resolve_text = boundary_call.text.as_str();
-        let call_arguments = owner_call_sites(&boundary_call.text, owner)
-            .into_iter()
-            .next();
         let activation_pairs_boundary = single_owner_call_in_assertion(assertion, owner, test)
             && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
             && line_owner_call_count(test, site_line, owner) <= 1
@@ -482,11 +480,11 @@ fn test_pairs_boundary_input_with_oracle(
                 assertion,
                 &boundary_call,
             )
-            && !call_arguments.is_some_and(|arguments| {
-                arguments
-                    .iter()
-                    .any(|argument| argument_is_computed_activation_shape(argument))
-            });
+            && owner_call_sites(&boundary_call.text, owner)
+                .first()
+                .is_some_and(|arguments| {
+                    activation_arguments_admit_line_fallback(probe, owner, arguments)
+                });
         activation_pairs_boundary
             || (calls_resolve(resolve_text, boundary_call.line)
                 && assertion_observes_boundary_owner_call(
@@ -1258,6 +1256,22 @@ fn single_owner_call_in_assertion(
         )
 }
 
+/// `assert_eq!(owner(..), owner(..))` without a literal/identifier discriminant
+/// on the owner's result is not an owner-return pin (#19887).
+fn assert_eq_compares_two_owner_calls(operands: &str, owner: &FunctionSummary) -> bool {
+    let Some((left, right)) = super::activation::assert_eq_operands(operands) else {
+        return false;
+    };
+    let owner_call = format!("{}(", owner.name);
+    let operand_is_sole_owner_call = |operand: &str| {
+        let operand = operand.trim();
+        operand.starts_with(&owner_call)
+            && owner_call_sites(operand, owner).len() == 1
+            && free_owner_calls_in_text(operand, owner) == 1
+    };
+    operand_is_sole_owner_call(&left) && operand_is_sole_owner_call(&right)
+}
+
 fn activation_fact_line_pairs_call(fact_line: usize, call: &CallFact) -> bool {
     if fact_line == call.line {
         return true;
@@ -1378,13 +1392,38 @@ fn assertion_observes_boundary_owner_call(
     // to the owner call's physical line.
     lists.is_empty()
         && line_activation_fallback
-        && !owner_call_sites(&boundary_call.text, owner)
+        && owner_call_sites(&boundary_call.text, owner)
             .first()
             .is_some_and(|arguments| {
-                arguments
-                    .iter()
-                    .any(|argument| argument_is_computed_activation_shape(argument))
+                activation_arguments_admit_line_fallback(probe, owner, arguments)
             })
+}
+
+fn activation_arguments_admit_line_fallback(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    arguments: &[String],
+) -> bool {
+    if arguments.is_empty()
+        || arguments
+            .iter()
+            .any(|argument| argument_is_computed_activation_shape(argument))
+    {
+        return false;
+    }
+    if owner_call_arguments_admit_activation_fallback(probe, owner, arguments) {
+        return true;
+    }
+    // Wrapped calls can carry non-boundary trailing parameters (`&mut out`)
+    // that must not block line-level fallback for the first argument (#19887).
+    arguments.first().is_some_and(|argument| {
+        argument_is_activation_fallback_shape(argument)
+            && owner_call_arguments_admit_activation_fallback(
+                probe,
+                owner,
+                std::slice::from_ref(argument),
+            )
+    })
 }
 
 /// Argument lists of the free-owner calls that an assertion on `line`
@@ -2359,7 +2398,11 @@ fn argument_is_computed_activation_shape(argument: &str) -> bool {
         return false;
     }
     let masked = crate::analysis::extract::mask_comments_and_strings(argument);
-    masked.contains(['*', '/', '+', '%'])
+    let trimmed = masked.trim();
+    if trimmed.starts_with("if ") || trimmed.contains(" else ") {
+        return true;
+    }
+    masked.contains(['*', '/', '+', '%', '-'])
         && masked
             .bytes()
             .any(|byte| byte.is_ascii_digit() || byte == b'(')

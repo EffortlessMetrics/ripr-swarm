@@ -354,17 +354,20 @@ fn buried_if_expression_does_not_pair_via_activation_equality() {
 fn subtraction_from_boundary_literal_does_not_pair() {
     let probe = predicate_probe("input >= 10");
     let owner = gate_owner();
-    let subtracted = test_summary(
+    let mut subtracted = test_summary(
         "subtracted",
         "let offset = 1;\nassert_eq!(gate(10-offset), false);",
         vec![call("gate", "assert_eq!(gate(10-offset), false);")],
         vec![exact("assert_eq!(gate(10-offset), false);")],
         &["10", "1"],
     );
+    subtracted.calls[0].line = 2;
+    subtracted.assertions[0].line = 2;
+    subtracted.end_line = 3;
     let activation = ActivationEvidence {
         observed_values: vec![ValueFact {
             file: None,
-            line: 1,
+            line: 2,
             text: "assert_eq!(gate(10-offset), false); | first scalar".to_string(),
             value: "input == 10".to_string(),
             context: ValueContext::FunctionArgument,
@@ -2862,7 +2865,7 @@ fn malformed_byte_string_literals_do_not_panic() {
 fn diagnostic_arguments_mentioning_owner_do_not_count_as_pairing_operands() {
     let probe = predicate_probe("input >= 10");
     let owner = gate_owner();
-    let line = "assert_eq!(gate(50), true, \"msg {:?}\", gate(10));";
+    let line = "assert_eq!(gate(10), true, \"msg {:?}\", gate(50));";
     let test = test_summary(
         "diag",
         line,
@@ -2870,18 +2873,13 @@ fn diagnostic_arguments_mentioning_owner_do_not_count_as_pairing_operands() {
         vec![exact(line)],
         &["10", "50"],
     );
-    let activation = ActivationEvidence {
-        observed_values: vec![ValueFact {
-            file: None,
-            line: 1,
-            text: String::new(),
-            value: "input == 10".to_string(),
-            context: ValueContext::FunctionArgument,
-        }],
-        missing_discriminators: Vec::new(),
-    };
     assert!(
-        pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+        pairing_with_admitted_oracles(
+            &probe,
+            Some(&owner),
+            &[&test],
+            &ActivationEvidence::default(),
+        ),
         "boundary call in the compared operand still pairs"
     );
     let boundary_only_in_diag = test_summary(
@@ -2896,7 +2894,7 @@ fn diagnostic_arguments_mentioning_owner_do_not_count_as_pairing_operands() {
             &probe,
             Some(&owner),
             &[&boundary_only_in_diag],
-            &activation,
+            &ActivationEvidence::default(),
         ),
         "an owner call only in a diagnostic argument must not pair"
     );
@@ -3115,22 +3113,18 @@ fn wrapped_owner_call_assertions_pair_with_boundary_facts_on_continuation_lines(
 fn wrapped_assertion_without_owner_result_pin_stays_unpaired() {
     let probe = predicate_probe("input >= 10");
     let owner = gate_owner();
-    let body = "assert_eq!(gate(10), true);\nassert_eq!(\n    gate(9),\n    gate(10)\n);";
+    let body = "assert_eq!(\n    gate(9),\n    gate(10)\n);";
+    let mut odd_call = call("gate", "gate(9)");
+    odd_call.line = 3;
     let mut test = test_summary(
         "both_calls",
         body,
-        vec![
-            call("gate", "assert_eq!(gate(10), true);"),
-            call("gate", "gate(9)"),
-        ],
-        vec![
-            exact("assert_eq!(gate(10), true);"),
-            exact("assert_eq!(\n    gate(9),\n    gate(10)\n);"),
-        ],
+        vec![odd_call],
+        vec![exact("assert_eq!(\n    gate(9),\n    gate(10)\n);")],
         &["9", "10"],
     );
-    test.assertions[1].line = 3;
-    test.end_line = 6;
+    test.assertions[0].line = 2;
+    test.end_line = 5;
     assert!(
         !pairing_with_admitted_oracles(
             &probe,
@@ -3146,19 +3140,16 @@ fn wrapped_assertion_without_owner_result_pin_stays_unpaired() {
 fn wrapped_assertions_on_a_different_call_stay_unpaired() {
     let probe = predicate_probe("input >= 10");
     let owner = gate_owner();
-    let body = "assert_eq!(gate(10), true);\nassert_eq!(\n    other(9),\n    true\n);";
+    let body = "assert_eq!(\n    other(9),\n    true\n);";
     let mut test = test_summary(
         "other_call",
         body,
-        vec![call("gate", "assert_eq!(gate(10), true);")],
-        vec![
-            exact("assert_eq!(gate(10), true);"),
-            exact("assert_eq!(\n    other(9),\n    true\n);"),
-        ],
-        &["10"],
+        vec![],
+        vec![exact("assert_eq!(\n    other(9),\n    true\n);")],
+        &["9"],
     );
-    test.assertions[1].line = 3;
-    test.end_line = 6;
+    test.assertions[0].line = 2;
+    test.end_line = 5;
     assert!(
         !pairing_with_admitted_oracles(
             &probe,
