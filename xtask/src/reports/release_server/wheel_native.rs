@@ -6,14 +6,13 @@
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use zip::{CompressionMethod, DateTime, System, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
 use super::npm_native::{self, promote_pair, verify_notices, verify_qualification};
-use super::{hex_lower, payload, producer, sha256_file};
+use super::{hex_lower, payload, producer, sha256_file, unique_dir_suffix};
 use crate::policy::distribution::{
     DistributionContract, load_distribution_contract, pep440_version,
 };
@@ -573,14 +572,7 @@ pub(super) fn produce(
     )?;
     verify_qualification(&build_bytes, &expected_qualification)?;
     fs::create_dir_all(out_dir).map_err(|e| format!("create output directory: {e}"))?;
-    let staging = out_dir.join(format!(
-        ".wheel-native-{}-{}",
-        std::process::id(),
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-    ));
+    let staging = out_dir.join(format!(".wheel-native-{}", unique_dir_suffix()?));
     fs::create_dir(&staging).map_err(|e| format!("create wheel staging directory: {e}"))?;
     let result = (|| {
         let wheel = staging.join(&wheel_plan.filename);
@@ -648,14 +640,8 @@ mod tests {
     use crate::policy::distribution::parse_distribution_contract;
 
     fn temp_root(label: &str) -> Result<std::path::PathBuf, String> {
-        let root = std::env::temp_dir().join(format!(
-            "ripr-wheel-{label}-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|e| e.to_string())?
-                .as_nanos()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("ripr-wheel-{label}-{}", unique_dir_suffix()?));
         fs::create_dir(&root).map_err(|e| e.to_string())?;
         Ok(root)
     }
