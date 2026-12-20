@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0027"
 tests = [
   "crates/ripr/src/analysis/language/typescript/predicate_activation_tests.rs::numeric_kind_gates_only_strict_equality_boundary_witnesses",
   "crates/ripr/src/analysis/language/typescript/predicate_activation_tests.rs::constant_mediated_numeric_kind_gates_strict_boundary_witnesses",
+  "crates/ripr/src/analysis/language/typescript/predicate_activation_tests.rs::equality_witness_literals_reach_both_ends_without_a_discriminator",
 ]
 fixtures = [
   "fixtures/typescript_bigint_strict_boundary",
@@ -16,6 +17,7 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier/changed_constant.rs",
   "crates/ripr/src/analysis/language/typescript/probe_shape.rs",
 ]
 

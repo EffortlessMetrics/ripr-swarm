@@ -227,11 +227,16 @@ fn changed_constant_kind(
     }
     if matches!(new_operator, "===" | "!==" | "==" | "!=") {
         // Equality: the old and the new value each take one comparison one
-        // way and the other the other way.
+        // way and the other the other way. The new constant is one concrete
+        // discriminating input the repair packet may name when it is a safe
+        // integer; the row reader still treats the old constant as a witness
+        // through `witness_literals` rather than as a miss.
+        let fact_value =
+            plain_integer(&new_constant).filter(|value| is_safe_number_integer(*value));
         return Some(TsChangedConstant::Discriminated {
             boundary_text: format!("{subject} == {new_constant}"),
             witness_literals: vec![new_constant, old_constant],
-            fact_value: None,
+            fact_value,
         });
     }
     let (Some(old_value), Some(new_value)) =

@@ -291,7 +291,36 @@ fn evaluate_negation(
     equality_negation: bool,
 ) -> Result<Evaluated, String> {
     let root = ts_unique_tempdir("predicate-activation")?;
-    let result = evaluate_in(&root, change, test_source, expect_fact, equality_negation);
+    let result = evaluate_in(
+        &root,
+        change,
+        test_source,
+        expect_fact,
+        equality_negation,
+        None,
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// [`evaluate`] with constant-only equality witness literals supplied, as
+/// the production classifier does after reading the removed and added
+/// comparison constants (#18978).
+fn evaluate_with_witness_literals(
+    change: &Change,
+    test_source: &str,
+    expect_fact: bool,
+    witness_literals: &[String],
+) -> Result<Evaluated, String> {
+    let root = ts_unique_tempdir("predicate-activation-witnesses")?;
+    let result = evaluate_in(
+        &root,
+        change,
+        test_source,
+        expect_fact,
+        false,
+        Some(witness_literals),
+    );
     let _ = std::fs::remove_dir_all(&root);
     result
 }
@@ -304,6 +333,7 @@ fn evaluate_in(
     test_source: &str,
     expect_fact: bool,
     equality_negation: bool,
+    witness_literals: Option<&[String]>,
 ) -> Result<Evaluated, String> {
     std::fs::create_dir_all(root.join("src")).map_err(|err| format!("mkdir src: {err}"))?;
     std::fs::write(root.join(OWNER_FILE), OWNER_SOURCE)
@@ -355,7 +385,7 @@ fn evaluate_in(
         pin_facts: None,
         equality_negation,
         reexport_index: None,
-        witness_literals: None,
+        witness_literals,
     };
     let activations: Vec<TypeScriptPredicateActivation> = candidates
         .iter()
@@ -1174,6 +1204,44 @@ fn boundary_input_without_discriminator_is_reached_not_missed() -> Result<(), St
         );
         assert!(!evaluated.witnessed, "{body}");
     }
+    Ok(())
+}
+
+/// A constant-only equality edit has two discriminating literal ends. The
+/// boundary-input fact names the new end for the repair packet, while the
+/// row reader still recognizes a weakly observed input at the old end; a
+/// wrong-kind strict BigInt input remains unread rather than reached.
+#[test]
+fn equality_witness_literals_reach_both_ends_without_a_discriminator() -> Result<(), String> {
+    let literals = vec!["4".to_string(), "5".to_string()];
+    for (name, argument) in [
+        ("weak new equality end", "4"),
+        ("weak old equality end", "5"),
+    ] {
+        let source = one_test(
+            name,
+            IMPORT_NUMERIC_PICKS,
+            &format!("  expect(strictPick({argument})).toBeTruthy();"),
+        );
+        let evaluated = evaluate_with_witness_literals(&STRICT_PICK, &source, true, &literals)?;
+        assert_eq!(evaluated.row(name)?.1, R::DirectOwnerCall, "{name}");
+        assert_eq!(
+            evaluated.activation(name)?,
+            A::ReachedWithoutDiscriminator,
+            "{name}"
+        );
+    }
+
+    let bigint = one_test(
+        "weak bigint strict kind control",
+        IMPORT_NUMERIC_PICKS,
+        "  expect(strictPick(4n)).toBeTruthy();",
+    );
+    let evaluated = evaluate_with_witness_literals(&STRICT_PICK, &bigint, true, &literals)?;
+    assert_eq!(
+        evaluated.activation("weak bigint strict kind control")?,
+        A::Unresolved
+    );
     Ok(())
 }
 

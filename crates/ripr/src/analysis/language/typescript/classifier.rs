@@ -5318,6 +5318,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
     }
     row_boundary_input_activation(
         boundary_fact,
+        witness_literals,
         owner,
         candidate,
         sibling_tests,
@@ -5754,6 +5755,7 @@ pub(crate) fn ts_loop_bound_witnessed(
 /// Anything else the fact cannot read leaves the row unresolved.
 fn row_boundary_input_activation(
     boundary_fact: Option<&TypeScriptBoundaryFact>,
+    witness_literals: Option<&[String]>,
     owner: &TypeScriptOwner,
     candidate: &TypeScriptRelatedCandidate<'_>,
     sibling_tests: &[TypeScriptTest],
@@ -5792,7 +5794,9 @@ fn row_boundary_input_activation(
         for arguments in owner_call_arguments(callback, name, owner_receivers) {
             let arguments =
                 substitute_constant_arguments(arguments, test, owner, alias_map, workspace_root);
-            if fact.call_hits_boundary(&arguments) == Some(true) {
+            if call_hits_boundary_or_witness_literal(fact, &arguments, witness_literals)
+                == Some(true)
+            {
                 return TypeScriptPredicateActivation::ReachedWithoutDiscriminator;
             }
         }
@@ -5889,7 +5893,7 @@ fn row_boundary_input_activation(
         {
             return unresolved;
         }
-        match fact.call_hits_boundary(&arguments) {
+        match call_hits_boundary_or_witness_literal(fact, &arguments, witness_literals) {
             Some(true) => return TypeScriptPredicateActivation::ReachedWithoutDiscriminator,
             Some(false) => {}
             None => every_call_missed = false,
@@ -5900,6 +5904,36 @@ fn row_boundary_input_activation(
     } else {
         unresolved
     }
+}
+
+/// [`TypeScriptBoundaryFact::call_hits_boundary`], plus the other literal
+/// end of a constant-only equality edit (#18978). The fact carries one
+/// concrete input so the repair packet can name it; equality discriminates
+/// at both the old and the new constant, so a call at the other end still
+/// reaches the boundary even when it is not the fact's single example.
+fn call_hits_boundary_or_witness_literal(
+    fact: &TypeScriptBoundaryFact,
+    arguments: &[String],
+    witness_literals: Option<&[String]>,
+) -> Option<bool> {
+    let hit = fact.call_hits_boundary(arguments);
+    if hit == Some(true) {
+        return hit;
+    }
+    let TypeScriptBoundaryFact::Input(input) = fact else {
+        return hit;
+    };
+    let witnesses_other_end = witness_literals.is_some_and(|literals| {
+        literals.iter().any(|literal| {
+            super::boundary_input::integer_literal(literal).is_some_and(|witness| {
+                arguments
+                    .get(input.index)
+                    .and_then(|argument| super::boundary_input::integer_literal(argument))
+                    == Some(witness)
+            })
+        })
+    });
+    if witnesses_other_end { Some(true) } else { hit }
 }
 
 /// `true` when `observed` is exactly one owner call (#16458): the owner

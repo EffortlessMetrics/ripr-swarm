@@ -645,15 +645,18 @@ the half-open range between them (`(min, max]` for `>` and `<=`, `[min, max)`
 for `>=` and `<`, mirrored for a constant on the left), and its included end,
 always one of the two constants, is the named boundary and the only witnessing
 literal (`x > 5` to `x > 4` names `x == 5`). For an equality the old and the
-new value each discriminate: either witnesses, and the new value is named. The
-module boundary-input fact is re-pointed at the end only when the range holds
-exactly one integer; otherwise it is dropped, so a test at another input in the
-range is never read as off the boundary. A negative, non-decimal or
-non-numeric ordering constant names no boundary. A `.length` member of an
-array parameter reads an array-literal argument's element count; a spread, a
-hole, a comment or a slash (a regular expression may hold a comma) reads no
-count. In a line with a logical operator (`x > 4 && enabled`) the clause's
-boundary is named but no call input witnesses it and no module fact is kept:
+new value each discriminate: either witnesses, and the new value is named. When
+the new equality value is a safe unsigned decimal integer, the module
+boundary-input fact names it as one concrete input and the row reader still
+treats a call at either literal end as reaching the boundary. For an ordering
+comparison the module boundary-input fact is re-pointed at the end only when
+the range holds exactly one integer; otherwise it is dropped, so a test at
+another input in the range is never read as off the boundary. A negative,
+non-decimal or non-numeric ordering constant names no boundary. A `.length`
+member of an array parameter reads an array-literal argument's element count; a
+spread, a hole, a comment or a slash (a regular expression may hold a comma)
+reads no count. In a line with a logical operator (`x > 4 && enabled`) the
+clause's boundary is named but no call input witnesses it and no module fact is kept:
 another clause can keep both versions' answers equal, and a call's other
 arguments are not read (#19510). The boundary is withheld, never named from
 the other constant, when another line of the file was also edited

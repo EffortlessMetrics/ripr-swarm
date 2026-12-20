@@ -86,6 +86,14 @@ fn equality_constant_change_witnesses_both_values() {
         .map(|named| named.1),
         Some(vec!["\"add\"".to_string(), "\"replace\"".to_string()])
     );
+    assert_eq!(
+        named("  if (x === 5) {", "  if (x === 4) {"),
+        Some((
+            "x == 4".to_string(),
+            vec!["4".to_string(), "5".to_string()],
+            Some(4)
+        ))
+    );
 }
 
 #[test]
@@ -136,6 +144,11 @@ fn adjusted_fact_points_at_the_discriminating_input_or_drops() {
     );
     let wide = read("  if (x > 10) {", "  if (x > 4) {");
     assert_eq!(wide.and_then(|change| change.adjust_fact(input(4))), None);
+    let equality = read("  if (x === 5) {", "  if (x === 4) {");
+    assert_eq!(
+        equality.and_then(|change| change.adjust_fact(input(4))),
+        Some(input(4))
+    );
 }
 
 #[test]
