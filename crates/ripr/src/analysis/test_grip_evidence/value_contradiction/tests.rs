@@ -1839,6 +1839,7 @@ fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
     assert!(!plain.expected_matches_neither_version("owner(6)", "6_400"));
     assert!(!plain.expected_matches_neither_version("owner(6)", "CAP"));
     assert!(!plain.expected_matches_neither_version("owner(n)", "999"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "18_446_744_073_709_556_616u64",));
     Ok(())
 }
 

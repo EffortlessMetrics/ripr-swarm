@@ -572,6 +572,12 @@ impl PointerReturnChange {
         call: &str,
         expected: &str,
     ) -> bool {
+        if matches!(
+            expected_integer_literal_fits_its_spelling(expected),
+            Some(false)
+        ) {
+            return false;
+        }
         let Some((changed, unchanged)) = self.versions_at_call(call, None) else {
             return false;
         };
@@ -4269,6 +4275,83 @@ fn bool_value(value: Value) -> Option<bool> {
         Value::Bool(value) => Some(value),
         Value::Int(_) => None,
     }
+}
+
+const INTEGER_TYPE_SUFFIXES: &[&str] = &[
+    "u128", "i128", "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8", "usize", "isize",
+];
+
+/// Whether `expected` is a plain integer literal that fits the width its suffix
+/// names, or `i32` when unsuffixed. With `overflowing_literals` allowed the
+/// compiler may wrap a larger spelling, so an out-of-range literal must not
+/// drive the neither-version withhold (#19785 review).
+fn expected_integer_literal_fits_its_spelling(expected: &str) -> Option<bool> {
+    let mut text = expected.trim();
+    while let Some(inner) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        text = inner.trim();
+    }
+    let suffix = INTEGER_TYPE_SUFFIXES
+        .iter()
+        .find(|suffix| text.ends_with(*suffix))
+        .copied();
+    let body = suffix
+        .and_then(|suffix| text.strip_suffix(suffix))
+        .map(|digits| digits.trim_end_matches('_'))
+        .unwrap_or(text);
+    let negative = body.strip_prefix('-').is_some();
+    if negative && suffix.is_some_and(|suffix| suffix.starts_with('u')) {
+        return Some(false);
+    }
+    if !body
+        .trim_start_matches('-')
+        .starts_with(|ch: char| ch.is_ascii_digit())
+    {
+        return None;
+    }
+    let value = integer_literal_magnitude(body)?;
+    let (low, high) = integer_type_range(suffix);
+    Some(low <= value && value <= high)
+}
+
+fn integer_type_range(suffix: Option<&str>) -> (i128, i128) {
+    match suffix {
+        Some("u8") => (0, i128::from(u8::MAX)),
+        Some("i8") => (i128::from(i8::MIN), i128::from(i8::MAX)),
+        Some("u16") => (0, i128::from(u16::MAX)),
+        Some("i16") => (i128::from(i16::MIN), i128::from(i16::MAX)),
+        Some("u32") => (0, i128::from(u32::MAX)),
+        Some("usize") => (0, i128::from(u64::MAX)),
+        Some("i32") => (i128::from(i32::MIN), i128::from(i32::MAX)),
+        Some("isize") => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        Some("u64") => (0, i128::from(u64::MAX)),
+        Some("i64") => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        Some("u128") => (0, i128::MAX),
+        Some("i128") => (i128::MIN, i128::MAX),
+        None => (i128::from(i32::MIN), i128::from(i32::MAX)),
+        _ => (i128::MIN, i128::MAX),
+    }
+}
+
+fn integer_literal_magnitude(literal: &str) -> Option<i128> {
+    let digits = literal.replace('_', "");
+    let (negative, body) = match digits.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, digits.as_str()),
+    };
+    let lowered = body.to_ascii_lowercase();
+    let magnitude = if let Some(hex) = lowered.strip_prefix("0x") {
+        i128::from_str_radix(hex, 16).ok()?
+    } else if let Some(bin) = lowered.strip_prefix("0b") {
+        i128::from_str_radix(bin, 2).ok()?
+    } else if let Some(oct) = lowered.strip_prefix("0o") {
+        i128::from_str_radix(oct, 8).ok()?
+    } else {
+        lowered.parse::<i128>().ok()?
+    };
+    Some(if negative { -magnitude } else { magnitude })
 }
 
 /// Fold a standalone expression (an assertion operand) with no bound names.

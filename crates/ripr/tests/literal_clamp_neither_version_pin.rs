@@ -76,6 +76,8 @@ fn return_value(findings: &[Finding]) -> Result<&Finding, String> {
 const DELAY: &str =
     "pub fn delay_ms(attempt: u32) -> u64 {\n    (100 * 2u64.pow(attempt)).min(5_000)\n}\n";
 const DELAY_OLD: &str = "    100 * 2u64.pow(attempt)";
+const OVERFLOWING_LITERAL: &str = "18_446_744_073_709_556_616u64";
+const OVERFLOWING_TEST_PREFIX: &str = "#![allow(overflowing_literals)]\n";
 
 #[test]
 fn an_assert_macro_pin_on_a_value_neither_version_returns_is_not_exposed() -> Result<(), String> {
@@ -90,8 +92,7 @@ fn an_assert_macro_pin_on_a_value_neither_version_returns_is_not_exposed() -> Re
 }
 
 #[test]
-fn a_crate_qualified_pin_on_a_value_neither_version_returns_is_not_exposed() -> Result<(), String>
-{
+fn a_crate_qualified_pin_on_a_value_neither_version_returns_is_not_exposed() -> Result<(), String> {
     let findings = findings(
         DELAY,
         DELAY_OLD,
@@ -140,11 +141,27 @@ fn a_reversed_operand_pin_on_a_value_neither_version_returns_is_not_exposed() ->
 }
 
 #[test]
+fn an_overflowing_literal_let_pin_stays_exposed() -> Result<(), String> {
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        &format!(
+            "{OVERFLOWING_TEST_PREFIX}use literal_clamp::delay_ms;\n\n#[test]\nfn t() {{\n    let got = delay_ms(6);\n    assert_eq!(got, {OVERFLOWING_LITERAL});\n}}\n",
+        ),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
 fn a_pin_on_the_new_version_value_stays_exposed() -> Result<(), String> {
     let findings = findings(
         DELAY,
         DELAY_OLD,
-        "use literal_clamp::delay_ms;\n\n#[test]\nfn t() {\n    assert_eq!(delay_ms(6), 5_000);\n}\n",
+        &format!(
+            "{OVERFLOWING_TEST_PREFIX}use literal_clamp::delay_ms;\n\n#[test]\nfn t() {{\n    assert_eq!(delay_ms(6), 5_000);\n}}\n",
+        ),
     )?;
     let finding = return_value(&findings)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
