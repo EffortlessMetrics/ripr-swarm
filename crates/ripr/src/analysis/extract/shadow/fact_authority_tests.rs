@@ -290,6 +290,24 @@ fn scoped_shadow_sees_closure_after_bitwise_or_expression() {
 }
 
 #[test]
+fn scoped_shadow_ignores_fn_suffix_in_identifier_before_later_call() {
+    let body = "let run_fn = 1;\nassert_eq!(owner(1), 2);\n";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "a trailing `fn` inside an identifier must not pair with a later call paren list"
+    );
+}
+
+#[test]
+fn scoped_shadow_sees_if_let_struct_pattern_binding() {
+    let body = "if let Point { owner, .. } = p { owner(1); }";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "struct patterns in if let must still shadow the callee name"
+    );
+}
+
+#[test]
 fn scoped_shadow_for_loop_with_utf8_pattern_does_not_panic() {
     assert!(
         !test_body_scoped_shadow_at_line("for café in items { use_item(); }", "owner"),

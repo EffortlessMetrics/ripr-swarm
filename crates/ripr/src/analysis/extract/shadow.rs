@@ -446,34 +446,13 @@ pub(crate) fn test_body_scoped_shadow_at_line(body: &str, callee: &str) -> bool 
     if closure_binding_shadows(body, callee) {
         return true;
     }
-    // `fn <name>(<pat>: T) ..`
     let mut search = 0usize;
     while let Some(offset) = body[search..].find("fn ") {
         let start = search + offset;
         search = start + 3;
-        let Some(open) = body[start..].find('(') else {
+        let Some(params) = nested_fn_parameter_slice(body, start) else {
             continue;
         };
-        let parameter_list = &body[start + open..];
-        let mut depth = 0usize;
-        let mut close = None;
-        for (offset, byte) in parameter_list.bytes().enumerate() {
-            match byte {
-                b'(' => depth += 1,
-                b')' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        close = Some(offset);
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        let Some(close) = close else {
-            continue;
-        };
-        let params = &parameter_list[1..close];
         if pattern_contains_word(params, callee) {
             return true;
         }
@@ -487,6 +466,70 @@ fn identifier_boundary_before(body: &str, index: usize) -> bool {
     }
     let before = body.as_bytes()[index - 1];
     !(before.is_ascii_alphanumeric() || before == b'_')
+}
+
+/// Parameter list of a nested `fn name(..)` item, not `run_fn` plus a later `(`.
+fn nested_fn_parameter_slice(body: &str, fn_keyword_start: usize) -> Option<&str> {
+    if !identifier_boundary_before(body, fn_keyword_start) {
+        return None;
+    }
+    let bytes = body.as_bytes();
+    let mut cursor = fn_keyword_start + 3;
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    let name_start = cursor;
+    while cursor < bytes.len() && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_') {
+        cursor += 1;
+    }
+    if cursor == name_start {
+        return None;
+    }
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    if bytes.get(cursor) == Some(&b'<') {
+        let mut angle = 0usize;
+        let mut closed = false;
+        for (offset, byte) in bytes[cursor..].iter().enumerate() {
+            match byte {
+                b'<' => angle += 1,
+                b'>' => {
+                    angle -= 1;
+                    if angle == 0 {
+                        cursor += offset + 1;
+                        closed = true;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !closed {
+            return None;
+        }
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+    }
+    if bytes.get(cursor) != Some(&b'(') {
+        return None;
+    }
+    let open = cursor;
+    let mut depth = 0usize;
+    for (offset, byte) in bytes[open..].iter().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(&body[open + 1..open + offset]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn for_loop_binding_shadows(body: &str, callee: &str) -> bool {
@@ -566,7 +609,7 @@ fn read_let_pattern_until_assign(text: &str) -> Option<(&str, usize)> {
     let mut depth = 0i32;
     let mut index = 0usize;
     while index < bytes.len() {
-        if depth == 0 && (bytes[index] == b';' || bytes[index] == b'{' || bytes[index] == b'}') {
+        if depth == 0 && bytes[index] == b';' {
             return None;
         }
         if depth == 0 && bytes[index] == b'=' {
@@ -580,7 +623,13 @@ fn read_let_pattern_until_assign(text: &str) -> Option<(&str, usize)> {
         }
         match bytes[index] {
             b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            b')' | b']' => depth = (depth - 1).max(0),
+            b'}' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
             _ => {}
         }
         index += 1;
