@@ -1199,8 +1199,18 @@ fn every_line_is_a_whole_statement(masked_source: &str) -> bool {
 }
 
 /// Words in the owner's file that read the call stack: a deleted line shifts
-/// every later line number, which such code can print.
-const STACK_WORDS: &[&str] = &["stack", "trace", "captureStackTrace", "prepareStackTrace"];
+/// every later line number, which such code can print. A handler can also
+/// measure the depth at which a recursion overflowed, which a call fewer per
+/// frame moves.
+const STACK_WORDS: &[&str] = &[
+    "stack",
+    "trace",
+    "captureStackTrace",
+    "prepareStackTrace",
+    "try",
+    "catch",
+    "finally",
+];
 
 /// `true` when the changed statement may move the call record of a spy made
 /// by `spyOn(receiver, 'method')` (#18782). Such a spy records only calls of
@@ -1246,7 +1256,12 @@ pub(super) fn changed_statement_may_call_spied_method(
         .collect();
     let masked_source = ts_mask_literals_and_comments(source);
     // A `%j` in a format string serialises its argument and can throw.
+    // A call without its `;` may run on into the next line (`instanceof
+    // Array;`), a template in the file may hold the changed line as text,
+    // and a `try` can measure how deep the stack was when a call threw.
     if !arguments_cannot_throw(&arguments)
+        || !changed_line.trim_end().ends_with(';')
+        || source.contains('`')
         || changed_line.contains('%')
         || masked_source.len() != source.len()
         || masked_source.contains('\\')

@@ -13,12 +13,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use oxc_ast::ast::{
-    Argument, AssignmentTargetPropertyProperty, BindingIdentifier, BindingPattern, BindingProperty,
-    CallExpression, Class, ComputedMemberExpression, ExportAllDeclaration, ExportNamedDeclaration,
-    Expression, FormalParameters, Function, FunctionBody, IdentifierReference, ImportDeclaration,
-    ImportDeclarationSpecifier, ImportExpression, MetaProperty, NewExpression, ObjectProperty,
-    StaticMemberExpression, Super, TSClassImplements, TSEnumDeclaration, TSImportEqualsDeclaration,
-    TSInterfaceDeclaration, TSModuleDeclaration, TSType, TSTypeAliasDeclaration, TSTypeAnnotation,
+    Argument, ArrowFunctionExpression, AssignmentTargetPropertyProperty, BindingIdentifier,
+    BindingPattern, BindingProperty, CallExpression, Class, ComputedMemberExpression,
+    ExportAllDeclaration, ExportNamedDeclaration, Expression, FormalParameters, Function,
+    FunctionBody, IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier,
+    ImportExpression, MetaProperty, NewExpression, ObjectProperty, StaticMemberExpression, Super,
+    TSClassImplements, TSEnumDeclaration, TSImportEqualsDeclaration, TSInterfaceDeclaration,
+    TSModuleDeclaration, TSType, TSTypeAliasDeclaration, TSTypeAnnotation,
     TSTypeParameterDeclaration, TSTypeParameterInstantiation, ThisExpression, VariableDeclaration,
     VariableDeclarator, WithStatement,
 };
@@ -153,12 +154,29 @@ const KNOWN_PACKAGES: &[&str] = &[
 /// handed to a runner function takes no parameter. A file that
 /// does not parse is not known.
 pub(super) fn file_names_are_known(source: &str, file: &Path) -> bool {
+    names_are_known(source, file, false)
+}
+
+/// As [`file_names_are_known`], for the file that holds the changed line.
+/// The text of the function around that line must not be readable either,
+/// so every function there has a call-only name: a declaration, or an
+/// expression that is the whole initializer of a variable. A function held
+/// by an array, an object, a class or an argument list can be turned into
+/// text through its holder (`String(fns[0])`).
+pub(super) fn owner_file_names_are_known(source: &str, file: &Path) -> bool {
+    names_are_known(source, file, true)
+}
+
+fn names_are_known(source: &str, file: &Path, owner: bool) -> bool {
     let allocator = oxc_allocator::Allocator::default();
     let ret = oxc_parser::Parser::new(&allocator, source, super::source_type_for(file)).parse();
     if ret.panicked || !ret.errors.is_empty() {
         return false;
     }
-    let mut names = Names::default();
+    let mut names = Names {
+        owner,
+        ..Names::default()
+    };
     names.visit_program(&ret.program);
     !names.refused
         && names.scopes.is_empty()
@@ -180,6 +198,10 @@ struct Names {
     scopes: Vec<Scope>,
     free: BTreeSet<String>,
     in_parameters: usize,
+    /// The file holds the changed line: see [`owner_file_names_are_known`].
+    owner: bool,
+    /// The next function expression is a variable's whole initializer.
+    named_initializer: bool,
     /// Names that may only be called: values imported from relative
     /// modules and functions or classes the file declares. Read as a value,
     /// one gives its source text (`String(run)`).
@@ -270,6 +292,15 @@ impl<'a> Visit<'a> for Names {
         if it.declare || it.body.is_none() {
             self.refused = true;
         }
+        if it.is_expression() {
+            if self.owner && !std::mem::take(&mut self.named_initializer) {
+                self.refused = true;
+            }
+            // The inner name of a function expression reads its text too.
+            if let Some(id) = &it.id {
+                self.call_only.insert(id.name.to_string());
+            }
+        }
         // The walk binds the name inside the function's own scope; a
         // declaration also binds it in the scope that holds it.
         if it.is_declaration()
@@ -300,9 +331,20 @@ impl<'a> Visit<'a> for Names {
         }
     }
 
-    fn visit_class(&mut self, it: &Class<'a>) {
-        if it.declare {
+    fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
+        if self.owner && !std::mem::take(&mut self.named_initializer) {
             self.refused = true;
+        }
+        walk::walk_arrow_function_expression(self, it);
+    }
+
+    fn visit_class(&mut self, it: &Class<'a>) {
+        // A method's text is readable through any instance.
+        if it.declare || self.owner {
+            self.refused = true;
+        }
+        if let Some(id) = &it.id {
+            self.call_only.insert(id.name.to_string());
         }
         // The walk binds the name before it opens the class scope; a class
         // expression's name is visible only inside the class.
@@ -338,6 +380,13 @@ impl<'a> Visit<'a> for Names {
             )
         {
             self.call_only.insert(id.name.to_string());
+            if let Some(init) = &it.init {
+                self.named_initializer = !matches!(init, Expression::ParenthesizedExpression(_));
+                self.visit_expression(init);
+                self.named_initializer = false;
+            }
+            self.bind(id.name.as_str());
+            return;
         }
         walk::walk_variable_declarator(self, it);
     }

@@ -2274,9 +2274,16 @@ StaticUnknown families always pass it.
   whole statement: a lone `;`, or a line that begins with a name, a quote or
   `}` and ends with `;`, `{` or `}`. A brace-less `if`, `else` or loop head
   would take the next statement once the call is deleted, and a line without
-  its semicolon could join the next one. A name declared as a function or
-  class, or bound to one, is only called there too (`String(run)` is its
-  source text). An argument that is a name, a member read, an operator, a
+  its semicolon could join the next one, so the changed line itself ends
+  with `;`. The file holds no template literal (the changed line could be
+  text inside one), no `try`, `catch` or `finally` (a handler can measure
+  how deep a recursion got, which one call fewer per frame moves) and no
+  class. A name declared as a function, or bound to one, is only called
+  there too (`String(run)` is its source text), and every function
+  expression or arrow in the owner's file is the whole initializer of a
+  variable: one held by an array, an object or an argument list is readable
+  through its holder, and the inner name of a function expression reads it
+  as well. An argument that is a name, a member read, an operator, a
   spread or a nested call can throw on the test's input, and so can a helper
   or a global conversion (`BigInt('x')`), so each keeps the
   reading. A computed or call-result callee, a `new`, a method on any other

@@ -198,6 +198,7 @@ fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
         "console.log(-n);",
         "console.log(n);",
         "console.log('%j', 1);",
+        "console.log('x')",
     ] {
         assert_eq!(class("", statement, "", &test)?, "exposed", "{statement}");
     }
@@ -224,6 +225,12 @@ fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
             "{before}"
         );
     }
+    // A named arrow or function expression is still an owner the rule reads.
+    let arrow = "export const twice = (n: number): number => n * 2;\n";
+    assert_eq!(
+        class(arrow, "console.log('x');", "", &test)?,
+        "weakly_exposed"
+    );
     // An owner file that reaches the console another way, patches the
     // output stream, or reads its own text.
     for prelude in [
@@ -233,6 +240,13 @@ fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
         "export const size = (): number => String(process).length;\n",
         "export const text = (): string => process.toString();\n",
         "import os from 'node:os';\n",
+        // A function whose text is readable through a holder or an inner
+        // name, a template that could hold the call as text, a handler.
+        "const fns = [function () {}];\n",
+        "export const again = function inner(): number { return String(inner).length; };\n",
+        "export const banner = `x`;\n",
+        "export function guard(): number {\n  try {\n    return 1;\n  } catch (e) {\n    return 2;\n  }\n}\n",
+        "export class Holder {}\n",
     ] {
         assert_eq!(
             class(prelude, "console.log('x');", "", &test)?,

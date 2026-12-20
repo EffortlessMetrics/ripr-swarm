@@ -1907,7 +1907,7 @@ fn ts_effect_observed_may_reach_changed_statement(
             // The owner's file is held to the same name allow-list: it
             // could patch the output stream or read its own text.
             && source.as_deref().is_some_and(|text| {
-                super::spy_test_file_names::file_names_are_known(text, &owner.file)
+                super::spy_test_file_names::owner_file_names_are_known(text, &owner.file)
             });
         if test_file_is_quiet
             && !effect_target::changed_statement_may_call_spied_method(
