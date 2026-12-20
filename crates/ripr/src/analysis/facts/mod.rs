@@ -31,8 +31,13 @@ pub(crate) mod drop_in;
 mod harness_registry;
 mod includes;
 mod index;
+pub(crate) mod inert_attribute;
 mod invisible_owners;
 mod local_test_alias;
+mod macro_generated_owners;
+pub(in crate::analysis) use macro_generated_owners::{
+    macro_generated_owner, macro_generated_owner_before,
+};
 mod macro_generated_tests;
 pub(crate) mod macro_visibility;
 pub(crate) mod resource_dependencies;
@@ -64,7 +69,8 @@ pub(crate) fn compose_fixture_source_roles(index: &mut RustIndex, root: &Path) {
     role_composition::compose_index_source_roles(index, root);
 }
 mod quickcheck_generator;
-mod rebound_assertion_roots;
+pub(crate) mod rebound_assertion_roots;
+mod renamed_import_calls;
 pub(crate) use quickcheck_generator::is_generator_subject;
 #[cfg(test)]
 mod quickcheck_generator_tests;

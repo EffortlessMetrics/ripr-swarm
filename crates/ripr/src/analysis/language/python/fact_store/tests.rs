@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Pins for the persistent per-file Python fact store (#10914): a served
 //! envelope restores exactly the facts a fresh extraction produces (less the
 //! per-statement list diff mode never reads), reuse is keyed on content, and

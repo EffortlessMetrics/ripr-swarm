@@ -53,6 +53,7 @@ fn outcome_after(test_source: &str, adjust: impl Fn(&mut PythonTest)) -> Result<
     let candidates = [PythonRelatedCandidate {
         test,
         relation: PythonRelationKind::SyntacticCall,
+        forwarder: None,
     }];
     let repair = python_repair_placement_on(
         &ExposureClass::WeaklyExposed,
@@ -375,7 +376,7 @@ fn only_a_sole_cls_returning_classmethod_is_recorded_as_a_constructor() -> Resul
         .find(|owner| owner.qualified_name == "Target.total")
         .ok_or("missing Target.total")?;
     assert_eq!(
-        total.class_facts.constructor_classmethods.as_slice(),
+        total.class_facts.total_instance_factories.as_slice(),
         ["make".to_string()]
     );
     let other = owners
@@ -383,7 +384,7 @@ fn only_a_sole_cls_returning_classmethod_is_recorded_as_a_constructor() -> Resul
         .find(|owner| owner.qualified_name == "Other.make")
         .ok_or("missing Other.make")?;
     assert_eq!(
-        other.class_facts.constructor_classmethods.as_slice(),
+        other.class_facts.total_instance_factories.as_slice(),
         ["make".to_string()]
     );
     assert!(
@@ -392,7 +393,7 @@ fn only_a_sole_cls_returning_classmethod_is_recorded_as_a_constructor() -> Resul
             .find(|owner| owner.qualified_name == "Rival.total")
             .ok_or("missing Rival.total")?
             .class_facts
-            .constructor_classmethods
+            .total_instance_factories
             .is_empty()
     );
     Ok(())

@@ -72,7 +72,7 @@ fn widened_receiver(test: &PythonTest, owner: &PythonOwner, class: &str, method:
     let mut constructors: Vec<String> = class_locals.clone();
     constructors.extend(subclasses.iter().cloned());
     for local in &class_locals {
-        for constructor in owner.class_facts.constructor_classmethods.iter() {
+        for constructor in owner.class_facts.total_instance_factories.iter() {
             // `Target.make = ...` replaces the classmethod the fact read.
             if test.constant_rebinding.assigns_attribute(constructor) {
                 continue;
@@ -119,9 +119,12 @@ fn bound_subclasses(test: &PythonTest, class_locals: &[String], method: &str) ->
 fn module_name_is_stable(test: &PythonTest, name: &str) -> bool {
     let root = name.split('.').next().unwrap_or(name);
     let rebinding = &test.constant_rebinding;
+    // `may_replace_class` also covers a rebinding statement, an
+    // unenumerable binding and a write that names the class from outside
+    // (`mod.Target = Other`, `globals()["Target"] = ...`, #19072).
     !rebinding.module_opaque
         && rebinding.module_bound.iter().any(|bound| bound == root)
-        && !rebinding.module_rebinds(root)
+        && !rebinding.may_replace_class(root)
 }
 
 /// The local the test binds once to `constructor(...)` and calls `method` on,

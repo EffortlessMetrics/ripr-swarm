@@ -79,6 +79,14 @@ an imported runtime calibration artifact explicitly supplies that vocabulary.
 
 ## Behavior
 
+Without `--root`, `ripr pr-ledger record` resolves the workspace root the way
+`ripr check` does (#18180); the default and relative `--out`, `--out-md` and
+`--out-jsonl` paths are written under that root, never the invocation
+directory, after being judged against that root so a committed `.ripr` or
+`target` link is refused. Supplied input paths, `--history` included, are read
+as typed from the invocation directory. `--out-jsonl` is compared with the
+reports and inputs by its anchored destination, not its typed spelling.
+
 The PR evidence ledger reads existing artifacts and writes one advisory PR
 record. It should:
 
@@ -319,6 +327,9 @@ Field contract:
   must not infer receipt success from a missing artifact.
   `repair_receipts[].canonical_gap_id` is copied from receipt or
   recommendation provenance when supplied.
+  A receipt that names only its seam takes the canonical gap id the supplied
+  gap decision ledger maps that seam to, when exactly one id is mapped;
+  otherwise it stays null.
 - `coverage_grip_frontier.status` is `available`, `not_available`, or
   `unsupported`.
 - `coverage_grip_frontier.*` must keep coverage movement separate from RIPR
@@ -512,6 +523,10 @@ The implementation adds tests for:
 - JSON and Markdown report shape;
 - generated CI fixture behavior proving the ledger stays advisory and gate
   decision remains the pass/fail authority.
+
+Root anchoring (#18180) is pinned by
+`crates/ripr/tests/cli_smoke/root_anchored_ledger_outputs.rs::pr_ledger_record_anchors_reports_to_the_resolved_root`,
+which checks report paths from a foreign directory and a subdirectory.
 
 ## Implementation Mapping
 

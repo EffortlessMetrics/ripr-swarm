@@ -39,10 +39,10 @@ Static exposure
 
 Evidence
   - reach weak: 1 heuristic Python test link(s) found for owner `__bool__`; relation is uncertain
-  - infection unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python infection claim
-  - propagation unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python propagation claim
   - observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)
-  - discriminator unknown: Analysis limit (a decorator or framework wrapper in between) prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python discriminator claim
   - related test tests/test_money.py:4 test_truthiness uses no oracle
 
 Weakness
@@ -53,7 +53,7 @@ Stop reasons:
     Next: Add a test that calls the changed code and asserts an exact result.
 
 Static limitation
-  decorator_indirection — Static analysis could not establish that pytest collects the related test.
+  test_activation_unresolved — Static analysis could not establish that pytest collects the related test.
   Next: Run `python -m pytest --collect-only -q` from the project root. If the test is missing, check the collection settings or add a test that pytest collects.
 Drill in:
   (finding id, for explain/context)

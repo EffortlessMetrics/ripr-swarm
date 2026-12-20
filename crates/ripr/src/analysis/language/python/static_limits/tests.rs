@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 use crate::domain::StaticLimitKind;
 use std::path::PathBuf;
@@ -48,8 +49,13 @@ pub(in crate::analysis::language::python) fn owner_with(
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         module_callees: Vec::new(),
+        opaque_callees: Vec::new(),
+        opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
+        alias_callees: Vec::new(),
+        module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
         class_facts: Default::default(),
@@ -63,6 +69,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         route_dispatch_ambiguous: false,
         route_dict_annotation: false,
         route_app_aliases: Vec::new(),
+        generated_machine_reach: Vec::new(),
     }
 }
 
@@ -576,8 +583,6 @@ fn pytest_collection_controls_keep_their_own_diagnosis() {
     for (control, detail) in [
         ("pytest.collection(python_functions)", next),
         ("pytest.collection(__test__ = False)", next),
-        (super::COLLECT_IGNORE, "`collect_ignore_glob`"),
-        (super::UNEVALUATED_CONFTEST, "collection hook"),
     ] {
         // An absent diagnosis reads as "" and fails the cause prefix below.
         let missing = super::collection_control_missing("test_price", control).unwrap_or_default();

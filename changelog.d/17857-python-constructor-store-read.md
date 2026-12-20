@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a changed `self.<attr> = ...` in `__init__`, or a changed default of the parameter it stores, now reads `exposed` when a test reads the attribute off the built instance and compares it with a literal the edit flips (`lock = Lock()`, `assert lock.yields is True`). It used to read `weakly_exposed`, with a repair card for a test that already fails. The reading computes the stored value on both sides of the edit, so an equal value, a parameter the call passes or a later write keeps the prior result (#17857).

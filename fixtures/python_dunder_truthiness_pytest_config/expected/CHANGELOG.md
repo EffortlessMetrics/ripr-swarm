@@ -210,7 +210,33 @@ Updated:
 ## Pending — python_dunder_truthiness_pytest_config (18)
 
 Reason:
+RIPR-SPEC-0240: Python test-activation controls report test_activation_unresolved instead of decorator_indirection (#19342)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_pytest_config --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_dunder_truthiness_pytest_config (19)
+
+Reason:
 RIPR-SPEC-0238: pytest.collection controls name the collection limit and point at pytest --collect-only (#18550)
+
+Command:
+`cargo xtask goldens bless python_dunder_truthiness_pytest_config --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_dunder_truthiness_pytest_config (20)
+
+Reason:
+RIPR-SPEC-0238: a collection limit names the collection control and points at pytest --collect-only (#12138)
 
 Command:
 `cargo xtask goldens bless python_dunder_truthiness_pytest_config --reason "..."`

@@ -1,0 +1,24 @@
+{
+  "id": "rust_err_in_uncalled_closure_no_credit",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/err_uncalled_closure_payload_control",
+  "vector": "owner_exit_pin_must_not_credit_an_error_built_in_an_uncalled_closure",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "propagation_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

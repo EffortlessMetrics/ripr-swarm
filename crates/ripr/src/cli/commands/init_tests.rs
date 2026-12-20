@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::init_workflow::generated_github_actions_workflow;
 use super::*;
 use crate::cli::commands_options::InitCi;
@@ -409,14 +410,11 @@ fn generated_config_enables_a_detected_python_project() -> Result<(), String> {
     let root = temp_root("python-markers")?;
     write(&root.join("pyproject.toml"), "[project]\nname = \"demo\"\n")?;
     let body = generated_init_config_for_root(&root);
-    assert!(body.contains("enabled = [\"rust\", \"python\"]"), "{body}");
+    assert!(body.contains("\nenabled = [\"python\"]\n"), "{body}");
     assert!(!body.contains("enabled = [\"rust\"]\n"), "{body}");
     let parsed = crate::config::parse_config_diagnostic(&body)
         .map_err(|err| format!("generated config must parse: {err:?}"))?;
-    assert_eq!(
-        parsed.languages().enabled(),
-        [LanguageId::Rust, LanguageId::Python]
-    );
+    assert_eq!(parsed.languages().enabled(), [LanguageId::Python]);
     let plan = vec![InitTarget {
         path: root.join(CONFIG_FILE_NAME),
         action: InitAction::Create,
@@ -458,8 +456,10 @@ fn generated_config_handles_flat_python_layout() -> Result<(), String> {
         let body = generated_init_config_for_root(&root);
         let parsed = crate::config::parse_config_diagnostic(&body)
             .map_err(|err| format!("generated config must parse: {err:?}"))?;
-        let expected = if cfg!(feature = "lang-python") {
+        let expected = if cfg!(feature = "lang-python") && mixed {
             vec![LanguageId::Rust, LanguageId::Python]
+        } else if cfg!(feature = "lang-python") {
+            vec![LanguageId::Python]
         } else {
             vec![LanguageId::Rust]
         };
@@ -488,16 +488,10 @@ fn generated_config_enables_a_detected_typescript_project() -> Result<(), String
     let root = temp_root("typescript-markers")?;
     write(&root.join("tsconfig.json"), "{}\n")?;
     let body = generated_init_config_for_root(&root);
-    assert!(
-        body.contains("enabled = [\"rust\", \"typescript\"]"),
-        "{body}"
-    );
+    assert!(body.contains("\nenabled = [\"typescript\"]\n"), "{body}");
     let parsed = crate::config::parse_config_diagnostic(&body)
         .map_err(|err| format!("generated config must parse: {err:?}"))?;
-    assert_eq!(
-        parsed.languages().enabled(),
-        [LanguageId::Rust, LanguageId::TypeScript]
-    );
+    assert_eq!(parsed.languages().enabled(), [LanguageId::TypeScript]);
     std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
     Ok(())
 }
@@ -585,6 +579,34 @@ fn generated_config_keeps_typescript_off_without_child_directory_source() -> Res
     Ok(())
 }
 
+/// #17738: `lib/` and `__tests__/` joined the package-led source
+/// directories, but beside a `Cargo.toml` the child-directory rule still
+/// skips only Rust's `test`/`tests`, so TypeScript source in `lib/` or
+/// `__tests__/` there keeps enabling TypeScript in the written config.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn generated_config_reads_lib_and_dunder_tests_beside_a_rust_crate() -> Result<(), String> {
+    for dir in ["lib", "__tests__"] {
+        let root = temp_root(&format!("ts-{dir}-beside-cargo"))?;
+        write_nested(&root.join("Cargo.toml"), "[package]\nname = \"m\"\n")?;
+        write_nested(&root.join(dir).join("pricing.ts"), "export const p = 1;\n")?;
+        // Premise: no-config marker detection does not read this layout.
+        assert!(!crate::config::detect_typescript_project(&root), "{dir}");
+        let body = generated_init_config_for_root(&root);
+        let parsed = crate::config::parse_config_diagnostic(&body)
+            .map_err(|err| format!("generated config must parse: {err:?}"))?;
+        assert!(
+            parsed
+                .languages()
+                .enabled()
+                .contains(&LanguageId::TypeScript),
+            "{dir}/ beside Cargo.toml: {body}"
+        );
+        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 #[test]
 fn generated_config_enables_both_detected_languages() -> Result<(), String> {
@@ -593,10 +615,66 @@ fn generated_config_enables_both_detected_languages() -> Result<(), String> {
     write(&root.join("tsconfig.json"), "{}\n")?;
     let body = generated_init_config_for_root(&root);
     assert!(
-        body.contains("enabled = [\"rust\", \"python\", \"typescript\"]"),
+        body.contains("\nenabled = [\"python\", \"typescript\"]\n"),
+        "{body}"
+    );
+    write(&root.join("Cargo.toml"), "[package]\nname = \"demo\"\n")?;
+    let body = generated_init_config_for_root(&root);
+    assert!(
+        body.contains("\nenabled = [\"rust\", \"python\", \"typescript\"]\n"),
         "{body}"
     );
     std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    Ok(())
+}
+
+/// #17751: `rust` stays first only when Rust is detected; a Rust-free
+/// repository lists just what was detected, and an empty one keeps `["rust"]`.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn generated_config_lists_rust_only_when_rust_is_detected() -> Result<(), String> {
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [Case<'_>; 5] = [
+        (
+            "ts-only",
+            &[("tsconfig.json", "{}\n"), ("package.json", "{}\n")],
+            "[\"typescript\"]",
+        ),
+        (
+            "py-only",
+            &[("pyproject.toml", "[project]\nname = \"d\"\n")],
+            "[\"python\"]",
+        ),
+        (
+            "rust-py",
+            &[
+                ("Cargo.toml", "[package]\nname = \"d\"\n"),
+                ("pyproject.toml", "[project]\nname = \"d\"\n"),
+            ],
+            "[\"rust\", \"python\"]",
+        ),
+        (
+            "nested-rust-ts",
+            &[
+                ("backend/Cargo.toml", "[package]\nname = \"d\"\n"),
+                ("tsconfig.json", "{}\n"),
+            ],
+            "[\"rust\", \"typescript\"]",
+        ),
+        ("empty", &[], "[\"rust\"]"),
+    ];
+    for (label, files, expected) in cases {
+        let root = temp_root(label)?;
+        for (name, text) in files {
+            write_nested(&root.join(name), text)?;
+        }
+        let body = generated_init_config_for_root(&root);
+        assert!(
+            body.contains(&format!("\nenabled = {expected}\n")),
+            "{label}: {body}"
+        );
+        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    }
     Ok(())
 }
 
@@ -687,7 +765,7 @@ fn warning_describes_the_generated_list_when_only_typescript_is_available() -> R
     let root = temp_root("python-ts-no-python")?;
     write(&root.join("pyproject.toml"), "[project]\nname = \"demo\"\n")?;
     write(&root.join("tsconfig.json"), "{}\n")?;
-    assert!(generated_init_config_for_root(&root).contains("enabled = [\"rust\", \"typescript\"]"));
+    assert!(generated_init_config_for_root(&root).contains("\nenabled = [\"typescript\"]\n"));
     let plan = vec![InitTarget {
         path: root.join(CONFIG_FILE_NAME),
         action: InitAction::Create,
@@ -696,7 +774,7 @@ fn warning_describes_the_generated_list_when_only_typescript_is_available() -> R
     let warning = detected_preview_language_warning(&root, &plan)
         .ok_or_else(|| "must warn about missing Python".to_string())?;
     assert!(
-        warning.contains("`languages.enabled = [\"rust\", \"typescript\"]`"),
+        warning.contains("`languages.enabled = [\"typescript\"]`"),
         "{warning}"
     );
     std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
@@ -1160,6 +1238,32 @@ fn init_roots_drop_the_trailing_current_dir_segment() -> Result<(), String> {
 
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
+}
+
+#[test]
+fn ci_next_guidance_matches_the_workflow_pin_state() {
+    let released = ci_next_guidance(InitCi::Github, "workflow", "0.0.0", false);
+    assert!(
+        released.contains("commit the generated files, then open or update a pull request"),
+        "{released}"
+    );
+    assert!(!released.contains("hold off committing"), "{released}");
+
+    let development_version = "0.11.0";
+    let development = ci_next_guidance(InitCi::Github, "workflow", development_version, true);
+    assert!(
+        development.contains(&format!(
+            "hold off committing the generated files until ripr {development_version} is published and the workflow is refreshed"
+        )),
+        "{development}"
+    );
+    assert!(
+        !development.contains("commit the generated files, then open or update a pull request"),
+        "{development}"
+    );
+
+    let gitlab = ci_next_guidance(InitCi::Gitlab, "pipeline", development_version, true);
+    assert!(gitlab.contains("commit the generated files"), "{gitlab}");
 }
 
 #[test]

@@ -1,10 +1,11 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::super::PythonFramework;
 use super::super::owners_tests::extract_tests;
 use super::{
-    PythonRelatedCandidate, PythonRelationKind, python_repair_placement_on,
-    verify_command_for_test_on,
+    PythonRelatedCandidate, PythonRelationKind, python_repair_placement,
+    python_repair_placement_on, verify_command_for_test_on,
 };
-use crate::domain::ExposureClass;
+use crate::domain::{ExposureClass, ProbeFamily};
 use std::path::Path;
 
 const UNITTEST: &str = "import unittest\nclass CheckoutTests(unittest.TestCase):\n    def test_same(self):\n        self.assertTrue(checkout())\n";
@@ -32,6 +33,7 @@ fn unittest_literal_path_dots_cannot_name_another_module() {
                 &[PythonRelatedCandidate {
                     test,
                     relation: PythonRelationKind::SyntacticCall,
+                    forwarder: None,
                 }],
                 None,
                 false,
@@ -150,18 +152,22 @@ fn repair_placement_uses_first_runnable_oracle_relation() -> Result<(), String> 
         PythonRelatedCandidate {
             test: &dotted[0],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
         PythonRelatedCandidate {
             test: &later[0],
             relation: PythonRelationKind::SameStem,
+            forwarder: None,
         },
         PythonRelatedCandidate {
             test: &plain[0],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
         PythonRelatedCandidate {
             test: &later[0],
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         },
     ];
     let placement =
@@ -194,6 +200,7 @@ fn repair_placement_quotes_the_verify_command_for_windows_hosts() -> Result<(), 
     let candidates = [PythonRelatedCandidate {
         test: &tests[0],
         relation: PythonRelationKind::SyntacticCall,
+        forwarder: None,
     }];
     let placement =
         python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, true)
@@ -223,6 +230,7 @@ fn repair_placement_withholds_windows_expandable_paths() {
     let candidates = [PythonRelatedCandidate {
         test: &tests[0],
         relation: PythonRelationKind::SyntacticCall,
+        forwarder: None,
     }];
     assert_eq!(
         python_repair_placement_on(&ExposureClass::WeaklyExposed, &candidates, None, true),
@@ -248,6 +256,7 @@ fn repair_placement_distinguishes_same_file_method_names() -> Result<(), String>
         .map(|test| PythonRelatedCandidate {
             test,
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         })
         .collect();
     let placement =
@@ -285,6 +294,230 @@ fn pytest_keeps_literal_path_dots_in_its_file_selector() {
     }
 }
 
+const LOADER_TESTS: &str = "import unittest\nclass LoadTests(unittest.TestCase):\n    def test_load(self):\n        self.assertEqual(load(b\"x\"), \"x\")\n\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError):\n            load(\"x\")\n";
+
+const SIBLING_TESTS: &str = "import unittest\nclass OneTests(unittest.TestCase):\n    def test_too_long_message(self):\n        self.assertRaisesRegex(ValueError, \"got more\", lambda: load(\"long\"))\n\n    def test_too_short(self):\n        self.assertRaises(ValueError, lambda: load(\"\"))\n";
+
+#[test]
+fn error_path_repair_targets_the_test_that_asserts_an_exception() -> Result<(), String> {
+    // #17436: a changed raise message weakly exposed by an exception
+    // assertion must not be routed to a happy-path test whose return-value
+    // assertion sorts first. Other families keep the first runnable relation.
+    let tests = extract_tests(Path::new("tests/test_loader.py"), LOADER_TESTS);
+    assert_eq!(tests.len(), 2);
+    assert_eq!(tests[0].name, "test_load");
+    assert_eq!(tests[1].name, "test_incorrect_load");
+    let candidates = [
+        PythonRelatedCandidate {
+            test: &tests[0],
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        },
+        PythonRelatedCandidate {
+            test: &tests[1],
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        },
+    ];
+    let error = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        None,
+        &candidates,
+        &ProbeFamily::ErrorPath,
+        None,
+    )
+    .ok_or("error-path repair must keep a route")?;
+    assert_eq!(error.suggested_test_name, "test_incorrect_load");
+    let value = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        None,
+        &candidates,
+        &ProbeFamily::ReturnValue,
+        None,
+    )
+    .ok_or("return-value repair must keep a route")?;
+    assert_eq!(value.suggested_test_name, "test_load");
+    // With no exception-asserting relation the first runnable one stays.
+    let lone = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        None,
+        &candidates[..1],
+        &ProbeFamily::ErrorPath,
+        None,
+    )
+    .ok_or("error-path repair without an exception test keeps the first route")?;
+    assert_eq!(lone.suggested_test_name, "test_load");
+    // A strong pin that did not credit the change observes a sibling raise;
+    // the broad exception test is strengthened first, wherever it sorts.
+    let sibling = extract_tests(Path::new("tests/test_sibling.py"), SIBLING_TESTS);
+    assert_eq!(sibling.len(), 2);
+    let ordered = [
+        PythonRelatedCandidate {
+            test: &tests[0],
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        },
+        PythonRelatedCandidate {
+            test: &sibling[0],
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        },
+        PythonRelatedCandidate {
+            test: &sibling[1],
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        },
+    ];
+    let broad_first = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        None,
+        &ordered,
+        &ProbeFamily::ErrorPath,
+        None,
+    )
+    .ok_or("error-path repair must keep a route")?;
+    assert_eq!(broad_first.suggested_test_name, "test_too_short");
+    let pinned_only = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        None,
+        &ordered[..2],
+        &ProbeFamily::ErrorPath,
+        None,
+    )
+    .ok_or("a pinned exception test is still preferred over a happy path")?;
+    assert_eq!(pinned_only.suggested_test_name, "test_too_long_message");
+    Ok(())
+}
+
+const OTHER_CLASS_TESTS: &str = "import pytest\n\ndef test_rejects_an_end_past_the_region():\n    with pytest.raises(IndexError):\n        clip(\"abc\", 99)\n\ndef test_rejects_cursor_left():\n    with pytest.raises(ValueError):\n        clip(\"<abc\", 1)\n";
+
+fn first_placement(source: &str, raised: &[String]) -> Result<Option<String>, String> {
+    let tests = extract_tests(Path::new("tests/test_clip.py"), source);
+    if tests.is_empty() {
+        return Err(format!("expected tests in {source}"));
+    }
+    let candidates: Vec<_> = tests
+        .iter()
+        .map(|test| PythonRelatedCandidate {
+            test,
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        })
+        .collect();
+    Ok(python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        None,
+        &candidates,
+        &ProbeFamily::ErrorPath,
+        Some(raised),
+    )
+    .map(|placement| placement.suggested_test_name))
+}
+
+#[test]
+fn error_path_repair_skips_a_test_whose_expected_class_cannot_catch_the_raise() -> Result<(), String>
+{
+    // #19813: a changed `raise ValueError(...)` cannot be observed under
+    // `pytest.raises(IndexError)`, even though that test sorts first.
+    let value_error: Vec<String> = ["ValueError", "Exception", "BaseException"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(
+        first_placement(OTHER_CLASS_TESTS, &value_error)?,
+        Some("test_rejects_cursor_left".to_string())
+    );
+    // An `IndexError` raise reads the other way round.
+    let index_error: Vec<String> = ["IndexError", "LookupError", "Exception", "BaseException"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(
+        first_placement(OTHER_CLASS_TESTS, &index_error)?,
+        Some("test_rejects_an_end_past_the_region".to_string())
+    );
+    // A base class or a tuple that holds one catches the raise.
+    for expected in ["LookupError", "(IndexError, KeyError)", "Exception"] {
+        let source = OTHER_CLASS_TESTS
+            .replacen("ValueError", "KeyError", 1)
+            .replacen(
+                "pytest.raises(IndexError)",
+                &format!("pytest.raises({expected})"),
+                1,
+            );
+        let raised: Vec<String> = ["KeyError", "LookupError", "Exception", "BaseException"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(
+            first_placement(&source, &raised)?,
+            Some("test_rejects_an_end_past_the_region".to_string()),
+            "{expected}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn error_path_repair_has_no_placement_when_no_exception_test_can_catch() -> Result<(), String> {
+    // #19813: every exception assertion expects a class outside the raise's
+    // chain, so no existing test can be strengthened to observe it.
+    let only_index = "import pytest\n\ndef test_keeps_a_prefix():\n    assert clip(\"abc\", 1) == \"a\"\n\ndef test_rejects_an_end_past_the_region():\n    with pytest.raises(IndexError):\n        clip(\"abc\", 99)\n";
+    let value_error: Vec<String> = ["ValueError", "Exception", "BaseException"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(first_placement(only_index, &value_error)?, None);
+    // Without a known raised class the exception test is still chosen.
+    let tests = extract_tests(Path::new("tests/test_clip.py"), only_index);
+    let candidates: Vec<_> = tests
+        .iter()
+        .map(|test| PythonRelatedCandidate {
+            test,
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        })
+        .collect();
+    let unknown = python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        None,
+        &candidates,
+        &ProbeFamily::ErrorPath,
+        None,
+    )
+    .ok_or("an unknown raised class keeps the exception test")?;
+    assert_eq!(
+        unknown.suggested_test_name,
+        "test_rejects_an_end_past_the_region"
+    );
+    // With no exception assertion at all the first runnable test stays.
+    let happy = "def test_keeps_a_prefix():\n    assert clip(\"abc\", 1) == \"a\"\n";
+    assert_eq!(
+        first_placement(happy, &value_error)?,
+        Some("test_keeps_a_prefix".to_string())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_rebound_expected_class_name_may_still_catch_the_raise() -> Result<(), String> {
+    // #19813: the test module may bind `IndexError` to something else, so
+    // its assertion is not known to miss a `ValueError` raise.
+    let value_error: Vec<String> = ["ValueError", "Exception", "BaseException"]
+        .map(String::from)
+        .to_vec();
+    for prefix in [
+        "IndexError = ValueError\n",
+        "from errors import IndexError\n",
+        "from errors import *\n",
+        "class IndexError(ValueError):\n    pass\n",
+    ] {
+        let source = format!("{prefix}{OTHER_CLASS_TESTS}");
+        assert_eq!(
+            first_placement(&source, &value_error)?,
+            Some("test_rejects_an_end_past_the_region".to_string()),
+            "{prefix}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn method_placement_requires_a_call_on_the_changed_owner() -> Result<(), String> {
     use super::super::owners_tests::extract_owners;
@@ -305,6 +538,7 @@ fn method_placement_requires_a_call_on_the_changed_owner() -> Result<(), String>
         .map(|test| PythonRelatedCandidate {
             test,
             relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
         })
         .collect();
     assert_eq!(rows.len(), 2);
