@@ -396,11 +396,16 @@ exact reviewed head immediately before issuing it:
    replacing it with the new text reproduces the output, so queued fixture PRs
    with the old wording keep passing in either landing order. JSON surfaces
    never migrate. A later sweep PR re-blesses the remaining old-wording goldens
-   and deletes the entry. When the old line holds a per-fixture path, or one
-   old line becomes one of several new lines, add a line rule instead
-   (`LINE_MIGRATIONS`, #17605): an old prefix, one path token with no
-   whitespace or backtick, an old suffix, and the list of accepted new spans.
-   It is checked line by line, and every other line must still match.
+   and deletes the entry. When the old line holds a per-fixture path, add a
+   line rule instead (`LINE_MIGRATIONS`, #17605): an old prefix, one path token
+   with no whitespace or backtick, an old suffix, and the list of accepted new
+   spans. It is checked line by line, and every other line must still match.
+   A variable one-to-two-line split neither form can express needs a dedicated
+   narrow split rule in the same module: name its issue, match the whole
+   retired shape, preserve its variable data exactly, restrict it to the
+   surfaces where that shape is valid, and prove it hides no unrelated drift.
+   `VERIFY_CONFIDENCE_SPLIT_MIGRATIONS` is the installed example (#17363); do
+   not widen one into a generic line rewriter without a second use.
 
    If the commit is later than the run, do not enqueue. Dispatch the hosted
    formatting-only re-bless for the PR (`goldens-rebless.yml` on `main`, input
