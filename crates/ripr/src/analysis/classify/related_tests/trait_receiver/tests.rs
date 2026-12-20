@@ -1396,6 +1396,31 @@ impl Runner {
     Ok(())
 }
 
+/// A disabled override does not remove its impl: when the trait supplies
+/// defaults, the impl still supplies the default factory in a build where the
+/// impl itself is compiled.
+#[test]
+fn a_disabled_override_keeps_the_impls_default_factory() -> Result<(), String> {
+    let defaulted = WRITER.replacen(
+        "fn advance_mut(&mut self, cnt: usize);",
+        "fn advance_mut(&mut self, cnt: usize) { let _ = cnt; }",
+        1,
+    );
+    assert_ne!(defaulted, WRITER);
+    let gated_override = defaulted.replacen(
+        "impl BufMut for BytesMut {\nfn advance_mut",
+        "impl BufMut for BytesMut {\n#[cfg(any())]\nfn advance_mut",
+        1,
+    );
+    assert_ne!(gated_override, defaulted);
+    assert!(direct(
+        &gated_override,
+        WRITER_WRITE_ALL,
+        "let mut w = BytesMut::new().writer(); w.write_all(b\"hi\");"
+    )?);
+    Ok(())
+}
+
 /// Configuration-gated rows never supply evidence the bounded resolver has
 /// not established: a row removed in every build cannot compete, while an
 /// unresolved feature gate withholds the factory reading.

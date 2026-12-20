@@ -9071,6 +9071,7 @@ fn concrete_method_receiver_type(self_ty: &str) -> Option<String> {
 fn indexed_method_receiver_types(
     function: &FunctionSummary,
     index: &RustIndex,
+    test: &TestSummary,
 ) -> Option<BTreeSet<String>> {
     match &function.item.container {
         FunctionContainer::Inherent { self_ty } => {
@@ -9124,7 +9125,8 @@ fn indexed_method_receiver_types(
                     // The impl supplies the default to its type only in a
                     // build that compiles it: one removed in every build is
                     // no implementor, and a conditional one is not read.
-                    match indexed_factory_availability(other, index, &BTreeSet::new()) {
+                    let stated = test_stated_features(index, test, &other.file);
+                    match indexed_impl_factory_availability(other, index, &stated) {
                         FactoryAvailability::Available => {
                             types.insert(ty);
                         }
@@ -9331,11 +9333,34 @@ fn indexed_factory_availability(
     index: &RustIndex,
     stated_features: &BTreeSet<String>,
 ) -> FactoryAvailability {
+    indexed_factory_availability_at(function, index, stated_features, false)
+}
+
+/// Whether the impl containing one of its method rows is compiled in the
+/// builds where the test runs. A cfg on the witness method itself does not
+/// remove the impl when the trait supplies that method by default.
+fn indexed_impl_factory_availability(
+    function: &FunctionSummary,
+    index: &RustIndex,
+    stated_features: &BTreeSet<String>,
+) -> FactoryAvailability {
+    indexed_factory_availability_at(function, index, stated_features, true)
+}
+
+fn indexed_factory_availability_at(
+    function: &FunctionSummary,
+    index: &RustIndex,
+    stated_features: &BTreeSet<String>,
+    skip_function_attrs: bool,
+) -> FactoryAvailability {
     let Some(node) = indexed_function_node(function, index) else {
         return FactoryAvailability::Unknown;
     };
     let mut unknown = false;
-    for ancestor in node.syntax().ancestors() {
+    for (depth, ancestor) in node.syntax().ancestors().enumerate() {
+        if skip_function_attrs && depth == 0 {
+            continue;
+        }
         let Some(owner) = ast::AnyHasAttrs::cast(ancestor) else {
             continue;
         };
@@ -9442,7 +9467,8 @@ fn method_return_initializer_names_type(
         if matches!(function.item.container, FunctionContainer::Unknown) {
             return false;
         }
-        let Some(types) = indexed_method_receiver_types(function, context.index) else {
+        let Some(types) = indexed_method_receiver_types(function, context.index, context.test)
+        else {
             return false;
         };
         methods.push((function, types));
