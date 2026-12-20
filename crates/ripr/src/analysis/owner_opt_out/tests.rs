@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::owner_opt_out"))]
 use super::{FileOwnerOptOuts, OwnerOptOutReason, OwnerOptOutScope, decide_in_file};
 use crate::analysis::facts::{FileFacts, FunctionFact};
 use crate::analysis::syntax::{LexicalRustSyntaxAdapter, RaRustSyntaxAdapter, RustSyntaxAdapter};

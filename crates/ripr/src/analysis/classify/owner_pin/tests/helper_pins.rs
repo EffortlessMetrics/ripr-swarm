@@ -1104,6 +1104,39 @@ fn a_predicate_assert_eq_in_an_ungated_child_module_of_a_gated_mod_is_admitted()
     Ok(())
 }
 
+/// #14614: a vacuously-true `cfg_attr` that introduces the same unevaluable
+/// feature `cfg` atom as a direct gate is admitted under the #14537 shared-gate
+/// rule, not refused as an unreadable provably-off gate.
+#[test]
+fn a_predicate_assert_eq_in_a_cfg_attr_feature_gated_module_is_admitted_like_direct_cfg()
+-> Result<(), String> {
+    let lib = "#[cfg_attr(all(), cfg(feature = \"lang-python\"))]\nmod python;\n";
+    let python = "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(gate(10), true);\n    }\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "cfg_attr(all(), cfg(feature)) module gates admit predicate assert_eq! like direct cfg"
+    );
+    Ok(())
+}
+
 /// #14537 repair: only an unevaluable `cfg` atom is admitted. A `cfg_attr`
 /// that is always applied and always turns the module off
 /// (`#[cfg_attr(all(), cfg(any()))]`) is a provably-off gate, so the
@@ -1136,6 +1169,39 @@ fn a_predicate_assert_eq_in_a_cfg_attr_disabled_module_is_still_refused() -> Res
     assert!(
         !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
         "a predicate assert_eq! in a module no build compiles is not admitted"
+    );
+    Ok(())
+}
+
+/// #14614: an unestablished outer `cfg_attr` condition stays refused even when
+/// the introduced predicate looks like an admissible feature atom.
+#[test]
+fn a_predicate_assert_eq_in_a_cfg_attr_with_unestablished_outer_condition_is_refused()
+-> Result<(), String> {
+    let lib = "#[cfg_attr(unix, cfg(feature = \"lang-python\"))]\nmod python;\n";
+    let python = "#[cfg(test)]\nmod tests {\n    use super::gate;\n\n    #[test]\n    fn pins() {\n        assert_eq!(gate(10), true);\n    }\n}\n\npub fn gate(value: u32) -> bool {\n    10 <= value\n}\n";
+    let index = index(&[(LIB, lib), ("src/python.rs", python)]);
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "pins")
+        .ok_or("premise: `pins` is indexed")?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "gate" && function.file == Path::new("src/python.rs"))
+        .ok_or("premise: `gate` is indexed from src/python.rs")?;
+    let probe = super::predicate_probe(owner, "10 <= value");
+    let assertion = parser_oracles_for_function(&test.body, test.start_line)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|oracle| oracle.text.starts_with("assert_eq!(gate("))
+        .ok_or("premise: the test's assert_eq! parses")?;
+    let syntax = OwnerPinSyntax::default();
+    let refusal = syntax.equality_assertion_refusal(&probe, Some(owner), test, &assertion, &index);
+    assert!(
+        !syntax.admits_equality_assertion(&probe, Some(owner), test, &assertion, &index),
+        "unestablished cfg_attr conditions do not inherit the direct-cfg admission (refusal={refusal:?})"
     );
     Ok(())
 }
@@ -1231,7 +1297,7 @@ fn a_gated_predicate_assert_eq_value_guard_is_an_analyzer_limit() -> Result<(), 
     assert!(
         matches!(
             &refusal,
-            Some(AssertionRefusal::ValueGuard { condition, subject })
+            Some(AssertionRefusal::ValueGuard { condition, subject, .. })
                 if condition == "gate(10) == 11" && subject == "gate(10)"
         ),
         "the gated-mod retry must preserve the expected-value guard, not report a false gap (refusal={refusal:?})"

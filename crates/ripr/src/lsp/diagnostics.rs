@@ -580,7 +580,11 @@ pub(super) fn finding_diagnostics_by_uri_with_profile(
 ) -> Result<BTreeMap<Uri, Vec<Diagnostic>>, String> {
     let mut grouped = BTreeMap::<Uri, Vec<Diagnostic>>::new();
     for (primary, raw_findings) in canonical_finding_groups(findings) {
-        if !finding_is_visible_in_profile(projection.profile, &primary)
+        // A class configured `off` (only `exposed` can be, #17602) has no
+        // diagnostic: one without a severity reads as an error in clients.
+        if severity.for_exposure_in(&primary.class, &primary.probe.location.file)
+            == crate::config::ConfigSeverity::Off
+            || !finding_is_visible_in_profile(projection.profile, &primary)
             || file_has_parse_failure(
                 root,
                 &primary.probe.location.file,
@@ -927,14 +931,17 @@ pub(super) fn snapshot_serves_empty_scope_marker(snapshot: &AnalysisSnapshot) ->
 /// or the incomplete-analysis marker (#13562, `data.kind` `incomplete_analysis`).
 /// It is never line-local evidence and never part of the committed baseline.
 pub(super) fn is_empty_scope_marker(diagnostic: &Diagnostic) -> bool {
-    diagnostic
-        .data
-        .as_ref()
-        .is_some_and(|data| data["kind"] == "empty_scope" || data["kind"] == "incomplete_analysis")
-        && diagnostic.code
-            == Some(NumberOrString::String(
-                super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
-            ))
+    let Some(kind) = diagnostic.data.as_ref().map(|data| &data["kind"]) else {
+        return false;
+    };
+    let expected_code = if kind == "empty_scope" {
+        super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE
+    } else if kind == "incomplete_analysis" {
+        super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE
+    } else {
+        return false;
+    };
+    diagnostic.code == Some(NumberOrString::String(expected_code.to_string()))
 }
 
 /// The marker payload a snapshot would serve, or `None`. Comparing payloads
@@ -982,9 +989,10 @@ pub(super) fn empty_scope_marker_payload(snapshot: &AnalysisSnapshot) -> Option<
     })
 }
 
-/// The marker for an empty analysis scope. Shares the governed
-/// `ripr-diagnostic-language-not-analyzed` code (nothing was analyzed, so an
-/// empty list is not a clean result) with `data.kind` `empty_scope`.
+/// The marker for an empty analysis scope, under its own governed
+/// `ripr-diagnostic-empty-scope` code (#17338) with `data.kind` `empty_scope`:
+/// the language was analyzed, but the diff held no behavior change, so an
+/// empty list is not a clean result.
 pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic {
     // The not-all-clear fact and recovery route come from the shared wording
     // owner (#12416), so the marker cannot drift from hover and status.
@@ -1015,7 +1023,7 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
         range: Range::default(),
         severity: Some(DiagnosticSeverity::INFORMATION),
         code: Some(NumberOrString::String(
-            super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE.to_string(),
+            super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE.to_string(),
         )),
         source: Some("ripr".to_string()),
         message: format!("ripr: {disclosure} This is a static advisory, not runtime evidence."),
@@ -1637,15 +1645,10 @@ fn seam_inventory_enabled(config: &LspAnalysisConfig) -> bool {
 /// setting / initialization option) outranks `ripr.toml`, so a repository
 /// edit could not lift it (#6853 review).
 fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOutcome {
-    let session_controlled = |key: &str| {
-        matches!(
-            config
-                .session_value_sources()
-                .get(key)
-                .and_then(|source| source.as_str()),
-            Some("pulled") | Some("initialization")
-        )
-    };
+    let sources = config.session_value_sources();
+    let source_of = |key: &str| sources.get(key).and_then(|source| source.as_str());
+    let session_controlled =
+        |key: &str| matches!(source_of(key), Some("pulled") | Some("initialization"));
     if config.diagnostic_profile != LspDiagnosticProfile::Full {
         let (message, recovery) = if session_controlled("diagnostic_profile") {
             (
@@ -1663,7 +1666,16 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
                     "repo-wide spot diagnostics require the full diagnostic profile (current: {})",
                     config.diagnostic_profile.as_str()
                 ),
-                "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh",
+                // #17338: the built-in default is not tied to either layer,
+                // so name the editor setting a VS Code user reaches for as
+                // well as ripr.toml; an explicit ripr.toml value names only
+                // ripr.toml.
+                if source_of("diagnostic_profile") == Some("repo") {
+                    "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+                } else {
+                    "set the diagnostic profile to full (VS Code setting ripr.diagnosticProfile, \
+                     or [lsp] diagnostic_profile = \"full\" in ripr.toml), then run ripr.refresh"
+                },
             )
         };
         ComponentOutcome::unavailable_recoverable(
@@ -1807,7 +1819,8 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
 
     // Validate gap artifacts first so we can determine run status before
     // assembling diagnostics. Run status governs severity downgrade/suppression
-    // policy: finding WARNINGs become INFORMATION. Gap-record diagnostics are
+    // policy: finding WARNINGs become INFORMATION (unless the seam inventory is
+    // the only limitation, #17338). Gap-record diagnostics are
     // normally suppressed outside a full run, with one narrow exception for a
     // usable, preview-only ledger: preview languages are intentionally limited,
     // but their producer-backed advisory evidence still belongs in the editor.
@@ -1936,6 +1949,14 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         analysis_outcome.as_ref(),
     );
     let is_full_run = run_status == "full";
+    let finding_severity_full = finding_severity_run_is_full(
+        &status_findings,
+        &gap_artifact_report.rejections,
+        &gap_artifact_report.artifacts,
+        partial_scope.is_some(),
+        &component_outcomes,
+        analysis_outcome.as_ref(),
+    );
 
     // The session analyzed the saved worktree (#3183), so the witness
     // command replays that diff source against the workspace root, the same
@@ -1946,7 +1967,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         &root,
         &findings,
         config.repo_config().severity(),
-        is_full_run,
+        finding_severity_full,
         FindingDiagnosticProjection::new(
             config.diagnostic_profile,
             &config.position_encoding,
@@ -2176,6 +2197,13 @@ pub(super) fn withheld_unknown_marker_findings(
         .collect()
 }
 
+/// The recovery every withheld-findings marker names (#18817): the profile
+/// option as LSP clients spell it, the VS Code setting and the `ripr.toml`
+/// key, plus the CLI route.
+pub(super) const WITHHELD_FINDINGS_RECOVERY: &str = "to show them, set diagnosticProfile to full \
+     (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile = \"full\"` in \
+     ripr.toml) or run `ripr check`";
+
 /// Most withheld-gap markers one analysis snapshot publishes (files in
 /// path order). The budget exempts the marker, so the producer bounds it; the
 /// status `withheld_findings` counts still disclose every withheld finding.
@@ -2249,7 +2277,10 @@ fn append_withheld_preview_diagnostics(
         );
         let language = first.language.map(|language| language.as_str());
         let count = members.len();
-        let recovery = "set diagnosticProfile: full or run `ripr check`";
+        // #18817: name the setting each client actually has, in the words
+        // the analysis-complete log already uses; `diagnosticProfile: full`
+        // read as a VS Code setting that does not exist.
+        let recovery = WITHHELD_FINDINGS_RECOVERY;
         let path = display_repo_path(root, &file).to_string();
         let marker = if finding_is_withheld_preview_profile_finding(first) {
             withheld_preview_diagnostic(anchor.range, language, count, recovery, &path)
@@ -2262,6 +2293,7 @@ fn append_withheld_preview_diagnostics(
             classes.dedup();
             withheld_static_gap_diagnostic(anchor.range, count, &classes, recovery, &path)
         };
+        let marker = marker_with_anchor_line_level(marker, &anchor);
         let marker_range = marker.range;
         let entry = grouped.entry(uri).or_default();
         let marker_index = entry.len();
@@ -2367,6 +2399,16 @@ pub(super) fn withheld_preview_row_diagnostic(
         .collect::<Vec<_>>();
     classes.sort_unstable();
     classes.dedup();
+    // #19689: the message names each class in plain words (the vocabulary of
+    // the Rust withheld marker); `data.class`/`data.classes` keep the tokens.
+    let mut phrases = Vec::<&str>::new();
+    for member in line_findings {
+        let phrase = withheld_preview_wording::class_phrase(&member.class);
+        if !phrases.contains(&phrase) {
+            phrases.push(phrase);
+        }
+    }
+    let phrase_list = phrases.join(" or ");
     let count = line_findings.len();
     let language = finding.language.map_or("preview-language", |l| l.as_str());
     // Distinct subjects on the line, in finding order, bounded (#13442).
@@ -2389,7 +2431,7 @@ pub(super) fn withheld_preview_row_diagnostic(
                     format!("`{clipped}`")
                 }
             },
-            |owner| format!("`{owner}`"),
+            |owner| format!("`{}`", withheld_preview_wording::owner_name(&owner.0)),
         );
         if !subjects.contains(&subject) {
             subjects.push(subject);
@@ -2409,14 +2451,10 @@ pub(super) fn withheld_preview_row_diagnostic(
         )),
         source: Some("ripr".to_string()),
         message: if count == 1 {
-            format!(
-                "preview {language}: {} for {subject}, not an actionable gap",
-                finding.class.as_str()
-            )
+            format!("preview {language}: {phrase_list} for {subject}, not an actionable gap")
         } else {
             format!(
-                "preview {language}: {} for {subject} ({count} changes on this line), not an actionable gap",
-                classes.join(", ")
+                "preview {language}: {phrase_list} for {subject} ({count} changes on this line), not an actionable gap"
             )
         },
         data: Some(serde_json::json!({
@@ -2430,6 +2468,36 @@ pub(super) fn withheld_preview_row_diagnostic(
         })),
         ..Default::default()
     }
+}
+
+/// #6799: a withheld-findings marker borrows its anchor finding's range, so
+/// it also borrows the producer's word on whether that range is line-level.
+/// A coarse anchor's 0..120 span must not read as a column-precise marker,
+/// and a capped precise anchor keeps its hover end on the marker too.
+pub(super) fn marker_with_anchor_line_level(
+    mut marker: Diagnostic,
+    anchor: &Diagnostic,
+) -> Diagnostic {
+    let line_level = super::hover::is_line_level_diagnostic(anchor);
+    let hover_end = anchor
+        .data
+        .as_ref()
+        .and_then(|data| data.get("hover_end_character"))
+        .cloned();
+    if let Some(data) = marker
+        .data
+        .as_mut()
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        data.insert(
+            "line_level".to_string(),
+            serde_json::Value::Bool(line_level),
+        );
+        if let Some(end) = hover_end {
+            data.insert("hover_end_character".to_string(), end);
+        }
+    }
+    marker
 }
 
 /// The marker for a non-preview file whose gap findings the actionable
@@ -2474,7 +2542,7 @@ pub(super) fn withheld_static_gap_diagnostic(
         )),
         source: Some("ripr".to_string()),
         message: format!(
-            "ripr: {count} changed-behavior finding(s) {subject} not shown under the actionable \
+            "ripr: {count} changed-behavior finding(s) {subject}, hidden by the actionable \
              profile; {recovery}"
         ),
         // Deliberately no `delivery_eligible`, `finding_id`, repair, witness
@@ -2573,6 +2641,7 @@ pub(super) fn limitation_is_file_parse_failure(
                 | crate::analysis_outcome::RUST_NESTING_BUDGET_RECOVERY
                 | crate::analysis_outcome::RUST_NOT_UTF8_RECOVERY
                 | crate::analysis_outcome::PYTHON_PARSE_FAILURE_RECOVERY
+                | crate::analysis_outcome::PYTHON_PEP758_EXCEPT_RECOVERY
         ),
         // The TypeScript/JavaScript producer's parse failure (#13371). Other
         // `language_scope_unsupported` limitations (a read refusal, a
@@ -3082,8 +3151,9 @@ pub(super) fn oversized_diff_limited_diagnostics(
 /// `"limited_partial_scope"`, `"limited_incomplete_input"`, or
 /// `"seams_deferred"`. `"seams_deferred"` is
 /// returned when `defer_seam_inventory` is `true` and no other limitation
-/// applies; it is a member of the `limited` family for severity-downgrade
-/// policy purposes. `"limited_partial_scope"` (RIPR-PROP-0019) is returned
+/// applies; it is a member of the `limited` family for seam-downgrade and
+/// gap-suppression policy purposes (finding severity: see
+/// `finding_severity_run_is_full`). `"limited_partial_scope"` (RIPR-PROP-0019) is returned
 /// when the run analyzed a bounded partition of an over-budget diff; the
 /// run-level scope limitation dominates per-finding static limitations.
 #[cfg(test)]
@@ -3104,6 +3174,41 @@ pub(super) fn derive_run_status(
         component_outcomes,
         None,
     )
+}
+
+/// #17338: whether finding diagnostics keep their configured severity, or
+/// downgrade WARNING to INFORMATION under the limited-run policy
+/// (RIPR-SPEC-0076).
+///
+/// Finding diagnostics come from the diff-scoped pass, which is complete
+/// whether or not the repo-wide seam inventory ran (RIPR-SPEC-0105), and every
+/// seam-inventory outcome records `findings_trustworthy`. So this is the one
+/// run-status derivation with the seam-inventory component and its interactive
+/// deferral left out: the same finding keeps one severity on open/save and after
+/// an explicit refresh. Seam diagnostics, gap-record suppression and the
+/// disclosed run status still use the full derivation.
+pub(super) fn finding_severity_run_is_full(
+    findings: &[Finding],
+    rejections: &[GapArtifactRejection],
+    gap_artifacts: &[super::gap_artifacts::ValidatedGapArtifact],
+    has_partial_scope: bool,
+    component_outcomes: &[ComponentOutcome],
+    analysis_outcome: Option<&AnalysisOutcome>,
+) -> bool {
+    let without_seam_inventory = component_outcomes
+        .iter()
+        .filter(|outcome| outcome.component != AnalysisComponent::SeamInventory)
+        .cloned()
+        .collect::<Vec<_>>();
+    derive_run_status_with_outcome(
+        findings,
+        rejections,
+        gap_artifacts,
+        false,
+        has_partial_scope,
+        &without_seam_inventory,
+        analysis_outcome,
+    ) == "full"
 }
 
 pub(super) fn derive_run_status_with_outcome(
@@ -4161,6 +4266,7 @@ fn gap_record_diagnostic_data_with_causal(
     );
     let mut data = serde_json::json!({
         "schema_version": "0.1",
+        "line_level": true,
         "source": "gap_decision_ledger",
         "gap_ledger": display_repo_path(root, ledger_path),
         "diagnostic_id": diagnostic_id,
@@ -4238,6 +4344,12 @@ fn gap_record_diagnostic_data_with_causal(
                 serde_json::Value::String(clipboard),
             );
         }
+    }
+    if let Some(project) =
+        crate::output::python_repair_card::ProjectPytestRoute::from_record(record)
+            .and_then(|route| route.bound(root))
+    {
+        data["project_verify"] = project;
     }
     if let Some(error) = regeneration_command_specs_error
         && let Some(object) = data.as_object_mut()
@@ -4361,6 +4473,7 @@ fn diagnostic_for_classified_seam_with_causal(
     let mut data = serde_json::json!({
         "schema_version": "0.1",
         "diagnostic_id": diagnostic_id,
+        "line_level": true,
         "seam_id": seam.id().as_str(),
         "seam_kind": seam.kind().as_str(),
         "grip_class": entry.class.as_str(),
@@ -4517,9 +4630,22 @@ fn diagnostic_for_finding_with_causal(
                 ],
             )
         });
+    let (range, expression_located) =
+        diagnostic_range_for_finding(root, finding, position_encoding, origins);
+    let line_level = origins
+        .for_finding(finding)
+        .is_some_and(|origin| {
+            origin.kind == crate::analysis::diagnostic_origin::OriginKind::CoarseZeroWidth
+        })
+        // An empty range has no column to hover, whatever the origin kind.
+        || range.start == range.end;
+    let hover_end = expression_located
+        .then(|| precise_hover_end(&range, line_level, finding, position_encoding))
+        .flatten();
     let mut data = serde_json::json!({
         "schema_version": "0.1",
         "diagnostic_id": diagnostic_id,
+        "line_level": line_level,
         "finding_id": finding.id.as_str(),
         "probe_id": finding.probe.id.to_string(),
         "classification": finding.class.as_str(),
@@ -4532,6 +4658,12 @@ fn diagnostic_for_finding_with_causal(
         },
     });
     if let Some(obj) = data.as_object_mut() {
+        if let Some(end) = hover_end {
+            obj.insert(
+                "hover_end_character".to_string(),
+                serde_json::Value::from(end),
+            );
+        }
         if let Some(language) = &finding.language {
             obj.insert(
                 "language".to_string(),
@@ -4610,10 +4742,14 @@ fn diagnostic_for_finding_with_causal(
         }
     }
     Diagnostic {
-        range: diagnostic_range_for_finding(root, finding, position_encoding, origins),
-        severity: lsp_severity(
+        range,
+        // The editor shows the same effective level as the human report,
+        // GitHub and SARIF: an unconfirmed-reach or base-side `warning` is
+        // Information, not a Warning-level test gap (#17756).
+        severity: lsp_severity(crate::output::finding_severity::lower_unsupported_warning(
             config.for_exposure_in(&finding.class, &finding.probe.location.file),
-        ),
+            finding,
+        )),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::finding_code(&finding.class),
         )),
@@ -4626,16 +4762,48 @@ fn diagnostic_for_finding_with_causal(
     }
 }
 
+/// #6799: a precise range is capped at the display width, so an expression
+/// longer than the cap keeps its true end for hover only. Without it, the
+/// tail of a long expression starting at column 0 would lose its hover once
+/// the capped `0..120` range stopped reading as whole-line. The end is the
+/// expression's own width from the range start, so text after the
+/// expression stays uncovered. `None` when nothing was cut off, for a
+/// line-level range, and for a multi-line expression. The caller only asks
+/// when the range starts at the expression itself (an exact origin, or the
+/// expression found verbatim on the saved line), never for a guessed start.
+fn precise_hover_end(
+    range: &Range,
+    line_level: bool,
+    finding: &Finding,
+    position_encoding: &PositionEncodingKind,
+) -> Option<u32> {
+    let expression = finding.probe.expression.as_str();
+    if line_level || range.start.line != range.end.line || expression.contains(['\n', '\r']) {
+        return None;
+    }
+    let end = range
+        .start
+        .character
+        .saturating_add(crate::lsp::position::character_width(
+            expression,
+            position_encoding,
+        ));
+    (end > range.end.character).then_some(end)
+}
+
 fn diagnostic_range_for_finding(
     root: &Path,
     finding: &Finding,
     position_encoding: &PositionEncodingKind,
     origins: &crate::analysis::diagnostic_origin::RustDiagnosticOrigins,
-) -> Range {
+) -> (Range, bool) {
     if let Some(origin) = origins.for_finding(finding) {
         // Numeric-only: a stored record, including coarse refusals, is not
         // replaced by a saved-line search. Absent maps keep the heuristic.
-        return crate::lsp::position::range_from_encoded_origin(origin, position_encoding);
+        return (
+            crate::lsp::position::range_from_encoded_origin(origin, position_encoding),
+            origin.kind == crate::analysis::diagnostic_origin::OriginKind::Exact,
+        );
     }
     let analyzer_line = finding.probe.location.line.saturating_sub(1) as u32;
     let column = finding.probe.location.column;
@@ -4643,19 +4811,30 @@ fn diagnostic_range_for_finding(
         Some((line, text)) => (line, Some(text)),
         None => (analyzer_line, None),
     };
-    crate::lsp::position::expression_span_range_on_saved_line(
+    // The range starts at the expression only when the saved line holds it
+    // verbatim; otherwise the start is a guess (#6799 hover end).
+    let located = !finding.probe.expression.is_empty()
+        && saved_line
+            .as_deref()
+            .is_some_and(|text| text.contains(finding.probe.expression.as_str()));
+    let range = crate::lsp::position::expression_span_range_on_saved_line(
         line,
         column,
         &finding.probe.expression,
         position_encoding,
         saved_line.as_deref(),
-    )
+    );
+    (range, located)
 }
 
 /// The saved line an editor shows for a finding, with its editor line index.
 fn saved_line_for_finding(root: &Path, finding: &Finding) -> Option<(u32, String)> {
     let path = absolute_finding_path(root, finding);
-    let contents = std::fs::read_to_string(path).ok()?;
+    // The checkout supplies this file and it is re-read at publication time,
+    // after the analysis snapshot. Refuse a non-regular file before `open` so
+    // a FIFO cannot block the sidecar; the diagnostic falls back to the
+    // analyzer line (#19029, the rule from #15275).
+    let contents = crate::bounded_input::read_repository_artifact(path).ok()?;
     let line_index = finding.probe.location.line.saturating_sub(1);
     saved_editor_line(&contents, line_index, &finding.probe.expression)
 }
@@ -5229,6 +5408,8 @@ fn absolute_related_test_path(root: &Path, test: &RelatedTest) -> PathBuf {
     absolute_join(root, &test.file)
 }
 
+mod withheld_preview_wording;
+
 #[cfg(test)]
 mod seam_diagnostic_tests;
 
@@ -5265,3 +5446,6 @@ mod camel_case_words_tests;
 
 #[cfg(test)]
 mod editor_root_remedy_tests;
+
+#[cfg(test)]
+mod saved_line_tests;

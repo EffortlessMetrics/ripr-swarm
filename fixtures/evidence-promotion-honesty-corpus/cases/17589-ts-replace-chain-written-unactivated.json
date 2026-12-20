@@ -1,0 +1,32 @@
+{
+  "id": "ts_replace_chain_written_unactivated",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_vitest_replace_chain_written_unactivated",
+  "vector": "appended_replace_whose_earlier_chain_writes_the_needle_with_no_activating_tested_input_is_not_discriminated",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_emit_repair_packet"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

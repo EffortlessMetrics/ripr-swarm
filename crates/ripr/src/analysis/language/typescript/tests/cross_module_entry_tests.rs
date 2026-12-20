@@ -13,6 +13,12 @@ use super::*;
 use crate::analysis::language::typescript::related_tests::ReExportIndex;
 use std::collections::HashMap;
 
+#[path = "namespace_function_entries.rs"]
+mod namespace_function_entries;
+
+#[path = "static_class_imported_helpers.rs"]
+mod static_class_imported_helpers;
+
 const A: &str = "export function decodeThing(text: string): string {\n  return decodeURIComponent(text.replace(/%252F/g, \"%2F\"));\n}\n";
 const A_LINE: &str = "  return decodeURIComponent(text.replace(/%252F/g, \"%2F\"));";
 const B: &str = "import { decodeThing } from \"./a\";\nexport function normalize(p: string): string {\n  return \"/\" + decodeThing(p);\n}\n";
@@ -221,6 +227,156 @@ fn an_imported_helper_relates_through_the_exported_caller() -> Result<(), String
             .iter()
             .any(|line| line.contains("(`normalize`)")),
         "missing: {:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+#[test]
+fn a_verified_importer_in_another_workspace_package_names_the_caller() -> Result<(), String> {
+    const LINE: &str = "  if (price >= 100) return price - 10;";
+    const OWNER: &str = "wscore/src/index.ts";
+    let base = vec![
+        ("package.json", r#"{"private":true,"workspaces":["app","wscore"]}"#.into()),
+        ("wscore/package.json", r#"{"name":"wscore","exports":"./src/index.ts"}"#.into()),
+        ("app/package.json", r#"{"name":"app","dependencies":{"wscore":"workspace:*"}}"#.into()),
+        ("other/src/index.ts", "export function discount(price:number) { return price - 10; }".into()),
+        (OWNER, format!("export function discount(price: number) {{\n{LINE}\n  return price;\n}}\n")),
+        ("app/test/t.test.ts", "import {test,expect} from 'vitest';\nimport {checkout} from '../src/index.ts';\ntest('boundary', () => { expect(checkout(100)).toBe(90); });\n".into()),
+    ];
+    for (label, import, body, reachable) in [
+        (
+            "relative",
+            "import {discount} from '../../wscore/src/index.ts';",
+            "discount(price)",
+            true,
+        ),
+        (
+            "renamed",
+            "import {discount as apply} from '../../wscore/src/index.ts';",
+            "apply(price)",
+            true,
+        ),
+        (
+            "workspace-name",
+            "import {discount} from 'wscore';",
+            "discount(price)",
+            true,
+        ),
+        (
+            "unrelated-homonym",
+            "import {discount} from '../../other/src/index.ts';",
+            "discount(price)",
+            false,
+        ),
+        ("independent", "", "price - 10", false),
+        (
+            "uncalled",
+            "import {discount} from '../../wscore/src/index.ts';",
+            "price - 10",
+            false,
+        ),
+        (
+            "unresolved",
+            "import {discount} from 'unknown';",
+            "discount(price)",
+            false,
+        ),
+        (
+            "namespace",
+            "import * as score from '../../wscore/src/index.ts';",
+            "score.discount(price)",
+            false,
+        ),
+    ] {
+        let files = with(
+            base.clone(),
+            "app/src/index.ts",
+            format!("{import}\nexport function checkout(price: number) {{\n  return {body};\n}}\n"),
+        );
+        let finding = finding_at(label, &files, OWNER, LINE, "discount")?;
+        if reachable {
+            assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
+            assert_eq!(finding.ripr.reach.state, StageState::Yes, "{label}");
+            assert!(
+                finding
+                    .missing
+                    .iter()
+                    .any(|line| line.contains("only through cross-module callers (`checkout`)")),
+                "{label}: {:?}",
+                finding.missing
+            );
+        } else {
+            assert!(!relates_through_entry(&finding), "{label}");
+            if matches!(label, "independent" | "uncalled" | "unrelated-homonym") {
+                assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+                assert!(finding.related_tests.is_empty(), "{label}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn high_position_cross_package_entry_keeps_the_same_scope_when_recomputed() -> Result<(), String> {
+    const OWNER: &str = "wscore/src/index.ts";
+    let mut source = A.to_string();
+    for index in 0..65 {
+        source.push_str(&format!(
+            "export function a{index:02}(p: string) {{ return decodeThing(p); }}\n"
+        ));
+    }
+    let owner = extract_owners(Path::new(OWNER), &source)
+        .into_iter()
+        .find(|owner| owner.name == "decodeThing")
+        .ok_or("missing decodeThing owner")?;
+    assert_eq!(
+        owner
+            .module_entries
+            .iter()
+            .filter(|entry| entry.name.starts_with('a'))
+            .count(),
+        65
+    );
+    let files = vec![
+        (
+            "package.json",
+            r#"{"private":true,"workspaces":["app","wscore"]}"#.into(),
+        ),
+        ("wscore/package.json", r#"{"name":"wscore"}"#.into()),
+        ("app/package.json", r#"{"name":"app"}"#.into()),
+        (OWNER, source),
+        (
+            "app/src/index.ts",
+            B.replace("./a", "../../wscore/src/index.ts"),
+        ),
+        (
+            "app/test/t.test.ts",
+            r#"import {test, expect} from 'vitest';
+import {normalize} from '../src/index.ts';
+import {a00} from '../../wscore/src/index.ts';
+test('decodes', () => {
+  expect(a00('a')).toBe('a');
+  expect(normalize('a%252Fb')).toBe('/a%2Fb!');
+});
+"#
+            .into(),
+        ),
+    ];
+    let finding = finding_at(
+        "cross-package-mask-overflow",
+        &files,
+        OWNER,
+        A_LINE,
+        "decodeThing",
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("only through cross-module callers (`normalize`)")),
+        "{:?}",
         finding.missing
     );
     Ok(())
@@ -964,5 +1120,89 @@ fn cross_module_reach_wording_names_the_other_module() -> Result<(), String> {
         !text.contains("only through a same-module caller"),
         "{text}"
     );
+    Ok(())
+}
+
+/// The caller `normalize` with `body` in place of its single statement.
+fn normalize_with(body: &str) -> Files<'static> {
+    with(
+        base(),
+        "src/b.ts",
+        format!(
+            "import {{ decodeThing }} from \"./a\";\nexport function normalize(p: string): string {{\n{body}\n}}\n"
+        ),
+    )
+}
+
+#[test]
+fn a_comment_or_literal_mention_beside_a_bare_call_keeps_the_edge() -> Result<(), String> {
+    // #18983 (unjs/radix3 `findRoute`: `(see \`getMatchParams\`)`): a word in
+    // a comment or literal body is no binding use, so the bare call still
+    // reads exactly like the comment-free twin.
+    assert_related("comment-free-twin", &base())?;
+    for (label, body) in [
+        (
+            "line-comment",
+            "  // the decoding comes from a helper (see `decodeThing`)\n  return \"/\" + decodeThing(p);",
+        ),
+        (
+            "trailing-line-comment",
+            "  return \"/\" + decodeThing(p); // decodeThing = identity in tests",
+        ),
+        (
+            "block-comment",
+            "  /* decodeThing, not decodeURI */\n  return \"/\" + decodeThing(p);",
+        ),
+        (
+            "jsdoc-block-comment",
+            "  /**\n   * @see decodeThing\n   */\n  return \"/\" + decodeThing(p);",
+        ),
+        (
+            "string-literal",
+            "  const why = \"decodeThing\";\n  return \"/\" + decodeThing(p) + why.slice(0, 0);",
+        ),
+        (
+            "template-literal",
+            "  const why = `via decodeThing for ${p.length}`;\n  return \"/\" + decodeThing(p) + why.slice(0, 0);",
+        ),
+        (
+            // A synchronous array-method reference beside a bare call already
+            // keeps the edge without the comment; the comment changes nothing.
+            "array-method-reference-after-comment",
+            "  // see `decodeThing`\n  return [p].map(decodeThing).join(\"\") + decodeThing(p);",
+        ),
+    ] {
+        assert_related(label, &normalize_with(body))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_real_non_call_use_beside_a_comment_mention_is_still_refused() -> Result<(), String> {
+    // Masking removes only comment and literal bodies: a value use in code,
+    // including inside a template interpolation, still drops the edge.
+    for (label, body) in [
+        (
+            "deferred-value-after-comment",
+            "  // see `decodeThing`\n  void Promise.resolve(p).then(decodeThing);\n  return \"/\" + decodeThing(p);",
+        ),
+        (
+            "assigned-after-comment",
+            "  /* decodeThing */\n  const fn = decodeThing;\n  return \"/\" + fn(p) + decodeThing(p);",
+        ),
+        (
+            "template-interpolation-value",
+            "  const tag = `${String(decodeThing)}`;\n  return tag + decodeThing(p);",
+        ),
+        (
+            // The division-only mask reads `/"/` as a string start and would
+            // hide the rest of the line; the regex-aware mask still sees the
+            // alias, and both masks must agree.
+            "alias-after-a-quote-in-a-regex",
+            "  const q = /\"/; const fn = decodeThing;\n  return \"/\" + fn(p).replace(q, \"\") + decodeThing(p);",
+        ),
+    ] {
+        assert_refused(label, &normalize_with(body))?;
+    }
     Ok(())
 }

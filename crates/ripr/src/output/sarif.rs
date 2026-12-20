@@ -7,7 +7,7 @@
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::SeamLimitInfo;
 use crate::analysis::seams::SeamGripClass;
-use crate::analysis_outcome::{AnalysisLimitation, AnalysisOutcome};
+use crate::analysis_outcome::{AnalysisLimitation, AnalysisOutcome, AnalysisOutcomeKind};
 use crate::app::CheckOutput;
 use crate::config::{ConfigSeverity, RiprConfig};
 use crate::domain::{
@@ -17,7 +17,7 @@ use crate::domain::{
 use crate::output::next_step::reconcile_next_step;
 use crate::output::observed_values::{bounded_observed_values, elided_observed_values_total};
 use crate::output::path::{CheckoutAnchor, display_path_text, path_display_lossy};
-use crate::output::perl_preview_card::perl_preview_card_json;
+use crate::output::perl_gap_record_projection::perl_preview_projection_json;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
 };
@@ -591,9 +591,7 @@ fn sarif_document_repo_seam(
         "results": results,
         "properties": props
     });
-    if evidence_failed {
-        insert_evidence_failed_notification(&mut run, evidence_limitations);
-    }
+    insert_repo_seam_notifications(&mut run, limit_info, evidence_limitations);
     json_pretty(json!({
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
@@ -601,12 +599,70 @@ fn sarif_document_repo_seam(
     }))
 }
 
-/// Declare the notification and attach a warning-level
+const SARIF_SEAM_LIMIT_NOTIFICATION_ID: &str = "repo_seam_limit_applied";
+
+/// #17411: a seam cut (`RIPR_REPO_EXPOSURE_SEAM_LIMIT`) was disclosed only
+/// in ripr's own run properties, so a SARIF consumer that reads standard
+/// fields saw a normal run with fewer results. Like the diff-scoped
+/// incomplete-analysis notification (#17337), the cut gets a declared
+/// notification and a warning-level `toolExecutionNotifications` entry: the
+/// run executed and its results are valid, so `executionSuccessful` stays
+/// true and no result or rule is added. A failed evidence warm adds its own
+/// entries beside it. A run with neither emits no `invocations`.
+fn insert_repo_seam_notifications(
+    run: &mut Value,
+    limit_info: Option<&SeamLimitInfo>,
+    evidence_limitations: &[AnalysisLimitation],
+) {
+    let mut descriptors = Vec::new();
+    let mut notifications = Vec::new();
+    if let Some(info) = limit_info {
+        descriptors.push(json!({
+            "id": SARIF_SEAM_LIMIT_NOTIFICATION_ID,
+            "shortDescription": {
+                "text": "ripr analyzed only part of the seam inventory, so a short result list is not a complete result."
+            }
+        }));
+        notifications.push(json!({
+            "level": "warning",
+            "descriptor": { "id": SARIF_SEAM_LIMIT_NOTIFICATION_ID },
+            "message": { "text": format!(
+                "ripr analyzed {} of {} seams because of the seam limit, so seams past the limit have no result here. {}",
+                info.analyzed,
+                info.total,
+                crate::output::repo_exposure::repo_exposure_inventory_repair_route(&info.source)
+            ) },
+            "properties": {
+                "seams_analyzed": info.analyzed,
+                "seams_total": info.total,
+                "limit_source": info.source.as_str(),
+                "control": "RIPR_REPO_EXPOSURE_SEAM_LIMIT"
+            }
+        }));
+    }
+    if !evidence_limitations.is_empty() {
+        let (descriptor, entries) = evidence_failed_notifications(evidence_limitations);
+        descriptors.push(descriptor);
+        notifications.extend(entries);
+    }
+    if notifications.is_empty() {
+        return;
+    }
+    run["tool"]["driver"]["notifications"] = Value::Array(descriptors);
+    run["invocations"] = json!([
+        {
+            "executionSuccessful": true,
+            "toolExecutionNotifications": notifications
+        }
+    ]);
+}
+
+/// The declared notification and one warning-level
 /// `toolExecutionNotifications` entry per failed-warm limitation, so a SARIF
 /// consumer that reads invocations (not ripr properties) still sees that the
 /// inventory is degraded. The run executed to completion, so
 /// `executionSuccessful` stays true; no result or rule is added.
-fn insert_evidence_failed_notification(run: &mut Value, limitations: &[AnalysisLimitation]) {
+fn evidence_failed_notifications(limitations: &[AnalysisLimitation]) -> (Value, Vec<Value>) {
     let notifications: Vec<Value> = limitations
         .iter()
         .map(|limitation| {
@@ -627,20 +683,13 @@ fn insert_evidence_failed_notification(run: &mut Value, limitations: &[AnalysisL
             })
         })
         .collect();
-    run["tool"]["driver"]["notifications"] = json!([
-        {
-            "id": SARIF_EVIDENCE_FAILED_NOTIFICATION_ID,
-            "shortDescription": {
-                "text": "The seam-evidence pass failed or a Rust path was unreadable; the inventory is limited, not complete."
-            }
+    let descriptor = json!({
+        "id": SARIF_EVIDENCE_FAILED_NOTIFICATION_ID,
+        "shortDescription": {
+            "text": "The seam-evidence pass failed or a Rust path was unreadable; the inventory is limited, not complete."
         }
-    ]);
-    run["invocations"] = json!([
-        {
-            "executionSuccessful": true,
-            "toolExecutionNotifications": notifications
-        }
-    ]);
+    });
+    (descriptor, notifications)
 }
 
 fn sarif_document(
@@ -724,26 +773,73 @@ fn sarif_document(
     if let Some(bound) = disclosures.results_bound {
         insert_sarif_bound_properties(&mut properties, bound, "incomplete");
     }
-    let document = json!({
+    let mut run = json!({
+        "columnKind": SARIF_COLUMN_KIND,
+        "tool": {
+            "driver": {
+                "name": "ripr",
+                "semanticVersion": env!("CARGO_PKG_VERSION"),
+                "informationUri": "https://github.com/EffortlessMetrics/ripr",
+                "rules": rules
+            }
+        },
+        "results": results,
+        "properties": properties
+    });
+    if let Some(outcome) = analysis_outcome.filter(|outcome| !outcome.kind.is_complete()) {
+        insert_incomplete_analysis_notification(&mut run, outcome);
+    }
+    json_pretty(json!({
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
-        "runs": [
-            {
-                "columnKind": SARIF_COLUMN_KIND,
-                "tool": {
-                    "driver": {
-                        "name": "ripr",
-                        "semanticVersion": env!("CARGO_PKG_VERSION"),
-                        "informationUri": "https://github.com/EffortlessMetrics/ripr",
-                        "rules": rules
-                    }
-                },
-                "results": results,
-                "properties": properties
+        "runs": [run]
+    }))
+}
+
+const SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID: &str = "analysis_incomplete";
+
+/// #17337: an incomplete analysis (partial scope, unsupported input, a
+/// producer failure) said so only in ripr's own run properties, so code
+/// scanning, which reads `invocations`, showed an empty result set as a clean
+/// scan. Declare a notification and attach a warning-level
+/// `toolExecutionNotifications` entry naming the outcome. A producer failure
+/// is an unsuccessful execution; a partial or unsupported input ran to the
+/// end of what it could read.
+fn insert_incomplete_analysis_notification(run: &mut Value, outcome: &AnalysisOutcome) {
+    let kind = outcome.kind.as_str();
+    let failed = matches!(
+        outcome.kind,
+        AnalysisOutcomeKind::AnalysisFailed | AnalysisOutcomeKind::UnsupportedInput
+    );
+    run["tool"]["driver"]["notifications"] = json!([
+        {
+            "id": SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID,
+            "shortDescription": {
+                "text": "ripr did not analyze the whole change, so an empty or short result list is not a clean result."
             }
-        ]
-    });
-    json_pretty(document)
+        }
+    ]);
+    run["invocations"] = json!([
+        {
+            // ripr could not analyze the requested input at all: an
+            // unsuccessful execution with an error (SARIF 2.1.0 3.20.14,
+            // 3.20.21). A partial run did execute and its results are
+            // probably valid: a warning (3.58.6).
+            "executionSuccessful": !failed,
+            "toolExecutionNotifications": [
+                {
+                    "level": if failed { "error" } else { "warning" },
+                    "descriptor": { "id": SARIF_ANALYSIS_INCOMPLETE_NOTIFICATION_ID },
+                    "message": {
+                        "text": format!(
+                            "ripr's analysis of this change is incomplete (`{kind}`), so missing results are not a clean result. Run `ripr check` locally to see what was left out."
+                        )
+                    },
+                    "properties": { "analysis_outcome": kind }
+                }
+            ]
+        }
+    ]);
 }
 
 fn json_pretty(value: Value) -> String {
@@ -874,9 +970,9 @@ fn finding_result(
     suppressions: &[SuppressionEntry],
     today: &str,
 ) -> Option<Value> {
-    let severity = config
-        .severity_for_file(&finding.probe.location.file)
-        .for_exposure(&finding.class);
+    // The shared effective severity (#17756): an unconfirmed reach claim is
+    // a `note` result, the level the human report prints.
+    let severity = crate::output::finding_severity::effective_finding_severity(finding, config);
     let level = sarif_level(severity)?;
     let rule_id = finding_rule_id(&finding.class);
     // The location and fingerprints must not move with `--root` spelling:
@@ -1094,7 +1190,7 @@ fn finding_properties(finding: &Finding, severity: ConfigSeverity) -> Value {
             typescript_preview_card_json_value(&card),
         );
     }
-    if let Some(card) = perl_preview_card_json(finding) {
+    if let Some(card) = perl_preview_projection_json(finding) {
         properties.insert("perl_preview_card".to_string(), card);
     }
     properties.insert(
@@ -1526,7 +1622,11 @@ fn finding_message(finding: &Finding) -> String {
     let subject = if expression.is_empty() {
         "The changed code".to_string()
     } else {
-        format!("Changed code `{expression}`")
+        // #18960: a backtick inside the changed code must not close the quote.
+        format!(
+            "Changed code {}",
+            crate::output::markdown::code_span(&expression)
+        )
     };
     parts.push(format!(
         "{subject} {}.",
@@ -1663,7 +1763,10 @@ fn seam_message(entry: &ClassifiedSeam) -> String {
     if expression.is_empty() {
         format!("{title}.")
     } else {
-        format!("{title}: `{expression}`.")
+        format!(
+            "{title}: {}.",
+            crate::output::markdown::code_span(&expression)
+        )
     }
 }
 
@@ -1861,7 +1964,9 @@ fn seam_rules() -> Vec<Value> {
 
 /// Author-facing alert titles (#11219): what the Security tab lists. They say
 /// what the static evidence suggests and avoid runtime verdicts.
-fn finding_class_title(class: &ExposureClass) -> &'static str {
+/// The author-facing title of a finding class, shared with the GitHub
+/// annotation titles (#11219, #17913).
+pub(crate) fn finding_class_title(class: &ExposureClass) -> &'static str {
     match class {
         ExposureClass::Exposed => "Changed behavior appears covered by a strong test oracle",
         ExposureClass::WeaklyExposed => "Changed behavior may not be caught by the current tests",

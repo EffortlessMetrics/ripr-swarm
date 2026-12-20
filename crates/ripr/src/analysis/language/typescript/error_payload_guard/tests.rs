@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 fn sole_site(source: &str) -> bool {
@@ -638,18 +639,29 @@ fn rule_10_node_assert_payloads_under_the_message_guard() {
         &payload(Kind::AssertThrowsRegex, "/^Error: bl.nk$/"),
         &facts
     ));
-    assert!(error_payload_credits(
+    // A message object needs the owner read: no other site may throw the
+    // pinned message (#18868).
+    let owned = facts.clone().with_owner_source(
+        Some("async function f() {\n  throw new Error(\"blank\");\n}"),
+        &[],
+        r#"throw new Error("blank");"#,
+    );
+    assert!(!error_payload_credits(
         &payload(Kind::AssertRejectsObject, r#"{ message: "blank" }"#),
         &facts
     ));
+    assert!(error_payload_credits(
+        &payload(Kind::AssertRejectsObject, r#"{ message: "blank" }"#),
+        &owned
+    ));
     assert!(!error_payload_credits(
         &payload(Kind::AssertRejectsObject, r#"{ message: "other" }"#),
-        &facts
+        &owned
     ));
     // A quoted `message` key reads the same as a bare one.
     assert!(error_payload_credits(
         &payload(Kind::AssertRejectsObject, r#"{ "message": "blank" }"#),
-        &facts
+        &owned
     ));
     // `node:assert` tests the regex against `String(err)`: a regex
     // without the `Error: ` prefix matches neither version.
@@ -808,4 +820,149 @@ fn removed_line_may_throw_flags_throws_rejections_and_calls() {
     ] {
         assert!(!removed_line_may_throw(line), "{line}");
     }
+}
+
+#[test]
+fn a_message_object_gets_no_credit_when_another_site_throws_the_pinned_message() {
+    use TypeScriptErrorPayloadKind as Kind;
+    // #18868: `parse('')` reaches the first, unchanged throw, which still
+    // throws the pinned old message on both versions.
+    let changed = "throw new TypeError('invalid media-type')";
+    let owner = |other: &str| {
+        format!(
+            "function parse (header) {{\n  if (header.length === 0) {{\n    {other}\n  }}\n  if (!header.includes('/')) {{\n    {changed}\n  }}\n  return header\n}}"
+        )
+    };
+    let facts = |other: &str| {
+        ErrorChangeFacts::read(Some("throw new TypeError('invalid media type')"), changed)
+            .with_owner_source(Some(&owner(other)), &["header".to_string()], changed)
+    };
+    let pinned_old = payload(
+        Kind::AssertThrowsObject,
+        "{ message: 'invalid media type' }",
+    );
+    let pinned_new = payload(
+        Kind::AssertThrowsObject,
+        "{ message: 'invalid media-type' }",
+    );
+    let duplicate = facts("throw new TypeError('invalid media type')");
+    assert!(!error_payload_credits(&pinned_old, &duplicate));
+    // The new message is thrown nowhere else, so pinning it still separates.
+    assert!(error_payload_credits(&pinned_new, &duplicate));
+    // Another site with a different literal message cannot pass the test.
+    let distinct = facts("throw new TypeError('empty media type')");
+    assert!(error_payload_credits(&pinned_old, &distinct));
+    // A forwarded error or a message built at run time may be either one.
+    assert!(!error_payload_credits(&pinned_old, &facts("throw header")));
+    assert!(!error_payload_credits(
+        &pinned_new,
+        &facts("throw new TypeError(`invalid ${header}`)")
+    ));
+    for kind in [
+        Kind::AssertRejectsObject,
+        Kind::AvaThrowsObject,
+        Kind::AvaThrowsAsyncObject,
+    ] {
+        assert!(!error_payload_credits(
+            &payload(kind, "{ message: 'invalid media type' }"),
+            &duplicate
+        ));
+    }
+}
+
+#[test]
+fn a_class_only_change_is_pinned_by_a_class_check_and_not_by_a_message_check() {
+    use TypeScriptErrorPayloadKind as Kind;
+    // #17989: only the built-in class differs, so both versions carry the
+    // same message for the same call.
+    let facts = ErrorChangeFacts::read(
+        Some(r#"throw new RangeError("negative value");"#),
+        r#"throw new TypeError("negative value");"#,
+    );
+    assert!(facts.builtin_class_only);
+    assert!(!facts.message_only);
+    let credits = |kind, expected: &str| error_payload_credits(&payload(kind, expected), &facts);
+    assert!(!credits(Kind::ThrowsLiteral, r#""negative value""#));
+    assert!(!credits(Kind::RejectsThrowLiteral, r#""negative value""#));
+    assert!(!credits(Kind::ThrowsRegex, "/^negative value$/"));
+    assert!(!credits(
+        Kind::ThrowsObject,
+        r#"{ message: "negative value" }"#
+    ));
+    assert!(!credits(
+        Kind::RejectsMatchObject,
+        r#"{ message: "negative value" }"#
+    ));
+    assert!(!credits(
+        Kind::AssertThrowsObject,
+        r#"{ message: "negative value" }"#
+    ));
+    assert!(!credits(Kind::AssertThrowsRegex, "/^negative value$/"));
+    assert!(!credits(
+        Kind::AssertThrowsRegex,
+        r"/^\w+: negative value$/"
+    ));
+    // A payload that names the class is on one side only.
+    assert!(credits(Kind::ThrowsClass, "RangeError"));
+    assert!(credits(
+        Kind::RejectsMatchObject,
+        r#"{ name: "RangeError", message: "negative value" }"#
+    ));
+    assert!(credits(
+        Kind::AssertThrowsObject,
+        r#"{ name: "RangeError", message: "negative value" }"#
+    ));
+    assert!(credits(
+        Kind::AssertThrowsRegex,
+        "/^RangeError: negative value$/"
+    ));
+    assert!(credits(
+        Kind::AssertThrowsRegex,
+        r"/^RangeError: \w+ value$/"
+    ));
+    // An alternation can match the other class through its second branch:
+    // node's `assert.throws` passes for both classes with this pattern.
+    assert!(!credits(
+        Kind::AssertThrowsRegex,
+        "/^TypeError:|^RangeError:/"
+    ));
+    assert!(!credits(
+        Kind::AssertThrowsRegex,
+        "/^RangeError: negative value$|^TypeError: negative value$/"
+    ));
+}
+
+#[test]
+fn a_class_only_change_needs_the_same_other_tokens_and_built_in_classes() {
+    let read = |old: &str, new: &str| ErrorChangeFacts::read(Some(old), new).builtin_class_only;
+    assert!(read(
+        r#"if (a) throw new RangeError("x");"#,
+        r#"if (a) throw new TypeError("x");"#
+    ));
+    assert!(read(
+        "throw new RangeError(msg);",
+        "throw new TypeError(msg);"
+    ));
+    // The message changes too.
+    assert!(!read(
+        r#"throw new RangeError("x");"#,
+        r#"throw new TypeError("y");"#
+    ));
+    // The same class.
+    assert!(!read(
+        r#"throw new RangeError("x");"#,
+        r#"throw new RangeError("x");"#
+    ));
+    // A user class may build its own message.
+    assert!(!read(
+        r#"throw new InputError("x");"#,
+        r#"throw new TypeError("x");"#
+    ));
+    // The guard before the throw changes too.
+    assert!(!read(
+        r#"if (a) throw new RangeError("x");"#,
+        r#"if (b) throw new TypeError("x");"#
+    ));
+    // A pure addition has no old side.
+    assert!(!ErrorChangeFacts::read(None, r#"throw new TypeError("x");"#).builtin_class_only);
 }

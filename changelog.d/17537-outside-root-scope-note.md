@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr check --root <package>` now says when changed files elsewhere in the repository were left out of a result that has findings. The human output adds a scope note after the analysis outcome, and other formats print one stderr note, each naming the files and the command that analyzes them too. The suggested command, here and in the existing note for a root with no changes, now carries the comparison base the files were listed against, so it reads them even when the package sets its own `base_ref` (#17537).

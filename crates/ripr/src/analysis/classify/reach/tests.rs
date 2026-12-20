@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::reach"))]
 use super::*;
 use crate::analysis::facts::{FileFacts, FunctionSourceRole, OwnedRustIndex};
 use crate::domain::SymbolId;
@@ -87,6 +88,34 @@ fn test_module_caller_and_ambiguous_caller_name_are_not_links() -> Result<(), St
         );
     }
     Ok(())
+}
+
+fn tally<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<&'a str, usize> {
+    let mut counts: HashMap<&'a str, usize> = HashMap::new();
+    for name in names {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    counts
+}
+
+#[test]
+fn one_identifier_walk_keeps_named_and_free_occurrences_in_order() {
+    let source = "fn café() { café(); m::café(); x.café(); T::café(); } // café in prose";
+    IDENTIFIER_WALKS.with(|walks| walks.set(0));
+    let packed = scan_source_namings(source);
+    assert_eq!(IDENTIFIER_WALKS.with(|walks| walks.get()), 1);
+    assert_eq!(
+        packed.iter().collect::<Vec<_>>(),
+        [
+            ("T", 1, 1),
+            ("café", 5, 2),
+            ("fn", 1, 1),
+            ("in", 1, 0),
+            ("m", 1, 1),
+            ("prose", 1, 0),
+            ("x", 1, 1),
+        ]
+    );
 }
 
 #[test]
@@ -659,6 +688,7 @@ fn a_workspace_trait_impl_method_gets_no_unseen_reach_allowance() {
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: trait_path.to_string(),
             self_ty: "Inc".to_string(),
+            impl_generics: None,
         };
         owner
     };
@@ -745,6 +775,7 @@ fn trait_identity_follows_the_path_and_the_files_foreign_imports() {
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: trait_path.to_string(),
             self_ty: "Num".to_string(),
+            impl_generics: None,
         };
         owner
     };
@@ -801,11 +832,21 @@ fn trait_identity_follows_the_path_and_the_files_foreign_imports() {
         );
         assert!(!names.may_reach_unseen(owner), "{}", owner.id.0);
     }
+    for owner in [&nested, &parent, &local_bare, &imported_std, &lookalike] {
+        assert_eq!(
+            names.runs_through_language_dispatch(owner),
+            owner_runs_through_language_dispatch(owner, &index),
+            "{}",
+            owner.id.0
+        );
+    }
     // The operator `+` runs `add` without spelling it.
     assert!(owner_may_be_reached_unseen(&imported_std, &index));
     assert!(names.may_reach_unseen(&imported_std));
+    assert!(names.runs_through_language_dispatch(&imported_std));
     assert!(owner_may_be_reached_unseen(&lookalike, &index));
     assert!(names.may_reach_unseen(&lookalike));
+    assert!(names.runs_through_language_dispatch(&lookalike));
 }
 
 /// #10061: a trait declared in a sibling workspace crate is the workspace's
@@ -835,6 +876,7 @@ fn a_trait_from_a_sibling_workspace_crate_gets_no_unseen_reach_allowance()
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: trait_path.to_string(),
             self_ty: "Take".to_string(),
+            impl_generics: None,
         };
         owner
     };
@@ -950,6 +992,7 @@ fn a_trait_under_an_ignored_member_directory_is_not_a_member_declaration()
     owner.item.container = FunctionContainer::TraitImpl {
         trait_path: "rmid::Display".to_string(),
         self_ty: "Take".to_string(),
+        impl_generics: None,
     };
     let index = || {
         let mut index = RustIndex::from_owned(OwnedRustIndex {
@@ -1050,6 +1093,31 @@ fn out_of_root_member_identity_follows_its_traits_and_manifest()
     Ok(())
 }
 
+#[test]
+fn reach_imported_names_matches_the_filtered_foreign_and_workspace_scans() {
+    let source = "use workspace::Add;
+use dep::Sub;
+use dep::Unrelated;
+use crate::Local;
+                  mod inner { use workspace::inner::Mul; }
+";
+    let crates = BTreeSet::from(["workspace".to_string()]);
+    let traits = HashSet::from(["Add".to_string(), "Sub".to_string(), "Mul".to_string()]);
+    let (foreign, workspace) = reach_imported_names(source, &crates, &traits);
+    let filtered_foreign: Vec<String> = foreign_imported_names(source)
+        .into_iter()
+        .filter(|name| traits.contains(name))
+        .collect();
+    assert_eq!(foreign, filtered_foreign);
+    assert_eq!(workspace, workspace_imported_names(source, &crates));
+    assert!(foreign.iter().any(|name| name == "Add"));
+    assert!(foreign.iter().any(|name| name == "Sub"));
+    assert!(!foreign.iter().any(|name| name == "Unrelated"));
+    assert!(!foreign.iter().any(|name| name == "Local"));
+    assert!(workspace.iter().any(|name| name == "Add"));
+    assert!(!workspace.iter().any(|name| name == "Sub"));
+}
+
 /// #9169 review: the `use` scan reads items, not text. A word ending in
 /// `use` before a real import, a newline after `use`, and a commented-out
 /// import all resolve like the plain `use std::ops::Add;`.
@@ -1140,6 +1208,7 @@ fn a_literal_before_a_foreign_import_does_not_hide_it_from_either_path() {
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: "Add".to_string(),
             self_ty: "Num".to_string(),
+            impl_generics: None,
         };
         let index = RustIndex::from_owned(OwnedRustIndex {
             files: BTreeMap::from([(
@@ -1177,6 +1246,7 @@ fn a_workspace_trait_impl_method_keeps_the_name_and_external_docs_allowances() {
     owner.item.container = FunctionContainer::TraitImpl {
         trait_path: "Step".to_string(),
         self_ty: "Inc".to_string(),
+        impl_generics: None,
     };
     let index_for = |source: &str, functions: Vec<FunctionSummary>| {
         RustIndex::from_owned(OwnedRustIndex {
@@ -1275,7 +1345,7 @@ fn only_free_function_capable_namings_keep_a_free_owner_unseen_reachable() {
     ));
     assert!(verdict(&format!("{free}use bytesize::kb as k;\n"), true));
     assert!(verdict(
-        &format!("{free}//! let n = bytesize::kb(4u64);\n"),
+        &format!("{free}//! ```\n//! let n = bytesize::kb(4u64);\n//! ```\n"),
         true
     ));
     // Review findings: a function named by string path (serde attributes)
@@ -1289,7 +1359,9 @@ fn only_free_function_capable_namings_keep_a_free_owner_unseen_reachable() {
         true
     ));
     assert!(verdict(
-        &format!("{free}/// use bytesize::kb as k;\n/// assert_eq!(k(4), 4000);\n"),
+        &format!(
+            "{free}/// ```\n/// use bytesize::kb as k;\n/// assert_eq!(k(4), 4000);\n/// ```\n"
+        ),
         true
     ));
     // A quoted unit label in a call argument is not a path reference.
@@ -1308,6 +1380,185 @@ fn only_free_function_capable_namings_keep_a_free_owner_unseen_reachable() {
         &format!("{free}fn t() {{ assert_eq!(ByteSize::kb(4), ByteSize(4000)); }}\n"),
         false
     ));
+}
+
+/// #19141: a comment line rustdoc never compiles is no unseen caller of a
+/// free function, and a primitive-type spelling in a type position is not a
+/// naming of a free function with that name. Every shape that can run or
+/// name the function keeps reach undecided.
+#[test]
+fn inert_comment_lines_and_type_positions_are_not_unseen_callers_of_a_free_fn() {
+    let verdict = |name: &str, source: &str| {
+        let mut owner = function(name);
+        owner.item.has_body = true;
+        owner.item.container = FunctionContainer::Free;
+        let start = source.find(&format!("fn {name}")).unwrap_or(0);
+        let end = start + source[start..].find('}').map_or(0, |close| close + 1);
+        owner.body = source[start..end].into();
+        let index = RustIndex::from_owned(OwnedRustIndex {
+            files: BTreeMap::from([(
+                PathBuf::from("src/lib.rs"),
+                FileFacts {
+                    path: PathBuf::from("src/lib.rs"),
+                    source: source.into(),
+                    ..FileFacts::default()
+                },
+            )]),
+            functions: vec![owner.clone()],
+            ..Default::default()
+        });
+        let single = owner_may_be_reached_unseen(&owner, &index);
+        let batch = UnseenReachNames::build(&index).may_reach_unseen(&owner);
+        assert_eq!(single, batch, "{source}");
+        single
+    };
+    let kb = "pub fn kb(n: u64) -> u64 { n * 1000 }\n";
+    let inert = [
+        "// See the comment in kb() for more details.\n",
+        "    // kb(4) is the old spelling\n",
+        "//// kb(4)\n",
+        "/*\n// kb(4) inside a block comment\n*/\n",
+        "/** ```\n// kb(4);\nlet n = 4;\n``` */\n",
+        "/// Function `kb()` is a little simpler.\n",
+        "//! Prefer [`kb()`] over this.\n",
+        "/// > Quoted: `kb()`.\n",
+        "/// Intro.\n///\n/// - `kb()` in a list\n",
+        "/// See `crate::kb()` and [`self::kb`]: both are spans.\n",
+        // A backtick is not a Rust token, so the span is inert wherever the
+        // doc line sits: after a fence, inside one, indented.
+        "/// ```\n/// let n = 4;\n/// ```\n/// After the block, `kb()` is prose.\n",
+        "/// ```\n/// // old spelling: `kb()`\n/// let n = 4;\n/// ```\n",
+        "///     `kb()`\n",
+    ];
+    for comment in inert {
+        assert!(!verdict("kb", &format!("{kb}{comment}")), "{comment}");
+    }
+    let may_run = [
+        // A fenced or indented doc block is a doctest.
+        "/// ```\n/// assert_eq!(kb(4), 4000);\n/// ```\n",
+        "//! ```rust\n//! kb(4);\n",
+        "///     kb(4);\n",
+        "///\tkb(4);\n",
+        "///  \tkb(4);\n",
+        // Fenced calls in every dress: tilde and long fences, a fence in
+        // a blockquote or a list item, and a doc block that a plain
+        // comment, an attribute or a blank line interrupts.
+        "/// ~~~\n/// kb(4);\n/// ~~~\n/// `kb()`\n",
+        "/// ````\n/// ```\n/// kb(4);\n",
+        "/// > ```\n/// > kb(4);\n/// > ```\n",
+        "/// - ```\n///   kb(4);\n///   ```\n",
+        "/// ```\n// note\n/// kb(4);\n/// ```\n",
+        "/// ```\n#[inline]\n/// kb(4);\n/// ```\n",
+        "/// ```\n\n/// kb(4);\n/// ```\n",
+        "#[doc = \"```\"]\n/// kb(4);\n",
+        "#[cfg_attr(all(), doc = \"```\")]\n/// kb(4);\n/// ```\n",
+        "/// ```\n#[cfg_attr(\n    feature = \"x\",\n    doc = \"hi\"\n)]\n/// kb(4);\n/// ```\n",
+        "/** ```\n */\n/// kb(4);\n/// ```\n",
+        "/// ```\n#[cfg_attr(\n    docsrs,\n    doc(cfg(feature = \"std\"))\n)] // only std\n/// kb(4);\n/// ```\n",
+        "/** ```\n */ // x\n/// kb(4);\n/// ```\n",
+        "pub fn a() {} /// ```\n/// kb(4);\n/// ```\n",
+        "pub const X: u8 = 1; /// ~~~\n/// kb(4);\n/// ~~~\n",
+        "pub mod m { //! ```\n//! kb(4);\n//! ```\n}\n",
+        // A doc-line mention with no backtick before it keeps the naming,
+        // prose or not: the doc block around it is not read. So do a
+        // double backtick and a span that does not open at the path.
+        "/// See kb() for details.\n",
+        "//! Prefer kb() over this.\n",
+        "/// Use ``kb()`` here.\n",
+        "/// `let n = kb();`\n",
+        // Doctests the earlier block scan missed (#19141 review): an
+        // indented block under a quote or list marker, outer docs joined
+        // to inner ones, a fence spelled by escapes or fed by a macro.
+        "/// >     use c::*; kb(4);\n",
+        "/// -     kb(4);\n",
+        "/// 1.     use c::*; kb(4);\n",
+        "/// ```\n/// use c::*;\npub mod m {\n    //! kb(4);\n    //! ```\n}\n",
+        "#[doc = \"\\x60\\x60\\x60\"]\n/// kb(4);\n",
+        "macro_rules! mk { ($doc:expr) => {\n #[doc = $doc]\n /// kb(4);\n pub fn d() {}\n }; }\n",
+        // A `//`-leading line that closes a block comment is code.
+        "fn t() { /* a\n// */ kb(4); }\n",
+        // So is one inside a block doc comment or a doc string, where it is
+        // doctest text: a block comment or a string of the doctest ends on
+        // it, or a `\` continuation glues its `//` to a `*`.
+        "/** ```\nuse c::*;\n/* c\n// */ kb(4);\n``` */\n",
+        "/*! ```\n/* /* c */\n// */ c::kb(4);\n``` */\n",
+        "/** ```\nlet _u = \"a\n// b\"; kb(4);\n``` */\n",
+        "#[doc = \"```\\nlet y = 6 /* *\\\n// kb(4);\\n```\"]\n",
+        "#[doc = \"```\n/* c\n// \\x2a/ kb(4);\n```\"]\n",
+        // A trailing comment, a block comment and a one-line string are
+        // left as they were.
+        "fn t() {} // kb(4)\n",
+        "/* kb(4) */\n",
+        "/*\n * kb(4)\n */\n",
+        "const S: &str = \"// kb(4)\";\n",
+    ];
+    for source in may_run {
+        assert!(verdict("kb", &format!("{kb}{source}")), "{source}");
+    }
+
+    let f32_fn = "pub fn f32() -> f32 { with_rng(|r| r.f32()) }\n";
+    let type_positions = [
+        "",
+        "pub fn g(x: f32) -> f32 { x as f32 }\n",
+        "const SCALE: f32 = 1.0;\nstruct S { b: Vec<f32>, m: Map<u8, f32> }\n",
+        "fn t(r: R) { let x: f32 = r.f32(); let y = <f32>::from(1u8); let z = f32::MAX; let w: f32; }\n",
+        "/// Returns an `f32`, or panics.\n",
+    ];
+    for source in type_positions {
+        assert!(!verdict("f32", &format!("{f32_fn}{source}")), "{source}");
+    }
+    // Every position an expression, an import or a string path can take,
+    // and every ambiguous one, keeps the naming.
+    let other_positions = [
+        "fn t() { let x = f32(); }\n",
+        "fn t() { let x = fastrand::f32(); }\n",
+        "fn t() { let x = f32::<u8>(); }\n",
+        // A call after `<`, `<<`, `as` or `:` is still a call.
+        "fn t(x: f32) -> bool { x < f32() }\n",
+        "fn t() { assert!(0.5<f32()); }\n",
+        "fn t() -> u64 { 1u64 << f32() }\n",
+        "fn t(a: usize) -> bool { a < f32 /* c */ () as usize }\n",
+        "fn t(a: usize) -> bool { a < f32 // c\n () as usize }\n",
+        "fn t() { f32 :: /* c */ <u8>(); }\n",
+        "fn t() { f32::<u8> /* c */ (); }\n",
+        "fn t() { f32::<u8>\n// c\n(); }\n",
+        "fn t() { f32::<u8 /* > */>(); }\n",
+        "fn t() { f32::<{ 1 > 0 }>(); }\n",
+        "fn t() -> bool { 1 < f32::<{ 1 > 0 }>() }\n",
+        "fn t() { f32::<{ '>' == '>' }>(); }\n",
+        "fn t() { g( // ->\n f32 ); }\n",
+        "fn t() { g( // x :\n f32 ); }\n",
+        "fn t() { g( // as\n f32 ); }\n",
+        "macro_rules! m { ($x:expr) => { $x < f32() }; }\n",
+        "fn t() { let s = S { cb: f32() }; g(s); }\n",
+        "fn t() { let v = (0..4).map(|_| 0).map(f32); }\n",
+        "fn t() { apply(1, f32); }\n",
+        "use fastrand::{f32, f64};\n",
+        "use fastrand::f32 as random;\n",
+        "use scratch::{f32 as g};\n",
+        "fn t() { let make = f32; make(); }\n",
+        "fn t() { let f = [f32, f32]; }\n",
+        "fn t() { let v = vec![f32]; }\n",
+        "fn t(c: u8) { let f = match c { 0 => f32, _ => f32 }; }\n",
+        "fn t() { let s = S { cb: f32 }; }\n",
+        "fn t() -> F { return f32; }\n",
+        "fn t() { ap(&f32); }\n",
+        "fn t() { let c = || f32; }\n",
+        "fn t() { let p = f32 as F; }\n",
+        "#[derive(D)] struct S { #[serde(default = \"f32\")] a: u64 }\n",
+        // Ambiguous with a struct literal field or an array of the function.
+        "fn g(a: f32, b: u8) {}\n",
+        "struct S { a: [f32; 2] }\n",
+        "fn g(a: &f32) {}\n",
+        // Doc prose without the backtick is not told from a doctest.
+        "/// Returns an f32, or panics.\n",
+    ];
+    for source in other_positions {
+        assert!(verdict("f32", &format!("{f32_fn}{source}")), "{source}");
+    }
+    // The type-position rule is for primitive spellings only: any other free
+    // function keeps every bare mention.
+    assert!(verdict("kb", &format!("{kb}fn t(x: kb) {{}}\n")));
 }
 
 /// #10160: a name inside the owner's own body is no unseen caller (the body
@@ -1823,4 +2074,141 @@ fn test(name: &str) -> TestSummary {
         let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
         generated: None,
     }
+}
+
+/// The per-probe algorithm #19543 replaced, kept as the reference for
+/// [`production_caller_walk_matches_the_per_probe_reference`].
+fn tested_through_production_caller_reference(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    if owner.name.is_empty() {
+        return false;
+    }
+    let production = || {
+        index
+            .functions()
+            .iter()
+            .filter(|function| function.source_role == FunctionSourceRole::Production)
+    };
+    let mut definitions: HashMap<&str, usize> = HashMap::new();
+    for function in production() {
+        *definitions.entry(function.name.as_str()).or_default() += 1;
+    }
+    let test_calls = |name: &str| {
+        index
+            .tests()
+            .iter()
+            .any(|test| test.calls.iter().any(|call| call.name == name))
+    };
+    let tested = |name: &str| {
+        test_calls(name)
+            || index.functions().iter().any(|function| {
+                function.source_role != FunctionSourceRole::Production
+                    && !function.name.is_empty()
+                    && function.calls.iter().any(|call| call.name == name)
+                    && test_calls(&function.name)
+            })
+    };
+    let owner_package = package_prefix(&owner.file);
+    let mut seen: BTreeSet<&str> = BTreeSet::from([owner.name.as_str()]);
+    let mut frontier: Vec<&str> = vec![owner.name.as_str()];
+    for _ in 0..PRODUCTION_CALLER_HOPS {
+        let mut next: Vec<&str> = Vec::new();
+        for function in production() {
+            let name = function.name.as_str();
+            if function.id == owner.id
+                || name.is_empty()
+                || seen.contains(name)
+                || package_prefix(&function.file) != owner_package
+                || definitions.get(name).copied().unwrap_or(0) > MAX_LINK_DEFINITIONS
+            {
+                continue;
+            }
+            if function
+                .calls
+                .iter()
+                .any(|call| frontier.contains(&call.name.as_str()))
+            {
+                seen.insert(name);
+                next.push(name);
+            }
+        }
+        if next.iter().any(|name| tested(name)) {
+            return true;
+        }
+        if next.is_empty() {
+            return false;
+        }
+        frontier = next;
+    }
+    false
+}
+
+/// #19543: the walk over per-index tables answers exactly what the per-probe
+/// algorithm did, for every function of generated two-package call graphs
+/// with repeated names (some past `MAX_LINK_DEFINITIONS`), chains longer
+/// than the hop bound, test-side helpers and cross-package callers.
+#[test]
+fn production_caller_walk_matches_the_per_probe_reference() -> Result<(), String> {
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut draw = |bound: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % bound
+    };
+    let (mut through, mut not_through) = (0usize, 0usize);
+    for _ in 0..60 {
+        let mut files: Vec<(String, String)> = Vec::new();
+        for package in ["a", "b"] {
+            let mut lib = String::new();
+            for module in 0..5 {
+                lib.push_str(&format!("pub mod m{module} {{\n"));
+                for _ in 0..(1 + draw(4)) {
+                    let name = draw(12);
+                    let calls: Vec<String> =
+                        (0..draw(3)).map(|_| format!("f{}()", draw(12))).collect();
+                    let body = if calls.is_empty() {
+                        "1".to_string()
+                    } else {
+                        calls.join(" + ")
+                    };
+                    lib.push_str(&format!("    pub fn f{name}() -> u32 {{ {body} }}\n"));
+                }
+                lib.push_str("}\n");
+            }
+            lib.push_str(&format!(
+                "#[cfg(test)]\nmod tests {{\n    fn h0() -> u32 {{ f{}() }}\n    fn h1() -> u32 {{ f{}() }}\n    #[test]\n    fn t() {{ assert!(h0() + f{}() > 0); }}\n}}\n",
+                draw(12),
+                draw(12),
+                draw(12),
+            ));
+            files.push((format!("crates/{package}/src/lib.rs"), lib));
+        }
+        files.push((
+            "crates/a/tests/t.rs".to_string(),
+            format!("#[test]\nfn t() {{ assert!(f{}() > 0); }}\n", draw(12)),
+        ));
+        let borrowed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, source)| (path.as_str(), source.as_str()))
+            .collect();
+        let index = parsed_index(&borrowed)?;
+        for owner in index.functions().iter() {
+            let expected = tested_through_production_caller_reference(owner, &index);
+            assert_eq!(
+                owner_tested_through_production_caller(owner, &index),
+                expected,
+                "owner {} in\n{files:#?}",
+                owner.id
+            );
+            if expected {
+                through += 1;
+            } else {
+                not_through += 1;
+            }
+        }
+    }
+    // Generator controls: both answers occur often enough to compare.
+    assert!(through > 50, "{through} tested-through answers");
+    assert!(not_through > 50, "{not_through} other answers");
+    Ok(())
 }

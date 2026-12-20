@@ -1,0 +1,10 @@
+# A comment or literal mention of an imported callee keeps the bare-call caller edge (#18983).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs::a_comment_or_literal_mention_beside_a_bare_call_keeps_the_edge",
+  "crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs::a_real_non_call_use_beside_a_comment_mention_is_still_refused",
+]
+fixtures = [
+  "fixtures/ts_cross_module_reach_comment_mention",
+]
