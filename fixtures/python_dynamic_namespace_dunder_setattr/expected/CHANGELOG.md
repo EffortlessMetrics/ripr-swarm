@@ -257,3 +257,28 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_dynamic_namespace_dunder_setattr (21)
+
+Reason:
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
+
+Command:
+`cargo xtask goldens bless python_dynamic_namespace_dunder_setattr --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_dynamic_namespace_dunder_setattr (22)
+
+Reason:
+RIPR-SPEC-0122: Python verify confidence prints outside the executable Bash command
+
+Command:
+`cargo xtask goldens bless python_dynamic_namespace_dunder_setattr --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

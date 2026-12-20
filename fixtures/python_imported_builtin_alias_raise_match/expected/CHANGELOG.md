@@ -34,3 +34,28 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_imported_builtin_alias_raise_match (4)
+
+Reason:
+RIPR-SPEC-0028: an error-path repair targets the related test that asserts the exception, not a happy-path test (#17436)
+
+Command:
+`cargo xtask goldens bless python_imported_builtin_alias_raise_match --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_imported_builtin_alias_raise_match (5)
+
+Reason:
+RIPR-SPEC-0122: Python verify confidence prints outside the executable Bash command
+
+Command:
+`cargo xtask goldens bless python_imported_builtin_alias_raise_match --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

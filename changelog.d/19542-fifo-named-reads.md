@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- More user-named reads refuse a FIFO, device or socket before opening it instead of waiting for a writer that never comes: `agent repair --phase after --test-result` and its selected test file, `reports kani --input`/`--binding`, the first-pr ledger and recorded check-output reads, the analysis outcome artifact, the PR front-panel inputs and the retained agent packets (#19542, #19239).

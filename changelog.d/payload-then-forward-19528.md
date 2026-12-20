@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- JavaScript/TypeScript: an error payload that awaits a bound owner promise through `.then(onFulfilled)` (`await assert.rejects(pending.then(v => v), { message })` with `const pending = parse('text')`) is read as reaching the owner, since that call keeps the rejection; a `.catch(..)`, a two-argument or spread `.then`, or a `.finally(..)` whose callback can reject in its place still reads weak (#19528).

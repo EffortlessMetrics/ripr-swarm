@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "edit_cage"))]
 //! Identity omission is custody, not directory membership. These pure controls
 //! supply captured path states to the actual omission owners; Git capture and
 //! full CLI currentness are exercised separately by the installed journeys.
