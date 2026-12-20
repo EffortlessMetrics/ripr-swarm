@@ -1136,6 +1136,21 @@ fn parameter_pair_boundary_splits_rows() -> Result<(), String> {
     Ok(())
 }
 
+/// BigInt and Number ordering constants compare by numeric value, so an
+/// equal mixed-kind constant pair still witnesses a parameter-pair ordering
+/// boundary.
+#[test]
+fn mixed_kind_constant_pair_witnesses_an_ordering_boundary() -> Result<(), String> {
+    let source = format!(
+        "{}\ntest('mixed pair', () => {{\n  const AMOUNT = 7n;\n  const LIMIT = 7;\n  expect(inRange(AMOUNT, LIMIT)).toBe(true);\n}});\n",
+        "import { inRange } from '../src/pricing';"
+    );
+    let evaluated = evaluate(&RANGE, &source, true)?;
+    assert_eq!(evaluated.row("mixed pair")?.1, R::DirectOwnerCall);
+    assert_eq!(evaluated.activation("mixed pair")?, A::Witnessed);
+    Ok(())
+}
+
 /// Controls 10 and 11: in one finding, the row at the boundary witnesses
 /// and the off-boundary row misses; neither donates to the other, and
 /// permuting the test order keeps every row's own result.

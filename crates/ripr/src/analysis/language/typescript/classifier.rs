@@ -5230,11 +5230,13 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                     &owner.params,
                     &effective_left,
                     &effective_right,
+                    operator,
                 ) || object_argument_pins_operands_equal(
                     &arguments,
                     &effective_left,
                     &effective_right,
                     &owner.params,
+                    operator,
                 )
             } else {
                 literals.iter().any(|literal| {
@@ -8862,6 +8864,7 @@ pub(crate) fn call_has_identical_arguments(
     params: &[String],
     left: &str,
     right: &str,
+    operator: &str,
 ) -> bool {
     let read = |operand: &str| {
         params
@@ -8870,7 +8873,7 @@ pub(crate) fn call_has_identical_arguments(
             .and_then(|position| arguments.get(position))
     };
     left != right
-        && matches!((read(left), read(right)), (Some(a), Some(b)) if !a.is_empty() && a == b)
+        && matches!((read(left), read(right)), (Some(a), Some(b)) if input_values_match_for_operator(a, b, operator))
 }
 
 /// `true` when an object-literal argument binds both comparison operands
@@ -8882,6 +8885,7 @@ fn object_argument_pins_operands_equal(
     left: &str,
     right: &str,
     params: &[String],
+    operator: &str,
 ) -> bool {
     let key_of = |operand: &str| operand.rsplit('.').next().unwrap_or(operand).to_string();
     let (left_key, right_key) = (key_of(left), key_of(right));
@@ -8918,7 +8922,7 @@ fn object_argument_pins_operands_equal(
         matches!(
             (value_of(&left_key), value_of(&right_key)),
             (Some(left_value), Some(right_value))
-                if !left_value.is_empty() && left_value == right_value
+                if input_values_match_for_operator(&left_value, &right_value, operator)
         )
     })
 }
@@ -9314,6 +9318,38 @@ fn decimal_numeric_literal_is_bigint(token: &str) -> Option<bool> {
     Some(bigint)
 }
 
+fn decimal_numeric_literal_parts(token: &str) -> Option<(String, bool)> {
+    let bigint = decimal_numeric_literal_is_bigint(token)?;
+    let value = numeric_literal_value(token)?;
+    Some((value, bigint))
+}
+
+/// Whether two plain decimal input spellings carry the same value for this
+/// comparison. Ordering and loose equality compare Number/BigInt by numeric
+/// value; strict equality also requires the same numeric kind.
+fn numeric_literals_match_for_operator(argument: &str, literal: &str, operator: &str) -> bool {
+    let Some((argument_value, argument_bigint)) = decimal_numeric_literal_parts(argument) else {
+        return false;
+    };
+    let Some((literal_value, literal_bigint)) = decimal_numeric_literal_parts(literal) else {
+        return false;
+    };
+    argument_value == literal_value
+        && (!matches!(operator, "===" | "!==") || argument_bigint == literal_bigint)
+}
+
+/// Whether two input spellings carry the same comparison value. Numeric
+/// spellings use JavaScript numeric comparison semantics; every other input
+/// keeps the existing exact-text identity rule.
+fn input_values_match_for_operator(left: &str, right: &str, operator: &str) -> bool {
+    if decimal_numeric_literal_parts(left).is_some()
+        || decimal_numeric_literal_parts(right).is_some()
+    {
+        return numeric_literals_match_for_operator(left, right, operator);
+    }
+    !left.is_empty() && left == right
+}
+
 /// `true` when the whole argument is exactly the literal value: a plain
 /// decimal (`50`, `50.0`, `1_000`, `50n`), the same quoted string, or the
 /// bare token (`true` / `false` / `null` / `undefined` / an identifier
@@ -9323,14 +9359,8 @@ fn decimal_numeric_literal_is_bigint(token: &str) -> Option<bool> {
 fn argument_stands_alone_as_literal(argument: &str, literal: &str, operator: &str) -> bool {
     let argument = argument.trim();
     let literal = literal.trim();
-    if let Some(expected) = numeric_literal_value(literal) {
-        let same_value = numeric_literal_value(argument).is_some_and(|value| value == expected);
-        if matches!(operator, "===" | "!==") {
-            return same_value
-                && decimal_numeric_literal_is_bigint(argument)
-                    == decimal_numeric_literal_is_bigint(literal);
-        }
-        return same_value;
+    if decimal_numeric_literal_parts(literal).is_some() {
+        return numeric_literals_match_for_operator(argument, literal, operator);
     }
     if let Some(body) = literal
         .strip_prefix(['"', '\'', '`'])

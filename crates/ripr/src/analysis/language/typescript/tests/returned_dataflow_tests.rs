@@ -426,6 +426,27 @@ fn a_generator_loop_bound_is_credited_by_the_drained_sequence() -> Result<(), St
 }
 
 #[test]
+fn a_generator_loop_bound_reads_a_bigint_constant_by_numeric_value() -> Result<(), String> {
+    let test = vitest(
+        "import { range } from \"../src/range\";",
+        "it(\"drains the range\", () => {\n  const BOUND = 3n;\n  expect([...range(BOUND)]).toEqual([0, 1, 2]);\n});",
+    );
+    let finding = finding_for_edit(
+        "loop-bound-bigint-constant",
+        "range",
+        RANGE,
+        2,
+        "  for (let i = 0; i < n; i++) {",
+        &test,
+    )?;
+    assert_credited(
+        &finding,
+        "a BigInt ordering input reaches the same numeric bound",
+    );
+    Ok(())
+}
+
+#[test]
 fn a_generator_loop_bound_keeps_its_fallbacks() -> Result<(), String> {
     let old = "  for (let i = 0; i < n; i++) {";
     // Only the first element is observed.

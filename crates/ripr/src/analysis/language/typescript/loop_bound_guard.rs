@@ -34,6 +34,13 @@ pub(crate) struct LoopBoundChange {
     bound: LoopBound,
 }
 
+/// An integer input for an ordering comparison: JavaScript compares Number
+/// and BigInt ordering operands by numeric value, so a safe BigInt literal
+/// reaches the same bound as its Number spelling.
+fn ordering_integer_literal(raw: &str) -> Option<i64> {
+    integer_literal(raw).or_else(|| raw.strip_suffix('n').and_then(integer_literal))
+}
+
 impl LoopBoundChange {
     /// Whether a call passing `argument` for the bounded parameter lets the
     /// counter reach the bound, so the extra iteration runs.
@@ -43,7 +50,7 @@ impl LoopBoundChange {
             LoopBound::Parameter(index) => {
                 let Some(value) = arguments
                     .get(*index)
-                    .and_then(|argument| integer_literal(argument))
+                    .and_then(|argument| ordering_integer_literal(argument))
                 else {
                     return false;
                 };

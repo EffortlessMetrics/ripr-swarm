@@ -453,21 +453,33 @@ fn every_positional_reader_marks_positions_after_a_spread_unreadable() {
 }
 
 #[test]
+fn equal_mixed_numeric_kinds_witness_ordering_but_not_strict_equality() {
+    let params = vec!["count".to_string(), "limit".to_string()];
+    let arguments = vec!["4n".to_string(), "4".to_string()];
+    assert!(call_has_identical_arguments(
+        &arguments, &params, "count", "limit", ">="
+    ));
+    assert!(!call_has_identical_arguments(
+        &arguments, &params, "count", "limit", "==="
+    ));
+}
+
+#[test]
 fn unreadable_spread_positions_never_witness_equal_arguments() {
     // `isAllowed(...xs)` may pass any values, so no two of its positions are
     // known to be equal (#10476 review); a real duplicate before the spread is.
     let params = vec!["count".to_string(), "limit".to_string()];
     let spread = positional_prefix(vec!["...xs".to_string()]);
     assert!(!call_has_identical_arguments(
-        &spread, &params, "count", "limit"
+        &spread, &params, "count", "limit", ">="
     ));
     let after = positional_prefix(vec!["5".to_string(), "...xs".to_string()]);
     assert!(!call_has_identical_arguments(
-        &after, &params, "count", "limit"
+        &after, &params, "count", "limit", ">="
     ));
     let before = positional_prefix(vec!["5".to_string(), "5".to_string(), "...xs".to_string()]);
     assert!(call_has_identical_arguments(
-        &before, &params, "count", "limit"
+        &before, &params, "count", "limit", ">="
     ));
 }
 
