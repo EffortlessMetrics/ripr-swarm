@@ -742,6 +742,8 @@ impl ErrorChangeFacts {
         owner_source: Option<&str>,
         owner_params: &[String],
         changed_line: &str,
+        changed_file_line: Option<usize>,
+        owner_source_start_line: Option<usize>,
     ) -> Self {
         let mut pure_math_sole = false;
         self.sole_throw_site = owner_source.is_some_and(|source| {
@@ -785,7 +787,13 @@ impl ErrorChangeFacts {
         });
         self.sole_throw_site_allowing_pure_math = pure_math_sole;
         self.other_throw_sites = owner_source.and_then(|source| {
-            other_throw_sites::other_throw_sites(source, owner_params, changed_line)
+            other_throw_sites::other_throw_sites(
+                source,
+                owner_params,
+                changed_line,
+                changed_file_line,
+                owner_source_start_line,
+            )
         });
         self
     }
