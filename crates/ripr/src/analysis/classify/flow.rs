@@ -408,6 +408,50 @@ fn dead_let_bound_comparison(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
     while let ast::Expr::ParenExpr(parenthesized) = initializer.clone() {
         initializer = parenthesized.expr()?;
     }
+    if let ast::Expr::TupleExpr(tuple) = &initializer {
+        let line = owner.body.lines().nth(offset)?;
+        if !tuple.fields().any(|field| {
+            predicate_comparison_matches_probe(
+                probe,
+                &field,
+                owner,
+                probe.location.line,
+                &expression,
+                &code,
+            )
+        }) || code(line).matches(expression.as_str()).count() != 1
+        {
+            return None;
+        }
+        return match statement.pat()? {
+            ast::Pat::WildcardPat(_) => Some("_".to_string()),
+            ast::Pat::IdentPat(ident)
+                if ident.ref_token().is_none() && ident.at_token().is_none() =>
+            {
+                let name = ident.name()?.text().to_string();
+                if name.starts_with("r#") {
+                    return None;
+                }
+                let bytes = owner.body.as_bytes();
+                let uses = owner
+                    .body
+                    .match_indices(name.as_str())
+                    .filter(|(start, text)| {
+                        let before_ok = *start == 0
+                            || !bytes
+                                .get(start - 1)
+                                .is_some_and(|byte| is_ident_byte(*byte));
+                        let after_ok = !bytes
+                            .get(start + text.len())
+                            .is_some_and(|byte| is_ident_byte(*byte));
+                        before_ok && after_ok
+                    })
+                    .count();
+                (uses == 1).then_some(name)
+            }
+            _ => None,
+        };
+    }
     let ast::Expr::BinExpr(binary) = &initializer else {
         return None;
     };
