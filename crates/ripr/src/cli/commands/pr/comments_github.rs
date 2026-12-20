@@ -12,7 +12,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::non_empty_string_arg;
+use super::super::non_empty_string_arg;
 
 const EXISTING: &str = "pr-comments existing";
 const REQUESTS: &str = "pr-comments requests";
@@ -531,5 +531,5 @@ fn write_json(path: &Path, value: &Value, command: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-#[path = "pr_comments_github_tests.rs"]
+#[path = "comments_github_tests.rs"]
 mod tests;
