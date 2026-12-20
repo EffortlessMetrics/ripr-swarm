@@ -900,7 +900,7 @@ fn cross_module_precomputed_table_value_stays_silent() -> Result<(), String> {
 
 #[test]
 fn cross_module_dispatch_table_lambda_parameter_shadow_stays_silent() -> Result<(), String> {
-    let strf = "from builtins import str as format_value\n\n\nSTRF_MAP = {\n    \"%h\": lambda format_value, value: format_value(value),\n}\n\n\ndef strftime(offset, directive):\n    return STRF_MAP[directive](str, offset)\n";
+    let strf = "from src.tz import tz_format\n\n\nSTRF_MAP = {\n    \"%h\": lambda tz_format, value: tz_format(value),\n}\n\n\ndef strftime(offset, directive):\n    return STRF_MAP[directive](str, offset)\n";
     let finding = isodate_style_finding(strf, STRF_TESTS)?;
     assert_silent(&finding);
     Ok(())
