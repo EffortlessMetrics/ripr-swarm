@@ -206,6 +206,12 @@ fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
         class("", "console.log('x', 1, true);", "", &test)?,
         "weakly_exposed"
     );
+    // A line or a test file past the size the rule reads.
+    let long = format!("console.log('{}');", "x".repeat(240));
+    assert_eq!(class("", &long, "", &test)?, "exposed");
+    let filler = format!("// {}", "y".repeat(70_000));
+    let big = [WARN_SPY, "process(2);", WARN_COUNT, filler.as_str()];
+    assert_eq!(class("", "console.log('x');", "", &big)?, "exposed");
     // An owner file where a line is not a whole statement: deleting the
     // call could hand the next statement to the `if` above it, or join two
     // lines a missing semicolon kept apart.

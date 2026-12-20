@@ -2251,7 +2251,7 @@ StaticUnknown families always pass it.
   type-only, a declaration, a parameter) or is a test-runner or value global
   (`describe`, `it`, `test`, `expect`, `assert`, `vi`, `jest`, `sinon`,
   `mock`, the hook names, `console`, `undefined`, `NaN`, `Infinity`, `Math`,
-  `JSON`, `Number`, `String`, `Boolean`, `Array`, `Error`, `Promise`); every
+  `JSON`, `Number`, `String`, `Boolean`, `Array`, `Error`); every
   module it loads is a relative path or `vitest`, `@jest/globals`, `sinon`,
   `chai`, `node:test` or an assert module; and it holds no `this`, `super`,
   `with`, ambient `declare`, overload signature, namespace, re-export,
