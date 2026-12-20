@@ -1448,6 +1448,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "${LABEL_NAME,,}" != "merge-ready" ]; then result_nonrequest=true; else result_nonrequest=false; fi
           queue_supersession=not_applicable
           if [ "$EVENT_NAME" = merge_group ]; then
             queue_supersession=unknown
@@ -1494,8 +1495,7 @@ jobs:
               rm -f -- "$queue_frame" 2>/dev/null || true
             fi
           fi
-          superseded_detail=
-          superseded_guard_only=false
+          superseded_detail= superseded_guard_only=false
           if [[ "$queue_supersession" == superseded:* ]]; then
             superseded_rest=${queue_supersession#superseded:}
             superseded_lanes=${superseded_rest%%:*}
@@ -1507,7 +1507,7 @@ jobs:
             superseded_detail="merge-group composition superseded; $superseded_lanes lane(s) stopped at the native queue guard before completing hosted proof; last-current-to-withheld window: $superseded_window"
           fi
           status=pass message="selected implementation job succeeded"
-          if [ "$EVENT_NAME" = "pull_request" ] && [ "${LABEL_NAME,,}" != "merge-ready" ]; then message="not a merge-ready request; named Merge-ready Nonrequest, never the required context"
+          if [ "$result_nonrequest" = true ]; then message="not a merge-ready request; named Merge-ready Nonrequest, never the required context"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$WORKFLOW_REF" != "refs/heads/main" ] && [ "$WORKFLOW_REF" != "refs/heads/master" ]; then
             status=fail
             message="branch/tag dispatch is diagnostic-only; PR qualification requires the merge queue or the merge-ready label"
