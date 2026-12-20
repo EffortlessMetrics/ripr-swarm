@@ -435,7 +435,7 @@ fn test_pairs_boundary_input_with_oracle(
             activation,
             scope,
             &calls_resolve,
-            (site_line, None),
+            (assertion.line, None),
         );
         if !assertion_admitted(test, assertion)
             || !(assertion_is_discriminating(assertion) || owner_pinned(test, assertion))
@@ -470,7 +470,6 @@ fn test_pairs_boundary_input_with_oracle(
                     probe, owner, test, assertion, activation, index,
                 );
         }
-        let resolve_text = boundary_call.text.as_str();
         let activation_pairs_boundary = single_owner_call_in_assertion(assertion, owner, test)
             && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
             && line_owner_call_count(test, site_line, owner) <= 1
@@ -486,7 +485,7 @@ fn test_pairs_boundary_input_with_oracle(
                     activation_arguments_admit_line_fallback(probe, owner, arguments)
                 });
         activation_pairs_boundary
-            || (calls_resolve(resolve_text, boundary_call.line)
+            || (calls_resolve(&operands, assertion.line)
                 && assertion_observes_boundary_owner_call(
                     probe, owner, test, assertion, &operands, activation, index,
                 ))
