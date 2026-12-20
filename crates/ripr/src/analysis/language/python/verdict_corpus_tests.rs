@@ -1338,6 +1338,8 @@ fn a_bound_exception_compared_by_value_pins_the_error() -> Result<(), String> {
         "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with self.assertRaisesRegex(KeyError, \"e\") as cm:\n            parse(\"\")\n        self.assertEqual(repr(cm.exception), \"KeyError('empty')\")\n",
         "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with cls.assertRaises(KeyError) as cm:\n            parse(\"\")\n        self.assertEqual(str(cm.exception), \"'empty'\")\n",
         "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with super().assertRaisesRegex(KeyError, \"e\") as cm:\n            parse(\"\")\n        self.assertEqual(repr(cm.exception), \"KeyError('empty')\")\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) in (\"'empty'\", \"'missing'\")\n",
+        "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with self.assertRaises(KeyError) as cm:\n            parse(\"\")\n        self.assertIn(str(cm.exception), (\"'empty'\", \"'missing'\"))\n",
     ] {
         assert_eq!(message_class(body)?, ExposureClass::Exposed, "{body}");
     }

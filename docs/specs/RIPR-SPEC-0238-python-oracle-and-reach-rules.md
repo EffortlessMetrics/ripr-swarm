@@ -1576,7 +1576,16 @@ the rule; ripr still reports only what the static shape shows.
     or as its `.args` or a literal index of `.args`, and whose other operand
     does not name `N` (`str(N.value) == repr(N.value)` holds for any
     message). A coarser read such
-    as `len(str(N.value))` or `type(N.value)` does not promote. No
+    as `len(str(N.value))` or `type(N.value)` does not promote. The same
+    promotion, under the same no-rebind rules, applies to a membership check
+    whose needle is such a value-preserving read and whose container is a
+    non-empty tuple, list or set of string literals only, when a
+    message-only raise edit is readable and the old message is one member
+    while the new message is not (`assert str(N.value) in ("old", "other")`
+    or `self.assertIn(str(N.exception), ("old", "other"))`, #17436). When
+    both messages appear among those literals, when neither does, when the
+    container has any non-literal element, or when the needle is not the
+    bound exception, membership does not promote. No
     statement in between may assign `N`, or an attribute or subscript
     reached through it (`N.value.args = ('blank',)`), alone or in a tuple,
     list or starred target or by a walrus, or call a method on `N` or on

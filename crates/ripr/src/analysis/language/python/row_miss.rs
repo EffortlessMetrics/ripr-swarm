@@ -296,6 +296,7 @@ fn strong_row_miss(
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
         },
+        None,
     );
     if alignment.observes() {
         let oracle_shape =

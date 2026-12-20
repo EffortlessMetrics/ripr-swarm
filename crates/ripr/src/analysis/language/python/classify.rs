@@ -1165,6 +1165,11 @@ fn classify_change_for_owner_inner<'a>(
             &built_prep
         }
     };
+    let exception_message_change_storage =
+        message_pin::exception_message_change(line_text, old_line_text, owner, owner_source, line);
+    let exception_message_change = exception_message_change_storage
+        .as_ref()
+        .map(|(old_message, new_message)| (old_message.as_str(), new_message.as_str()));
     let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
         line_text,
@@ -1179,6 +1184,7 @@ fn classify_change_for_owner_inner<'a>(
             feeds_return,
             unreturned_field_store,
         },
+        exception_message_change,
     );
     // The credit retains the original assertion and its parsed context;
     // another strong assertion in the same test cannot donate or erase it.
@@ -3022,6 +3028,7 @@ fn classify_change_for_owner_inner<'a>(
                 feeds_return,
                 unreturned_field_store,
             },
+            exception_message_change,
         );
         let reason = strength_only.alignment_reason;
         if reason == "no_strong_oracle"

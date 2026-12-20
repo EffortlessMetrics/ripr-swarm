@@ -1,0 +1,10 @@
+# Literal membership after a bound exception can pin a changed message (#17436).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::assertin_literal_membership_pins_changed_exception_message",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::assertin_literal_membership_fails_closed_when_both_messages_match",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::assertin_membership_fails_closed_for_dynamic_container",
+  "crates/ripr/src/analysis/language/python/classify/tests.rs::assertin_membership_fails_closed_for_unrelated_exception_read",
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::a_bound_exception_compared_by_value_pins_the_error",
+]

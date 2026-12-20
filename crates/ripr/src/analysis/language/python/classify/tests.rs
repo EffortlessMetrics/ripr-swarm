@@ -4688,6 +4688,51 @@ fn message_only_change_stays_exposed_when_a_bound_comparison_rejects_the_old_mes
     Ok(())
 }
 
+const LOAD_SOURCE: &str = "def load(fp):\n    try:\n        fp.read()\n    except AttributeError:\n        raise TypeError(\"File must be opened in binary mode\") from None\n    return \"\"\n";
+const LOAD_OLD: &str = "        raise TypeError(\"File must be opened in binary mode\") from None";
+const LOAD_NEW: &str =
+    "        raise TypeError(\"File should be opened in binary mode\") from None";
+
+fn classify_load_message_change(tests: &str) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let owners = extract_owners(file, LOAD_SOURCE);
+    let tests = extract_tests(Path::new("tests/test_subject.py"), tests);
+    classify_change_with_old(file, 5, LOAD_NEW, Some(LOAD_OLD), &owners, &tests)
+        .ok_or_else(|| "expected a finding".to_string())
+}
+
+#[test]
+fn assertin_literal_membership_pins_changed_exception_message() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(\n            str(exc_info.exception),\n            (\"File must be opened in binary mode\", \"bytes object expected; got str\"),\n        )\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_literal_membership_fails_closed_when_both_messages_match() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(\n            str(exc_info.exception),\n            (\"File must be opened in binary mode\", \"File should be opened in binary mode\"),\n        )\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_membership_fails_closed_for_dynamic_container() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nMSG = \"File must be opened in binary mode\"\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(str(exc_info.exception), (MSG, \"bytes object expected; got str\"))\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_membership_fails_closed_for_unrelated_exception_read() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        other = ValueError(\"x\")\n        self.assertIn(str(other), (\"File must be opened in binary mode\", \"bytes object expected; got str\"))\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 // #16972: a literal pattern that matches neither the old nor the new message
 // of the changed raise pins a sibling raise of the same owner, so it does not
 // credit the message edit.

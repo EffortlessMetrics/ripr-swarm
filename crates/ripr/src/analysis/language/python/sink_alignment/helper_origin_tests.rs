@@ -104,6 +104,7 @@ fn helper_origin_survives_reported_oracle_fallback_without_tainting_raw_assertio
             false,
             &PythonAssertionFocus::for_family(ProbeFamily::Predicate),
             None,
+            None,
         );
         assert_eq!(units.len(), 1);
         assert_eq!(units[0].line, None, "control must reach fallback");

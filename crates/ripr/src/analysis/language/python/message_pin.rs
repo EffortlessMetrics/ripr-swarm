@@ -90,6 +90,30 @@ pub(super) struct MessagePinGap {
 /// when the change is not a readable message-only edit, when no strong
 /// error-variant assertion exists, or when any one of them is not readable or
 /// tells the two messages apart.
+/// The old and new message of a readable message-only raise edit.
+pub(super) fn exception_message_change(
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    line: usize,
+) -> Option<(String, String)> {
+    let (_, old_message, new_message) =
+        changed_message(line_text, old_line_text?, owner, owner_source, line)?;
+    Some((old_message, new_message))
+}
+
+/// Whether a rule 14 membership check on the bound exception tells the two
+/// messages apart (#17436).
+pub(super) fn exception_membership_discriminates(
+    members: &[String],
+    old_message: &str,
+    new_message: &str,
+) -> bool {
+    members.iter().any(|member| member == old_message)
+        && !members.iter().any(|member| member == new_message)
+}
+
 pub(super) fn python_message_pin_gap(
     line_text: &str,
     old_line_text: Option<&str>,
@@ -112,7 +136,32 @@ pub(super) fn python_message_pin_gap(
         .filter(|candidate| candidate.relation.uses_oracle())
     {
         for assertion in &candidate.test.assertions {
-            if !is_strong_error_variant(assertion) || !focus.admits(assertion) {
+            if !focus.admits(assertion) {
+                continue;
+            }
+            if let Some(members) = &assertion.exception_message_membership {
+                let old_in = members.iter().any(|member| member == &old_message);
+                let new_in = members.iter().any(|member| member == &new_message);
+                match (old_in, new_in) {
+                    (true, true) => {
+                        let pattern = format!(
+                            "membership in ({})",
+                            members
+                                .iter()
+                                .map(|member| format!("{member:?}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        if !both.contains(&pattern) {
+                            both.push(pattern);
+                        }
+                        continue;
+                    }
+                    (true, false) => continue,
+                    _ => return None,
+                }
+            }
+            if !is_strong_error_variant(assertion) {
                 continue;
             }
             // A comparison joined after the `with` (rule 14, `assert

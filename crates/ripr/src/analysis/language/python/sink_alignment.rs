@@ -1218,6 +1218,7 @@ pub(super) fn classify_sink_alignment_with_old(
         &prep,
         line_facts,
         site,
+        None,
     )
 }
 
@@ -1239,6 +1240,7 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
         prep,
         line_facts,
         site,
+        None,
     )
     .1
 }
@@ -1512,6 +1514,7 @@ pub(super) fn classify_sink_alignment_prepared(
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
+    exception_message_change: Option<(&str, &str)>,
 ) -> SinkAlignment {
     sink_alignment_and_rows(
         owner,
@@ -1521,6 +1524,7 @@ pub(super) fn classify_sink_alignment_prepared(
         prep,
         line_facts,
         site,
+        exception_message_change,
     )
     .0
 }
@@ -1533,6 +1537,7 @@ pub(super) fn sink_alignment_and_rows(
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
+    exception_message_change: Option<(&str, &str)>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
     let ChangedLineFacts {
         guard_entered,
@@ -1619,6 +1624,7 @@ pub(super) fn sink_alignment_and_rows(
         error_path,
         &focus,
         effect.as_ref(),
+        exception_message_change,
     );
     units.extend(alignment_units(
         &mock_tests,
@@ -1626,6 +1632,7 @@ pub(super) fn sink_alignment_and_rows(
         error_path,
         &focus,
         effect.as_ref(),
+        exception_message_change,
     ));
     // Each credited list assertion must call this owner in its own test row.
     // Apply the guard to the gate text, after per-assertion expansion.
@@ -2510,6 +2517,7 @@ fn alignment_units<'a>(
     error_path: bool,
     focus: &PythonAssertionFocus,
     effect: Option<&ChangedEffect>,
+    exception_message_change: Option<(&str, &str)>,
 ) -> Vec<AlignmentUnit<'a>> {
     let admits = |kind: &OracleKind| !error_path || matches!(kind, OracleKind::ExactErrorVariant);
     let admits_mock = effect.is_some_and(ChangedEffect::admits_mock_assertion);
@@ -2521,8 +2529,31 @@ fn alignment_units<'a>(
         let before = units.len();
         if let Some(test) = test {
             units.extend(test.assertions.iter().filter_map(|assertion| {
-                let strong = assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                    && admits(&assertion.oracle_kind)
+                let membership_promotes =
+                    exception_message_change.is_some_and(|(old_message, new_message)| {
+                        assertion
+                            .exception_message_membership
+                            .as_ref()
+                            .is_some_and(|members| {
+                                super::message_pin::exception_membership_discriminates(
+                                    members,
+                                    old_message,
+                                    new_message,
+                                )
+                            })
+                    });
+                let kind = if membership_promotes {
+                    OracleKind::ExactErrorVariant
+                } else {
+                    assertion.oracle_kind.clone()
+                };
+                let strength = if membership_promotes {
+                    OracleStrength::Strong
+                } else {
+                    assertion.oracle_strength.clone()
+                };
+                let strong = strength.rank() >= OracleStrength::Strong.rank()
+                    && admits(&kind)
                     && focus.admits(assertion);
                 let mock =
                     admits_mock && matches!(assertion.oracle_kind, OracleKind::MockExpectation);
@@ -2535,7 +2566,7 @@ fn alignment_units<'a>(
                     line: Some(assertion.line),
                     source_range: assertion.source_range,
                     observed_operands: assertion.observed_operands.clone(),
-                    kind: assertion.oracle_kind.clone(),
+                    kind,
                     inline_exact: assertion.oracle_kind == OracleKind::ExactValue
                         && assertion.oracle_shape == super::PythonOracleShape::ExactAssertion
                         && !assertion.helper_origin.is_helper(),
