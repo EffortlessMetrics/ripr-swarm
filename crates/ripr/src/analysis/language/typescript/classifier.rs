@@ -12689,11 +12689,13 @@ fn classify_resolved_owner_once(
     let named_member_reach_unknown =
         matches!(class, ExposureClass::StaticUnknown) && named_object_site.is_some();
     // #18359: so is reach through modules a test loads by a computed path.
+    // #18376: and reach through more cross-module importers than ripr follows.
     let private_reach_unknown = matches!(class, ExposureClass::StaticUnknown)
-        && (private_member_unknown || computed_load_unknown);
+        && (private_member_unknown || computed_load_unknown || fan_in_limited_unknown);
     let unresolved_callback_unknown = matches!(class, ExposureClass::StaticUnknown)
         && !private_member_unknown
         && !computed_load_unknown
+        && !fan_in_limited_unknown
         && (ladder_unresolved_unknown || hook_owner_unknown);
     let entry_reach_unknown = matches!(class, ExposureClass::StaticUnknown) && ladder_entry_unknown;
     // Collect named TS-specific limitations (RIPR-SPEC-0085 §PR4 taxonomy).
