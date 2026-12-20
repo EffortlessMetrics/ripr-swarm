@@ -62,10 +62,7 @@ pub fn classify_changed_line(text: &str) -> Vec<ProbeFamily> {
         && wildcard_discard_initializer_has_call(text)
     {
         out.retain(|family| *family != ProbeFamily::StaticUnknown);
-        if !out
-            .iter()
-            .any(|family| *family == ProbeFamily::CallDeletion)
-        {
+        if !out.contains(&ProbeFamily::CallDeletion) {
             out.push(ProbeFamily::CallDeletion);
         }
     }
