@@ -17,6 +17,8 @@ Linked issues:
   slice 2: relate the tests that call a same-class caller as `helper_owner_call`.
 - [#18366](https://github.com/EffortlessMetrics/ripr-swarm/issues/18366) —
   raise the same-class caller relation depth from five to eight `self.` hops.
+- [#17437](https://github.com/EffortlessMetrics/ripr-swarm/issues/17437) —
+  a closure returned by its factory reads `no_static_path` with "add a test".
 
 Linked PRs:
 
@@ -88,9 +90,44 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    `setUp` on a plain class, so it constructs nothing there.
 
 Nested functions, lambdas, `@staticmethod` bodies, `getattr`, `super()`, and
-non-receiver attributes are not edges. A same-named class imported from another
-module does not fire. A cross-module function façade that never constructs the
-owner class does not fire.
+non-receiver attributes are not edges. A same-named class imported from
+another module does not fire. A cross-module function façade that never
+constructs the owner class does not fire.
+
+### Enclosing-factory route (#17437)
+
+When the same-class route finds no witness, a nested function owner gets the
+same limitation through a function that encloses it, when:
+
+1. The owner is a nested `Function` whose qualified parent is a `Function`,
+   `Method` or `ClassMethod` owner in the same file that encloses it.
+2. The enclosing body never calls it itself (`nested_called_by_parent` is
+   false; a called nested function already relates through that call, #12141).
+   Such a nested def runs only after it escapes: as the factory's return value
+   (`make_safe(f)("0.1")`) or as a callback the enclosing body passes on
+   (`re.sub(pattern, repl, text)`).
+3. Some test reaches the enclosing function: it relates to it under the
+   ordinary relation rules, or through the weak `helper_owner_call` caller
+   relation, or, for a method, through the same-class route above.
+
+When the enclosing function has no such test and is itself a nested `Function`
+its own enclosing body never calls (a decorator's `wrapper` inside `decorator`
+inside the factory), rule 3 is tried on the next enclosing function, at most
+four functions up. A nested function with no reached enclosing function stays a
+plain `no_static_path`.
+
+The witness names the function the test reaches as the entry, the first
+unresolved edge reads `a function value the enclosing function returns or
+passes on`, and the analyzer route is
+`analysis/python-enclosing-factory-reach`. The class stays `no_static_path` and
+the witness is not a related test. The missing line and the Static limitation
+block name the cause (a test may run the nested function through a value its
+enclosing function returns or passes on as a callback, which ripr does not
+trace) and the next step: check the named test first; for a returned function,
+call it and assert on that call's result or the exception it raises; for a
+callback, assert on the enclosing function's result. The rule does not check
+that the nested function escapes: one that is never used gets the same line,
+which withdraws the "add a test" advice and grants nothing.
 
 Since slice 2, a test that calls a class method reaching the owner is usually
 related through `helper_owner_call` first, so that entry call names the
