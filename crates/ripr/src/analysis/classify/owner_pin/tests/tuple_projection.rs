@@ -3,7 +3,9 @@
 //! method called through a tuple-constructor receiver (`Money(2).add(..)`),
 //! under the standard operator trait the test file imports.
 
+use super::super::lexical_tuple_one_field_builtin_integer;
 use super::*;
+use std::path::Path;
 
 const ADD_LIB: &str = "use std::ops::Add;\n\n#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\nimpl Add for Money {\n    type Output = Money;\n    fn add(self, other: Money) -> Money {\n        Self(other.0 + self.0)\n    }\n}\n";
 const ADD_CHANGED: &str = "Self(other.0 + self.0)";
@@ -90,6 +92,21 @@ fn a_projection_that_does_not_read_the_changed_value_is_not_a_pin() -> Result<()
         assert_eq!(admitted_by_add_pin(ADD_LIB, &tests)?, 0, "{label}");
     }
     Ok(())
+}
+
+#[test]
+fn lexical_one_field_tuple_struct_accepts_trailing_comma_not_second_field() {
+    let reject = index(&[(LIB, "pub struct Money(pub i64, pub i64);\n")]);
+    assert!(
+        lexical_tuple_one_field_builtin_integer(&reject, Path::new(LIB), "Money").is_none(),
+        "multi-field tuple struct"
+    );
+    let accept = index(&[(LIB, "pub struct Money(pub i64,);\n")]);
+    assert_eq!(
+        lexical_tuple_one_field_builtin_integer(&accept, Path::new(LIB), "Money"),
+        Some("i64"),
+        "single field with trailing comma"
+    );
 }
 
 #[test]

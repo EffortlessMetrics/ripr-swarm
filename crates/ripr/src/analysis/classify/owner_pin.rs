@@ -13191,6 +13191,17 @@ fn initialized_field_name(expression: &str) -> Option<&str> {
 /// How deep [`type_compares_by_value`] follows workspace field types.
 const EQUALITY_DEPTH_LIMIT: usize = 4;
 
+/// After a matched builtin integer name in a tuple-struct opener, the tail is
+/// either `)` or a trailing comma immediately before `)` (no second field).
+fn tuple_struct_one_builtin_field_tail_ok(tail: &str) -> bool {
+    let tail = tail.trim_start();
+    if tail.starts_with(')') {
+        return true;
+    }
+    tail.strip_prefix(',')
+        .is_some_and(|after_comma| after_comma.trim_start().starts_with(')'))
+}
+
 /// When parser-backed indexing refuses a field read, accept exactly
 /// `struct T(pub <builtin>)` in the owner's source (#19602).
 fn lexical_tuple_one_field_builtin_integer(
@@ -13218,7 +13229,7 @@ fn lexical_tuple_one_field_builtin_integer(
     let rest = rest.strip_prefix("pub ").unwrap_or(rest);
     BUILTIN_INTEGERS.iter().copied().find(|integer| {
         rest.strip_prefix(integer)
-            .is_some_and(|tail| tail.starts_with(')') || tail.starts_with(','))
+            .is_some_and(tuple_struct_one_builtin_field_tail_ok)
     })
 }
 
