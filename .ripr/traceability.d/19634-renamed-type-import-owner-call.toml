@@ -17,6 +17,9 @@ tests = [
   "crates/ripr/tests/renamed_type_import_call.rs::a_macro_call_spaced_from_its_bang_that_may_rebind_the_alias_is_not_credited",
   "crates/ripr/tests/renamed_type_import_call.rs::a_library_macro_call_that_may_rebind_the_alias_is_not_credited",
   "crates/ripr/tests/renamed_type_import_call.rs::an_alias_call_of_a_gated_or_nested_owner_impl_is_not_credited",
+  "crates/ripr/tests/renamed_type_import_call.rs::an_alias_call_of_an_owner_under_a_gated_module_declaration_is_not_credited",
+  "crates/ripr/tests/renamed_type_import_call.rs::an_alias_call_of_an_owner_in_a_gated_inline_module_or_file_is_not_credited",
+  "crates/ripr/tests/renamed_type_import_call.rs::a_rebindable_macro_name_or_a_body_attribute_withholds_the_alias_credit",
 ]
 code = [
   "crates/ripr/src/analysis/classify/activation.rs",

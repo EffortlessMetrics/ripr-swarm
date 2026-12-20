@@ -364,8 +364,9 @@ macros that declare nothing into the caller's scope (`assert`, `assert_eq`,
 `assert_ne`, the `debug_assert` family, `dbg`, `print`/`println`,
 `eprint`/`eprintln`, `format`, `matches`, `panic`, `todo`, `unimplemented`,
 `unreachable`, `vec`, `write`, `writeln`), its tokens hold no `use` or item
-keyword and no nested call of another macro, the test carries no attribute
-but a lint level, and no allow-listed name may be rebound where the test calls
+keyword and no nested call of another macro, every attribute inside the test
+body is a lint level (attributes on the test function itself, such as
+`#[test]`, are not read), and no allow-listed name may be rebound where the test calls
 it: a macro definition or an import of that name, an attributed
 `extern crate`, or a glob import from a crate other than `std`, `core`,
 `alloc`, the crate itself or the alias's crate, in the test file or a
@@ -376,7 +377,13 @@ module is not its type's), and an owner whose `fn`, `impl`, enclosing inline
 module or file carries a `cfg` or `cfg_attr`, or whose `impl` is not a
 module-level item (in a function body or a `const _` block), also read
 nothing: a build may compile that impl out, and a trait's same-named function
-then runs. A trait
+then runs. The whole module chain from the owner's file up to its package's
+`src/lib.rs` is read: every `mod x;` declaration and enclosing inline module
+on the way must be the only module of its name in its parent and carry no
+`cfg`/`cfg_attr`, no file on the way may carry an inner `cfg`/`cfg_attr`, and
+a chain that cannot be followed uniquely (two `mod api` alternatives under
+opposite `cfg`s, a `#[path]` remap, a custom `[lib]` root or a binary module)
+withholds the credit. A trait
 impl or trait default owner, a method called with method syntax, a
 method taking `self`, a test that holds a nested function (an assertion in
 one is not credited by a direct call, so settling the call would only lower

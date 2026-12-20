@@ -192,6 +192,17 @@ pub(crate) struct CallIdentityMemos {
     /// whole-index pass per package rather than per queried test file.
     settled_packages:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<Option<String>, std::sync::Arc<bool>>>,
+    /// #19634: whether each owner file's module-declaration chain from its
+    /// library root is unique and ungated, read once per file per index.
+    owner_module_chains:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, std::sync::Arc<bool>>>,
+    /// #19634: whether a non-integration-test file of the owner's or the
+    /// test's package may rebind an inert std macro name, keyed by (owner
+    /// package, test package, alias crate name) and so shared by every test
+    /// of those packages instead of rescanning the packages per (owner, test).
+    inert_macro_rebinding: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<InertMacroRebindingKey, std::sync::Arc<bool>>,
+    >,
     /// #9209: the workspace's non-plain `Drop` impls, read once per index so
     /// `drop_is_plain` is a lookup instead of a per-probe corpus parse.
     drop_impls: std::sync::OnceLock<super::element_field_pin::DropImplIndex>,
@@ -3742,12 +3753,32 @@ fn library_declaration_chain_reaches_file(
     file: &Path,
     unit_test_module: bool,
 ) -> bool {
+    declaration_chain_reaches_file(
+        index,
+        Path::new("src/lib.rs"),
+        file,
+        unit_test_module,
+        false,
+    )
+}
+
+/// [`library_declaration_chain_reaches_file`] from the library root `root`
+/// (`src/lib.rs` of the file's package). With `refuse_file_cfg`, a file the
+/// walk loads (the root and every intermediate module file, not `file`
+/// itself) that carries an inner `cfg`/`cfg_attr` refuses too.
+fn declaration_chain_reaches_file(
+    index: &RustIndex,
+    root: &Path,
+    file: &Path,
+    unit_test_module: bool,
+    refuse_file_cfg: bool,
+) -> bool {
     use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
     let Some(segments) = file_module_segments(file) else {
         return false;
     };
     let target = super::related_tests::normalize_path(file);
-    let mut current = PathBuf::from("src/lib.rs");
+    let mut current = root.to_path_buf();
     // Inline module names entered since `current` was loaded: they extend the
     // directory the next out-of-line declaration loads from.
     let mut inline_path: Vec<String> = Vec::new();
@@ -3761,6 +3792,9 @@ fn library_declaration_chain_reaches_file(
             else {
                 return false;
             };
+            if refuse_file_cfg && super::owner_pin::has_cfg_attr(&parse.tree()) {
+                return false;
+            }
             container = Some(parse.tree().items().collect());
         }
         let items = container.take().unwrap_or_default();
@@ -4505,11 +4539,13 @@ fn test_name_scopes(index: &RustIndex, test: &TestSummary) -> Option<Arc<NameSco
 /// `cfg_attr` on the `fn`, the `impl`, an enclosing inline module or the
 /// file ([`owner_impl_is_ungated_module_item`]: an impl compiled out of the
 /// caller's build or nested in a function body or a `const` block is not
-/// read). A test that also calls the name any other way (a bare call, a
-/// method call, another path) is not read: that call may be the one an
-/// assertion pins. Every macro call in the test must be an allow-listed std
-/// macro named by a bare path whose tokens hold no `use`, item keyword or
-/// other nested macro call, the test may carry only lint attributes
+/// read), in a file whose module chain up to the crate root is unique and
+/// carries no `cfg`/`cfg_attr` ([`owner_module_chain_is_ungated`]). A test
+/// that also calls the name any other way (a bare call, a method call,
+/// another path) is not read: that call may be the one an assertion pins.
+/// Every macro call in the test must be an allow-listed std macro named by a
+/// bare path whose tokens hold no `use`, item keyword or other nested macro
+/// call, every attribute inside the test body must be a lint level
 /// ([`test_macro_calls_are_inert`]), and no allow-listed macro name may be
 /// rebound where the test calls it ([`inert_macro_names_may_be_rebound`]):
 /// a macro's expansion may rebind the alias out of the scope reader's sight.
@@ -4551,7 +4587,8 @@ pub(in crate::analysis) fn renamed_type_call_names_owner(
             .visibility()
             .is_some_and(|visibility| visibility.syntax().text() == "pub")
             && owner_impl_is_ungated_module_item(&declaration)
-    }) {
+    }) || !owner_module_chain_is_ungated(index, &owner.file)
+    {
         return false;
     }
     let Some(facts) = index.files().get(&test.file) else {
@@ -4648,6 +4685,10 @@ pub(in crate::analysis) fn renamed_type_call_names_owner(
         .all(|alias| settled.iter().any(|name| name == alias))
 }
 
+/// (owner package, test package, alias crate name) of
+/// [`inert_macro_names_may_be_rebound`]'s memoized package scan.
+type InertMacroRebindingKey = (Option<String>, Option<String>, String);
+
 /// The std macros a test may call around an alias call: each expands to an
 /// expression or a statement that declares nothing into the caller's scope.
 const INERT_STD_MACROS: [&str; 20] = [
@@ -4676,8 +4717,9 @@ const INERT_STD_MACROS: [&str; 20] = [
 /// Whether every macro call in the test `body` is one of
 /// [`INERT_STD_MACROS`] named by a bare single-segment path, whose tokens hold
 /// no `use` or item keyword and no nested call of another macro, and the body
-/// carries no attribute but a lint level (#19762 review). A scope reader does
-/// not see into a macro's expansion, where `demo::rebind!();` or a block in a
+/// holds no attribute but a lint level (#19762 review; the attributes on the
+/// test `fn` itself are not part of the body). A scope reader does not see
+/// into a macro's expansion, where `demo::rebind!();` or a block in a
 /// macro argument may import or declare the alias anew. Read from the syntax
 /// tree, so `dbg /* c */ !(..)` and `assert_eq\n!(..)` are macro calls too;
 /// a body that does not parse is not read.
@@ -4775,90 +4817,136 @@ fn inert_macro_names_may_be_rebound(
     test: &TestSummary,
     crate_name: &str,
 ) -> bool {
+    let owner_package = package_key_in(index, &owner.file);
+    let test_package = package_key_in(index, &test.file);
+    // The package scan does not depend on the test, so it is read once per
+    // (packages, crate name); the test's own file is read for each test.
+    let key = (owner_package, test_package, crate_name.to_string());
+    file_may_rebind_inert_macro_name(index, &test.file, crate_name)
+        || *index
+            .call_identity_memos
+            .inert_macro_rebinding
+            .get_or_build(&key, || {
+                let packages = [key.0.clone(), key.1.clone()];
+                index.files().iter().any(|(path, _)| {
+                    !under_tests_dir(path)
+                        && packages.contains(&package_key_in(index, path))
+                        && file_may_rebind_inert_macro_name(index, path, crate_name)
+                })
+            })
+}
+
+/// [`inert_macro_names_may_be_rebound`] for one indexed file.
+fn file_may_rebind_inert_macro_name(index: &RustIndex, path: &Path, crate_name: &str) -> bool {
     use ra_ap_syntax::ast::{HasAttrs, HasName};
     use ra_ap_syntax::{AstNode, ast};
-    let packages = [
-        package_key_in(index, &owner.file),
-        package_key_in(index, &test.file),
-    ];
     let inert = |name: &str| INERT_STD_MACROS.contains(&name.trim_start_matches("r#"));
-    index.files().iter().any(|(path, _)| {
-        if path != &test.file
-            && (under_tests_dir(path) || !packages.contains(&package_key_in(index, path)))
-        {
+    let Some(tree) = index
+        .source_syntax
+        .get(index, path)
+        .and_then(|snapshot| snapshot.tree())
+    else {
+        return true;
+    };
+    tree.syntax().descendants().any(|node| {
+        if let Some(rules) = ast::MacroRules::cast(node.clone()) {
+            return rules.name().is_none_or(|name| inert(name.text()));
+        }
+        if let Some(def) = ast::MacroDef::cast(node.clone()) {
+            return def.name().is_none_or(|name| inert(name.text()));
+        }
+        if let Some(item) = ast::ExternCrate::cast(node.clone()) {
+            return item.attrs().next().is_some();
+        }
+        let Some(tree) = ast::UseTree::cast(node) else {
+            return false;
+        };
+        if tree.use_tree_list().is_some() {
             return false;
         }
-        let Some(tree) = index
-            .source_syntax
-            .get(index, path)
-            .and_then(|snapshot| snapshot.tree())
-        else {
-            return true;
-        };
-        tree.syntax().descendants().any(|node| {
-            if let Some(rules) = ast::MacroRules::cast(node.clone()) {
-                return rules.name().is_none_or(|name| inert(name.text()));
+        if tree.star_token().is_some() {
+            // The first segment of the outermost path above the glob.
+            let mut outer: Vec<ast::UseTree> = tree
+                .syntax()
+                .ancestors()
+                .filter_map(ast::UseTree::cast)
+                .collect();
+            outer.reverse();
+            let first = outer
+                .iter()
+                .find_map(ast::UseTree::path)
+                .and_then(|path| path.first_segment())
+                .map(|segment| segment.syntax().to_string());
+            return first.is_none_or(|first| {
+                !["std", "core", "alloc", "self", "super", "crate", crate_name]
+                    .contains(&first.as_str())
+            });
+        }
+        // The name a leaf binds: its rename, or its last segment (`self`
+        // in a group binds the group's prefix, read by its text).
+        if let Some(rename) = tree.rename() {
+            return rename.name().is_some_and(|name| inert(name.text()));
+        }
+        tree.path()
+            .and_then(|path| path.segment())
+            .is_none_or(|segment| {
+                let text = segment.syntax().to_string();
+                if text == "self" {
+                    let item = tree
+                        .syntax()
+                        .ancestors()
+                        .find_map(ast::Use::cast)
+                        .map(|item| item.syntax().to_string())
+                        .unwrap_or_default();
+                    INERT_STD_MACROS
+                        .iter()
+                        .any(|name| mentions_word(&item, name))
+                } else {
+                    inert(&text)
+                }
+            })
+    })
+}
+
+/// Whether the owner's file is composed into its package's library by a
+/// unique, ungated chain of module declarations from `src/lib.rs` (#19762
+/// review): every `mod x;` or inline `mod x { .. }` on the way is the only
+/// module of its name in its parent and carries no `cfg`/`cfg_attr` (outer or
+/// inner), no `#[path]` remaps it, and no file the walk loads on the way
+/// carries an inner `cfg`/`cfg_attr`. Two `mod api` alternatives under
+/// opposite `cfg`s, a gated `mod outer { pub mod api; }`, a custom `[lib]`
+/// root, a binary module or a chain that cannot be followed answer no, so a
+/// build that compiles a mock `api` in place of the owner's file is not read.
+fn owner_module_chain_is_ungated(index: &RustIndex, file: &Path) -> bool {
+    *index
+        .call_identity_memos
+        .owner_module_chains
+        .get_or_build(&file.to_path_buf(), || {
+            if mounted_flat_bin(index, file).is_some()
+                || !matches!(
+                    custom_lib_root_reading(index, file),
+                    CustomRootReading::NotBelowRoot
+                )
+            {
+                return false;
             }
-            if let Some(def) = ast::MacroDef::cast(node.clone()) {
-                return def.name().is_none_or(|name| inert(name.text()));
-            }
-            if let Some(item) = ast::ExternCrate::cast(node.clone()) {
-                return item.attrs().next().is_some();
-            }
-            let Some(tree) = ast::UseTree::cast(node) else {
+            let normalized = super::related_tests::normalize_path(file);
+            let root = if normalized.starts_with("src/") {
+                "src/lib.rs".to_string()
+            } else if let Some(at) = normalized.rfind("/src/") {
+                format!("{}/src/lib.rs", &normalized[..at])
+            } else {
                 return false;
             };
-            if tree.use_tree_list().is_some() {
-                return false;
-            }
-            if tree.star_token().is_some() {
-                // The first segment of the outermost path above the glob.
-                let mut outer: Vec<ast::UseTree> = tree
-                    .syntax()
-                    .ancestors()
-                    .filter_map(ast::UseTree::cast)
-                    .collect();
-                outer.reverse();
-                let first = outer
-                    .iter()
-                    .find_map(ast::UseTree::path)
-                    .and_then(|path| path.first_segment())
-                    .map(|segment| segment.syntax().to_string());
-                return first.is_none_or(|first| {
-                    !["std", "core", "alloc", "self", "super", "crate", crate_name]
-                        .contains(&first.as_str())
-                });
-            }
-            // The name a leaf binds: its rename, or its last segment (`self`
-            // in a group binds the group's prefix, read by its text).
-            if let Some(rename) = tree.rename() {
-                return rename.name().is_some_and(|name| inert(name.text()));
-            }
-            tree.path()
-                .and_then(|path| path.segment())
-                .is_none_or(|segment| {
-                    let text = segment.syntax().to_string();
-                    if text == "self" {
-                        let item = tree
-                            .syntax()
-                            .ancestors()
-                            .find_map(ast::Use::cast)
-                            .map(|item| item.syntax().to_string())
-                            .unwrap_or_default();
-                        INERT_STD_MACROS
-                            .iter()
-                            .any(|name| mentions_word(&item, name))
-                    } else {
-                        inert(&text)
-                    }
-                })
+            declaration_chain_reaches_file(index, Path::new(&root), file, false, true)
         })
-    })
 }
 
 /// Whether the owner `fn` sits directly in an `impl` that is a module-level
 /// item, with no `cfg` or `cfg_attr` on the `fn`, its `impl`, any enclosing
-/// inline module or the file's inner attributes (#19762 review). An impl that
+/// inline module in its file or the file's inner attributes (#19762 review);
+/// the declarations above the file, up to the crate root, are read by
+/// [`owner_module_chain_is_ungated`]. An impl that
 /// a build compiles out (`#[cfg(test)]` is off for an integration test) or
 /// that sits in a function body or a `const _` block is not read: the call
 /// may then run a trait's same-named function instead.

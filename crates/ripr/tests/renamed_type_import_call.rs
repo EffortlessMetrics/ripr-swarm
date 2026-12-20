@@ -76,7 +76,11 @@ fn predicate_class_in(files: &[(&str, &str)]) -> Result<ExposureClass, String> {
     std::fs::create_dir_all(root.join("src")).map_err(|error| format!("src dir: {error}"))?;
     std::fs::create_dir_all(root.join("tests")).map_err(|error| format!("tests dir: {error}"))?;
     let write = |path: &str, text: &str| {
-        std::fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))
+        let target = root.join(path);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| format!("dir of {path}: {error}"))?;
+        }
+        std::fs::write(target, text).map_err(|error| format!("write {path}: {error}"))
     };
     write(
         "Cargo.toml",
@@ -608,6 +612,214 @@ fn an_alias_call_of_a_gated_or_nested_owner_impl_is_not_credited() -> Result<(),
         predicate_class_in(&[("src/lib.rs", &lib), ("tests/t.rs", &test)])?,
         ExposureClass::Exposed,
         "module-level ungated impl"
+    );
+    Ok(())
+}
+
+/// `src/api.rs` of round-3 review: the owner `C::check` beside a trait
+/// `Check` with a same-named default.
+const API_FILE: &str = "pub struct C;\n\nimpl C {\n    pub fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n\npub trait Check {\n    fn check(_q: u32) -> bool {\n        false\n    }\n}\n";
+
+/// An inline `api` that stands in for the owner's file in another build: no
+/// inherent `check`, so `D::check` is the trait default there.
+const MOCK_API: &str = "pub mod api {\n    pub struct C;\n\n    pub trait Check {\n        fn check(_q: u32) -> bool {\n            false\n        }\n    }\n\n    impl Check for C {}\n}\n";
+
+/// An integration test calling `D::check` through `use <path>::{C as D, Check}`.
+fn chain_test(path: &str) -> String {
+    format!(
+        "{FREE}use {path}::{{C as D, Check}};\n\n#[test]\nfn t() {{\n    assert_eq!(D::check(10), false);\n}}\n"
+    )
+}
+
+#[test]
+fn an_alias_call_of_an_owner_under_a_gated_module_declaration_is_not_credited() -> Result<(), String>
+{
+    let test = chain_test("demo::api");
+    let nested_test = chain_test("demo::outer::api");
+    let unit = "\n#[cfg(test)]\nmod tests {\n    use crate::api::{C as D, Check};\n\n    fn check(q: u32) -> bool {\n        q > 10\n    }\n\n    #[test]\n    fn t() {\n        assert_eq!(D::check(10), false);\n    }\n}\n";
+    let rows: [(&str, Vec<(&str, String)>); 5] = [
+        (
+            "`mod api;` and an inline mock under opposite feature cfgs",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!(
+                        "#[cfg(feature = \"fast\")]\npub mod api;\n\n#[cfg(not(feature = \"fast\"))]\n{MOCK_API}"
+                    ),
+                ),
+                ("src/api.rs", API_FILE.to_string()),
+                ("tests/t.rs", test.clone()),
+            ],
+        ),
+        (
+            "`#[cfg(not(test))] mod api;` beside a `cfg(test)` mock and a unit test",
+            vec![
+                (
+                    "src/lib.rs",
+                    format!("#[cfg(not(test))]\npub mod api;\n\n#[cfg(test)]\n{MOCK_API}{unit}"),
+                ),
+                ("src/api.rs", API_FILE.to_string()),
+            ],
+        ),
+        (
+            "a gated inline `outer` declaring `mod api;`",
+            vec![
+                (
+                    "src/lib.rs",
+                    "#[cfg(feature = \"fast\")]\npub mod outer {\n    pub mod api;\n}\n"
+                        .to_string(),
+                ),
+                ("src/outer/api.rs", API_FILE.to_string()),
+                ("tests/t.rs", nested_test.clone()),
+            ],
+        ),
+        (
+            "a gated `mod outer;` file declaring `mod api;`",
+            vec![
+                (
+                    "src/lib.rs",
+                    "#[cfg(feature = \"fast\")]\npub mod outer;\n".to_string(),
+                ),
+                ("src/outer.rs", "pub mod api;\n".to_string()),
+                ("src/outer/api.rs", API_FILE.to_string()),
+                ("tests/t.rs", nested_test.clone()),
+            ],
+        ),
+        (
+            "an intermediate file's inner `#![cfg]`",
+            vec![
+                ("src/lib.rs", "pub mod outer;\n".to_string()),
+                (
+                    "src/outer.rs",
+                    "#![cfg(feature = \"fast\")]\n\npub mod api;\n".to_string(),
+                ),
+                ("src/outer/api.rs", API_FILE.to_string()),
+                ("tests/t.rs", nested_test.clone()),
+            ],
+        ),
+    ];
+    for (what, files) in &rows {
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        assert_no_exposure(&files, what)?;
+    }
+    // Controls: the same chains, ungated, are credited.
+    let controls: [(&str, Vec<(&str, String)>); 2] = [
+        (
+            "ungated `mod api;`",
+            vec![
+                ("src/lib.rs", "pub mod api;\n".to_string()),
+                ("src/api.rs", API_FILE.to_string()),
+                ("tests/t.rs", test),
+            ],
+        ),
+        (
+            "ungated inline `outer` declaring `mod api;`",
+            vec![
+                (
+                    "src/lib.rs",
+                    "pub mod outer {\n    pub mod api;\n}\n".to_string(),
+                ),
+                ("src/outer/api.rs", API_FILE.to_string()),
+                ("tests/t.rs", nested_test),
+            ],
+        ),
+    ];
+    for (what, files) in &controls {
+        let files: Vec<(&str, &str)> = files.iter().map(|(p, t)| (*p, t.as_str())).collect();
+        assert_eq!(
+            predicate_class_in(&files)?,
+            ExposureClass::Exposed,
+            "{what}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_alias_call_of_an_owner_in_a_gated_inline_module_or_file_is_not_credited() -> Result<(), String>
+{
+    let test = chain_test("demo::api");
+    let gated_inline = format!(
+        "#[cfg(feature = \"x\")]\n{}",
+        lib_with_placed_owner(&format!("    {OWNER_IMPL}"))
+    );
+    assert_no_exposure(
+        &[("src/lib.rs", &gated_inline), ("tests/t.rs", &test)],
+        "`#[cfg]` on the inline module enclosing the owner impl",
+    )?;
+    let gated_file = format!("#![cfg(feature = \"x\")]\n\n{API_FILE}");
+    assert_no_exposure(
+        &[
+            ("src/lib.rs", "pub mod api;\n"),
+            ("src/api.rs", &gated_file),
+            ("tests/t.rs", &test),
+        ],
+        "an inner `#![cfg]` on the owner's file",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_rebindable_macro_name_or_a_body_attribute_withholds_the_alias_credit() -> Result<(), String> {
+    let plain = format!(
+        "{FREE}{USE_C_AS_D}\n\n#[test]\nfn t() {{\n    assert_eq!(D::check(10), false);\n}}\n"
+    );
+    let exported_assert_eq = format!(
+        "{LIB}\n#[macro_export]\nmacro_rules! assert_eq {{\n    ($($t:tt)*) => {{}};\n}}\n"
+    );
+    let foreign_glob = format!("use rayon::prelude::*;\n\n{LIB}");
+    let extern_test = format!("#[macro_use]\nextern crate demo;\n\n{plain}");
+    let attributed_body = format!(
+        "{FREE}{USE_C_AS_D}\n\n#[test]\nfn t() {{\n    #[demo::rebind]\n    let v = D::check(10);\n    assert_eq!(v, false);\n}}\n"
+    );
+    let rows: [(&str, &str, &str); 4] = [
+        (
+            "`#[macro_export] macro_rules! assert_eq` in the library",
+            &exported_assert_eq,
+            &plain,
+        ),
+        (
+            "a foreign glob import in the library",
+            &foreign_glob,
+            &plain,
+        ),
+        (
+            "an attributed `extern crate` in the test file",
+            LIB,
+            &extern_test,
+        ),
+        (
+            "a non-lint attribute inside the test body",
+            LIB,
+            &attributed_body,
+        ),
+    ];
+    for (what, lib, test) in rows {
+        assert_no_exposure(&[("src/lib.rs", lib), ("tests/t.rs", test)], what)?;
+    }
+    // A unit test after a `#[macro_use]` module or `extern crate`: the
+    // `assert_eq!` it calls may be that macro, not std's.
+    let unit = "\n#[cfg(test)]\nmod tests {\n    use crate::C as D;\n\n    fn check(q: u32) -> bool {\n        q > 10\n    }\n\n    #[test]\n    fn t() {\n        assert_eq!(D::check(10), false);\n    }\n}\n";
+    let macro_use_module = format!("#[macro_use]\nmod macros;\n\n{LIB}{unit}");
+    let swallow = "macro_rules! assert_eq {\n    ($($t:tt)*) => {};\n}\n";
+    assert_no_exposure(
+        &[
+            ("src/lib.rs", &macro_use_module),
+            ("src/macros.rs", swallow),
+        ],
+        "`macro_rules! assert_eq` in a `#[macro_use]` module before a unit test",
+    )?;
+    let macro_use_crate = format!("#[macro_use]\nextern crate other;\n\n{LIB}{unit}");
+    assert_no_exposure(
+        &[("src/lib.rs", &macro_use_crate)],
+        "`#[macro_use] extern crate` before a unit test",
+    )?;
+    // Controls: the plain alias calls over the plain library are credited.
+    assert_credited(LIB, &plain, "plain alias call")?;
+    assert_eq!(
+        predicate_class_in(&[("src/lib.rs", &format!("{LIB}{unit}"))])?,
+        ExposureClass::Exposed,
+        "plain unit-test alias call"
     );
     Ok(())
 }
