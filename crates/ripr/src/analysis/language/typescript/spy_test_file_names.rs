@@ -22,8 +22,9 @@ use oxc_ast::ast::{
     TSImportEqualsDeclaration, TSInterfaceDeclaration, TSModuleDeclaration, TSType,
     TSTypeAliasDeclaration, TSTypeAnnotation, TSTypeParameterDeclaration,
     TSTypeParameterInstantiation, TemplateLiteral, ThisExpression, VariableDeclaration,
-    VariableDeclarator, WithStatement,
+    VariableDeclarator, WhileStatement, WithStatement,
 };
+use oxc_ast::ast::{DoWhileStatement, ForInStatement, ForOfStatement, ForStatement};
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
 
@@ -612,6 +613,28 @@ impl<'a> Visit<'a> for Names {
         self.refused = true;
     }
 
+    // A loop sets how long the file runs, and a runner's time limit can
+    // turn the cost of one console call into a different result.
+    fn visit_for_statement(&mut self, _it: &ForStatement<'a>) {
+        self.refused = true;
+    }
+
+    fn visit_for_in_statement(&mut self, _it: &ForInStatement<'a>) {
+        self.refused = true;
+    }
+
+    fn visit_for_of_statement(&mut self, _it: &ForOfStatement<'a>) {
+        self.refused = true;
+    }
+
+    fn visit_while_statement(&mut self, _it: &WhileStatement<'a>) {
+        self.refused = true;
+    }
+
+    fn visit_do_while_statement(&mut self, _it: &DoWhileStatement<'a>) {
+        self.refused = true;
+    }
+
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
         if let Expression::Identifier(object) = &it.object
             && FRAMEWORK_ROOTS.contains(&object.name.as_str())
@@ -646,6 +669,20 @@ impl<'a> Visit<'a> for Names {
             callee => self.visit_expression(callee),
         }
         let runner = callee_root(&it.callee).is_some_and(|root| RUNNER_CALLS.contains(&root));
+        // A runner takes a title and a callback only: any other argument
+        // can be a time limit or an option that changes what a run counts.
+        if runner
+            && it.arguments.iter().any(|argument| {
+                !matches!(
+                    argument,
+                    Argument::StringLiteral(_)
+                        | Argument::ArrowFunctionExpression(_)
+                        | Argument::FunctionExpression(_)
+                )
+            })
+        {
+            self.refused = true;
+        }
         self.call_arguments(runner, &it.arguments);
     }
 

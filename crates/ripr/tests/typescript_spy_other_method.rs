@@ -280,6 +280,8 @@ fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
         "export const banner = `x`;\n",
         "export function guard(): number {\n  try {\n    return 1;\n  } catch (e) {\n    return 2;\n  }\n}\n",
         "export class Holder {}\n",
+        "export function many(): number {\n  let t = 0;\n  for (let i = 0; i < 3; i++) {\n    t = t + i;\n  }\n  return t;\n}\n",
+        "export function until(): number {\n  let t = 0;\n  while (t < 3) {\n    t = t + 1;\n  }\n  return t;\n}\n",
     ] {
         assert_eq!(
             class(prelude, "console.log('x');", "", &test)?,
@@ -621,6 +623,12 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         // A callback a library runs from deep inside its own recursion.
         "JSON.stringify(target, () => { keep(1); return 1; });",
         "const again = vi.fn(() => { keep(1); }); keep(again);",
+        // A loop sets the run time and a runner argument can be its limit.
+        "for (let i = 0; i < 9; i++) { keep(i); }",
+        "while (target.length > 9) { keep(1); }",
+        "for (const item of [1, 2]) { keep(item); }",
+        "}, 400); afterEach(() => {",
+        "}); test('limited', { timeout: 400 }, () => {",
         "keep(String(process));",
         "const again = process; keep(again);",
         // A name the scan would take for bound while it reads a global.

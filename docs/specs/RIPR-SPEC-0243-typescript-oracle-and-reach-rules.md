@@ -2265,7 +2265,11 @@ StaticUnknown families always pass it.
   the functions a file names do not call one another in a cycle. The owner's
   functions call no function of the file or of a relative module at all. A
   recursion can sit one call away from a stack overflow, and the deleted call
-  would be that call. So
+  would be that call. Neither file holds a loop (`for`, `for..in`,
+  `for..of`, `while`, `do`), and a runner function takes a string title and
+  callbacks only: a loop sets how long a test runs, and a time limit
+  (`test('t', fn, 400)`, `{ timeout: 400 }`) can turn the cost of the deleted
+  console call into a different result. So
   does an observed local that leaves the assertions: each of its mentions in
   the file must be its one `const` declaration or a read inside an `expect`
   or `assert` call. The same holds for a test file
