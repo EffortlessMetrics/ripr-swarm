@@ -4925,8 +4925,9 @@ local literal, unsuffixed integer arithmetic within the parameter's width,
 or a constant scalar or tuple table. When all the
 asserted inputs are zero, both versions return zero. An unread input such as
 a call to a test helper receives weak infection credit when its assertion
-expects a literal zero and no other asserted input distinguishes the
-versions. Its evidence names the missing input rather than claiming the
+compares the owner call itself with a literal zero and no other asserted
+input distinguishes the versions. A zero expected of a wrapper around the
+call says nothing about the product. Its evidence names the missing input rather than claiming the
 versions returned equal values. An unread input asserted against any other
 expected value keeps its existing reading, because a nonzero product cannot
 hold at both factors. A table row that is not read stays weak whatever its

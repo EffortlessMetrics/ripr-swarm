@@ -977,7 +977,9 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                     return false;
                 };
                 let inputs = match tokens.as_slice() {
-                    [Token::Ident(name)] => {
+                    // `.iter()` hands a `for_each` closure references, so a
+                    // borrowed row reaches the owner as `*i` (#14215).
+                    [Token::Ident(name)] | [Token::Symbol("*"), Token::Ident(name)] => {
                         bound_multiplier_inputs(test, name, actual, oracle.line, ty, index)
                     }
                     [Token::Ident(_), Token::Symbol("("), Token::Symbol(")")] => {
@@ -993,6 +995,14 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 // call, because a nonzero expected value cannot hold at both
                 // factors. Table rows carry their own expected column.
                 let expects_zero = || {
+                    // A wrapper's zero is not the product's: `12 - f(i)`
+                    // is zero at a nonzero product. Only an assertion on
+                    // the owner call itself carries the inference.
+                    if owner_call_arguments(actual, &owner.name).is_none()
+                        && qualified_owner_call_arguments(actual, &owner.name).is_none()
+                    {
+                        return false;
+                    }
                     let mut expected = operands
                         .iter()
                         .map(|operand| operand.text.as_str())

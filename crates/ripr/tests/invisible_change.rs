@@ -2351,3 +2351,37 @@ fn an_unread_input_asserted_against_a_nonzero_product_keeps_credit() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn a_wrapper_zero_is_not_read_as_a_zero_product_and_borrowed_rows_are_read() -> Result<(), String> {
+    let items = "fn zero() -> u32 { 0 }\nfn four() -> u32 { 4 }\nfn remaining(total: u32) -> u32 { 12 - total }";
+    // The asserted zero is the wrapper's result, at a nonzero product.
+    for body in [
+        "assert_eq!(remaining(f(four())), 0);",
+        "let i = four(); assert_eq!(remaining(f(i)), 0);",
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.ripr.infect.state, StageState::Yes, "{body}");
+    }
+    // `.iter()` rows reach the owner as `*i`.
+    for body in [
+        "[0, 0].iter().for_each(|i| assert_eq!(f(*i), 0));",
+        "[(0u32, 0u32)].iter().for_each(|(i, want)| assert_eq!(f(*i), *want));",
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            reads_same_value(&finding),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    for body in [
+        "[(4u32, 8u32), (0, 0)].iter().for_each(|(i, want)| assert_eq!(f(*i), *want));",
+        "let i = &4; assert_eq!(f(*i), 8);",
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
+    }
+    Ok(())
+}
