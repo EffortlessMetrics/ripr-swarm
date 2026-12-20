@@ -200,6 +200,7 @@ mod module_class_nodes;
 mod module_entries;
 mod module_load_reach;
 mod module_value_reads;
+mod namespace_functions;
 #[cfg(test)]
 mod negated_jest_assertion_tests;
 mod nest_testing_module;
@@ -276,7 +277,9 @@ mod self_comparing_assertion_tests;
 mod setup_file_mocks;
 mod shadow_index;
 mod spread_override_guard;
+mod static_class_receivers;
 mod static_limit;
+mod static_method_imports;
 mod static_require_binding;
 mod switch_return_witness;
 mod symbol_key_clone_guard;
