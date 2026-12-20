@@ -883,14 +883,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — python_broad_boolean_assertion (45)
-
-Reason:
-RIPR-SPEC-0122: Python verify confidence prints outside the executable Bash command
-
-Command:
-`cargo xtask goldens bless python_broad_boolean_assertion --reason "..."`
-
-Updated:
-- `expected/human.txt`

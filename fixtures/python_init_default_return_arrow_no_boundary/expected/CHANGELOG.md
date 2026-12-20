@@ -34,15 +34,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — python_init_default_return_arrow_no_boundary (4)
-
-Reason:
-RIPR-SPEC-0122: Python verify confidence prints outside the executable Bash command
-
-Command:
-`cargo xtask goldens bless python_init_default_return_arrow_no_boundary --reason "..."`
-
-Updated:
-- `expected/human.txt`
-- `expected/human-full.txt`

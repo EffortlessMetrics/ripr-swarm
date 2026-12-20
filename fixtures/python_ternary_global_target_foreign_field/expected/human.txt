@@ -40,7 +40,8 @@ Start here:
   Suggested test file: tests/test_status.py
   Suggested test: test_refresh_failure
   Test node: tests/test_status.py::test_refresh_failure
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_ternary_global_target_foreign_field/input && python -m pytest tests/test_status.py::test_refresh_failure) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_ternary_global_target_foreign_field/input && python -m pytest tests/test_status.py::test_refresh_failure)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `refresh`
     - infection yes: Changed Python predicate can alter branch selection: `code = 200 if ok else 503`

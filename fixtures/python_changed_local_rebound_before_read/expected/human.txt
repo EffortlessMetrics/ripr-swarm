@@ -40,7 +40,8 @@ Start here:
   Suggested test file: tests/test_svc.py
   Suggested test: test_respond
   Test node: tests/test_svc.py::test_respond
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_changed_local_rebound_before_read/input && python -m pytest tests/test_svc.py::test_respond) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_changed_local_rebound_before_read/input && python -m pytest tests/test_svc.py::test_respond)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `respond`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `code = 21`
