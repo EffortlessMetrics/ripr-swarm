@@ -906,6 +906,20 @@ fn predicate_in_a_returned_tuple_tail_reaches_the_tuple_return() {
     assert_eq!(return_sinks[0].text, "(a, a >= 0)");
 }
 
+/// Scalar and tuple dead-let are syntactic: `a == b` is treated like other bare
+/// comparisons (no proof that `PartialEq::eq` is primitive or side-effect free).
+#[test]
+fn dead_let_tuple_path_equality_dead_binds_before_later_return() {
+    let body = "pub fn score(a: u32, b: u32) -> u32 {\n    let _ = (a == b, 0);\n    a\n}";
+    let owner = tail_owner(body);
+    let probe = probe(ProbeFamily::Predicate, "a == b", 2);
+    let sinks = local_flow_sinks(&probe, Some(&owner));
+    assert!(
+        !sinks.is_empty() && sinks.iter().all(|sink| sink.kind == FlowSinkKind::Unknown),
+        "unread tuple `let` dead-binds the comparison syntactically: {sinks:?}"
+    );
+}
+
 #[test]
 fn dead_let_tuple_with_mutating_operand_does_not_suppress_the_later_return() {
     let body = "pub fn drain(values: &mut Vec<i32>, expected: i32, tag: bool) -> (Vec<i32>, bool) {\n    let _ = (values.pop() == expected, tag);\n    (values.clone(), tag)\n}";
@@ -916,10 +930,16 @@ fn dead_let_tuple_with_mutating_operand_does_not_suppress_the_later_return() {
     probe.location.file = owner.file.clone();
     let sinks = local_flow_sinks(&probe, Some(&owner));
     assert!(
+        !sinks.iter().any(|sink| sink.kind == FlowSinkKind::Unknown),
+        "side-effecting tuple field must not dead-let suppress propagation: {sinks:?}"
+    );
+    assert!(
         sinks.iter().any(|sink| {
-            sink.kind == FlowSinkKind::ReturnValue && sink.line == 2 && sink.text.contains("pop")
+            sink.kind == FlowSinkKind::ReturnValue
+                && sink.line == 3
+                && sink.text.contains("values.clone()")
         }),
-        "mutating operand must not be classified as a dead let tuple sink: {sinks:?}"
+        "mutating operand must flow to the later owner return: {sinks:?}"
     );
 }
 
@@ -2905,29 +2925,34 @@ fn predicate_return_matches_probe_enclosure_uses_one_parse_scope_identity() {
 }
 
 #[test]
-fn predicate_probe_line_anchor_prefers_expression_over_err_on_same_line() {
+fn predicate_probe_line_anchor_prefers_expression_over_err_on_same_line() -> Result<(), String> {
     let body =
         "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || Err::<(), ()>(()); (a, a >= 0)\n}";
     let owner = tail_owner(body);
     let mut probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
     probe.owner = Some(owner.id.clone());
     probe.location.file = owner.file.clone();
-    let anchor = usize::from(
-        deferred_body::predicate_probe_line_byte_anchor_for_test(&owner, &probe).expect("anchor"),
-    );
-    assert!(
-        owner.body[anchor..].starts_with("a >= 0"),
-        "predicate anchor must sit on the comparison, not earlier Err/closure text: {:?}",
-        owner.body.get(anchor.saturating_sub(4)..anchor + 12)
-    );
-    assert!(!owner.body[anchor..].starts_with("Err"));
-    assert!(!deferred_body::comparison_in_nested_enclosure(
-        &probe,
-        Some(&owner)
-    ));
-    assert!(deferred_body::predicate_return_matches_probe_enclosure(
-        &probe, &owner, 2
-    ));
+    let anchor_ts = deferred_body::predicate_probe_line_byte_anchor_for_test(&owner, &probe)
+        .ok_or_else(|| {
+            "predicate probe line must anchor on the comparison expression".to_string()
+        })?;
+    let anchor = usize::from(anchor_ts);
+    if !owner.body[anchor..].starts_with("a >= 0") {
+        return Err(format!(
+            "predicate anchor must sit on the comparison, not earlier Err/closure text: {:?}",
+            owner.body.get(anchor.saturating_sub(4)..anchor + 12)
+        ));
+    }
+    if owner.body[anchor..].starts_with("Err") {
+        return Err("anchor must not sit on Err constructor".to_string());
+    }
+    if deferred_body::comparison_in_nested_enclosure(&probe, Some(&owner)) {
+        return Err("tail tuple comparison must not read as nested closure body".to_string());
+    }
+    if !deferred_body::predicate_return_matches_probe_enclosure(&probe, &owner, 2) {
+        return Err("tail tuple return must match owner-body probe enclosure".to_string());
+    }
+    Ok(())
 }
 
 // ── #18694: an error built in a closure or `async` block is not the owner's ──
