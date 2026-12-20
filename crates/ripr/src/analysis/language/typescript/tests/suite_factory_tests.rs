@@ -671,7 +671,7 @@ fn a_conditional_credit_disclosure_names_a_line_of_the_file() -> Result<(), Stri
 }
 
 #[test]
-fn reach_only_callback_wrapper_does_not_disclose_uncredited_conditions() {
+fn reach_only_callback_wrapper_does_not_disclose_uncredited_conditions() -> Result<(), String> {
     let source = format!(
         "{CALLBACK_HEADER}{CUSTOM_WRAPPER}describe('sum', it => {{\n  it('custom', t => {{\n    if (flag) {{ expect(sumAll([9])).toBe(9); }}\n    t.true(true);\n  }});\n}});\n"
     );
@@ -685,7 +685,9 @@ fn reach_only_callback_wrapper_does_not_disclose_uncredited_conditions() {
         "{source}vIt('direct', () => {{\n  if (otherFlag) {{ expect(sumAll([9])).toBe(9); }}\n}});\n"
     );
     let (_, gap, _) = extract_tests_with_expansion(file, &source);
-    let gap = gap.expect("the unrelated conditional assertion must stay disclosed");
+    let gap =
+        gap.ok_or_else(|| "the unrelated conditional assertion must stay disclosed".to_string())?;
     assert_eq!(gap.condition, "otherFlag");
     assert_eq!(gap.sites.len(), 1);
+    Ok(())
 }
