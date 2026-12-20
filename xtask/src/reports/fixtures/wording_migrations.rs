@@ -138,10 +138,9 @@ fn split_verify_confidence_line(line: &str) -> Option<(String, String)> {
     let (command, confidence_label) =
         if let Some(command) = before_confidence.strip_prefix("  Verify command (Bash): ") {
             (command, "  Verify confidence: ")
-        } else if let Some(command) = before_confidence.strip_prefix("  verify (Bash): ") {
-            (command, "  verify confidence: ")
         } else {
-            return None;
+            let command = before_confidence.strip_prefix("  verify (Bash): ")?;
+            (command, "  verify confidence: ")
         };
     if !command.starts_with("(cd -P -- ")
         || !command.contains(" && python -m pytest ")
@@ -523,9 +522,8 @@ mod tests {
         ));
         let lookalike = "  Verify command (Bash): echo hi (high)";
         let expected = format!("head\n{lookalike}\ntail\n");
-        let actual =
-            format!("head\n  Verify command (Bash): echo hi\n  Verify confidence: high\ntail\n");
-        assert!(!matches_with(&[], &[], "human.txt", &expected, &actual));
+        let actual = "head\n  Verify command (Bash): echo hi\n  Verify confidence: high\ntail\n";
+        assert!(!matches_with(&[], &[], "human.txt", &expected, actual));
     }
 
     #[test]
