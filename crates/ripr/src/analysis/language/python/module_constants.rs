@@ -634,16 +634,18 @@ pub(super) struct PythonTestRebinding {
     /// `missing_input` fails closed on it): an autouse fixture, `pytestmark`,
     /// a setup or teardown hook, a module-level call, or a `conftest.py` on
     /// the directory chain that declares a fixture or hook. Decided by
-    /// existence, never by reading what that code calls.
+    /// existence, never by reading what that code calls. Also set for a test
+    /// that can name a definition of its own file when that file defines a
+    /// function with an assertion-like name or an ordinary test-class method
+    /// (`admission::mark_helper_reach`, #19567).
     pub(super) implicit_reach: bool,
     /// The setup half of `implicit_reach` (#19567): code the runner executes
     /// around the test without the test body naming it (an autouse fixture,
     /// `pytestmark`, a setup or teardown hook, a `pytest_*` hook, a plugin,
     /// a star import, a module-level effect, a fixture-declaring
-    /// `conftest.py`). It leaves out the helper heuristics `implicit_reach`
-    /// also counts, a function with an assertion-like name and an ordinary
-    /// test-class method, which run only when a test calls them. For rules
-    /// that ask whether setup can change a value before the test's own lines.
+    /// `conftest.py`). It leaves out the per-test helper half of
+    /// `implicit_reach`. For rules that ask whether setup can change a value
+    /// before the test's own lines.
     #[serde(default)]
     pub(super) setup_reach: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or

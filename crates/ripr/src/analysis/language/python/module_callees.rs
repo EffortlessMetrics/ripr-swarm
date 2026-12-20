@@ -22,9 +22,11 @@
 use rustpython_parser::ast::{Comprehension, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
 
-use super::PythonParameter;
+use std::path::Path;
+
 use super::module_constants::{walk_arguments, walk_expr};
 use super::related_tests::{is_bare_call_site, is_python_identifier_char, text_binds_name};
+use super::{PythonImport, PythonParameter};
 
 /// Most distinct callee names kept per owner, so a generated body cannot make
 /// the fact unbounded.
@@ -420,6 +422,253 @@ pub(super) fn own_scope_alias_calls(body: &[Stmt], parameters: &[PythonParameter
     names.dedup();
     names.truncate(MAX_CALLEES);
     names
+}
+
+/// The `from M import name [as local]` statements of a function's own scope
+/// whose `local` the function's body calls as a bare `local(...)`, in its own
+/// scope or in a nested `def`, `lambda` or class, and that nothing else binds
+/// anywhere in the function (#19926): `cached` in `def cached(cache):
+/// from ._impl import _pick; return _pick(cache)`. Such a call can only run
+/// what the import bound, as a call under a module-level import of the name
+/// can, so the cross-module caller relation (#12955) reads it the same way.
+///
+/// No entry for a name that is a parameter (`*args` and `**kwargs` too), that the own scope binds a second
+/// time (another import, an assignment, a loop target, a `def`), that a
+/// `global` declaration hands to the module, or that any nested scope binds
+/// itself (a parameter, a local, a `nonlocal`, a comprehension target): a
+/// call of that name may run something else. An import inside a nested scope
+/// is not read, and a call in the function's own decorators or parameter
+/// defaults, which runs at module scope, is not a call of the import. Read
+/// only by the caller walk to make a reach edge; never an oracle.
+pub(super) fn own_scope_import_callees(
+    file: &Path,
+    args: &rustpython_parser::ast::Arguments,
+    body: &[Stmt],
+) -> Vec<PythonImport> {
+    let mut imports: Vec<PythonImport> = Vec::new();
+    own_scope_statements(body, &mut |stmt| {
+        if let Stmt::ImportFrom(import) = stmt {
+            let source_module = super::owners_tests::import_source_module(file, import);
+            for alias in &import.names {
+                let imported = alias.name.to_string();
+                if imported == "*" {
+                    continue;
+                }
+                imports.push(PythonImport {
+                    alias: alias
+                        .asname
+                        .as_ref()
+                        .map_or_else(|| imported.clone(), |name| name.to_string()),
+                    imported,
+                    source_module: source_module.clone(),
+                });
+            }
+        }
+    });
+    if imports.is_empty() {
+        return Vec::new();
+    }
+    let mut called: Vec<String> = Vec::new();
+    bare_calls_in_every_scope(body, &mut called);
+    let mut callees: Vec<PythonImport> = imports
+        .into_iter()
+        .filter(|import| {
+            let local = import.alias.as_str();
+            called.iter().any(|name| name == local)
+                && !arguments_bind(args, local)
+                && own_scope_binding_count(body, local) == 1
+                && !declares_global(body, local)
+                && !nested_scope_binds(body, local)
+                && !any_walrus_binds(body, local)
+        })
+        .collect();
+    callees.sort_by(|left, right| left.alias.cmp(&right.alias));
+    callees.dedup_by(|left, right| left.alias == right.alias);
+    callees.truncate(MAX_CALLEES);
+    callees
+}
+
+/// The bare `name(...)` calls of the scope that holds `statements` and of
+/// every scope nested in it, lambda defaults included.
+fn bare_calls_in_every_scope(statements: &[Stmt], out: &mut Vec<String>) {
+    every_scope_expression(statements, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Name(name) = &*call.func
+        {
+            out.push(name.id.to_string());
+        }
+    });
+}
+
+/// Every expression of the scope that holds `statements` and of every scope
+/// nested in it, by [`own_scope_expressions_and_lambda_defaults`].
+fn every_scope_expression(statements: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
+    own_scope_expressions_and_lambda_defaults(statements, visit);
+    own_scope_statements(statements, &mut |stmt| match stmt {
+        Stmt::FunctionDef(function) => every_scope_expression(&function.body, visit),
+        Stmt::AsyncFunctionDef(function) => every_scope_expression(&function.body, visit),
+        Stmt::ClassDef(class) => every_scope_expression(&class.body, visit),
+        _ => {}
+    });
+}
+
+/// [`own_scope_expressions`] plus the parameter defaults of every `lambda`
+/// it reaches, at any depth, and the parameter annotations of nested `def`s.
+/// Python evaluates both in the scope that creates the lambda or runs the
+/// `def`, and `walk_expr` and `walk_arguments` do not visit them (#19926
+/// review).
+fn own_scope_expressions_and_lambda_defaults(statements: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
+    own_scope_expressions(statements, &mut |expr| {
+        visit_with_lambda_defaults(expr, visit);
+    });
+    // A nested `def`'s parameter annotations also run in this scope when the
+    // `def` runs, and `walk_arguments` reads only the star parameters' ones
+    // (#19926 review).
+    own_scope_statements(statements, &mut |stmt| {
+        let args = match stmt {
+            Stmt::FunctionDef(function) => &function.args,
+            Stmt::AsyncFunctionDef(function) => &function.args,
+            _ => return,
+        };
+        for annotation in args
+            .posonlyargs
+            .iter()
+            .chain(&args.args)
+            .chain(&args.kwonlyargs)
+            .filter_map(|arg| arg.def.annotation.as_deref())
+        {
+            walk_expr(annotation, &mut |inner| {
+                visit_with_lambda_defaults(inner, visit)
+            });
+        }
+    });
+}
+
+fn visit_with_lambda_defaults(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
+    visit(expr);
+    if let Expr::Lambda(lambda) = expr {
+        walk_arguments(&lambda.args, &mut |inner| {
+            visit_with_lambda_defaults(inner, visit);
+        });
+    }
+}
+
+/// Whether an assignment expression anywhere in the function, in any scope
+/// or lambda default, targets `name`. Read fail-closed: a walrus in a lambda
+/// default binds in the scope that creates the lambda, which
+/// [`own_scope_bindings`] does not see.
+fn any_walrus_binds(statements: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    every_scope_expression(statements, &mut |expr| {
+        if let Expr::NamedExpr(named) = expr {
+            bind_target(&named.target, &mut |bound| found |= bound == name);
+        }
+    });
+    found
+}
+
+/// How many bindings of `name` the scope that holds `statements` makes, by
+/// [`own_scope_bindings`].
+fn own_scope_binding_count(statements: &[Stmt], name: &str) -> usize {
+    let mut count = 0usize;
+    own_scope_bindings(statements, &mut |bound| {
+        if bound == name {
+            count += 1;
+        }
+    });
+    count
+}
+
+/// Whether the scope that holds `statements` declares `name` `global`.
+fn declares_global(statements: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    own_scope_statements(statements, &mut |stmt| {
+        if let Stmt::Global(global) = stmt {
+            found |= global.names.iter().any(|global| global.as_str() == name);
+        }
+    });
+    found
+}
+
+/// Whether a scope nested in the one that holds `statements`, at any depth,
+/// binds `name` or declares it `global`: a `def`'s or `lambda`'s parameter, a
+/// class or function local, a `nonlocal`, a comprehension target.
+fn nested_scope_binds(statements: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    own_scope_statements(statements, &mut |stmt| {
+        if found {
+            return;
+        }
+        match stmt {
+            Stmt::FunctionDef(function) => {
+                found = arguments_bind(&function.args, name)
+                    || type_params_bind(&function.type_params, name)
+                    || own_scope_binding_count(&function.body, name) > 0
+                    || declares_global(&function.body, name)
+                    || nested_scope_binds(&function.body, name);
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                found = arguments_bind(&function.args, name)
+                    || type_params_bind(&function.type_params, name)
+                    || own_scope_binding_count(&function.body, name) > 0
+                    || declares_global(&function.body, name)
+                    || nested_scope_binds(&function.body, name);
+            }
+            // `type X[T] = ...` reads its value in the type parameters' scope.
+            Stmt::TypeAlias(alias) => found = type_params_bind(&alias.type_params, name),
+            Stmt::ClassDef(class) => {
+                found = type_params_bind(&class.type_params, name)
+                    || own_scope_binding_count(&class.body, name) > 0
+                    || declares_global(&class.body, name)
+                    || nested_scope_binds(&class.body, name);
+            }
+            _ => {}
+        }
+    });
+    if found {
+        return true;
+    }
+    let generators_bind = |generators: &[Comprehension]| {
+        comprehension_names(generators)
+            .iter()
+            .any(|bound| bound == name)
+    };
+    own_scope_expressions_and_lambda_defaults(statements, &mut |expr| {
+        found |= match expr {
+            Expr::Lambda(lambda) => arguments_bind(&lambda.args, name),
+            Expr::ListComp(node) => generators_bind(&node.generators),
+            Expr::SetComp(node) => generators_bind(&node.generators),
+            Expr::DictComp(node) => generators_bind(&node.generators),
+            Expr::GeneratorExp(node) => generators_bind(&node.generators),
+            _ => false,
+        };
+    });
+    found
+}
+
+/// Whether a PEP 695 type parameter list (`def f[T]`, `class C[T]`) names
+/// `name`; it shadows an enclosing binding inside that definition.
+fn type_params_bind(params: &[rustpython_parser::ast::TypeParam], name: &str) -> bool {
+    use rustpython_parser::ast::TypeParam;
+    params.iter().any(|param| match param {
+        TypeParam::TypeVar(param) => param.name.as_str() == name,
+        TypeParam::ParamSpec(param) => param.name.as_str() == name,
+        TypeParam::TypeVarTuple(param) => param.name.as_str() == name,
+    })
+}
+
+/// Whether a `def` or `lambda` parameter list names `name`.
+fn arguments_bind(args: &rustpython_parser::ast::Arguments, name: &str) -> bool {
+    args.posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .any(|arg| arg.def.arg.as_str() == name)
+        || args
+            .vararg
+            .iter()
+            .chain(args.kwarg.iter())
+            .any(|arg| arg.arg.as_str() == name)
 }
 
 /// The escaping-position reading shared by a function scope and a module
