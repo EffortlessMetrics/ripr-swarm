@@ -508,6 +508,17 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         .zip(owner_fn)
         .filter(|_| context.owner_sole_change.is_none())
         .and_then(|(changed, owner)| owner_old_body(changed, owner, probe.location.line));
+    context.owner_suffix_unchanged = changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
+        let after = |at: usize| at > probe.location.line && at <= owner.end_line + 1;
+        !changed
+            .added_lines
+            .iter()
+            .any(|line| after(line.new_side_line))
+            && !changed
+                .removed_lines
+                .iter()
+                .any(|line| after(line.new_side_line))
+    });
     context.byte_peek_change = changed_file.and_then(|changed| {
         super::classify::byte_peek::byte_peek_change(
             &context,
@@ -1141,6 +1152,45 @@ pub(in crate::analysis) fn withhold_unindexed_test_reach_as_unknown(
     }
 }
 
+/// Most definition sites a clash message lists before summarising the rest.
+const MAX_LISTED_DEFINITION_SITES: usize = 5;
+
+/// ` (defined at a.rs:1, b.rs:2)` for the workspace functions named `name`,
+/// so a clash names the definitions (#18829). Sites order by path then
+/// numeric line, use forward slashes, and past
+/// `MAX_LISTED_DEFINITION_SITES` end with `and N more`. Empty when none is
+/// indexed.
+fn definition_sites(index: &RustIndex, name: &str) -> String {
+    let mut sites: Vec<(String, usize)> = index
+        .functions()
+        .iter()
+        // A raw spelling (`r#weight`) declares the same name, so it is one of
+        // the clashing definitions.
+        .filter(|function| {
+            crate::analysis::syntax::unraw_identifier(&function.name)
+                == crate::analysis::syntax::unraw_identifier(name)
+        })
+        .map(|function| (super::normalize_path(&function.file), function.start_line))
+        .collect();
+    sites.sort_unstable();
+    sites.dedup();
+    if sites.is_empty() {
+        return String::new();
+    }
+    let mut listed: Vec<String> = sites
+        .iter()
+        .take(MAX_LISTED_DEFINITION_SITES)
+        .map(|(path, line)| format!("{path}:{line}"))
+        .collect();
+    if sites.len() > MAX_LISTED_DEFINITION_SITES {
+        listed.push(format!(
+            "and {} more",
+            sites.len() - MAX_LISTED_DEFINITION_SITES
+        ));
+    }
+    format!(" (defined at {})", listed.join(", "))
+}
+
 /// #7080: a helper chain refused only because an entry name is not unique
 /// is not "no test reaches the owner". Relation stays refused (fail closed);
 /// when a test actually calls that ambiguous name, the finding abstains as
@@ -1195,12 +1245,13 @@ fn withhold_helper_uniqueness_as_unknown(
             .stop_reasons
             .push(StopReason::HelperIdentityUnresolved);
     }
+    let definitions = definition_sites(index, entry);
     finding.missing = vec![format!(
-        "helper chain abstains: `{entry}` is not a unique function in the workspace"
+        "helper chain abstains: `{entry}` is not a unique function in the workspace{definitions}"
     )];
     finding.activation.missing_discriminators.clear();
     finding.recommended_next_step = Some(format!(
-        "ripr cannot tell which `{entry}` a test calls because that name is not unique in the workspace, so it does not claim that no test reaches this change. Disambiguate the function, or add a test that calls a unique owner, only if none already does."
+        "ripr cannot tell which `{entry}` a test calls because that name is not unique in the workspace{definitions}, so it does not claim that no test reaches this change. Call the changed function by its full path in a test, or give one of the same-named functions another name if the shared name is not intended."
     ));
     finding.evidence.retain(|line| {
         !line.contains("No static test path") && !line.contains(evidence::UNREFERENCED_IN_WORKSPACE)

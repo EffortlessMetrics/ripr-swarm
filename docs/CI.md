@@ -242,6 +242,20 @@ unresolved review threads, naming each thread, so the author learns in seconds
 instead of after the roughly hour-long run. It is an early courtesy only: a read
 failure is a warning, and the late recheck above remains the authority.
 
+When `Admit PR Candidate` fails on a same-repository `merge-ready` request, the
+`Remove merge-ready after an admission refusal` hygiene job in the same run
+removes only the `merge-ready` label from that PR and posts the first refusal
+line as a comment. The structured candidate or hard-cut verdict supplies that
+line when admission recorded one; otherwise the first failure annotation of the
+`Admit PR Candidate` job does (for example the source-review attestation
+refusal). A hidden marker keyed by the requested head and the refusal text
+limits this to one comment per distinct refusal, so repeated events cannot
+spam the PR. This stops a refused request from re-requesting qualification
+every few minutes (PR #19868). The job never adds a label, closes or drafts
+anything, is not in the Result's `needs`, and changes neither admission nor
+queue settings; re-applying `merge-ready` after fixing the refusal remains the
+request route.
+
 Source review disposition (#8157): a `merge-ready` request also needs a current-head
 source review attestation, read by `review_disposition.py` from the immutable trusted
 admission bundle (the PR base for pull requests, the group base for queue entries; the

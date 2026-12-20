@@ -430,18 +430,24 @@ fn boundary_evidence_from_test_calls(
         unread_inputs,
     } = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
     // A constructor dunder is reached by building its class (#17850).
-    if rows.is_empty()
-        && let Some(source) = owner_source
-        && let Some(built) = constructor_rows::constructor_call_rows(
-            owner,
-            source,
-            &constants,
-            &strong_candidates(related_candidates, focus),
-        )
-        && !built.is_empty()
-    {
-        rows = built;
-        gaps = false;
+    let constructor_dunder = rows.is_empty()
+        && owner.owner_kind == Some(super::OwnerKind::Method)
+        && matches!(owner.name.as_str(), "__init__" | "__post_init__")
+        && !owner.class_path.is_empty();
+    let mut constructor_unread = false;
+    if constructor_dunder && let Some(source) = owner_source {
+        let strong = strong_candidates(related_candidates, focus);
+        match constructor_rows::constructor_call_rows(owner, source, &constants, &strong) {
+            Some(built) if !built.is_empty() => {
+                rows = built;
+                gaps = false;
+            }
+            // #19864: the tests build the class, but the rows cannot read
+            // what those builds pass (a base class, an input set left open).
+            // Falling back to the oracle verdict would credit a test whose
+            // inputs never reach the boundary, so no call is established.
+            _ => constructor_unread = !strong.is_empty(),
+        }
     }
     // A call the runner makes outside the related test bodies (module scope,
     // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
@@ -663,6 +669,18 @@ fn boundary_evidence_from_test_calls(
                 reason: format!(
                     "no strong related test call to `{}` binds a literal argument, and some pass inputs in a form static evidence cannot read (a `*args` unpack, a test local, a parametrize row naming a value), so no call is established to reach the changed boundary of `{condition}`",
                     owner.name
+                ),
+            });
+        }
+        if constructor_unread {
+            return Some(PythonBoundaryEvidence {
+                activation: BoundaryActivation::UnreadInput,
+                observed_calls: Default::default(),
+                discriminator: None,
+                observed_values,
+                reason: format!(
+                    "the related tests build `{}`, but static evidence cannot read the inputs those builds pass to `{}` (for example through a base class or a build it cannot follow), so no call is established to reach the changed boundary of `{condition}`",
+                    owner.class_path, owner.name
                 ),
             });
         }
