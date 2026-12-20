@@ -3088,7 +3088,8 @@ fn only_field_reads_between(
         }
         // #19658: a literal index (`binding.path[0]`) is judged like the
         // bare field: what follows it decides whether it is a read.
-        let rest = literal_index_rest(rest).unwrap_or(rest);
+        let indexed = literal_index_rest(rest);
+        let rest = indexed.unwrap_or(rest);
         match rest.strip_prefix('.') {
             Some(method) => [
                 "len(",
@@ -3108,7 +3109,9 @@ fn only_field_reads_between(
                 // `&mut` / `ref mut` borrows (possibly parenthesized) and
                 // place-taking macros (`write!(o.log, ..)`) may rewrite it;
                 // only a statement end, a comparison, a shared borrow or an
-                // assertion argument is a read.
+                // assertion argument is a read. A literal-indexed element
+                // on the right of `=` (`let f = o.log[0];`) is a copy: a
+                // non-`Copy` element cannot be moved out of an index.
                 let pre = window[..at].trim_end();
                 let next = rest.trim_start();
                 let shared_borrow = pre.ends_with('&') && !pre.ends_with("&&");
@@ -3130,7 +3133,7 @@ fn only_field_reads_between(
                         && !next.starts_with(">="));
                 !pre.ends_with("ref mut")
                     && !pre.ends_with("&mut")
-                    && ((next.starts_with(';') && !pre.ends_with('='))
+                    && ((next.starts_with(';') && (indexed.is_some() || !pre.ends_with('=')))
                         || compared
                         || ((shared_borrow || assert_argument || macro_argument)
                             && [",", ")", "}", "]"].iter().any(|ok| next.starts_with(ok))))

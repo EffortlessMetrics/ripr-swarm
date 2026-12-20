@@ -10432,15 +10432,13 @@ fn a_bound_wrapped_expected_value_is_read_in_place() -> Result<(), String> {
             true,
         ),
         // Both sides bound to locals first (#19795 review). Both are read in
-        // place, but the `let act = format!(.., c.items)` statement between
-        // the owner call and the assertion reads as a possible rewrite of
-        // `c`, so this refusal does not fire. The check is not credited
-        // either: `assert_eq!(act, exp)` reads no field of `c`, and the
-        // fixture shape reads `weakly_exposed` with and without this change.
+        // place, and since #19658 item 1 the `let act = format!(.., c.items)`
+        // statement between the owner call and the assertion is a read of
+        // `c`, not a possible rewrite, so the refusal fires.
         (
             r#"let act = format!("{:?}", c.items); let exp = format!("{:?}", make_bag(20).items);"#,
             "assert_eq!(act, exp);",
-            false,
+            true,
         ),
         (
             r#"let act = format!("{:?}", c.items); let exp = format!("{:?}", vec![21]);"#,
