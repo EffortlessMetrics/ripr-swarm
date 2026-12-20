@@ -2165,14 +2165,33 @@ fn closed_form_reading(
     // unasserted call (`let _ = initial("")`) is not an input row. A row on a
     // continuation line of a wrapped `assert_eq!` counts when the opening line
     // is strongly asserted (#19887).
+    let strong_assertion_coverage: Vec<(
+        &TestSummary,
+        Vec<(&OracleFact, std::ops::RangeInclusive<usize>)>,
+    )> = related_tests
+        .iter()
+        .map(|test| {
+            let coverage = test
+                .assertions
+                .iter()
+                .filter(|assertion| matches!(assertion.strength, OracleStrength::Strong))
+                .map(|assertion| {
+                    (
+                        assertion,
+                        super::boundary_pairing::assertion_physical_span(test, assertion),
+                    )
+                })
+                .collect();
+            (*test, coverage)
+        })
+        .collect();
     let asserted = |row: &[ParameterValue]| {
         row.iter().all(|cell| {
-            related_tests.iter().any(|test| {
+            strong_assertion_coverage.iter().any(|(test, coverage)| {
                 cell.file.as_deref().is_none_or(|file| test.file == file)
-                    && test.assertions.iter().any(|assertion| {
-                        super::boundary_pairing::assertion_line_is_strongly_asserted(
-                            test, assertion, cell.line,
-                        )
+                    && coverage.iter().any(|(assertion, span)| {
+                        super::boundary_pairing::strong_assertion_covers_line(assertion, cell.line)
+                            || span.contains(&cell.line)
                     })
             })
         })

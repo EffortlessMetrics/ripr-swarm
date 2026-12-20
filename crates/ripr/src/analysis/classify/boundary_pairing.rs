@@ -1070,7 +1070,7 @@ pub(in crate::analysis) fn physical_assertion_text(
         .join("\n")
 }
 
-fn assertion_physical_span(
+pub(in crate::analysis) fn assertion_physical_span(
     test: &TestSummary,
     assertion: &OracleFact,
 ) -> std::ops::RangeInclusive<usize> {
@@ -2662,12 +2662,13 @@ fn assertion_activation_marks_boundary_call(
     assertion: &OracleFact,
     call: &CallFact,
 ) -> bool {
+    let assertion_span = assertion_physical_span(test, assertion);
     activation.observed_values.iter().any(|fact| {
-        (activation_fact_line_pairs_call(fact.line, call)
-            || assertion_line_is_strongly_asserted(test, assertion, fact.line))
-            && fact.file.as_deref().is_none_or(|file| file == test.file)
+        fact.file.as_deref().is_none_or(|file| file == test.file)
             && fact.value.contains(" == ")
             && activation_fact_text_pairs_call(fact.text.as_str(), call.text.as_str())
+            && (activation_fact_line_pairs_call(fact.line, call)
+                || assertion_span.contains(&fact.line))
     })
 }
 
