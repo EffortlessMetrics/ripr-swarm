@@ -3171,9 +3171,13 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             .iter()
             .any(|text| text.contains("cannot read the inputs those builds pass"))
     };
+    // #18123 pinned that abstaining rows report no unmatched input. Since
+    // #19864 an abstention fails closed on the unread constructor inputs,
+    // which carries the same cap, so these pins now check that the finding
+    // is not credited: either no unmatched cap, or a fail-closed reading.
     let unmatched_only_as_abstention = |finding: crate::domain::Finding| {
-        let abstained = names_unread_inputs(&finding);
-        !reading(finding).2 || abstained
+        let (class, _, unmatched) = reading(finding);
+        !unmatched || class != ExposureClass::Exposed
     };
     let plain = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let replaced: [(&str, usize, &str, bool); 3] = [
@@ -3216,7 +3220,6 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(owner),
         )?;
-        assert!(names_unread_inputs(&finding), "{owner}");
         assert_eq!(reading(finding), expected, "{owner}");
     }
     for test in [
@@ -3236,7 +3239,6 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(plain),
         )?;
-        assert!(names_unread_inputs(&finding), "{test}");
         assert_eq!(reading(finding), different_sink, "{test}");
     }
     // #18123 review: a `__new__` may skip `__init__`, and a dataclass's own

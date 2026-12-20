@@ -1859,7 +1859,14 @@ compared parameter of that call is left unread, or comparison operands that
 all resolve, such as a parameter's literal default),
 and when no strong related test makes a recognized owner call at all (an
 implicit dunder such as `__bool__`, a construct-call `Owner()(...)`); an
-operand the owner rebinds keeps the same limitation. One rebinding is read
+operand the owner rebinds keeps the same limitation. A constructor dunder
+(`__init__`, `__post_init__`) whose strong related tests build its class is
+not such a case: when the constructor rows cannot read what those builds
+pass (a base class other than `object` or an empty class of the module, a
+body that replaces the input, a factory, subclass or setup-side build), the
+finding fails closed the same way and says the inputs of those builds could
+not be read (#19864; before, it kept the oracle verdict, and a test whose
+inputs never reached the boundary read `exposed`). One rebinding is read
 through: when the owner's first statement is `name = float(name)` or
 `name = int(name)`, it is the only binding of that parameter, and every strong
 call binds it to a numeric literal the conversion leaves equal (integers for
