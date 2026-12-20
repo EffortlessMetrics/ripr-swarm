@@ -236,5 +236,21 @@ pub mod api {\n    pub struct C;\n    impl C {\n        pub fn check(qty: u32) -
 #[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(crate::api::C::check(10), false);\n    }\n}\n",
         "",
     )?;
+    keeps_exposed(
+        "crate::C::check on a private inherent fn in a unit test",
+        "\
+pub struct C;\n\
+impl C {\n    fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n\
+#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(crate::C::check(10), false);\n    }\n}\n",
+        "",
+    )?;
+    keeps_exposed(
+        "crate::C::check on pub(crate) inherent in cfg(test) impl",
+        "\
+pub struct C;\n\
+#[cfg(test)]\nimpl C {\n    pub(crate) fn check(qty: u32) -> bool {\n        qty >= 10\n    }\n}\n\
+#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert_eq!(crate::C::check(10), false);\n    }\n}\n",
+        "",
+    )?;
     Ok(())
 }

@@ -2,9 +2,9 @@
 //! calls (#19954), reusing the alias-form gates from #19762 (#19634).
 
 use super::{
-    CrateLayout, anchored_rest, has_path_attribute, library_declaration_chain_reaches_file,
-    module_path_of, own_crate_names_of, package_key_in, package_remaps_owner_module_paths,
-    source_may_splice_items,
+    CrateLayout, anchored_rest, has_path_attribute, is_plain_integration_test,
+    library_declaration_chain_reaches_file, module_path_of, own_crate_names_of, package_key_in,
+    package_remaps_owner_module_paths, source_may_splice_items, under_tests_dir,
 };
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::{RustIndex, TestSummary};
@@ -36,22 +36,23 @@ pub(in crate::analysis) fn inherent_spelled_path_admits_owner(
     let Some(segments) = qualifier else {
         return true;
     };
-    let (Some(last), true) = (segments.last(), !segments.is_empty()) else {
+    // Only `path::Type::name(..)` with at least one module segment; bare
+    // `Type::name(..)` keeps the prior settlement for same-crate unit tests.
+    if segments.len() < 2 {
+        return true;
+    }
+    let Some(path_type) = segments.last().map(String::as_str) else {
         return true;
     };
     let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
         return false;
     };
-    if last != self_type {
-        return true;
-    }
-    let head = self_type
-        .split_once('<')
-        .map_or(self_type.as_str(), |(head, _)| head);
+    let head = type_head(self_type);
     if head.contains("::") {
         return false;
     }
-    if !owner_impl_is_admissible(index, owner) {
+    let strict = spelled_path_strict_external_caller(index, owner, test);
+    if strict && !owner_impl_is_admissible(index, owner) {
         return false;
     }
     let Some(facts) = index.files().get(&test.file) else {
@@ -72,17 +73,40 @@ pub(in crate::analysis) fn inherent_spelled_path_admits_owner(
         return false;
     };
     if rest != owner_module
-        && !type_alias_in_module_targets_owner(index, test_source, owner, self_type, rest)
+        && !type_alias_in_module_targets_owner(index, test_source, owner, path_type, rest)
     {
         return false;
     }
     if path_root_may_name_foreign_crate(index, owner, test, test_source, module) {
         return false;
     }
-    if spelled_type_alias_misleads_owner(index, test_source, owner, self_type) {
+    if path_type != head && spelled_type_alias_misleads_owner(index, test_source, owner, path_type)
+    {
         return false;
     }
     true
+}
+
+/// Integration tests, doctests, and other crates; not `#[cfg(test)]` modules in
+/// the owner's package `src/`.
+fn spelled_path_strict_external_caller(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if is_plain_integration_test(index, test) || index.doctest_source(test).is_some() {
+        return true;
+    }
+    if under_tests_dir(&test.file) {
+        return true;
+    }
+    package_key_in(index, &test.file) != package_key_in(index, &owner.file)
+}
+
+fn type_head(self_type: &str) -> &str {
+    self_type
+        .split_once('<')
+        .map_or(self_type, |(head, _)| head)
 }
 
 fn owner_impl_is_admissible(index: &RustIndex, owner: &FunctionSummary) -> bool {
@@ -226,6 +250,7 @@ fn spelled_type_alias_misleads_owner(
     else {
         return true;
     };
+    let owner_head = type_head(owner_ty);
     let mut alias_target = type_alias_target_in_sources(test_source, path_type);
     if alias_target.is_none()
         && let Some(facts) = index.files().get(&owner.file)
@@ -235,19 +260,25 @@ fn spelled_type_alias_misleads_owner(
     let Some(alias_target) = alias_target else {
         return false;
     };
-    owner_ty != &alias_target
+    owner_head != alias_target.as_str()
 }
 
 fn type_alias_target_in_sources(source: &str, alias_name: &str) -> Option<String> {
     let parse = parse_clean_source_file(source)?;
     for node in parse.tree().syntax().descendants() {
-        let alias = ast::TypeAlias::cast(node)?;
-        let name = alias.name()?.text().trim_start_matches("r#").to_string();
-        if name != alias_name {
+        let Some(alias) = ast::TypeAlias::cast(node) else {
+            continue;
+        };
+        let Some(name) = alias.name() else {
+            continue;
+        };
+        if name.text().trim_start_matches("r#") != alias_name {
             continue;
         }
-        let ty = alias.ty()?.syntax().text().to_string();
-        return Some(type_path_tail(&ty));
+        let Some(ty) = alias.ty() else {
+            continue;
+        };
+        return Some(type_path_tail(&ty.syntax().text().to_string()));
     }
     None
 }
@@ -267,6 +298,7 @@ fn type_alias_in_module_targets_owner(
     else {
         return false;
     };
+    let owner_head = type_head(owner_ty);
     let Some(module) = rest.last() else {
         return false;
     };
@@ -277,26 +309,29 @@ fn type_alias_in_module_targets_owner(
     let Some(target) = type_alias_in_module(test_source, module, path_type).or(from_owner) else {
         return false;
     };
-    target == *owner_ty
+    target == owner_head
 }
 
 fn type_alias_in_module(source: &str, module: &str, alias_name: &str) -> Option<String> {
     let parse = parse_clean_source_file(source)?;
     for node in parse.tree().syntax().descendants() {
-        let alias = ast::TypeAlias::cast(node)?;
-        let name = alias
-            .name()?
-            .text()
-            .to_string()
-            .trim_start_matches("r#")
-            .to_string();
+        let Some(alias) = ast::TypeAlias::cast(node) else {
+            continue;
+        };
+        let Some(name) = alias.name() else {
+            continue;
+        };
+        let name = name.text().to_string().trim_start_matches("r#").to_string();
         if name != alias_name {
             continue;
         }
         if type_alias_enclosing_module(&alias).is_none_or(|enclosing| enclosing != module) {
             continue;
         }
-        return Some(type_path_tail(&alias.ty()?.syntax().text().to_string()));
+        let Some(ty) = alias.ty() else {
+            continue;
+        };
+        return Some(type_path_tail(&ty.syntax().text().to_string()));
     }
     None
 }
@@ -318,5 +353,45 @@ fn type_path_tail(ty_text: &str) -> String {
     match ty_text.rsplit("::").next() {
         Some(segment) => segment.trim().trim_start_matches("r#").to_string(),
         None => ty_text.trim().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{type_alias_in_module, type_alias_target_in_sources, type_head, type_path_tail};
+
+    #[test]
+    fn type_head_strips_rust_generics() {
+        assert_eq!(type_head("Foo<T>"), "Foo");
+        assert_eq!(type_head("Bar"), "Bar");
+    }
+
+    #[test]
+    fn type_path_tail_reads_the_last_segment() {
+        assert_eq!(type_path_tail("crate::inner::Real"), "Real");
+    }
+
+    #[test]
+    fn type_alias_target_finds_a_matching_alias() {
+        let source = "pub mod n {\n    pub type C = crate::Real;\n}\npub struct Real;\n";
+        assert_eq!(
+            type_alias_target_in_sources(source, "C").as_deref(),
+            Some("Real")
+        );
+        assert_eq!(type_alias_target_in_sources(source, "Missing"), None);
+    }
+
+    #[test]
+    fn type_alias_in_module_respects_the_enclosing_mod() {
+        let source = "pub mod n {\n    pub type C = crate::Real;\n}\npub mod other {\n    pub type C = crate::Shadow;\n}\n";
+        assert_eq!(
+            type_alias_in_module(source, "n", "C").as_deref(),
+            Some("Real")
+        );
+        assert_eq!(
+            type_alias_in_module(source, "other", "C").as_deref(),
+            Some("Shadow")
+        );
+        assert_eq!(type_alias_in_module(source, "n", "D"), None);
     }
 }
