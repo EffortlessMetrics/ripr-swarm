@@ -9398,6 +9398,27 @@ fn method_return_initializer_names_type(
     let by_value = receiver_ranked
         .iter()
         .any(|(_, mode)| *mode == FactoryReceiverMode::Value);
+    let inherent = |function: &FunctionSummary| {
+        matches!(function.item.container, FunctionContainer::Inherent { .. })
+    };
+    // A by-value trait factory outranks an autoref candidate only when the
+    // trait is in scope at the call and its impl for this receiver is compiled.
+    // Neither is established here (implementor rows are counted without their
+    // own cfg or the call site's imports), and when either fails Rust calls
+    // the autoref factory, whose return can be a different type. Refuse the
+    // displacement rather than credit a method on a return the test may
+    // never get. An inherent by-value factory needs neither: its own
+    // availability was read above.
+    if by_value
+        && receiver_ranked
+            .iter()
+            .any(|(_, mode)| *mode != FactoryReceiverMode::Value)
+        && !receiver_ranked
+            .iter()
+            .any(|(function, mode)| *mode == FactoryReceiverMode::Value && inherent(function))
+    {
+        return false;
+    }
     let mut applicable: Vec<&FunctionSummary> = if by_value {
         receiver_ranked
             .iter()

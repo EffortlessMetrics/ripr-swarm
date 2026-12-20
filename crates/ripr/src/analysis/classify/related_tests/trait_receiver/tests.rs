@@ -1116,21 +1116,82 @@ fn a_borrowed_factory_receiver_is_not_the_owned_value() -> Result<(), String> {
     Ok(())
 }
 
-/// Rust probes a by-value receiver before an autorefd one. An inherent
-/// `&self` factory therefore does not displace a `self` trait factory, while
-/// a same-priority inherent factory still wins.
+/// Rust probes a by-value receiver before an autorefd one, so an inherent
+/// `&self` factory does not displace a `self` trait factory that is callable.
+/// Whether it is callable (trait in scope at the call, impl compiled) is not
+/// established here, and otherwise the inherent factory runs and returns a
+/// different type, so that shape is withheld. A same-priority inherent
+/// factory still wins.
 #[test]
 fn method_return_factory_resolution_respects_receiver_priority() -> Result<(), String> {
     let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");";
     let autoref_inherent = format!(
         "{WRITER}impl BytesMut {{\n    pub fn writer(&self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n"
     );
-    assert!(direct(&autoref_inherent, WRITER_WRITE_ALL, body)?);
+    assert!(!direct(&autoref_inherent, WRITER_WRITE_ALL, body)?);
 
     let by_value_inherent = format!(
         "{WRITER}impl BytesMut {{\n    pub fn writer(self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n"
     );
     assert!(!direct(&by_value_inherent, WRITER_WRITE_ALL, body)?);
+    Ok(())
+}
+
+/// Review probes on #19557 (threads 4905667473 and 4905667545), checked there
+/// against `cargo test`: `BytesMut` has an inherent `writer(&self) -> Limit`
+/// beside the trait's by-value `writer(self) -> Writer<Self>`. With the
+/// trait's impl removed in every build, or the trait not imported at the
+/// call, rustc runs the inherent factory and `Limit::store_all`; the test
+/// never calls `Writer<BytesMut>::store_all`. The callable twin differs only
+/// in facts this resolver does not read, so every row with the inherent
+/// factory is withheld, and each row's twin without it keeps the typed read.
+#[test]
+fn a_by_value_trait_factory_does_not_displace_an_autoref_inherent_one() -> Result<(), String> {
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.store_all(b\"hi\");";
+    let root = concrete_store_all_fixture();
+    let bufmut_impl = "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n";
+    let disabled_impl = root.replacen(bufmut_impl, &format!("#[cfg(any())]\n{bufmut_impl}"), 1);
+    assert_ne!(disabled_impl, root);
+    let trait_decl = "pub trait BufMut {\nfn advance_mut(&mut self, cnt: usize);\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n}\n";
+    let moved = root
+        .replacen(trait_decl, "", 1)
+        .replacen(bufmut_impl, "", 1);
+    assert_eq!(
+        moved.len() + trait_decl.len() + bufmut_impl.len(),
+        root.len()
+    );
+    let in_module = format!(
+        "pub mod extension {{\nuse super::{{BytesMut, Writer}};\n{trait_decl}{bufmut_impl}}}\n\
+         use extension::BufMut;\n{moved}"
+    );
+    let inherent = "impl BytesMut {\n    pub fn writer(&self) -> Limit { Limit { left: 0 } }\n}\n\
+        impl StoreAll for Limit {\n    fn store_all(&mut self, src: &[u8]) { let _ = src; }\n}\n";
+    // Withheld with the inherent factory present, whatever makes the trait
+    // factory callable or not.
+    for (row, production) in [
+        ("trait at the crate root", &root),
+        ("impl removed in every build", &disabled_impl),
+        ("trait declared in a module", &in_module),
+    ] {
+        assert!(
+            !direct(
+                &format!("{production}{inherent}"),
+                CONCRETE_STORE_OWNER,
+                body
+            )?,
+            "{row}: the by-value trait factory must not displace the inherent one"
+        );
+    }
+    // Without the inherent factory nothing competes for the call, so the
+    // refusals above are this rule's and not a broken fixture.
+    assert!(direct(&root, CONCRETE_STORE_OWNER, body)?);
+    assert!(direct(
+        &format!(
+            "{root}impl StoreAll for Limit {{\n    fn store_all(&mut self, src: &[u8]) {{ let _ = src; }}\n}}\n"
+        ),
+        CONCRETE_STORE_OWNER,
+        body
+    )?);
     Ok(())
 }
 
