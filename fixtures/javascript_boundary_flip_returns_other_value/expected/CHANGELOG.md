@@ -23,3 +23,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — javascript_boundary_flip_returns_other_value (3)
+
+Reason:
+RIPR-SPEC-0108: signed integer literal call-argument credit refines row miss labeling; exposure class unchanged (#17390)
+
+Command:
+`cargo xtask goldens bless javascript_boundary_flip_returns_other_value --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
