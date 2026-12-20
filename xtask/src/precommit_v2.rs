@@ -479,6 +479,15 @@ fn run_composition_in(
             )?;
         }
     }
+    if !ci_policy && plan_lints_rust_only_ripr(&report.impact_plan) {
+        run_clippy(
+            &root,
+            &mut report,
+            status,
+            rust_only_ripr_lib_clippy_args(&root),
+            &[],
+        )?;
+    }
 
     if let Some(error) = deferred_instrument {
         report.status = PrecommitFailureKind::Infrastructure.status().to_string();
@@ -1318,6 +1327,38 @@ pub(crate) fn package_clippy_args(root: &Path, package: &str) -> Vec<String> {
         "-p".to_string(),
         package.to_string(),
         "--all-targets".to_string(),
+        "--".to_string(),
+        "-D".to_string(),
+        "warnings".to_string(),
+    ]
+}
+
+/// The merge queue's test shard lints the Rust-only build of the `ripr`
+/// library (`--no-default-features --features lang-rust`, #14263), where
+/// preview-only items warn as dead code. The default-feature `--all-targets`
+/// pass above cannot see that, so a plan that lints `ripr` runs it too
+/// (#19956).
+pub(crate) fn plan_lints_rust_only_ripr(plan: &ImpactPlan) -> bool {
+    plan.workspace_clippy
+        || plan
+            .impacted_packages
+            .iter()
+            .any(|package| package == "ripr")
+}
+
+/// The queue shard's exact Rust-only library Clippy command.
+pub(crate) fn rust_only_ripr_lib_clippy_args(root: &Path) -> Vec<String> {
+    vec![
+        "clippy".to_string(),
+        "--manifest-path".to_string(),
+        root.join("Cargo.toml").display().to_string(),
+        "-p".to_string(),
+        "ripr".to_string(),
+        "--lib".to_string(),
+        "--locked".to_string(),
+        "--no-default-features".to_string(),
+        "--features".to_string(),
+        "lang-rust".to_string(),
         "--".to_string(),
         "-D".to_string(),
         "warnings".to_string(),
@@ -2588,6 +2629,55 @@ mod tests {
             require(
                 disclosed == (expected == CoverageEnumeration::SkipUnaffectedChangeSet),
                 format!("{changed}: wrong skipped-enumeration disclosure: {report}"),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// #19956: a plan that lints `ripr` also runs the queue shard's Rust-only
+    /// library Clippy; a plan that does not lint `ripr` does not pay for it.
+    #[test]
+    fn composition_lints_the_rust_only_ripr_library_only_when_ripr_is_linted() -> Result<(), String>
+    {
+        for (changed, expect_rust_only) in [
+            ("crates/ripr/src/lib.rs", true),
+            ("crates/a/src/lib.rs", false),
+        ] {
+            let fixture = TestRepo::new()?;
+            fixture.write(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/a\", \"crates/ripr\"]\nresolver = \"2\"\n",
+            )?;
+            for name in ["a", "ripr"] {
+                fixture.write(
+                    &format!("crates/{name}/Cargo.toml"),
+                    &format!(
+                        "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+                    ),
+                )?;
+                fixture.write(&format!("crates/{name}/src/lib.rs"), "pub fn f() {}\n")?;
+            }
+            fixture.git(&["add", "."])?;
+            fixture.git(&["commit", "-q", "-m", "base"])?;
+            fixture.write(changed, "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let rust_only = rust_only_ripr_lib_clippy_args(&root);
+            let mut clippy_calls = Vec::new();
+            run_composition_in(root, false, &mut |_, _| Ok(()), &mut |program, args| {
+                if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
+                    clippy_calls.push(args.to_vec());
+                    // Stand in for Clippy without compiling the fixture.
+                    return run_status("git", &["--version".to_string()]);
+                }
+                run_status(program, args)
+            })?;
+            require(
+                clippy_calls.contains(&rust_only) == expect_rust_only,
+                format!("{changed}: Clippy calls {clippy_calls:?}"),
+            )?;
+            require(
+                !clippy_calls.is_empty(),
+                format!("{changed}: the default package Clippy did not run"),
             )?;
         }
         Ok(())
