@@ -3554,6 +3554,79 @@ fn perl_framework_ignores_the_order_test_files_are_listed() -> Result<(), String
     Ok(())
 }
 
+/// Plant a FIFO at `path` and prove it is one, so a test cannot pass on a
+/// fixture that silently fell back to a regular file or nothing.
+#[cfg(unix)]
+fn plant_fifo(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("mkdir: {err}"))?;
+    }
+    let made = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .map_err(|err| format!("spawn mkfifo: {err}"))?;
+    if !made.success() {
+        return Err(format!("mkfifo {} failed: {made}", path.display()));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_fifo() => Ok(()),
+        other => Err(format!("{} is not a FIFO: {other:?}", path.display())),
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn perl_detect_perl_framework_skips_fifo_at_t_dot_t() -> Result<(), String> {
+    // #18897: a FIFO at `t/*.t` blocked `read_to_string` forever in doctor.
+    let more = "use Test::More;\nok(1);\ndone_testing;\n";
+    let root = unique_command_test_dir("perl-framework-fifo-t");
+    std::fs::create_dir_all(root.join("lib/Acme")).map_err(|err| format!("mkdir: {err}"))?;
+    std::fs::write(root.join("lib/Acme/Calc.pm"), "package Acme::Calc;\n1;\n")
+        .map_err(|err| format!("write Calc.pm: {err}"))?;
+    std::fs::create_dir_all(root.join("t")).map_err(|err| format!("mkdir: {err}"))?;
+    plant_fifo(&root.join("t/x.t"))?;
+    std::fs::write(root.join("t/real.t"), more).map_err(|err| format!("write real.t: {err}"))?;
+    assert_eq!(detect_perl_framework(&root), "Test::More");
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn perl_detect_perl_frameworks_skips_fifo_in_t_and_t2() -> Result<(), String> {
+    // #18897: FIFOs at `t/*.t` and `t2/*.t` must not block framework detection.
+    let root = unique_command_test_dir("perl-frameworks-fifo");
+    std::fs::create_dir_all(root.join("lib/Acme")).map_err(|err| format!("mkdir: {err}"))?;
+    std::fs::write(root.join("lib/Acme/Calc.pm"), "package Acme::Calc;\n1;\n")
+        .map_err(|err| format!("write Calc.pm: {err}"))?;
+    for dir in ["t", "t2"] {
+        std::fs::create_dir_all(root.join(dir)).map_err(|err| format!("mkdir {dir}: {err}"))?;
+        plant_fifo(&root.join(dir).join("x.t"))?;
+    }
+    std::fs::write(
+        root.join("t/real.t"),
+        "use Test::More;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|err| format!("write t/real.t: {err}"))?;
+    std::fs::write(
+        root.join("t2/other.t"),
+        "use Test2::V0;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|err| format!("write t2/other.t: {err}"))?;
+    let frameworks = detect_perl_frameworks(&root);
+    assert!(
+        frameworks.contains(&"Test::More"),
+        "expected Test::More in {frameworks:?}"
+    );
+    assert!(
+        frameworks.contains(&"Test2::V0"),
+        "expected Test2::V0 in {frameworks:?}"
+    );
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
 #[test]
 #[cfg(unix)]
 fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
