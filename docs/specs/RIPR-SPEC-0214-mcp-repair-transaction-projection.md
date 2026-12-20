@@ -218,6 +218,13 @@ read-only and without execution authority (ADR 0022):
   it carries no nested `failure` member, and neither kind creates an
   attempt or guesses a field. The outer `isError` flag is the opposite of
   `repair_packet_ready`.
+- When the seam lookup returns `seam_not_found` for a committed Python
+  gap, prepare can still name the separate gap-bound CLI start in
+  `next.cli_repair_route` (`next.kind: "run_cli_repair"`). This route is
+  advisory and uses the shared gap-packet admission; the CLI rechecks the
+  live workspace. The refusal, `repair_packet_ready: false`, and
+  `attempt: null` still describe the MCP transaction. If no CLI gap route
+  is available, the existing manual next step and any stub route remain.
 - `ripr_get_repair_attempt` and the `ripr://repair-attempt/{attempt_id}`
   resource read one transaction by identity: session transactions answer
   first; otherwise the durable attempt store of this session's root is

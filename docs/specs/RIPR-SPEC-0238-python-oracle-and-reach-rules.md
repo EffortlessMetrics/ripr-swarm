@@ -1423,7 +1423,11 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    `self.<field>` can reach the returned value: the read sits in a `return` or
    `yield` expression, or in the right side of the one assignment to a local
    name that such an expression reads (`t = self.total` then `return t`), or
-   the owner returns `self` (alone or inside a tuple or list). A read of
+   the owner returns `self` (alone or inside a tuple or list). When only a
+   returned `self` carries the stored field, the assertion must read it as
+   an attribute (`r.total`, `c.add(3).total`): comparing the returned
+   receiver with itself (`r == c`, `c.add(3) is c`) passes on both versions
+   and keeps the credit withheld (#19495 item 2). A read of
    `self.<member>` in that position counts as a read of the field when the
    owner's own class defines `<member>` once, as an exact `@property` read
    bare or an undecorated method called (`self.doubled()`), and the member's
