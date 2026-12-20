@@ -615,7 +615,7 @@ fn limitation_detail_lines(
             match route {
                 WitnessRoute::SameClass => "a bounded same-class Python method path",
                 WitnessRoute::EnclosingFactory =>
-                    "a function value the enclosing function returns or passes on",
+                    "a function value the enclosing function may return or pass on",
             }
         ),
         format!(

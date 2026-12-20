@@ -311,7 +311,7 @@ pub(crate) const PYTHON_CASE_ID_LIMIT: (&str, &str) = (
 /// the test reaches, so the next step stays route-level.
 pub(crate) const PYTHON_ENCLOSING_FACTORY_LIMIT: (&str, &str) = (
     "No statically reachable Python test path was found; a test may run this nested function through a value its enclosing function returns or passes on as a callback, which ripr does not trace.",
-    "Check the test named below first. If the enclosing function returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result.",
+    "Check the tests that reach the enclosing function first. If it returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result.",
 );
 
 /// Advice shared by the TypeScript classifier and its preview card.

@@ -90,9 +90,9 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    `setUp` on a plain class, so it constructs nothing there.
 
 Nested functions, lambdas, `@staticmethod` bodies, `getattr`, `super()`, and
-non-receiver attributes are not edges. A same-named class imported from
-another module does not fire. A cross-module function façade that never
-constructs the owner class does not fire.
+non-receiver attributes are not edges. A same-named class imported from another
+module does not fire. A cross-module function façade that never constructs the
+owner class does not fire.
 
 ### Enclosing-factory route (#17437)
 
@@ -117,13 +117,14 @@ four functions up. A nested function with no reached enclosing function stays a
 plain `no_static_path`.
 
 The witness names the function the test reaches as the entry, the first
-unresolved edge reads `a function value the enclosing function returns or
-passes on`, and the analyzer route is
+unresolved edge reads `a function value the enclosing function may return or
+pass on`, and the analyzer route is
 `analysis/python-enclosing-factory-reach`. The class stays `no_static_path` and
 the witness is not a related test. The missing line and the Static limitation
 block name the cause (a test may run the nested function through a value its
 enclosing function returns or passes on as a callback, which ripr does not
-trace) and the next step: check the named test first; for a returned function,
+trace) and the next step: check the tests that reach the enclosing function
+first; for a returned function,
 call it and assert on that call's result or the exception it raises; for a
 callback, assert on the enclosing function's result. The rule does not check
 that the nested function escapes: one that is never used gets the same line,

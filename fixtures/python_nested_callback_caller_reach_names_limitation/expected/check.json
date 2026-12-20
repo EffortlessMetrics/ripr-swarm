@@ -60,8 +60,8 @@
       "flow_sinks": [
         {"kind":"return_value","text":"return \"%03d\" % value","line":7}
       ],
-      "evidence": ["owner: _render.repl", "owner_kind: function", "ripr saw a Python test that reaches the function that defines this nested function; the enclosing function does not call it itself, so it may return it to the test or pass it on as a callback, but the preview adapter does not trace calls through a function value. This is not a coverage assessment — ripr cannot confirm or deny that the change is observed.", "For example, the test `test_render_pads_the_day` (tests/test_render.py:4) calls `render`, an entry point that may lead here. Inspect it to judge whether this change is observed.", "limitation_last_established_edge: test `test_render_pads_the_day` (tests/test_render.py:4) -> entry `render`", "limitation_first_unresolved_edge: entry `render` -> owner `repl` through a function value the enclosing function returns or passes on", "limitation_analyzer_route: analysis/python-enclosing-factory-reach", "limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change"],
-      "missing": ["No statically reachable Python test path was found; a test may run this nested function through a value its enclosing function returns or passes on as a callback, which ripr does not trace. Check the test named below first. If the enclosing function returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result."],
+      "evidence": ["owner: _render.repl", "owner_kind: function", "ripr saw a Python test that reaches the function that defines this nested function; the enclosing function does not call it itself, so it may return it to the test or pass it on as a callback, but the preview adapter does not trace calls through a function value. This is not a coverage assessment — ripr cannot confirm or deny that the change is observed.", "For example, the test `test_render_pads_the_day` (tests/test_render.py:4) calls `render`, an entry point that may lead here. Inspect it to judge whether this change is observed.", "limitation_last_established_edge: test `test_render_pads_the_day` (tests/test_render.py:4) -> entry `render`", "limitation_first_unresolved_edge: entry `render` -> owner `repl` through a function value the enclosing function may return or pass on", "limitation_analyzer_route: analysis/python-enclosing-factory-reach", "limitation_non_claim: named limitation only; ripr cannot confirm or deny that this path observes the change"],
+      "missing": ["No statically reachable Python test path was found; a test may run this nested function through a value its enclosing function returns or passes on as a callback, which ripr does not trace. Check the tests that reach the enclosing function first. If it returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result."],
       "assertion_texts": {
       },
       "activation": {
@@ -88,7 +88,7 @@
       "static_limit_kind": "python_transitive_reach_unresolved",
       "static_limitation": {
         "analyzer_route": "analysis/python-enclosing-factory-reach",
-        "first_unresolved_edge": "entry `render` -> owner `repl` through a function value the enclosing function returns or passes on",
+        "first_unresolved_edge": "entry `render` -> owner `repl` through a function value the enclosing function may return or pass on",
         "kind": "python_transitive_reach_unresolved",
         "last_established_edge": "test `test_render_pads_the_day` (tests/test_render.py:4) -> entry `render`",
         "non_claim": "named limitation only; ripr cannot confirm or deny that this path observes the change"

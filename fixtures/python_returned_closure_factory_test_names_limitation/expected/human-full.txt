@@ -47,7 +47,7 @@ Evidence
   - local flow reaches unknown sink: if isinstance(v, (dict,)): (line 7) — ripr could not classify where the changed value ends up; propagation confidence is limited
 
 Weakness
-  - No statically reachable Python test path was found; a test may run this nested function through a value its enclosing function returns or passes on as a callback, which ripr does not trace. Check the test named below first. If the enclosing function returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result
+  - No statically reachable Python test path was found; a test may run this nested function through a value its enclosing function returns or passes on as a callback, which ripr does not trace. Check the tests that reach the enclosing function first. If it returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result
 
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)
@@ -55,14 +55,14 @@ Stop reasons:
 
 Static limitation
   python_transitive_reach_unresolved — No statically reachable Python test path was found; a test may run this nested function through a value its enclosing function returns or passes on as a callback, which ripr does not trace.
-  Next: Check the test named below first. If the enclosing function returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result.
+  Next: Check the tests that reach the enclosing function first. If it returns this function, call the returned function in a test and assert on that call's result or the exception it raises; if it passes this function on as a callback, assert on the enclosing function's result.
 
 Where to look
   For example, the test `test_rejects_list` (tests/test_floats.py:6) calls `make_safe`, an entry point that may lead here. Inspect it to judge whether this change is observed.
 
 Limitation detail
   last established edge: test `test_rejects_list` (tests/test_floats.py:6) -> entry `make_safe`
-  first unresolved edge: entry `make_safe` -> owner `safe` through a function value the enclosing function returns or passes on
+  first unresolved edge: entry `make_safe` -> owner `safe` through a function value the enclosing function may return or pass on
   analyzer route: analysis/python-enclosing-factory-reach
   non-claim: named limitation only; ripr cannot confirm or deny that this path observes the change
 Drill in:

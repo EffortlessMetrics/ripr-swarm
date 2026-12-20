@@ -535,7 +535,7 @@ fn returned_closure_names_the_enclosing_factory_limitation() -> Result<(), Strin
             .evidence
             .iter()
             .any(|line| line.contains("entry `make_safe`")
-                && line.contains("a function value the enclosing function returns or passes on")),
+                && line.contains("a function value the enclosing function may return or pass on")),
         "the unresolved edge names the factory: {:?}",
         finding.evidence
     );
@@ -619,7 +619,7 @@ fn assert_enclosing_factory_limit(finding: &Finding, entry: &str) {
     let edge = format!("entry `{entry}`");
     assert!(
         finding.evidence.iter().any(|line| line.contains(&edge)
-            && line.contains("a function value the enclosing function returns or passes on")),
+            && line.contains("a function value the enclosing function may return or pass on")),
         "the unresolved edge names `{entry}`: {:?}",
         finding.evidence
     );
@@ -726,6 +726,93 @@ class Escaper:
         "            return \"\\\\\" + match.group(0)",
     )?;
     assert_enclosing_factory_limit(&finding, "escape");
+    Ok(())
+}
+
+/// The earliest test by file, line and name is the witness, and the rest are
+/// counted.
+#[test]
+fn callback_witness_is_the_earliest_test_and_counts_the_others() -> Result<(), String> {
+    let finding = callback_finding(
+        "from src.render import _render\n\ndef test_b():\n    assert _render(3, \"%d\") == \"03\"\n\ndef test_a():\n    assert _render(4, \"%d\") == \"04\"\n",
+    )?;
+    assert_enclosing_factory_limit(&finding, "_render");
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("test `test_b`") && line.contains("tests/test_render.py:3")),
+        "{:?}",
+        finding.evidence
+    );
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line.contains("1 other test")),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+/// A nested function its parent calls relates through that call (#12141) and
+/// never takes this route.
+#[test]
+fn nested_function_called_by_its_parent_keeps_its_related_test() -> Result<(), String> {
+    let source = r#"
+def outer(value):
+    def inner(x):
+        return x + 1
+
+    return inner(value)
+"#;
+    let finding = classify_owner(
+        source,
+        "from src.calc import outer\n\ndef test_outer():\n    assert outer(1) == 2\n",
+        "src/calc.py",
+        "tests/test_calc.py",
+        "        return x + 1",
+    )?;
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    assert!(!finding.related_tests.is_empty());
+    assert_eq!(finding.static_limit_kind, None);
+    Ok(())
+}
+
+fn nested_chain_source(depth: usize) -> String {
+    // `f0` encloses `f1` ... encloses `f{depth}`; each returns the next.
+    let mut source = String::new();
+    for level in 0..=depth {
+        let indent = "    ".repeat(level);
+        source.push_str(&format!("{indent}def f{level}(x):\n"));
+    }
+    let indent = "    ".repeat(depth + 1);
+    source.push_str(&format!("{indent}return x + 1\n"));
+    for level in (0..depth).rev() {
+        let indent = "    ".repeat(level + 1);
+        source.push_str(&format!("\n{indent}return f{}\n", level + 1));
+    }
+    source
+}
+
+fn nested_chain_finding(depth: usize) -> Result<Finding, String> {
+    let source = nested_chain_source(depth);
+    let line = format!("{}return x + 1", "    ".repeat(depth + 1));
+    classify_owner(
+        &source,
+        "from src.chain import f0\n\ndef test_chain():\n    assert f0(1) is not None\n",
+        "src/chain.py",
+        "tests/test_chain.py",
+        &line,
+    )
+}
+
+/// The climb stops after `MAX_ENCLOSING_FUNCTIONS` enclosing functions.
+#[test]
+fn enclosing_function_climb_is_bounded() -> Result<(), String> {
+    assert_enclosing_factory_limit(&nested_chain_finding(MAX_ENCLOSING_FUNCTIONS)?, "f0");
+    assert_silent(&nested_chain_finding(MAX_ENCLOSING_FUNCTIONS + 1)?);
     Ok(())
 }
 
