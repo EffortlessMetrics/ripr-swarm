@@ -2217,10 +2217,18 @@ StaticUnknown families always pass it.
   restored, cleared or reset. A sibling spy bound to a name or wrapped in
   another expression, a spy given any other implementation, an assignment to
   one of the root's methods, the root handed to other code, the root's name
-  as quoted text, an indirect route (`eval`, `Function`, `Reflect`, `Proxy`,
-  `globalThis`, `window`, `global`, `self`, `stubGlobal`), a local
-  declaration named like a spy framework (`vi`, `jest`, `sinon`, `mock`,
-  `spyOn`), or non-ASCII literal text keeps the reading, as does a test file
+  anywhere in literal text or a comment (a module specifier such as
+  `node:console` reaches it under another name), a backslash escape in code,
+  an indirect route (`eval`, `Function`, `constructor`, `prototype`,
+  `__proto__`, `this`, `Reflect`, `Proxy`, `globalThis`, `window`, `global`,
+  `self`, `document`, `top`, `parent`, `frames`, `require`, `module`,
+  `setTimeout`, `setInterval`, `stubGlobal`, a dynamic `import(..)` or
+  `import.meta`, and `process` anywhere but as a called name or in a static
+  import), a local declaration named like a spy framework (`vi`, `jest`,
+  `sinon`, `mock`, `spyOn`), or non-ASCII literal text keeps the reading. So
+  does an observed local that leaves the assertions: each of its mentions in
+  the file must be its one `const` declaration or a read inside an `expect`
+  or `assert` call. The same holds for a test file
   that cannot be read. Files other than the owner's and the test's are not
   read; a setup file that forwards one receiver method to another is a
   declared limit. The

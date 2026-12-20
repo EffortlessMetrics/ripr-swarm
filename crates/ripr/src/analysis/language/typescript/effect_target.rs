@@ -1360,10 +1360,77 @@ const INDIRECT_ACCESS_WORDS: &[&str] = &[
     "self",
     "stubGlobal",
     "Proxy",
+    "constructor",
+    "prototype",
+    "__proto__",
+    "this",
+    "require",
+    "module",
+    "document",
+    "top",
+    "parent",
+    "frames",
+    "setTimeout",
+    "setInterval",
 ];
 
 /// Framework names a test file must not declare for itself.
 const FRAMEWORK_WORDS: &[&str] = &["vi", "jest", "sinon", "mock", "spyOn"];
+
+/// `true` when the test file never hands the assertion's own spy to other
+/// code (#18782): each mention of `own_local` is its one declaration, a read
+/// inside an `expect`/`assert` call. A spy stored in
+/// another name or passed along could be called from a hook the mention scan
+/// of the receiver never sees.
+fn own_spy_stays_in_assertions(masked: &str, own_local: &str) -> bool {
+    let mut declared = false;
+    let mut from = 0usize;
+    while let Some(found) = masked.get(from..).and_then(|rest| rest.find(own_local)) {
+        let start = from + found;
+        let end = start + own_local.len();
+        from = end;
+        let head = masked.get(..start).unwrap_or_default();
+        let after = masked.get(end..).unwrap_or_default();
+        if head.ends_with(ident_char) || after.starts_with(ident_char) {
+            continue;
+        }
+        let head = head.trim_end();
+        let after = after.trim_start();
+        if head.ends_with('.') {
+            return false;
+        }
+        if after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>") {
+            if declared || !head.ends_with("const") {
+                return false;
+            }
+            declared = true;
+            continue;
+        }
+        let in_assertion = head.strip_suffix('(').is_some_and(|callee| {
+            let path_start = callee
+                .rfind(|ch: char| !(ident_char(ch) || ch == '.'))
+                .map_or(0, |at| at + 1);
+            let path = callee.get(path_start..).unwrap_or_default();
+            ["expect", "assert"].iter().any(|word| {
+                path.strip_prefix(word)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+        });
+        // A plain read: the spy itself, or one of its record members.
+        let member: String = after
+            .strip_prefix('.')
+            .unwrap_or_default()
+            .chars()
+            .take_while(|ch| ident_char(*ch))
+            .collect();
+        let reads = after.starts_with(')')
+            || (!member.is_empty() && !["call", "apply", "bind"].contains(&member.as_str()));
+        if !(in_assertion && reads) {
+            return false;
+        }
+    }
+    declared
+}
 
 /// `true` when the test file can only spy the receiver `root` in place
 /// (#18782), so nothing in it can forward a sibling method to the spied one.
@@ -1373,9 +1440,10 @@ const FRAMEWORK_WORDS: &[&str] = &["vi", "jest", "sinon", "mock", "spyOn"];
 /// assertion's own spy, `<own_local> = factory(root, ..`; every other one
 /// must be a whole expression statement, bare or with one silent tail, so
 /// its result is neither kept nor given an implementation later. The file
-/// must be ASCII outside identifiers, quote `root` nowhere, spell no
-/// indirect-access word and declare no framework name. Anything else keeps
-/// the reading.
+/// must be ASCII outside identifiers, spell `root` nowhere in literal text
+/// or comments, hold no escape in code, spell no indirect-access word, load
+/// nothing dynamically, declare no framework name, and keep the own spy
+/// inside assertions. Anything else keeps the reading.
 pub(super) fn receiver_is_only_spied_in_test_file(
     test_file_source: &str,
     root: &str,
@@ -1385,14 +1453,36 @@ pub(super) fn receiver_is_only_spied_in_test_file(
     if masked.len() != test_file_source.len() || root.is_empty() || own_local.is_empty() {
         return false;
     }
-    if [
-        format!("'{root}'"),
-        format!("\"{root}\""),
-        format!("`{root}`"),
-    ]
-    .iter()
-    .any(|quoted| test_file_source.contains(quoted.as_str()))
+    // Literal text and comments must not spell the receiver (a module
+    // specifier such as `node:console` reaches it under another name), and
+    // code must hold no escape (`cons\u006fle`).
+    if masked.contains('\\')
+        || masked.matches(root).count() != test_file_source.matches(root).count()
     {
+        return false;
+    }
+    // A dynamic `import(..)` or `import.meta` loads code the scan cannot see.
+    if masked.match_indices("import").any(|(at, word)| {
+        let before = masked.get(..at).unwrap_or_default();
+        let after = masked.get(at + word.len()..).unwrap_or_default();
+        !before.ends_with(ident_char) && after.trim_start().starts_with(['(', '.'])
+    }) {
+        return false;
+    }
+    // Node's `process` reaches builtin modules and the output streams. A
+    // test file may name it only as a call (an owner function of that
+    // name) or in a static import.
+    if masked.match_indices("process").any(|(at, word)| {
+        let before = masked.get(..at).unwrap_or_default();
+        let after = masked.get(at + word.len()..).unwrap_or_default();
+        let line = before.rsplit('\n').next().unwrap_or_default().trim_start();
+        !(before.ends_with(ident_char) || after.starts_with(ident_char))
+            && (before.trim_end().ends_with('.')
+                || !(after.trim_start().starts_with('(') || line.starts_with("import ")))
+    }) {
+        return false;
+    }
+    if !own_spy_stays_in_assertions(&masked, own_local) {
         return false;
     }
     let words = identifiers(&masked);

@@ -472,11 +472,37 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "(globalThis as any)['con' + 'sole'].log = fwd;",
         "Reflect.set(target, 'log', fwd);",
         "function spyOn(o: any, k: string) { o[k] = o.warn; }",
+        // The receiver reached under another spelling.
+        "cons\\u006fle.log = fwd;",
+        "import cc from 'node:console'; cc.log = fwd;",
+        "(() => {}).constructor('return this')().log = fwd;",
+        "process.stdout.write = fwd;",
+        "// console.log = console.warn",
     ] {
         assert_eq!(
             class("", "console.log('x');", "", &with_hook(hook))?,
             "exposed",
             "{hook}"
+        );
+    }
+    // The assertion's own spy handed to other code can be called from
+    // anywhere.
+    for use_of_spy in [
+        "sink = warn;",
+        "keep(warn);",
+        "const again = warn;",
+        "warn.mockRestore();",
+    ] {
+        let lines = [
+            WARN_SPY,
+            use_of_spy,
+            "process(2);",
+            "expect(warn.mock.calls.length).toBe(1);",
+        ];
+        assert_eq!(
+            class("", "console.log('x');", "", &lines)?,
+            "exposed",
+            "{use_of_spy}"
         );
     }
     // A hook that only silences or restores a sibling forwards nothing.
@@ -485,7 +511,6 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "vi.spyOn(console, 'error');",
         "vi.spyOn(console, 'log').mockRestore();",
         "vi.spyOn(console, 'log').mockReturnValue(undefined);",
-        "// console.log = console.warn",
     ] {
         assert_eq!(
             class("", "console.log('x');", "", &with_hook(hook))?,
