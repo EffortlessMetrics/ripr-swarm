@@ -254,6 +254,60 @@ fn scoped_shadow_table_covers_each_scanned_form() {
 }
 
 #[test]
+fn scoped_shadow_ignores_block_arm_body_without_trailing_comma() {
+    let body = "match n { 0 => { assert_eq!(owner(1), 2); } _ => {} }";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "a prior block-bodied arm must not pollute a later wildcard pattern"
+    );
+}
+
+#[test]
+fn scoped_shadow_keeps_guard_binding_with_block_guard() {
+    let body = "match v { Some(owner) if { ready() } => owner(1), _ => 0 }";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "bindings live in the pattern before `if`, not inside the guard block"
+    );
+}
+
+#[test]
+fn scoped_shadow_ignores_bitwise_or_chained_calls() {
+    let body = "assert_eq!(1 | owner(100) | 4, 7);";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "bitwise `|` must not pair as a closure parameter list"
+    );
+}
+
+#[test]
+fn scoped_shadow_sees_closure_after_bitwise_or_expression() {
+    let body = "let flags = a | b; let run = |owner| owner(1);";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "a real closure after a statement boundary must still shadow"
+    );
+}
+
+#[test]
+fn scoped_shadow_ignores_owner_between_impl_for_and_for_loop() {
+    let body = "impl Trait for Mock {}\nassert_eq!(owner(100), 90);\nfor item in items {}";
+    assert!(
+        !test_body_scoped_shadow_at_line(body, "owner"),
+        "`impl Trait for` must not pair with a later `for` loop's `in`"
+    );
+}
+
+#[test]
+fn scoped_shadow_sees_compact_if_let_binding_without_spaces_around_equals() {
+    let body = "if let Some(owner)=value { owner(1); }";
+    assert!(
+        test_body_scoped_shadow_at_line(body, "owner"),
+        "compact `if let` must still read the pattern before a lone `=`"
+    );
+}
+
+#[test]
 fn scoped_shadow_sees_nested_delimiters_inside_match_arm_patterns() {
     assert!(test_body_scoped_shadow_at_line(
         "match pair { Some((owner, _)) => owner(100, 100), _ => 0 }",
