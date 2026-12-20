@@ -413,6 +413,16 @@ fn at_element_swap_with_loose_equal_and_mixed_row_reads_weak() -> Result<(), Str
             "return row.at( 0 );",
             "return row.at( 1 );",
         ),
+        (
+            "at trailing comma",
+            "return row.at(0,);",
+            "return row.at(1,);",
+        ),
+        (
+            "at unary plus index",
+            "return row.at(+0);",
+            "return row.at(+1);",
+        ),
     ] {
         assert_weak(
             label,

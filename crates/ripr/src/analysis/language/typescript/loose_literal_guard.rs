@@ -241,34 +241,27 @@ fn is_index(tokens: &[&str], index: usize) -> bool {
     is_bracket_index(tokens, index) || is_at_method_index(tokens, index)
 }
 
-/// `true` when `index` points at the digits of `..[n]..` or `..[−n]..`.
+/// `true` when `index` points at the digits of `..[n]..`, `..[±n]..`, or
+/// `..[n,]..`.
 fn is_bracket_index(tokens: &[&str], index: usize) -> bool {
     let Some(number_idx) = numeric_literal_index(tokens, index) else {
         return false;
     };
-    let open = if tokens.get(number_idx.wrapping_sub(1)) == Some(&"-") {
-        number_idx.saturating_sub(2)
-    } else {
-        number_idx.saturating_sub(1)
-    };
-    tokens.get(open) == Some(&"[") && tokens.get(number_idx + 1) == Some(&"]")
+    bracket_before_lone_number(tokens, number_idx).is_some()
+        && closes_singleton_delimited(tokens, number_idx, "]")
 }
 
-/// `true` when `index` points at the digits of `..at(n)..` or `..at(−n)..`
-/// with `.` or `?.` immediately before the method name `at`.
+/// `true` when `index` points at the digits of `..at(n)..`, `..at(±n)..`,
+/// or `..at(n,)..` with `.` immediately before the method name `at`
+/// (`row.at` and `row?.at`; the tokenizer emits `?` then `.` before `at`).
 fn is_at_method_index(tokens: &[&str], index: usize) -> bool {
     let Some(number_idx) = numeric_literal_index(tokens, index) else {
         return false;
     };
-    let paren_open = if tokens.get(number_idx.wrapping_sub(1)) == Some(&"-") {
-        number_idx.saturating_sub(2)
-    } else {
-        number_idx.saturating_sub(1)
-    };
-    if tokens.get(paren_open) != Some(&"(") {
+    let Some(paren_open) = paren_before_lone_number(tokens, number_idx) else {
         return false;
-    }
-    if tokens.get(number_idx + 1) != Some(&")") {
+    };
+    if !closes_singleton_delimited(tokens, number_idx, ")") {
         return false;
     }
     let Some(method_at) = paren_open.checked_sub(1) else {
@@ -277,17 +270,48 @@ fn is_at_method_index(tokens: &[&str], index: usize) -> bool {
     if tokens.get(method_at) != Some(&"at") {
         return false;
     }
-    match tokens.get(method_at.wrapping_sub(1)) {
-        Some(token) if *token == "." => true,
-        Some(token) if *token == "?" => {
-            method_at >= 2 && tokens.get(method_at - 2).is_some_and(|t| *t == ".")
-        }
+    method_at
+        .checked_sub(1)
+        .and_then(|dot_idx| tokens.get(dot_idx))
+        == Some(&".")
+}
+
+/// `true` for a unary `+` or `-` sign token.
+fn is_unary_sign(token: &str) -> bool {
+    token == "+" || token == "-"
+}
+
+/// Bracket that opens a lone numeric index, optionally after unary `+`/`-`.
+fn bracket_before_lone_number(tokens: &[&str], number_idx: usize) -> Option<usize> {
+    opening_before_lone_number(tokens, number_idx, "[")
+}
+
+/// `(` that opens a lone numeric `.at(...)` argument, optionally after unary sign.
+fn paren_before_lone_number(tokens: &[&str], number_idx: usize) -> Option<usize> {
+    opening_before_lone_number(tokens, number_idx, "(")
+}
+
+fn opening_before_lone_number(tokens: &[&str], number_idx: usize, open: &str) -> Option<usize> {
+    let before_number = number_idx.checked_sub(1)?;
+    if is_unary_sign(tokens.get(before_number)?) {
+        let open_idx = number_idx.checked_sub(2)?;
+        (tokens.get(open_idx) == Some(&open)).then_some(open_idx)
+    } else {
+        (tokens.get(before_number) == Some(&open)).then_some(before_number)
+    }
+}
+
+/// The number is the only expression before `close` or an optional trailing `,`.
+fn closes_singleton_delimited(tokens: &[&str], number_idx: usize, close: &str) -> bool {
+    match tokens.get(number_idx + 1) {
+        Some(&token) if token == close => true,
+        Some(&",") => tokens.get(number_idx + 2) == Some(&close),
         _ => false,
     }
 }
 
 /// `Some(number_idx)` when `index` is a plain number literal or the digit
-/// run after a unary `-` in source.
+/// run after a unary `+`/`-` in source.
 fn numeric_literal_index(tokens: &[&str], index: usize) -> Option<usize> {
     let token = tokens.get(index)?;
     if is_plain_number(token) {
