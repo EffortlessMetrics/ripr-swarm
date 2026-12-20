@@ -3155,6 +3155,16 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             .contains(&crate::domain::ConfidenceCap::BoundaryInputNotMatched);
         (finding.class, finding.alignment_reason, unmatched)
     };
+    // #19864: when the rows abstain, the finding names the unread
+    // constructor inputs instead of rows that miss the boundary. Read
+    // anywhere else, an unmatched cap is a defect of these pins.
+    let unmatched_only_as_abstention = |finding: crate::domain::Finding| {
+        let abstained = finding
+            .missing
+            .iter()
+            .any(|text| text.contains("cannot read the inputs those builds pass"));
+        !reading(finding).2 || abstained
+    };
     let different_sink = (
         ExposureClass::WeaklyExposed,
         Some("strong_oracle_observes_different_sink".to_string()),
@@ -3182,11 +3192,13 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         ),
     ];
     for (owner, line, test, changed_sink) in replaced {
+        // #19864: the rows abstain, so no call is established to reach the
+        // boundary and the changed-sink reading fails closed.
         let expected = if changed_sink {
             (
-                ExposureClass::Exposed,
+                ExposureClass::WeaklyExposed,
                 Some("strong_oracle_observes_changed_sink_token".to_string()),
-                false,
+                true,
             )
         } else {
             different_sink.clone()
@@ -3389,12 +3401,21 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(owner),
         )?;
+        // #19864: an abstention no longer keeps the oracle verdict; the
+        // finding fails closed and names the unread constructor inputs.
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|text| text.contains("cannot read the inputs those builds pass")),
+            "{owner}"
+        );
         assert_eq!(
             reading(finding),
             (
-                ExposureClass::Exposed,
+                ExposureClass::WeaklyExposed,
                 Some("strong_oracle_observes_changed_sink_token".to_string()),
-                false,
+                true,
             ),
             "{owner}"
         );
@@ -3458,7 +3479,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(owner),
         )?;
-        assert!(!reading(finding).2, "{owner}");
+        assert!(unmatched_only_as_abstention(finding), "{owner}");
     }
     // #18123 review: `Config()` takes the default that the later
     // `retries, other = 0, 1` rebinds (0, on the boundary), not the 3 the
@@ -3475,7 +3496,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         Some(&field_unpacked),
     )?;
     assert!(
-        !reading(finding).2,
+        unmatched_only_as_abstention(finding),
         "Config() under an unpacked field rebind"
     );
     // #18123 review (ef7a994c): a builtin that calls a function it is given
@@ -3535,7 +3556,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(init),
         )?;
-        assert!(!reading(finding).2, "{built}");
+        assert!(unmatched_only_as_abstention(finding), "{built}");
     }
     // #18123 review: a method call on a non-ASCII receiver reads the whole
     // name as the receiver (it used to slice inside `é` and panic), the same
@@ -3579,7 +3600,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(init),
         )?;
-        assert!(!reading(finding).2, "{root}");
+        assert!(unmatched_only_as_abstention(finding), "{root}");
     }
     // #18123 review (15e01ded): an alias of the class from another module is
     // not the owner's class, and a module-level construction under an alias
@@ -3893,7 +3914,7 @@ fn an_unused_marker_alias_keeps_the_constructor_rows() -> Result<(), String> {
         );
     }
     // Controls: the alias is spelled again, so the rows abstain and the
-    // reading falls back to the abstaining one.
+    // reading fails closed (#19864).
     for used in [
         "from dataclasses import dataclass, field as f\n\nDEFAULT = f(default=3)",
         "from dataclasses import dataclass\nfrom typing import ClassVar as CV\n\nLIMIT: \"CV[int]\" = 1",
@@ -3906,7 +3927,7 @@ fn an_unused_marker_alias_keeps_the_constructor_rows() -> Result<(), String> {
                 old,
                 &test_module(imports, off_boundary)
             )?,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
             "{source}"
         );
     }
