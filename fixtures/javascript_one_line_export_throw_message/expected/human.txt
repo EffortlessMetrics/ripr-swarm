@@ -1,7 +1,7 @@
 ripr static RIPR exposure analysis
-mode: draft
-root: .
-config: /agent/repos/ripr-swarm/fixtures/javascript_one_line_export_throw_message/input/ripr.toml
+mode: fast
+root: fixtures/javascript_one_line_export_throw_message/input
+config: <cwd>/fixtures/javascript_one_line_export_throw_message/input/ripr.toml
 
 Summary: 1 changed behavior checked: 1 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
 
@@ -25,7 +25,7 @@ Analysis outcome: findings below (analysis complete)
 Start here:
   State: preview language, advisory only
   Safe next action: preview-language evidence is advisory; a related test appears to observe this change, so there is no repair to make; verify independently before relying on it
-  File: src/parse.mjs:1
+  File: src/parse.js:1
   Language: javascript
   Language status: preview
   Static exposure: exposed (severity: info, confidence 0.60)
@@ -34,7 +34,7 @@ Start here:
   Check (observed, advisory): Related test reaches `parse` with an `exact_error_variant` oracle.
     Static evidence suggests the changed behavior is observed under an exact-value or
     exact-error-variant check
-  Related test: test/parse.test.mjs:5 parse throws new
+  Related test: test/parse.test.js:5 parse throws new
   Next step — JavaScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion yes
     - reach yes: 1 related test(s) found for owner `parse`
@@ -43,8 +43,8 @@ Start here:
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root /agent/repos/ripr-swarm/fixtures/javascript_one_line_export_throw_message/input --diff /agent/repos/ripr-swarm/fixtures/javascript_one_line_export_throw_message/diff.patch probe:src_parse.mjs:typescript_preview:cd2f8470
-  ripr context --root /agent/repos/ripr-swarm/fixtures/javascript_one_line_export_throw_message/input --diff /agent/repos/ripr-swarm/fixtures/javascript_one_line_export_throw_message/diff.patch --at probe:src_parse.mjs:typescript_preview:cd2f8470
+  ripr explain --root <cwd>/fixtures/javascript_one_line_export_throw_message/input --diff <cwd>/fixtures/javascript_one_line_export_throw_message/diff.patch --mode fast probe:src_parse.js:typescript_preview:328c6a56
+  ripr context --root <cwd>/fixtures/javascript_one_line_export_throw_message/input --diff <cwd>/fixtures/javascript_one_line_export_throw_message/diff.patch --mode fast --at probe:src_parse.js:typescript_preview:328c6a56
   no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 More:

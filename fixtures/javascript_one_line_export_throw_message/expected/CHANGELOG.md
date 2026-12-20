@@ -12,3 +12,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+## Pending — javascript_one_line_export_throw_message (2)
+
+Reason:
+RIPR-SPEC-0243: fixture sources use .js for file-policy retention
+
+Command:
+`cargo xtask goldens bless javascript_one_line_export_throw_message --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

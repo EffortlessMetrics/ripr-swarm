@@ -1,7 +1,7 @@
 ripr static RIPR exposure analysis
-mode: draft
-root: .
-config: /agent/repos/ripr-swarm/fixtures/javascript_one_line_export_throw_message/input/ripr.toml
+mode: fast
+root: fixtures/javascript_one_line_export_throw_message/input
+config: <cwd>/fixtures/javascript_one_line_export_throw_message/input/ripr.toml
 
 Summary: 1 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
@@ -16,8 +16,8 @@ Changed file(s) by language: javascript = 1
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
-INFO src/parse.mjs:1
-  id: probe:src_parse.mjs:typescript_preview:cd2f8470
+INFO src/parse.js:1
+  id: probe:src_parse.js:typescript_preview:328c6a56
 
 Changed
   after:  export function parse() { throw new Error('new'); }
@@ -26,7 +26,7 @@ Change type
   error handling changed
   family: error_path
   delta:  control (changes which code path runs)
-  owner:  javascript:src/parse.mjs::parse
+  owner:  javascript:src/parse.js::parse
 
 Language
   language: javascript
@@ -41,7 +41,7 @@ Preview actionability
   why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
   evidence needed: none for a repair packet; retain strong related-test evidence as non-actionable context
-  raw evidence: src/parse.mjs:1 (typescript_preview_probe) source=probe:src_parse.mjs:typescript_preview:cd2f8470 owner=parse
+  raw evidence: src/parse.js:1 (typescript_preview_probe) source=probe:src_parse.js:typescript_preview:328c6a56 owner=parse
 
 Static exposure
   exposed (info, confidence 0.60)
@@ -54,7 +54,7 @@ Evidence
   - observation yes: Strongest extracted oracle kind: `exact_error_variant` (rank 5)
   - discriminator yes: Related test uses an `exact_error_variant` oracle; static evidence suggests the changed behavior is discriminated
   - local flow reaches error variant: export function parse() { throw new Error('new'); } (line 1)
-  - related test test/parse.test.mjs:5 parse throws new uses strong exact error variant oracle: assert.throws(..., { message: 'new' })
+  - related test test/parse.test.js:5 parse throws new uses strong exact error variant oracle: assert.throws(..., { message: 'new' })
 
 Weakness
   - Related test reaches `parse` with an `exact_error_variant` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check
@@ -64,11 +64,11 @@ JavaScript preview card (advisory)
   authority: preview_advisory_only (javascript/preview)
   owner: parse
   owner kind: function
-  changed behavior: error_path changed at src/parse.mjs:1: `export function parse() { throw new Error('new'); }`
-  related test: test/parse.test.mjs:5 parse throws new
+  changed behavior: error_path changed at src/parse.js:1: `export function parse() { throw new Error('new'); }`
+  related test: test/parse.test.js:5 parse throws new
   oracle: exact_error_variant (strong)
   suggested assertion shape: Exact error payload evidence is present; no repair packet is emitted without strict fields.
-  verify: node --test test/parse.test.mjs
+  verify: node --test test/parse.test.js
   repair packet ready: false
   why not actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
@@ -86,7 +86,7 @@ Next step
   JavaScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root /agent/repos/ripr-swarm/fixtures/javascript_one_line_export_throw_message/input --diff /agent/repos/ripr-swarm/fixtures/javascript_one_line_export_throw_message/diff.patch probe:src_parse.mjs:typescript_preview:cd2f8470
-  ripr context --root /agent/repos/ripr-swarm/fixtures/javascript_one_line_export_throw_message/input --diff /agent/repos/ripr-swarm/fixtures/javascript_one_line_export_throw_message/diff.patch --at probe:src_parse.mjs:typescript_preview:cd2f8470
+  ripr explain --root <cwd>/fixtures/javascript_one_line_export_throw_message/input --diff <cwd>/fixtures/javascript_one_line_export_throw_message/diff.patch --mode fast probe:src_parse.js:typescript_preview:328c6a56
+  ripr context --root <cwd>/fixtures/javascript_one_line_export_throw_message/input --diff <cwd>/fixtures/javascript_one_line_export_throw_message/diff.patch --mode fast --at probe:src_parse.js:typescript_preview:328c6a56
 
 Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
