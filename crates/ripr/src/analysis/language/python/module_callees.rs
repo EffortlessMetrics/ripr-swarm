@@ -637,7 +637,13 @@ pub(super) fn module_value_tables(body: &[Stmt]) -> Vec<(String, Vec<String>)> {
         let mut state = ValueRefs::default();
         state.escape(value);
         walk_expr(value, &mut |expr| state.visit(expr));
+        let called = state.called.clone();
         let mut refs = state.finish();
+        called.iter().for_each(|callee| {
+            if !refs.contains(callee) {
+                refs.push(callee.clone());
+            }
+        });
         refs.sort();
         refs.dedup();
         refs.truncate(MAX_CALLEES);

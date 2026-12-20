@@ -1,5 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
+use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::classify::classify_change;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
 use crate::analysis::language::python::related_tests::apply_class_facts;
@@ -801,6 +802,98 @@ fn same_named_function_in_another_module_is_not_the_owner() -> Result<(), String
     );
     let line_text = "    return float(text[:-1]) / 100.0";
     let finding = classify_change(file, 2, line_text, &owners, &tests)
+        .ok_or_else(|| "fixture must produce a finding".to_string())?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+// #19922: cross-module dispatch tables whose lambdas call a helper the test
+// reaches only through the facade module.
+
+const TZ_SOURCE: &str = r#"def tz_format(offset, style):
+    if style == "%h":
+        return "%+03d" % offset
+    return "%+03d:00" % offset
+"#;
+
+fn tz_strf_sources(strf: &str) -> Result<Vec<PythonOwner>, String> {
+    let mut owners = extract_owners(Path::new("src/tz.py"), TZ_SOURCE);
+    owners.extend(extract_owners(Path::new("src/strf.py"), strf));
+    apply_class_facts(&mut owners);
+    Ok(owners)
+}
+
+fn isodate_style_finding(strf: &str, tests: &str) -> Result<Finding, String> {
+    let owners = tz_strf_sources(strf)?;
+    let tests = extract_tests(Path::new("tests/test_strf.py"), tests);
+    let line_text = "        return \"%+03d\" % offset";
+    classify_change(Path::new("src/tz.py"), 3, line_text, &owners, &tests)
+        .ok_or_else(|| "isodate-style fixture must produce a finding".to_string())
+}
+
+const STRF_SOURCE: &str = "from src.tz import tz_format\n\n\nSTRF_MAP = {\n    \"%h\": lambda offset: tz_format(offset, \"%h\"),\n    \"%Z\": lambda offset: tz_format(offset, \"%Z\"),\n}\n\n\ndef strftime(offset, directive):\n    return STRF_MAP[directive](offset)\n";
+
+const STRF_TESTS: &str = "from src.strf import strftime\n\n\ndef test_hour_offset():\n    assert strftime(2, \"%h\") == \"+02\"\n";
+
+#[test]
+fn cross_module_dispatch_table_lambda_call_names_limitation() -> Result<(), String> {
+    let finding = isodate_style_finding(STRF_SOURCE, STRF_TESTS)?;
+    assert_value_reference_limitation(&finding, "strftime");
+    Ok(())
+}
+
+#[test]
+fn cross_module_dispatch_table_aliased_import_names_limitation() -> Result<(), String> {
+    let strf = STRF_SOURCE
+        .replace(
+            "from src.tz import tz_format",
+            "from src.tz import tz_format as fmt",
+        )
+        .replace("tz_format(", "fmt(");
+    let finding = isodate_style_finding(&strf, STRF_TESTS)?;
+    assert_value_reference_limitation(&finding, "strftime");
+    Ok(())
+}
+
+#[test]
+fn cross_module_table_unread_by_reached_function_stays_silent() -> Result<(), String> {
+    let strf = STRF_SOURCE.replace("    return STRF_MAP[directive](offset)", "    return 0");
+    let finding = isodate_style_finding(&strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_dispatch_table_only_in_unreached_function_stays_silent() -> Result<(), String> {
+    let strf = STRF_SOURCE.replace(
+        "def strftime(offset, directive):\n    return STRF_MAP[directive](offset)",
+        "def unused(offset, directive):\n    return STRF_MAP[directive](offset)\n\n\ndef strftime(offset, directive):\n    return 0",
+    );
+    let finding = isodate_style_finding(&strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_table_string_mention_of_owner_stays_silent() -> Result<(), String> {
+    let strf = "from src.tz import tz_format\n\n\nSTRF_MAP = {\"%h\": \"tz_format\"}\n\n\ndef strftime(offset, directive):\n    return STRF_MAP[directive]\n";
+    let finding = isodate_style_finding(strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_same_named_helper_in_another_module_stays_silent() -> Result<(), String> {
+    let other_tz = "def tz_format(offset, style):\n    return offset\n\n\ndef convert(offset):\n    fn = tz_format\n    return fn(offset)\n";
+    let mut owners = extract_owners(Path::new("src/tz.py"), TZ_SOURCE);
+    owners.extend(extract_owners(Path::new("pkg/other.py"), other_tz));
+    apply_class_facts(&mut owners);
+    let tests = extract_tests(
+        Path::new("tests/test_other.py"),
+        "from pkg.other import convert\n\n\ndef test_convert():\n    assert convert(2) == 2\n",
+    );
+    let line_text = "        return \"%+03d\" % offset";
+    let finding = classify_change(Path::new("src/tz.py"), 3, line_text, &owners, &tests)
         .ok_or_else(|| "fixture must produce a finding".to_string())?;
     assert_silent(&finding);
     Ok(())
