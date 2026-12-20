@@ -1021,7 +1021,7 @@ fn sort_candidates(found: &mut [HelperOwnerCallCandidate<'_>]) {
 /// inside a nested definition it never invokes is not called by it, for
 /// these relations as for the route relation; a test that calls the handler
 /// itself keeps its relation where the handler does call the helper.
-fn module_function_callers<'o>(
+pub(super) fn module_function_callers<'o>(
     owner: &PythonOwner,
     owners: &'o [PythonOwner],
 ) -> Vec<HelperCaller<'o>> {

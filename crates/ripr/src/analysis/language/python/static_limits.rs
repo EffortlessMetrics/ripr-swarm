@@ -17,9 +17,11 @@ use super::literal_patch::{literal_patch_calls, without_calls};
 use super::related_tests::{
     HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
     MAX_HELPER_CALLERS, PythonRelatedCandidate, PythonRelationKind, body_calls_owner,
-    body_exercises_dunder_protocol, dunder_method_class, import_source_module_matches_owner,
-    is_python_identifier_char, line_prefix_looks_like_comment_or_string, related_test_relation,
-    test_imports_owner_module, test_may_reach_owner_class, test_references_owner_class,
+    body_exercises_dunder_protocol, dunder_method_class, helper_owner_is_unique_top_level_function,
+    import_source_module_matches_owner, is_python_identifier_char,
+    line_prefix_looks_like_comment_or_string, module_function_callers, related_test_candidates,
+    related_test_relation, test_imports_owner_module, test_may_reach_owner_class,
+    test_references_owner_class,
 };
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
@@ -586,6 +588,48 @@ pub(super) fn implicit_dunder_dispatch_limit(
             owner.qualified_name
         ),
     })
+}
+
+/// A module-level function with no related test whose caller walk names a
+/// dunder method that itself reads the implicit `dynamic_dispatch` limit
+/// (#19921). Grants no reach or test credit.
+pub(super) fn module_helper_dunder_caller_dispatch_limit(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &[PythonTest],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    if !related_candidates.is_empty() || !helper_owner_is_unique_top_level_function(owner, owners) {
+        return None;
+    }
+    let mut dunders: Vec<(usize, &PythonOwner)> = module_function_callers(owner, owners)
+        .into_iter()
+        .filter_map(|(caller, _, via)| {
+            dunder_method_class(caller)
+                .is_some()
+                .then_some((via.len(), caller))
+        })
+        .collect();
+    dunders.sort_by_key(|(depth, caller)| (*depth, caller.qualified_name.as_str()));
+    for (_, dunder) in dunders {
+        let dunder_related = related_test_candidates(dunder, all_tests);
+        if implicit_dunder_dispatch_limit(dunder, all_tests, &dunder_related).is_none() {
+            continue;
+        }
+        let class = dunder_method_class(dunder)?;
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::DynamicDispatch,
+            evidence: format!(
+                "static_limit dynamic_dispatch: `{}` is called from dunder method `{}`, which is invoked {IMPLICIT_DUNDER_EVIDENCE_MARKER} Python syntax",
+                owner.qualified_name, dunder.qualified_name
+            ),
+            missing: format!(
+                "Static limit `dynamic_dispatch`: `{}` is reached from dunder method `{}` of `{class}`; Python invokes that dunder through syntax on an instance of `{class}`, and the preview adapter cannot bind a test instance to the class, so it does not claim that no test reaches the owner.",
+                owner.qualified_name, dunder.qualified_name
+            ),
+        });
+    }
+    None
 }
 
 /// Shared by the producer below and [`is_generated_state_machine_limit`].

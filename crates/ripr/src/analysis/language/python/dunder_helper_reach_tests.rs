@@ -861,3 +861,122 @@ fn given_operator_that_does_not_reach_the_calling_method_then_no_static_path() -
     }
     Ok(())
 }
+
+/// Minimal #19921 repro: tests call `parse(...)` and use `+` without naming
+/// `Duration`.
+const ISSUE_19921_PY: &str = "def max_days(year, month):
+    if month in (1, 3, 5, 7, 8, 10, 12):
+        return 31
+    return 30
+
+class Duration:
+    def __init__(self, months):
+        self.months = months
+
+    def __add__(self, other):
+        return max_days(other, self.months) + 1
+
+def parse(text):
+    return Duration(int(text))
+";
+
+const ISSUE_19921_TRANSITIVE_PY: &str = "def helper_b(a, b):
+    return a + b
+
+def helper_a(x, y):
+    return helper_b(x, y)
+
+class Duration:
+    def __init__(self, months):
+        self.months = months
+
+    def __add__(self, other):
+        return helper_a(other, self.months) + 1
+
+def parse(text):
+    return Duration(int(text))
+";
+
+fn issue_19921_finding(source: &str, tests: &str, needle: &str) -> Result<Finding, String> {
+    finding_at_path(
+        Path::new("src/dur.py"),
+        "tests/test_dur.py",
+        source,
+        tests,
+        needle,
+    )
+}
+
+#[test]
+fn given_factory_operator_without_class_name_when_module_helper_changes_then_dynamic_dispatch_limit()
+-> Result<(), String> {
+    let tests =
+        "from src.dur import parse\n\n\ndef test_add():\n    assert parse(\"1\") + 2000 == 32\n";
+    let finding = issue_19921_finding(ISSUE_19921_PY, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DynamicDispatch),
+        "{finding:?}"
+    );
+    assert!(finding.related_tests.is_empty(), "{finding:?}");
+    assert_eq!(finding.ripr.reach.state, StageState::Unknown, "{finding:?}");
+    let missing = format!("{:?}", finding.missing);
+    assert!(
+        missing.contains("Duration.__add__"),
+        "must name the dunder caller: {missing}"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_transitive_chain_from_dunder_when_leaf_helper_changes_then_dynamic_dispatch_limit()
+-> Result<(), String> {
+    let tests =
+        "from src.dur import parse\n\n\ndef test_add():\n    assert parse(\"1\") + 2000 == 32\n";
+    let finding = issue_19921_finding(ISSUE_19921_TRANSITIVE_PY, tests, "return a + b")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DynamicDispatch),
+        "{finding:?}"
+    );
+    assert!(finding.related_tests.is_empty(), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_module_helper_with_no_callers_when_it_changes_then_no_static_path() -> Result<(), String> {
+    let source = "def max_days(year, month):\n    if month in (1, 3, 5, 7, 8, 10, 12):\n        return 31\n    return 30\n";
+    let tests = "def test_other():\n    assert True\n";
+    let finding = issue_19921_finding(source, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_plain_unreached_caller_only_when_module_helper_changes_then_no_static_path()
+-> Result<(), String> {
+    let source = "def max_days(year, month):\n    if month in (1, 3, 5, 7, 8, 10, 12):\n        return 31\n    return 30\n\ndef caller():\n    return max_days(1, 1)\n";
+    let tests = "def test_other():\n    assert True\n";
+    let finding = issue_19921_finding(source, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_explicit_class_construction_when_module_helper_changes_then_weakly_exposed()
+-> Result<(), String> {
+    let tests =
+        "from src.dur import Duration\n\n\ndef test_add():\n    assert Duration(1) + 2000 == 32\n";
+    let finding = issue_19921_finding(ISSUE_19921_PY, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(
+        !finding.related_tests.is_empty(),
+        "explicit class construction must keep a related test: {finding:?}"
+    );
+    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    Ok(())
+}
