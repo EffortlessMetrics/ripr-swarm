@@ -3037,7 +3037,7 @@ fn blanket_to_text_index(source: &str, tests: TestFact) -> RustIndex {
     index_with_source(blanket_to_text_functions(), vec![tests], source.to_string())
 }
 
-fn render_owner<'a>(index: &'a RustIndex) -> Result<&'a FunctionSummary, String> {
+fn render_owner(index: &RustIndex) -> Result<&FunctionSummary, String> {
     index
         .functions()
         .iter()
@@ -3045,7 +3045,7 @@ fn render_owner<'a>(index: &'a RustIndex) -> Result<&'a FunctionSummary, String>
         .ok_or_else(|| "premise: render owner in index".to_string())
 }
 
-fn to_text_entry<'a>(index: &'a RustIndex) -> Result<&'a FunctionSummary, String> {
+fn to_text_entry(index: &RustIndex) -> Result<&FunctionSummary, String> {
     index
         .functions()
         .iter()
@@ -3053,7 +3053,7 @@ fn to_text_entry<'a>(index: &'a RustIndex) -> Result<&'a FunctionSummary, String
         .ok_or_else(|| "premise: to_text entry in index".to_string())
 }
 
-fn first_test<'a>(index: &'a RustIndex) -> Result<&'a TestFact, String> {
+fn first_test(index: &RustIndex) -> Result<&TestFact, String> {
     index
         .tests()
         .iter()
