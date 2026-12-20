@@ -1457,6 +1457,26 @@ impl<T> Alt for T {
         "impl std::io::Write for Writer::write_all"
     )?);
 
+    // A terminal `self` import names its parent path segment, so these spellings
+    // are the same renamed blanket trait even though the literal leaf is `self`.
+    for reexport in [
+        "pub use crate::Alt::{self as Hidden};",
+        "pub use crate::Alt::self as Hidden;",
+        "pub use crate::{Alt::{self as Hidden}};",
+    ] {
+        let unit_self_renamed = unit("BufMut, BytesMut, Hidden").replacen(
+            "#[cfg(test)]",
+            &format!("{reexport}\n#[cfg(test)]"),
+            1,
+        );
+        assert_ne!(unit_self_renamed, unit("BufMut, BytesMut, Hidden"));
+        let unit_self_renamed = parsed_source(&unit_self_renamed)?;
+        assert!(!direct_in(
+            &unit_self_renamed,
+            "impl std::io::Write for Writer::write_all"
+        )?);
+    }
+
     // An item-position macro can splice the import into the test module. The
     // resolver need not expand the macro, but it must leave scope unknown.
     let unit_macro = unit("BufMut, BytesMut")

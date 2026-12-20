@@ -9693,6 +9693,20 @@ fn text_mentions_identifier(text: &str, ident: &str) -> bool {
     })
 }
 
+/// Whether an aliased import path names `trait_leaf`. In `use a::Trait::self
+/// as Alias` and `use a::Trait::{self as Alias}`, `self` refers to the
+/// preceding path segment rather than to a literal item named `self`.
+fn aliased_import_targets_trait(path: &str, trait_leaf: &str) -> bool {
+    let mut segments = path.rsplit("::");
+    let Some(mut leaf) = segments.next() else {
+        return false;
+    };
+    if leaf == "self" {
+        leaf = segments.next().unwrap_or(leaf);
+    }
+    unraw_identifier(leaf) == trait_leaf
+}
+
 /// Whether any indexed `use` renames `trait_leaf` itself. A blanket trait can
 /// then be in scope under a name the bounded test-scope read never mentions.
 fn package_use_may_rename_trait(index: &RustIndex, trait_leaf: &str) -> bool {
@@ -9701,12 +9715,7 @@ fn package_use_may_rename_trait(index: &RustIndex, trait_leaf: &str) -> bool {
         super::reveal::flattened_use_paths(&facts.source)
             .iter()
             .any(|import| {
-                import.alias.is_some()
-                    && import
-                        .path
-                        .rsplit("::")
-                        .next()
-                        .is_some_and(|leaf| unraw_identifier(leaf) == trait_leaf)
+                import.alias.is_some() && aliased_import_targets_trait(&import.path, trait_leaf)
             })
     })
 }
