@@ -43,7 +43,9 @@ fn resolve_policy_root(root: &str, root_explicit: bool) -> Result<PathBuf, Strin
 /// The root label a policy report records. A typed root keeps its spelling.
 /// A walked-up root is the canonical directory, recorded in the same stable
 /// spelling `ripr check` reports: on Windows without the `\\?\` prefix and
-/// with `/` separators (#19665). Unix text is unchanged.
+/// with `/` separators (#19665). Unix text is unchanged. It is a label only:
+/// the root gate and every read or write use the resolved path, because the
+/// fold also drops `\\?\` from roots that need it (a trailing dot or space).
 fn recorded_policy_root(resolved_root: &Path, root_explicit: bool) -> String {
     if root_explicit {
         resolved_root.display().to_string()
@@ -69,7 +71,7 @@ pub(crate) fn policy_readiness(args: &[String]) -> Result<(), String> {
         .as_ref()
         .map(|path| output::path::anchor_under_root(&resolved_root, path));
     refuse_policy_readiness_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy readiness")?;
+    ensure_command_root(&resolved_root, "policy readiness")?;
     let input = output::policy_readiness::PolicyReadinessInput {
         root: options.root,
         generated_at: policy_readiness_generated_at()?,
@@ -175,7 +177,7 @@ pub(crate) fn policy_operations(args: &[String]) -> Result<(), String> {
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     refuse_policy_operations_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy operations")?;
+    ensure_command_root(&resolved_root, "policy operations")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_operations::PolicyOperationsInput {
         root: options.root,
@@ -297,7 +299,7 @@ pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
         .as_ref()
         .map(|path| output::path::anchor_under_root(&resolved_root, path));
     refuse_policy_history_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy history")?;
+    ensure_command_root(&resolved_root, "policy history")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_history::PolicyHistoryInput {
         root: options.root,
@@ -351,7 +353,7 @@ pub(crate) fn policy_promotion(args: &[String]) -> Result<(), String> {
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     refuse_policy_promotion_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy promote")?;
+    ensure_command_root(&resolved_root, "policy promote")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_promotion::PolicyPromotionInput {
         root: options.root,
@@ -396,7 +398,7 @@ pub(crate) fn policy_preview_promotion(args: &[String]) -> Result<(), String> {
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     refuse_policy_preview_promotion_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy preview-promote")?;
+    ensure_command_root(&resolved_root, "policy preview-promote")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_preview_promotion::PreviewPromotionInput {
         root: options.root,
@@ -436,7 +438,7 @@ pub(crate) fn policy_waiver_aging(args: &[String]) -> Result<(), String> {
     options.out = output::path::anchor_under_root(&resolved_root, &options.out);
     options.out_md = output::path::anchor_under_root(&resolved_root, &options.out_md);
     refuse_policy_waiver_aging_output_naming_input(&options)?;
-    ensure_command_root(Path::new(&options.root), "policy waiver-aging")?;
+    ensure_command_root(&resolved_root, "policy waiver-aging")?;
     let mut reads = SuppliedInputReads::default();
     let input = output::waiver_aging::WaiverAgingInput {
         root: options.root,
