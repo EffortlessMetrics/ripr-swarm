@@ -677,13 +677,14 @@ fn an_overflow_outside_the_parameter_type_is_unread() {
 /// #19602: `*` vs `+` on `Money(a.0 … b.0)` agrees on `plus(2, 2)`.
 #[test]
 fn tuple_mul_to_plus_agrees_on_literal_operands() {
-    let definition = "pub fn plus(a: Money, b: Money) -> Money {\n    Money(a.0 * b.0)\n}";
+    let after = "pub fn plus(a: Money, b: Money) -> Money {\n    Money(a.0 * b.0)\n}";
+    let before = "pub fn plus(a: Money, b: Money) -> Money {\n    Money(a.0 + b.0)\n}";
     let tuple = super::TupleOwner {
         type_name: "Money",
         inner: "i64",
         self_is_type: false,
     };
-    let closed = super::ClosedChange::read_tuple(definition, "plus", 1, "Money(a.0 * b.0)", &tuple);
+    let closed = super::ClosedChange::read_tuple_versions(after, before, "plus", &tuple);
     assert!(
         closed.as_ref().is_some_and(|closed| {
             closed.versions_agree("plus", "plus(2, 2)") && closed.versions_differ_somewhere()

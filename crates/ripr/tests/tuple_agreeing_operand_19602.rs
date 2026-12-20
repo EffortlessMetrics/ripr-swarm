@@ -220,6 +220,100 @@ fn agreeing() {
 }
 
 #[test]
+fn separating_free_function_with_unrelated_operator_stays_exposed() -> Result<(), String> {
+    let lib = r#"#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Money(pub i64);
+
+impl std::ops::Add for Money {
+    type Output = Money;
+    fn add(self, other: Money) -> Money {
+        Money(self.0 * other.0)
+    }
+}
+
+pub fn add(a: Money, b: Money) -> Money {
+    Money(a.0 * b.0)
+}
+"#;
+    let tests = r#"
+#[test]
+fn separating() {
+    use std::ops::Add;
+    assert_eq!(add(Money(2), Money(3)), Money(2) + Money(2));
+}
+"#;
+    let class = class_on_changed_mul_line(lib, tests, plus_probe)?;
+    assert_eq!(class, ExposureClass::Exposed, "{class:?}");
+    Ok(())
+}
+
+#[test]
+fn separating_mut_binding_stays_exposed() -> Result<(), String> {
+    let tests = r#"
+#[test]
+fn separating() {
+    let mut a = Money(2);
+    assert_eq!(plus(a, a), Money(4));
+}
+"#;
+    let class = class_on_changed_mul_line(PLUS_LIB, tests, plus_probe)?;
+    assert_eq!(class, ExposureClass::Exposed, "{class:?}");
+    Ok(())
+}
+
+#[test]
+fn separating_field_assignment_stays_exposed() -> Result<(), String> {
+    let tests = r#"
+#[test]
+fn separating() {
+    let a = Money(2);
+    a.0 = 3;
+    assert_eq!(plus(a, a), Money(6));
+}
+"#;
+    let class = class_on_changed_mul_line(PLUS_LIB, tests, plus_probe)?;
+    assert_eq!(class, ExposureClass::Exposed, "{class:?}");
+    Ok(())
+}
+
+#[test]
+fn separating_guard_and_tail_change_stays_exposed() -> Result<(), String> {
+    const OLD_LIB: &str = r#"#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Money(pub i64);
+
+pub fn plus(a: Money, b: Money) -> Money {
+    if a.0 > 0 {
+        Money(a.0 * b.0)
+    } else {
+        Money(99)
+    }
+}
+"#;
+    let new = OLD_LIB
+        .replace("if a.0 > 0", "if a.0 > 10")
+        .replace("a.0 * b.0", "a.0 + b.0");
+    let tests = r#"
+#[test]
+fn separating() {
+    assert_eq!(plus(Money(2), Money(2)), Money(4));
+}
+"#;
+    let findings = TempRepo::create(
+        OLD_LIB,
+        Some(&test_crate(tests)),
+        &whole_file_diff(OLD_LIB, &new)?,
+    )?
+    .findings()?;
+    let class = findings
+        .iter()
+        .find(|finding| plus_probe(&finding.probe))
+        .map(|finding| finding.class.clone())
+        .ok_or_else(|| format!("expected a finding on the changed tail, got {findings:?}"))?;
+    assert_eq!(class, ExposureClass::Exposed, "{class:?}");
+    Ok(())
+}
+
+#[test]
 fn separating_operator_input_stays_exposed() -> Result<(), String> {
     let tests = r#"
     #[test]

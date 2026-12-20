@@ -994,21 +994,16 @@ impl ClosedChange {
     /// `T`-typed parameter (and `self`) becomes the field's integer, `p.0`
     /// becomes `p`, and the constructor wrapper is dropped. Anything else in
     /// the owner stays outside the subset and answers `None`.
-    pub(super) fn read_tuple(
-        definition: &str,
+    /// Both full owner texts lowered to the closed tuple subset (#19602).
+    pub(super) fn read_tuple_versions(
+        after_definition: &str,
+        before_definition: &str,
         name: &str,
-        changed_line: usize,
-        before: &str,
         tuple: &TupleOwner<'_>,
     ) -> Option<Self> {
-        if before.trim().is_empty() || before.contains('\n') {
-            return None;
-        }
-        let mut lines: Vec<&str> = definition.lines().collect();
-        *lines.get_mut(changed_line)? = before.trim_end();
         Some(Self {
-            after: ClosedOwner::read(&lower_tuple_owner(definition, name, tuple)?, name)?,
-            before: ClosedOwner::read(&lower_tuple_owner(&lines.join("\n"), name, tuple)?, name)?,
+            after: ClosedOwner::read(&lower_tuple_owner(after_definition, name, tuple)?, name)?,
+            before: ClosedOwner::read(&lower_tuple_owner(before_definition, name, tuple)?, name)?,
         })
     }
 

@@ -384,8 +384,9 @@ fn rule6_withholds_repeated_literal_binding_operands() -> Result<(), String> {
     let mut probe = return_probe(owner, "Money(a.0 + b.0)");
     probe.family = ProbeFamily::CallDeletion;
     probe.before = Some("Money(a.0 * b.0)".to_string());
-    let pin = OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index)
-        .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
     let test = index
         .tests()
         .iter()
@@ -410,8 +411,9 @@ fn rule6_withholds_bound_result_operands() -> Result<(), String> {
     let mut probe = return_probe(owner, "Money(a.0 + b.0)");
     probe.family = ProbeFamily::CallDeletion;
     probe.before = Some("Money(a.0 * b.0)".to_string());
-    let pin = OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index)
-        .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
     let test = index
         .tests()
         .iter()
@@ -435,9 +437,11 @@ fn rule6_withholds_constructor_token_on_matches_agreeing_plus() -> Result<(), St
     let index = index(&[(LIB, lib), (TESTS, tests)]);
     let owner = owner(&index, "plus");
     let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.family = ProbeFamily::CallDeletion;
     probe.before = Some("Money(a.0 * b.0)".to_string());
-    let pin = OwnerReturnPin::establish(&probe, owner, &index)
-        .ok_or_else(|| "pin must establish".to_string())?;
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
     let test = index
         .tests()
         .iter()
@@ -452,6 +456,90 @@ fn rule6_withholds_constructor_token_on_matches_agreeing_plus() -> Result<(), St
     assert!(
         pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax),
         "agreeing matches should withhold the constructor token"
+    );
+    Ok(())
+}
+
+#[test]
+fn rule6_refuses_mut_literal_binding_operands() -> Result<(), String> {
+    let lib = PLUS_LIB.replace("Money(a.0 + b.0)", "Money(a.0 * b.0)");
+    let tests = "use demo::{Money, plus};\n\n#[test]\nfn separating() {\n    let mut a = Money(2);\n    assert_eq!(plus(a, a), Money(4));\n}\n";
+    let index = index(&[(LIB, &lib), (TESTS, tests)]);
+    let owner = owner(&index, "plus");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "separating")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .first()
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        !pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax),
+        "mut bindings must not withhold"
+    );
+    Ok(())
+}
+
+#[test]
+fn rule6_refuses_field_assignment_on_literal_binding() -> Result<(), String> {
+    let lib = PLUS_LIB.replace("Money(a.0 + b.0)", "Money(a.0 * b.0)");
+    let tests = "use demo::{Money, plus};\n\n#[test]\nfn separating() {\n    let a = Money(2);\n    a.0 = 3;\n    assert_eq!(plus(a, a), Money(6));\n}\n";
+    let index = index(&[(LIB, &lib), (TESTS, tests)]);
+    let owner = owner(&index, "plus");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "separating")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .first()
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        !pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax),
+        "field assignment before the call must not withhold"
+    );
+    Ok(())
+}
+
+#[test]
+fn rule6_refuses_unrelated_operator_syntax_on_free_function_owner() -> Result<(), String> {
+    let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\nimpl std::ops::Add for Money {\n    type Output = Money;\n    fn add(self, other: Money) -> Money {\n        Money(self.0 * other.0)\n    }\n}\n\npub fn add(a: Money, b: Money) -> Money {\n    Money(a.0 * b.0)\n}\n";
+    let tests = "use demo::Money;\nuse std::ops::Add;\n\n#[test]\nfn separating() {\n    assert_eq!(add(Money(2), Money(3)), Money(2) + Money(2));\n}\n";
+    let index = index(&[(LIB, lib), (TESTS, tests)]);
+    let owner = owner(&index, "add");
+    let mut probe = return_probe(owner, "Money(a.0 + b.0)");
+    probe.before = Some("Money(a.0 * b.0)".to_string());
+    let pin =
+        OwnerReturnPin::establish_tuple_rule6_token_withhold(&probe, owner, &index, None, None)
+            .ok_or_else(|| "tuple withhold pin".to_string())?;
+    let test = index
+        .tests()
+        .iter()
+        .find(|test| test.name == "separating")
+        .ok_or_else(|| "test".to_string())?;
+    let assertion = test
+        .assertions
+        .first()
+        .ok_or_else(|| "assertion".to_string())?;
+    let syntax = OwnerPinSyntax::default();
+    assert!(
+        !pin.agreeing_tuple_rule6_withholds_token(test, assertion, &index, &syntax),
+        "unrelated operator syntax must not stand in for a free-function call"
     );
     Ok(())
 }

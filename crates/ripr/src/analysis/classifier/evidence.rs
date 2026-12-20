@@ -1298,6 +1298,8 @@ impl ClassifiedProbeEvidence {
                 context.probe,
                 owner,
                 context.index,
+                context.owner_file_changed_lines.as_deref(),
+                context.owner_old_body.as_deref(),
             )
         });
         let owner_return_pin = resolved_owner
@@ -1318,6 +1320,7 @@ impl ClassifiedProbeEvidence {
                     context.index,
                     old,
                     context.owner_file_changed_lines.as_deref(),
+                    context.owner_old_body.as_deref(),
                 );
                 let pin = pin?;
                 // #14387: a closed guard-return pin needs the actual old owner.
