@@ -32,6 +32,7 @@ mod assertion_selection;
 mod blueprint_prefix;
 mod bounded_read;
 mod dead_code;
+mod dead_local_store;
 mod fact_serde;
 mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
@@ -735,6 +736,13 @@ struct PythonOwner {
     /// a function no test calls (#18171).
     #[serde(default)]
     value_refs: Vec<String>,
+    /// Names this function/method body calls through a local alias it binds
+    /// in its own scope (`parse = parse_basic` then `parse(...)`, #19035).
+    /// Read only by the caller walk, which follows such a call as it follows
+    /// a bare call: a reach edge, never an oracle. Empty where
+    /// `module_callees` is.
+    #[serde(default)]
+    alias_callees: Vec<String>,
     /// `receiver.name` spellings this function/method body calls as
     /// `receiver.name(`, where `receiver` is one bare name that is not a
     /// parameter and that the body does not rebind. Read only to follow a

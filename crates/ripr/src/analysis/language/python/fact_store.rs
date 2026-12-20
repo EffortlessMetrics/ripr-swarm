@@ -109,7 +109,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `39`: each assertion records whether a unittest truthiness call's class
 /// visibly keeps unittest's own asserts (#17344, #17880); `38` entries lack
 /// it.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "39";
+/// `40`: each owner records the names it calls through a local alias
+/// (`alias_callees`, #19035); `39` entries lack them, so the caller walk
+/// makes no edge through such a call.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "40";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
