@@ -69,11 +69,11 @@
     "credit_missed:infection_unknown+propagation_unknown": 7,
     "credit_missed:infection_unknown+static_unknown": 2,
     "credit_missed:infection_unknown+weakly_exposed": 6,
-    "credit_missed:no_static_path": 13,
+    "credit_missed:no_static_path": 16,
     "credit_missed:none": 14,
     "credit_missed:propagation_unknown": 14,
     "credit_missed:reachable_unrevealed": 6,
-    "credit_missed:static_unknown": 64,
+    "credit_missed:static_unknown": 61,
     "credit_missed:weakly_exposed": 12,
     "gap_missed:infection_unknown": 26,
     "gap_missed:infection_unknown+propagation_unknown": 3,
@@ -208,9 +208,9 @@
       "abstention_by_cause": {
         "credit_missed:infection_unknown": 5,
         "credit_missed:infection_unknown+propagation_unknown": 2,
-        "credit_missed:no_static_path": 4,
+        "credit_missed:no_static_path": 7,
         "credit_missed:propagation_unknown": 1,
-        "credit_missed:static_unknown": 7,
+        "credit_missed:static_unknown": 4,
         "gap_missed:infection_unknown": 5,
         "gap_missed:no_static_path": 5,
         "gap_missed:static_unknown": 1
@@ -10282,12 +10282,11 @@
       "ideal_verdict": "credited",
       "observed_verdict": "limited",
       "followed_retarget": false,
-      "changed_since_labeling": true,
+      "changed_since_labeling": false,
       "observed_classifications": [
-        "static_unknown"
+        "no_static_path"
       ],
       "stop_reasons": [
-        "helper_identity_unresolved",
         "transitive_reach_unresolved"
       ],
       "outcome": "abstained",
@@ -10361,12 +10360,11 @@
       "ideal_verdict": "credited",
       "observed_verdict": "limited",
       "followed_retarget": false,
-      "changed_since_labeling": false,
+      "changed_since_labeling": true,
       "observed_classifications": [
-        "static_unknown"
+        "no_static_path"
       ],
       "stop_reasons": [
-        "helper_identity_unresolved",
         "transitive_reach_unresolved"
       ],
       "outcome": "abstained",
@@ -10389,10 +10387,9 @@
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "static_unknown"
+        "no_static_path"
       ],
       "stop_reasons": [
-        "helper_identity_unresolved",
         "transitive_reach_unresolved"
       ],
       "outcome": "abstained",

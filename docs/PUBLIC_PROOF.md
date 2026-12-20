@@ -601,11 +601,11 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `semver-display-val-le` | upstream | not_discriminated | gap | limited | no_static_path | abstained | none |
 | `semver-greater-patch-guard-ge` | upstream | discriminated | credited | limited | no_static_path | abstained | none |
 | `semver-greater-patch` | upstream | discriminated | credited | limited | no_static_path | abstained | none |
-| `semver-leading-zero` | upstream | discriminated | credited | limited | static_unknown | abstained | none |
+| `semver-leading-zero` | upstream | discriminated | credited | limited | no_static_path | abstained | none |
 | `semver-less-pre` | upstream | discriminated | credited | limited | infection_unknown, propagation_unknown | abstained | none |
 | `semver-max-comparators` | upstream | partially_discriminated | gap | limited | no_static_path | abstained | none |
-| `semver-op-ge-reads-greater` | upstream | discriminated | credited | limited | static_unknown | abstained | none |
-| `semver-op-greater-eq` | upstream | discriminated | credited | limited | static_unknown | abstained | none |
+| `semver-op-ge-reads-greater` | upstream | discriminated | credited | limited | no_static_path | abstained | none |
+| `semver-op-greater-eq` | upstream | discriminated | credited | limited | no_static_path | abstained | none |
 | `semver-req-separator` | upstream | discriminated | credited | limited | infection_unknown | abstained | none |
 | `semver-tilde-pre-ge` | upstream | discriminated | credited | limited | infection_unknown, propagation_unknown | abstained | none |
 | `serde-derive-rename-field-upper` | upstream | discriminated | credited | limited | static_unknown | abstained | none |
