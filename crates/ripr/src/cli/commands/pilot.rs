@@ -59,6 +59,7 @@ fn write_pilot_repo_exposure_json(
     context: Option<&crate::agent::artifact::RepoExposureArtifactContext>,
     byte_bound: Option<&output::repo_exposure::RepoExposureByteBound>,
     evidence_limitations: &[crate::analysis_outcome::AnalysisLimitation],
+    config: &RiprConfig,
 ) -> Result<(), String> {
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, classified);
     let python_guidance =
@@ -75,6 +76,7 @@ fn write_pilot_repo_exposure_json(
                 generated_skip,
                 byte_bound,
                 evidence_limitations,
+                Some(config),
             ),
         );
     };
@@ -287,6 +289,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
                 corpus_key: None,
+                portable_workspace_identity: None,
                 analyzed_production_files: Vec::new(),
                 diff_bound_corpus: false,
                 limit_info: None,
@@ -375,6 +378,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
     // the inventory limit is the outer bound.
     let mut classified = report.classified;
     let corpus_key = report.corpus_key;
+    let portable_workspace_identity = report.portable_workspace_identity;
     let analyzed_production_files = report.analyzed_production_files;
     let diff_bound_corpus = report.diff_bound_corpus;
     let mut inventory_limit_info = report.limit_info;
@@ -532,6 +536,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         repo_exposure_byte_budget,
         |entry| current_change.keeps_past_budget(entry),
         &ranked_for_byte_bound,
+        Some(&config),
     );
     // The summary's disclosure counts from the outermost population: when
     // both caps fired, the pilot budget's total is the already-capped
@@ -617,7 +622,11 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
                 None,
                 &config,
             )?
-            .with_rust_inventory(corpus_key.as_ref(), &analyzed_production_files),
+            .with_rust_inventory(
+                corpus_key.as_ref(),
+                portable_workspace_identity.as_deref(),
+                &analyzed_production_files,
+            ),
         )
     };
     let write_started = Instant::now();
@@ -630,6 +639,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
         snapshot_context.as_ref(),
         repo_exposure_byte_bound.as_ref(),
         &inventory_evidence_limitations,
+        &config,
     )?;
     write_pilot_file(
         &artifacts.repo_exposure_md,
@@ -654,6 +664,7 @@ pub(in crate::cli) fn pilot(args: &[String]) -> Result<(), String> {
             &declined_rust_files,
             packet_bound,
             &inventory_evidence_limitations,
+            Some(&config),
         ),
     )?;
 

@@ -1,14 +1,17 @@
 use super::PythonFramework;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
+use super::exception_variant::expected_builtins_outside;
 use super::fixtures::literal_owner_instance_fixture;
 use super::sink_alignment::AlignmentPrep;
 use super::source_utils::normalized_path;
 use super::{
-    PrefixScan, PythonImport, PythonOwner, PythonTest, first_python_string_literal,
-    line_prefix_before, python_callee_start_has_boundary, python_prefix_hides_code,
-    python_string_literal_value,
+    PrefixScan, PythonImport, PythonOracleShape, PythonOwner, PythonTest,
+    first_python_string_literal, line_prefix_before, python_callee_start_has_boundary,
+    python_prefix_hides_code, python_string_literal_value,
 };
-use crate::domain::{ExposureClass, OracleKind, OracleStrength, OwnerKind, RelatedTest};
+use crate::domain::{
+    ExposureClass, OracleKind, OracleStrength, OwnerKind, ProbeFamily, RelatedTest,
+};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -39,9 +42,11 @@ pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
 pub(super) use dunder_protocol::body_exercises_dunder_protocol;
+#[cfg(test)]
+pub(super) use project_names::apply_project_module_names;
 use project_names::project_name_binds_rival_definition;
 pub(super) use project_names::{
-    ProjectNameIndex, apply_project_module_names, apply_project_module_names_with,
+    ProjectNameIndex, apply_project_module_names_with, owner_defining_modules_for,
     owner_import_modules_for,
 };
 pub(super) use route_response::{
@@ -104,6 +109,8 @@ pub(super) enum PythonRelationKind {
     /// The test passes the owner, a click command, to `CliRunner.invoke`
     /// (#9226). Reach evidence only; the command's output is not credited.
     CliRunnerInvoke,
+    /// A literal stdlib runner reaches the changed entry guard or its call.
+    RunModuleAsMain,
     /// A direct owner call has an explicit sibling argument the reader cannot establish.
     UnreadCallArguments,
     ActivationLimited,
@@ -131,7 +138,7 @@ impl PythonRelationKind {
             Self::HelperOwnerCall => 2,
             Self::RouteHelperCall => 2,
             Self::CrossModuleCallerCall => 2,
-            Self::CliRunnerInvoke => 2,
+            Self::CliRunnerInvoke | Self::RunModuleAsMain => 2,
             Self::UnreadCallArguments | Self::ActivationLimited => 0,
         }
     }
@@ -178,6 +185,7 @@ impl PythonRelationKind {
             Self::RouteHelperCall => "route_helper_call",
             Self::CrossModuleCallerCall => "cross_module_caller_call",
             Self::CliRunnerInvoke => "cli_runner_invoke",
+            Self::RunModuleAsMain => "run_module_as_main",
             Self::UnreadCallArguments => "call_arguments_unestablished",
             Self::ActivationLimited => "test_activation_unestablished",
         }
@@ -188,6 +196,11 @@ impl PythonRelationKind {
 pub(super) struct PythonRelatedCandidate<'a> {
     pub(super) test: &'a PythonTest,
     pub(super) relation: PythonRelationKind,
+    /// The test calls this same-module forwarder of the owner instead of the
+    /// owner (`parse` in `def parse(s): return to_int(s)`), and its calls are
+    /// read as owner calls (`caller_rows.rs`, #19203). `None` for every
+    /// ordinary relation.
+    pub(super) forwarder: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -201,6 +214,9 @@ pub(super) struct PythonRepairPlacement {
     pub(super) verify_command: String,
     pub(super) verify_command_confidence: &'static str,
     pub(super) location_reason: &'static str,
+    /// The selected test's always-taken early exit that hides its assertions
+    /// (#19498): `path:line` and the `if` condition.
+    pub(super) suggested_test_early_exit: Option<String>,
 }
 
 /// Owner-level candidates already computed in one diff run (#10750). They
@@ -379,6 +395,7 @@ fn related_test_candidates_with<'a>(
                 } else {
                     relation
                 },
+                forwarder: None,
             }
         })
     };
@@ -691,6 +708,183 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let mut found = class_or_module_helper_candidates(owner, owners, all_tests, by_class);
+    // A method a function of its module calls through an attribute of a
+    // typed receiver (`out.flags.is_(...)`, #19633): the tests that reach
+    // that function, for a test no other caller already related.
+    let chain = receiver_attribute_caller_chain(owner, owners);
+    if !chain.callers.is_empty() {
+        let mut scan = CallerScan::default();
+        scan.seen.extend(found.iter().map(|helper| {
+            (
+                helper.candidate.test.file.as_path(),
+                helper.candidate.test.qualified_name.as_str(),
+            )
+        }));
+        let reached =
+            push_candidates_from_callers(owner, chain.callers, all_tests, false, owners, scan)
+                .found;
+        found.extend(reached);
+        sort_candidates(&mut found);
+    }
+    found
+}
+
+/// Whether a [`receiver_method_callees`] entry names `owner`. An unqualified
+/// `Class.method` callee is trusted only when `caller_file` is `owner.file`;
+/// an import-qualified `M::Class.method` must match `owner` under
+/// [`import_source_module_matches_owner`].
+fn receiver_import_method_callee_names_owner(
+    callee: &str,
+    owner: &PythonOwner,
+    caller_file: &Path,
+) -> bool {
+    use super::receiver_attribute_calls::RECEIVER_IMPORT_CALLEE_SEP;
+
+    let (qualified, source_module) = match callee.split_once(RECEIVER_IMPORT_CALLEE_SEP) {
+        Some((module_path, rest)) => (rest, Some(module_path)),
+        None => (callee, None),
+    };
+    if qualified != owner.qualified_name {
+        return false;
+    }
+    let Some(module_path) = source_module else {
+        return caller_file == owner.file;
+    };
+    let import = PythonImport {
+        alias: String::new(),
+        imported: owner.class_path.clone(),
+        source_module: module_path.to_string(),
+    };
+    import_source_module_matches_owner(&import, owner, caller_file)
+}
+
+/// The functions of the owner's module that call the method `owner` through
+/// an attribute of a typed receiver (`receiver_method_callees`, #19633), and
+/// the callers the helper walk finds above each that is a top-level function
+/// (`loads` for `create_dict_rule`). Reach only. The owner is a plain method
+/// of a top-level class, the only owner of its qualified name in its file.
+fn receiver_attribute_caller_chain<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> CallerChain<'o> {
+    let mut chain = CallerChain {
+        callers: Vec::new(),
+        cut: false,
+        rebound_unfollowed: false,
+        method_caller: None,
+    };
+    if owner.owner_kind != Some(OwnerKind::Method)
+        || owner.class_path.is_empty()
+        || owner.class_path.contains('.')
+        || owner.qualified_name != format!("{}.{}", owner.class_path, owner.name)
+    {
+        return chain;
+    }
+    let mut namesakes = 0usize;
+    let mut direct: Vec<&'o PythonOwner> = Vec::new();
+    for candidate in owners.iter().filter(|other| other.file == owner.file) {
+        if candidate.qualified_name == owner.qualified_name {
+            namesakes += 1;
+        } else if candidate
+            .class_facts
+            .receiver_method_callees
+            .iter()
+            .any(|callee| receiver_import_method_callee_names_owner(callee, owner, &candidate.file))
+        {
+            direct.push(candidate);
+        }
+    }
+    if namesakes != 1 {
+        return chain;
+    }
+    for candidate in owners.iter().filter(|other| other.file != owner.file) {
+        if !top_level_function(candidate) {
+            continue;
+        }
+        if candidate
+            .class_facts
+            .receiver_method_callees
+            .iter()
+            .any(|callee| receiver_import_method_callee_names_owner(callee, owner, &candidate.file))
+            && !direct.iter().any(|seen| std::ptr::eq(*seen, candidate))
+        {
+            direct.push(candidate);
+        }
+    }
+    // Only a top-level function is a direct caller here. A method that makes
+    // the call is matched by tests on its bare method name, which this
+    // relation has no receiver check for, and its own callers are not walked;
+    // it is left unfollowed, so the walk is not complete (review of #19633).
+    // Above a direct caller the walk is the function owners' one, less the
+    // methods it finds.
+    let (direct, methods): (Vec<&'o PythonOwner>, Vec<&'o PythonOwner>) = direct
+        .into_iter()
+        .partition(|caller| top_level_function(caller));
+    chain.rebound_unfollowed = !methods.is_empty();
+    chain.method_caller = methods
+        .iter()
+        .map(|method| method.qualified_name.as_str())
+        .min();
+    let mut callers: Vec<HelperCaller<'o>> = direct
+        .iter()
+        .map(|caller| {
+            let crossed = caller.file != owner.file;
+            (*caller, crossed, Vec::new())
+        })
+        .collect();
+    for caller in direct {
+        let caller_crossed = caller.file != owner.file;
+        if !helper_owner_is_unique_top_level_function(caller, owners) {
+            // Which binding of the name a caller further up runs is not read.
+            chain.rebound_unfollowed = true;
+            continue;
+        }
+        let above = module_function_caller_chain(caller, owners);
+        chain.cut |= above.cut;
+        chain.rebound_unfollowed |= above.rebound_unfollowed;
+        for (further, crossed, via) in above.callers {
+            if std::ptr::eq(further, owner)
+                || callers
+                    .iter()
+                    .any(|(seen, _, _)| std::ptr::eq(*seen, further))
+            {
+                continue;
+            }
+            // The function walk takes a method that bare-calls `caller` and
+            // matches tests on its method name. For this owner that is left
+            // unfollowed like a direct method caller (review of #19636).
+            if !top_level_function(further) {
+                chain.rebound_unfollowed = true;
+                let name = further.qualified_name.as_str();
+                if chain.method_caller.is_none_or(|seen| name < seen) {
+                    chain.method_caller = Some(name);
+                }
+                continue;
+            }
+            let through = via
+                .into_iter()
+                .chain(std::iter::once(caller.name.clone()))
+                .collect();
+            callers.push((further, caller_crossed || crossed, through));
+        }
+    }
+    // Same-module callers first, so the cap drops a cross-module one first.
+    callers.sort_by_key(|(_, crossed, _)| *crossed);
+    if callers.len() > MAX_HELPER_CALLERS {
+        callers.truncate(MAX_HELPER_CALLERS);
+        chain.cut = true;
+    }
+    chain.callers = callers;
+    chain
+}
+
+fn class_or_module_helper_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+    by_class: Option<&DunderOwnerIndex>,
+) -> Vec<HelperOwnerCallCandidate<'a>> {
     // A method owner relates through the same-class methods that call it
     // (RIPR-SPEC-0201 slice 2), after any protocol dunder that reaches it.
     let same_class = same_class_callers::same_class_method_callers(owner, owners);
@@ -841,17 +1035,39 @@ struct CallerChain<'o> {
     cut: bool,
     /// A caller the walk did not follow because its name is bound more than
     /// once in its module. Which binding a caller of that name runs is not
-    /// read, so a test further up may still reach the owner.
+    /// read, so a test further up may still reach the owner. Also set for a
+    /// method that calls the owner through a typed receiver's attribute,
+    /// which that walk does not follow (#19633).
     rebound_unfollowed: bool,
+    /// That method, or one that bare-calls a function on the path, when
+    /// there is one: the first by qualified name. Unlike a
+    /// rebound name, the parse shows this call site, so an owner with no
+    /// related test is not read as having no test path.
+    method_caller: Option<&'o str>,
 }
 
 /// Whether the caller walk for `owner` stopped at [`MAX_HELPER_CALLER_DEPTH`]
-/// or [`MAX_HELPER_CALLERS`] with a caller left unfollowed (#18927). A test
+/// or [`MAX_HELPER_CALLERS`] with a caller left unfollowed (#18927), or found
+/// a method caller it does not follow ([`unfollowed_method_caller`]). A test
 /// may reach the owner through that caller, so an owner with no related test
 /// is not shown to have no test path.
 pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
-    helper_owner_is_unique_top_level_function(owner, owners)
-        && module_function_caller_chain(owner, owners).cut
+    (helper_owner_is_unique_top_level_function(owner, owners)
+        && module_function_caller_chain(owner, owners).cut)
+        || {
+            let chain = receiver_attribute_caller_chain(owner, owners);
+            chain.cut || chain.method_caller.is_some()
+        }
+}
+
+/// The method on a path to the method `owner` through an attribute of a
+/// typed receiver that the caller walk does not follow (#19633), when there
+/// is one: it makes that call itself or calls a function that leads to it. [`helper_caller_chain_cut`] is true then.
+pub(super) fn unfollowed_method_caller<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> Option<&'o str> {
+    receiver_attribute_caller_chain(owner, owners).method_caller
 }
 
 /// Whether the caller walk for `owner` left any caller unfollowed: at a bound
@@ -862,7 +1078,8 @@ pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner
 /// complete (review of #19080).
 pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
     if !helper_owner_is_unique_top_level_function(owner, owners) {
-        return false;
+        let chain = receiver_attribute_caller_chain(owner, owners);
+        return chain.cut || chain.rebound_unfollowed;
     }
     let chain = module_function_caller_chain(owner, owners);
     chain.cut || chain.rebound_unfollowed
@@ -944,19 +1161,20 @@ fn module_function_caller_chain<'o>(
                 .filter(|(file, name, _, _)| {
                     caller.file.as_path() == *file
                         && caller.name != *name
-                        && caller.module_callees.iter().any(|callee| callee == name)
-                        && calls_in_own_scope(
-                            caller,
-                            // A bare name reaches a top-level function of that
-                            // file, not a method that spells the same.
-                            by_file
-                                .get(file)
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|position| owners.get(*position))
-                                .find(|bound| top_level_function(bound) && bound.name == *name),
-                            name,
-                        )
+                        && ((caller.module_callees.iter().any(|callee| callee == name)
+                            && calls_in_own_scope(
+                                caller,
+                                // A bare name reaches a top-level function of
+                                // that file, not a method that spells the same.
+                                by_file
+                                    .get(file)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|position| owners.get(*position))
+                                    .find(|bound| top_level_function(bound) && bound.name == *name),
+                                name,
+                            ))
+                            || calls_through_local_alias(caller, name))
                 })
                 // The edge that never crossed a module boundary wins; among
                 // equals, the first frontier entry names the path.
@@ -1049,7 +1267,16 @@ fn module_function_caller_chain<'o>(
         callers,
         cut,
         rebound_unfollowed,
+        method_caller: None,
     }
+}
+
+/// Whether `caller` calls `name` through a local alias its own scope binds
+/// (`parse = parse_basic` then `parse(...)`, #19035), a reach edge like a bare
+/// call. A routed handler is not followed this way: the route relation reads
+/// its own awaited calls, which an alias does not show.
+fn calls_through_local_alias(caller: &PythonOwner, name: &str) -> bool {
+    caller.route_paths.is_empty() && caller.alias_callees.iter().any(|callee| callee == name)
 }
 
 /// Whether `caller` may be followed through the bare call of `name` that its
@@ -1249,6 +1476,7 @@ fn push_candidates_from_callers<'a>(
                         } else {
                             PythonRelationKind::HelperOwnerCall
                         },
+                        forwarder: None,
                     },
                     caller: if (cross_module || via_route) && caller.file != owner.file {
                         format!(
@@ -1381,10 +1609,66 @@ pub(super) fn cross_module_callers<'o>(
         .iter()
         .filter(|caller| {
             top_level_function(caller)
-                && cross_module_owner_binding(caller, owner, owners)
-                    .is_some_and(|local| caller.module_callees.iter().any(|callee| callee == local))
+                && (cross_module_owner_binding(caller, owner, owners).is_some_and(|local| {
+                    caller.module_callees.iter().any(|callee| callee == local)
+                }) || cross_module_attribute_binding(caller, owner, owners)
+                    .is_some_and(|spelled| caller.module_attribute_callees.contains(&spelled)))
         })
         .collect()
+}
+
+/// The `module.owner` spelling a function of another module calls the owner
+/// by, when its file binds the owner's module to exactly one local name
+/// (#17854): `from pkg import matrix`, `import matrix` or `import pkg.matrix
+/// as m`, where the whole dotted module is one of the owner's module paths
+/// under the provenance rules of [`import_source_module_matches_owner`]. A
+/// package re-export is not followed. No edge when another import
+/// binds the same local, when a module-level statement may rebind it, or
+/// when the caller's file defines a top-level `def` or `class` of that name.
+/// A dotted receiver (`pkg.matrix.delta(`) makes no edge.
+fn cross_module_attribute_binding(
+    caller: &PythonOwner,
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> Option<String> {
+    if caller.file == owner.file {
+        return None;
+    }
+    let modules = owner_import_modules_for(owner, &caller.file);
+    let mut bindings = caller.imports.iter().filter(|import| {
+        // The whole dotted module the import binds: `pkg.matrix` for both
+        // `from pkg import matrix` and `import pkg.matrix as m`.
+        let module = if import.source_module.is_empty() {
+            import.imported.clone()
+        } else {
+            format!("{}.{}", import.source_module, import.imported)
+        };
+        modules.contains(&module) && module_name_identifies_owner_for(owner, &module, &caller.file)
+    });
+    let import = bindings.next()?;
+    if bindings.next().is_some() {
+        return None;
+    }
+    let local = import.alias.as_str();
+    let rebound = local.contains('.')
+        || caller
+            .imports
+            .iter()
+            .filter(|other| other.alias == local)
+            .count()
+            != 1
+        || caller
+            .class_facts
+            .module_rebound_names
+            .iter()
+            .any(|name| name == "*" || name == local)
+        || owners.iter().any(|other| {
+            other.file == caller.file
+                && other.name == local
+                && other.class_path.is_empty()
+                && other.qualified_name == other.name
+        });
+    (!rebound).then(|| format!("{local}.{}", owner.name))
 }
 
 /// More functions of other modules call the owner than
@@ -1574,29 +1858,127 @@ pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Op
     }
 }
 
+/// `raised_chain` is the changed raise's builtin class and its ancestors
+/// ([`super::exception_variant::raised_builtin_chain`]), when known.
 pub(super) fn python_repair_placement(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    repair_family: &ProbeFamily,
+    raised_chain: Option<&[String]>,
 ) -> Option<PythonRepairPlacement> {
-    python_repair_placement_on(class, related_candidates, cfg!(windows))
+    let error_path = matches!(repair_family, ProbeFamily::ErrorPath);
+    repair_placement_from(
+        class,
+        related_candidates,
+        error_path.then_some(raised_chain),
+        cfg!(windows),
+    )
 }
 
 /// [`python_repair_placement`] with the host made explicit so both shell
 /// grammars are testable anywhere (#4378 pattern).
+#[cfg(test)]
 pub(super) fn python_repair_placement_on(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
     windows: bool,
 ) -> Option<PythonRepairPlacement> {
+    repair_placement_from(class, related_candidates, None, windows)
+}
+
+/// The placement producer. The target is the first runnable oracle relation,
+/// except for an error-path repair (`prefer_exception_test`, #17436). A
+/// related test with no exception assertion calls the owner on a path that
+/// does not raise, so adding an exception assertion to it cannot observe the
+/// changed raise. That repair targets the first runnable test whose exception
+/// assertion is still broad, else the first one with any exception assertion,
+/// else the first runnable relation. Selection only: it changes no relation,
+/// oracle or class.
+///
+/// `prefer_exception_test` is `Some` for an error-path repair, holding the
+/// changed raise's builtin class chain when known. An exception assertion
+/// that expects only untouched builtins outside that chain cannot catch the
+/// raise, so a `match=` added there can never observe it (#19813); it is
+/// not counted. When every exception assertion is of that kind, no existing
+/// test can be strengthened to see the change and there is no placement.
+fn repair_placement_from(
+    class: &ExposureClass,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    prefer_exception_test: Option<Option<&[String]>>,
+    windows: bool,
+) -> Option<PythonRepairPlacement> {
     if !matches!(class, ExposureClass::WeaklyExposed) {
         return None;
     }
-    let (candidate, verify_command) = related_candidates
+    let runnable: Vec<_> = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
-        .find_map(|candidate| {
+        .filter_map(|candidate| {
             verify_command_for_test_on(candidate.test, windows).map(|command| (candidate, command))
-        })?;
+        })
+        .collect();
+    // Exception assertions only; `Some(true)` when one already pins its error
+    // strongly. That pin did not credit this change, so it observes another
+    // raise (a sibling message of the same type); a test whose exception
+    // assertion is still broad is the one to strengthen first.
+    let raised_chain = prefer_exception_test.flatten();
+    let cannot_catch = |test: &PythonTest, assertion_text: &str| {
+        let Some(expected) =
+            raised_chain.and_then(|chain| expected_builtins_outside(assertion_text, chain))
+        else {
+            return false;
+        };
+        let rebinding = &test.constant_rebinding;
+        !rebinding.module_opaque
+            && expected.iter().all(|class| {
+                !rebinding.rebinds(class)
+                    && !rebinding.module_bound.contains(class)
+                    && test
+                        .imports
+                        .iter()
+                        .all(|import| import.alias != *class && import.imported != "*")
+            })
+    };
+    let exception_assertions = |test: &PythonTest| {
+        test.assertions
+            .iter()
+            .filter(|assertion| assertion.oracle_shape == PythonOracleShape::ExceptionAssertion)
+            .count()
+    };
+    let exception_pin = |test: &PythonTest| {
+        let mut exceptions = test
+            .assertions
+            .iter()
+            .filter(|assertion| assertion.oracle_shape == PythonOracleShape::ExceptionAssertion)
+            .filter(|assertion| !cannot_catch(test, &assertion.text))
+            .peekable();
+        exceptions.peek()?;
+        Some(exceptions.any(|assertion| assertion.oracle_strength == OracleStrength::Strong))
+    };
+    let selected = match prefer_exception_test {
+        Some(_) => {
+            let catching = runnable
+                .iter()
+                .position(|(candidate, _)| exception_pin(candidate.test) == Some(false))
+                .or_else(|| {
+                    runnable
+                        .iter()
+                        .position(|(candidate, _)| exception_pin(candidate.test).is_some())
+                });
+            let any_exception = runnable
+                .iter()
+                .any(|(candidate, _)| exception_assertions(candidate.test) > 0);
+            match catching {
+                Some(index) => index,
+                // #19813: every exception assertion expects a class that
+                // cannot catch the raise; none of these tests can see it.
+                None if any_exception => return None,
+                None => 0,
+            }
+        }
+        None => 0,
+    };
+    let (candidate, verify_command) = runnable.into_iter().nth(selected)?;
     let path = normalized_path(&candidate.test.file);
     // Public rows use bare names, so two classes/frameworks in one file can
     // share the same file/name identity. Carry the selected source line only
@@ -1608,6 +1990,11 @@ pub(super) fn python_repair_placement_on(
         })
         .nth(1)
         .map(|_| candidate.test.line);
+    let suggested_test_early_exit = candidate
+        .test
+        .taken_exit
+        .as_ref()
+        .map(|exit| format!("{path}:{} `if {}:`", exit.line, exit.condition));
     match candidate.test.framework {
         PythonFramework::Pytest => {
             let node = candidate.test.qualified_name.replace('.', "::");
@@ -1626,6 +2013,7 @@ pub(super) fn python_repair_placement_on(
                 verify_command,
                 verify_command_confidence: "high",
                 location_reason: "strengthen existing weak pytest relation",
+                suggested_test_early_exit,
             })
         }
         PythonFramework::Unittest => Some(PythonRepairPlacement {
@@ -1638,6 +2026,7 @@ pub(super) fn python_repair_placement_on(
             verify_command,
             verify_command_confidence: "high",
             location_reason: "strengthen existing weak unittest relation",
+            suggested_test_early_exit,
         }),
     }
 }
@@ -1668,15 +2057,7 @@ fn related_test_relation_with(
     // group instead (`cli_subcommand.rs`).
     if let Some(name) = name_anchor(owner)
         && !mentions(name)
-        && !(owner.owner_kind == Some(OwnerKind::Function)
-            && owner.nested_called_by_parent
-            && owner
-                .qualified_name
-                .rsplit_once('.')
-                .is_some_and(|(parent, _)| {
-                    nested_parent_bare_name(owner, parent).is_some_and(&mentions)
-                        || mentions(parent)
-                }))
+        && !nested_reach_root(owner).is_some_and(|root| mentions(root.name))
         && !owner
             .cli_subcommand
             .as_ref()
@@ -2108,7 +2489,7 @@ fn is_free_function(owner: &PythonOwner) -> bool {
 /// uses (#4563). A test that rebinds the parameter name in its body no longer
 /// holds the fixture value. One hop only: a fixture's own fixtures are not
 /// followed.
-fn fixture_owner_call(test: &PythonTest, owner: &PythonOwner) -> bool {
+pub(super) fn fixture_owner_call(test: &PythonTest, owner: &PythonOwner) -> bool {
     test.fixture_defs.iter().any(|def| {
         if test_body_binds_local(test, &def.name) {
             return false;
@@ -2885,21 +3266,60 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
     })
 }
 
+/// The enclosing def a test calls to run a nested function's body.
+pub(super) struct NestedReachRoot<'a> {
+    pub(super) name: &'a str,
+    /// The innermost class of a method root; `None` for a module function.
+    pub(super) class: Option<&'a str>,
+}
+
+/// The outermost enclosing def of a nested function whose every enclosing
+/// def calls the next (`nested_called_by_parent` holds along the chain,
+/// `owners_tests.rs`), so a test that calls it reaches the nested body: the
+/// module function `outer` of `outer.inner`, or the method `render` of
+/// `Box.render._name`. `None` when the owner is no nested function, the chain
+/// has an uncalled def, or a class path the qualified name does not follow
+/// (a def nested under a class nested in a function) leaves the root unknown.
+pub(super) fn nested_reach_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
+    if owner.owner_kind != Some(OwnerKind::Function)
+        || owner.qualified_name == owner.name
+        || !owner.nested_called_by_parent
+    {
+        return None;
+    }
+    let mut segments = owner.qualified_name.split('.');
+    let first = segments.next()?;
+    if owner.class_path.is_empty() {
+        return Some(NestedReachRoot {
+            name: first,
+            class: None,
+        });
+    }
+    let class = owner.class_path.rsplit('.').next()?;
+    (first == class).then_some(())?;
+    let name = segments.next()?;
+    // `Class.method.nested` at least.
+    segments.next()?;
+    Some(NestedReachRoot {
+        name,
+        class: Some(class),
+    })
+}
+
 pub(super) fn body_calls_owner(body_text: &str, owner: &PythonOwner) -> bool {
     contains_call_name(body_text, &owner.name)
         || (owner.qualified_name != owner.name
             && contains_call_name(body_text, &owner.qualified_name))
-        || (owner.owner_kind == Some(OwnerKind::Function)
-            && owner.qualified_name != owner.name
-            && owner.nested_called_by_parent
-            && owner
-                .qualified_name
-                .rsplit_once('.')
-                .is_some_and(|(parent, _)| {
-                    nested_parent_bare_name(owner, parent)
-                        .is_some_and(|parent_name| contains_call_name(body_text, parent_name))
-                        || contains_call_name(body_text, parent)
-                }))
+        || nested_reach_root(owner).is_some_and(|root| match root.class {
+            // A method root is called through a receiver (`box.render(`) or
+            // its class (`Box.render(`), never by the bare name of a
+            // same-named module function (#19074, #19075).
+            Some(class) => {
+                contains_any_attribute_call(body_text, root.name)
+                    || contains_call_name(body_text, &format!("{class}.{}", root.name))
+            }
+            None => contains_call_name(body_text, root.name),
+        })
         || (matches!(
             owner.owner_kind,
             Some(OwnerKind::Method | OwnerKind::ClassMethod)
@@ -3083,7 +3503,7 @@ pub(super) fn binding_target_for_construction(
 /// Counts direct assignments `name = ...` (whole-token target, not `==`, not an
 /// augmented assignment, not a substring of a longer identifier or an attribute
 /// like `self.name`) across the test body, so a reassigned binding is rejected.
-fn assignment_count(body_text: &str, name: &str) -> usize {
+pub(super) fn assignment_count(body_text: &str, name: &str) -> usize {
     body_text
         .lines()
         .filter(|line| {
@@ -3620,11 +4040,20 @@ fn reaches_operand_depth(
 /// (`assert rate == 0.15`), not as an argument of another call or an
 /// attribute of something else.
 pub(super) fn oracle_operand_names(text: &str, name: &str) -> bool {
+    oracle_operand_name_count(text, name) > 0
+}
+
+/// How many times [`oracle_operand_names`] finds `name` as an operand.
+pub(super) fn oracle_operand_name_count(text: &str, name: &str) -> usize {
     let Some(depth) = oracle_operand_depth(text) else {
-        return false;
+        return 0;
     };
-    !name.is_empty()
-        && text.match_indices(name).any(|(idx, _)| {
+    if name.is_empty() {
+        return 0;
+    }
+    text.match_indices(name)
+        .filter(|(idx, _)| {
+            let idx = *idx;
             let end = idx + name.len();
             !text[..idx]
                 .chars()
@@ -3634,6 +4063,7 @@ pub(super) fn oracle_operand_names(text: &str, name: &str) -> bool {
                 && !python_text_hides_code(text, idx)
                 && bracket_depth_at(text, idx) == depth
         })
+        .count()
 }
 
 /// Receivers that reach the owner's module through an import, by its full

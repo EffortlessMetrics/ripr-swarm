@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_method_replaced_by_test_no_same_stem (3)
+
+Reason:
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
+
+Command:
+`cargo xtask goldens bless python_method_replaced_by_test_no_same_stem --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -528,6 +528,10 @@ jobs:
             DOCS_ONLY=false
           fi
           echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
+      # EXPECTED_BASE is the admitted base B0: the PR base this request carried,
+      # which the helper also requires to be the first parent of tested G. It is
+      # not the declared destination base B of the PR body. Live main must
+      # contain B0; it need not still be B0 (see MERGE_FLOW history-sync).
       - name: Capture history-sync authorization and composition
         id: sync-live
         if: steps.candidate.outputs.reason == 'history_sync_admitted'
@@ -1114,7 +1118,12 @@ jobs:
     # covered_by test binaries and runs workspace Clippy, which does not fit the
     # old 20min cap. Runs 43635293436, 43635494995, 43636266395 and 43638224810
     # were all cancelled at ~20m17s with step 6 still running. Advances #14644.
-    timeout-minutes: 45
+    # 90min (#19791): 45 did not fit either. Merge-group run 50155218859 found no
+    # cache, spent 11 minutes on the Markdown contract tests and was cancelled
+    # at 45m with precommit still in its one-job Clippy step (the 16 GB runner
+    # makes precommit run cargo with CARGO_BUILD_JOBS=1), which ejected a
+    # docs-only entry with no source failure.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -1484,6 +1493,9 @@ jobs:
             false:skipped) echo "The extension e2e was not selected for the admitted head." ;;
             *) echo "::error::extension e2e selected=$SELECTED result=$E2E_RESULT for the admitted head"; exit 1 ;;
           esac
+      # The same admitted base B0 as admission, which is also the trusted bundle's
+      # commit. Main landing other work during the run is not a refusal: the helper
+      # requires B0 to be an ancestor of live main and G's parents to still be [B0,H].
       - name: Recheck history-sync authorization and composition
         id: sync-live
         if: needs.admission.outputs.reason == 'history_sync_admitted'

@@ -171,6 +171,7 @@ pub(super) fn python_unreached_arm_gap(
         observed_values,
         reason,
         chained_receiver: false,
+        no_input_runs: false,
     })
 }
 
@@ -658,7 +659,7 @@ fn is_store_slot(segment: &str, target: &str) -> bool {
 }
 
 /// Whether the brackets in `text` never close more than they open and end balanced.
-fn closes_cleanly(text: &str) -> bool {
+pub(super) fn closes_cleanly(text: &str) -> bool {
     let mut depth = 0usize;
     for byte in text.bytes() {
         match byte {
@@ -674,7 +675,7 @@ fn closes_cleanly(text: &str) -> bool {
 }
 
 /// `text` up to the first `#` outside a string.
-fn strip_comment(text: &str) -> &str {
+pub(super) fn strip_comment(text: &str) -> &str {
     let (mut quote, mut escaped) = (0u8, false);
     for (index, byte) in text.bytes().enumerate() {
         if quote != 0 {
@@ -860,6 +861,60 @@ fn default_site(
         mentions_identifier(&test.body_text, &table)
             || test.constant_rebinding.assigns_attribute(&table)
             || test.constant_rebinding.rebinds(&table)
+            // Setup the test does not name (an autouse fixture or hook in a
+            // conftest up its directory chain, module-level setup) can empty
+            // or refill the table before the call runs (#19200). The setup
+            // half only: a helper no test calls changes nothing (#19567).
+            || test.constant_rebinding.setup_reach
+            // A helper the file wires up outside any function body (a hook
+            // alias, `ids=check_ids`, a module list) may run as setup.
+            || test.constant_rebinding.helpers_wired
+            // A fixture the test requests by parameter and a decorator on the
+            // test (a wrapper, `usefixtures`) also run before its lines, and
+            // either can reach the table through another module. Only
+            // `pytest.mark.parametrize`, whose rows are read, is let through.
+            // A parameter a parametrize mark fills directly is a row value,
+            // not a fixture; one whose `indirect=` cannot be settled may be.
+            || test.fixtures.iter().any(|name| {
+                !test.direct_parametrized.contains(name)
+                    || test.unsettled_indirect.contains(name)
+            })
+            // A decorator with no dotted name is a module header effect.
+            || test.constant_rebinding.header_reach
+            || test
+                .decorators
+                .iter()
+                .any(|decorator| decorator != "pytest.mark.parametrize")
+            // A parametrize row can pass a helper the test then calls
+            // (`[_wipe]`), and the row text is not in the body: rows that are
+            // not read, or a read row naming a helper the file binds, withhold
+            // the rule (#19567 review).
+            || (test.parametrized && test.parametrize.is_none())
+            || test.parametrize.as_ref().is_some_and(|parametrize| {
+                parametrize.cases.iter().any(|case| {
+                    case.values().any(|value| {
+                        test.constant_rebinding
+                            .helper_names
+                            .iter()
+                            .any(|name| mentions_identifier(value, name))
+                    })
+                })
+            })
+            // A fixture the test requests or a helper it calls, defined in its
+            // own file, can do the same; an unread file counts as naming it.
+            || test
+                .constant_rebinding
+                .outside_test_names
+                .as_deref()
+                .is_none_or(|names| names.iter().any(|name| name == &table))
+            // A helper the file defines and the test mentions (`self.empty()`,
+            // `map(_wipe, rows)`, `HOOKS`) can also reach the table through
+            // another module without spelling it (#19567 review).
+            || test
+                .constant_rebinding
+                .helper_names
+                .iter()
+                .any(|name| mentions_identifier(&test.body_text, name))
     });
     // An owner parameter or local of the same name replaces the module table
     // inside the owner, so its keys say nothing about the lookup.
@@ -984,7 +1039,7 @@ fn split_top_level(text: &str) -> Vec<String> {
 
 /// Whether the file touches `table` other than by its definition or a
 /// `.get(` read (a subscript store, `update`, `pop`, a rebinding).
-fn table_mutated(source: &str, table: &str) -> bool {
+pub(super) fn table_mutated(source: &str, table: &str) -> bool {
     let mut definitions = 0usize;
     for line in source.lines() {
         let trimmed = line.trim_start();
@@ -1027,7 +1082,7 @@ fn table_mutated(source: &str, table: &str) -> bool {
 
 /// The literal keys of the module-level dict assigned to `table`, or None
 /// when the table is not one readable dict literal of scalar keys.
-fn literal_table_keys(source: &str, table: &str) -> Option<Vec<String>> {
+pub(super) fn literal_table_keys(source: &str, table: &str) -> Option<Vec<String>> {
     let lines: Vec<&str> = source.lines().collect();
     let start = lines.iter().position(|line| {
         leading_whitespace(line) == 0
@@ -1060,7 +1115,9 @@ fn literal_table_keys(source: &str, table: &str) -> Option<Vec<String>> {
     }
     let body: String = text[open + 1..close]
         .lines()
-        .map(|line| line.split('#').next().unwrap_or(""))
+        // A `#` inside a quoted value is not a comment: cutting there would
+        // drop every key after it on the line (#19204 review).
+        .map(strip_comment)
         .collect::<Vec<_>>()
         .join(" ");
     if body.contains(" for ") || body.trim_start().starts_with("**") {
@@ -1233,6 +1290,7 @@ pub(super) fn python_chained_receiver_gap(
             owner.name
         ),
         chained_receiver: true,
+        no_input_runs: false,
     })
 }
 

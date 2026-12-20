@@ -688,6 +688,7 @@ fn a_workspace_trait_impl_method_gets_no_unseen_reach_allowance() {
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: trait_path.to_string(),
             self_ty: "Inc".to_string(),
+            impl_generics: None,
         };
         owner
     };
@@ -774,6 +775,7 @@ fn trait_identity_follows_the_path_and_the_files_foreign_imports() {
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: trait_path.to_string(),
             self_ty: "Num".to_string(),
+            impl_generics: None,
         };
         owner
     };
@@ -874,6 +876,7 @@ fn a_trait_from_a_sibling_workspace_crate_gets_no_unseen_reach_allowance()
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: trait_path.to_string(),
             self_ty: "Take".to_string(),
+            impl_generics: None,
         };
         owner
     };
@@ -989,6 +992,7 @@ fn a_trait_under_an_ignored_member_directory_is_not_a_member_declaration()
     owner.item.container = FunctionContainer::TraitImpl {
         trait_path: "rmid::Display".to_string(),
         self_ty: "Take".to_string(),
+        impl_generics: None,
     };
     let index = || {
         let mut index = RustIndex::from_owned(OwnedRustIndex {
@@ -1204,6 +1208,7 @@ fn a_literal_before_a_foreign_import_does_not_hide_it_from_either_path() {
         owner.item.container = FunctionContainer::TraitImpl {
             trait_path: "Add".to_string(),
             self_ty: "Num".to_string(),
+            impl_generics: None,
         };
         let index = RustIndex::from_owned(OwnedRustIndex {
             files: BTreeMap::from([(
@@ -1241,6 +1246,7 @@ fn a_workspace_trait_impl_method_keeps_the_name_and_external_docs_allowances() {
     owner.item.container = FunctionContainer::TraitImpl {
         trait_path: "Step".to_string(),
         self_ty: "Inc".to_string(),
+        impl_generics: None,
     };
     let index_for = |source: &str, functions: Vec<FunctionSummary>| {
         RustIndex::from_owned(OwnedRustIndex {
@@ -2068,4 +2074,141 @@ fn test(name: &str) -> TestSummary {
         let_bindings: crate::analysis::facts::SharedFactSlice::empty(),
         generated: None,
     }
+}
+
+/// The per-probe algorithm #19543 replaced, kept as the reference for
+/// [`production_caller_walk_matches_the_per_probe_reference`].
+fn tested_through_production_caller_reference(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    if owner.name.is_empty() {
+        return false;
+    }
+    let production = || {
+        index
+            .functions()
+            .iter()
+            .filter(|function| function.source_role == FunctionSourceRole::Production)
+    };
+    let mut definitions: HashMap<&str, usize> = HashMap::new();
+    for function in production() {
+        *definitions.entry(function.name.as_str()).or_default() += 1;
+    }
+    let test_calls = |name: &str| {
+        index
+            .tests()
+            .iter()
+            .any(|test| test.calls.iter().any(|call| call.name == name))
+    };
+    let tested = |name: &str| {
+        test_calls(name)
+            || index.functions().iter().any(|function| {
+                function.source_role != FunctionSourceRole::Production
+                    && !function.name.is_empty()
+                    && function.calls.iter().any(|call| call.name == name)
+                    && test_calls(&function.name)
+            })
+    };
+    let owner_package = package_prefix(&owner.file);
+    let mut seen: BTreeSet<&str> = BTreeSet::from([owner.name.as_str()]);
+    let mut frontier: Vec<&str> = vec![owner.name.as_str()];
+    for _ in 0..PRODUCTION_CALLER_HOPS {
+        let mut next: Vec<&str> = Vec::new();
+        for function in production() {
+            let name = function.name.as_str();
+            if function.id == owner.id
+                || name.is_empty()
+                || seen.contains(name)
+                || package_prefix(&function.file) != owner_package
+                || definitions.get(name).copied().unwrap_or(0) > MAX_LINK_DEFINITIONS
+            {
+                continue;
+            }
+            if function
+                .calls
+                .iter()
+                .any(|call| frontier.contains(&call.name.as_str()))
+            {
+                seen.insert(name);
+                next.push(name);
+            }
+        }
+        if next.iter().any(|name| tested(name)) {
+            return true;
+        }
+        if next.is_empty() {
+            return false;
+        }
+        frontier = next;
+    }
+    false
+}
+
+/// #19543: the walk over per-index tables answers exactly what the per-probe
+/// algorithm did, for every function of generated two-package call graphs
+/// with repeated names (some past `MAX_LINK_DEFINITIONS`), chains longer
+/// than the hop bound, test-side helpers and cross-package callers.
+#[test]
+fn production_caller_walk_matches_the_per_probe_reference() -> Result<(), String> {
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut draw = |bound: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % bound
+    };
+    let (mut through, mut not_through) = (0usize, 0usize);
+    for _ in 0..60 {
+        let mut files: Vec<(String, String)> = Vec::new();
+        for package in ["a", "b"] {
+            let mut lib = String::new();
+            for module in 0..5 {
+                lib.push_str(&format!("pub mod m{module} {{\n"));
+                for _ in 0..(1 + draw(4)) {
+                    let name = draw(12);
+                    let calls: Vec<String> =
+                        (0..draw(3)).map(|_| format!("f{}()", draw(12))).collect();
+                    let body = if calls.is_empty() {
+                        "1".to_string()
+                    } else {
+                        calls.join(" + ")
+                    };
+                    lib.push_str(&format!("    pub fn f{name}() -> u32 {{ {body} }}\n"));
+                }
+                lib.push_str("}\n");
+            }
+            lib.push_str(&format!(
+                "#[cfg(test)]\nmod tests {{\n    fn h0() -> u32 {{ f{}() }}\n    fn h1() -> u32 {{ f{}() }}\n    #[test]\n    fn t() {{ assert!(h0() + f{}() > 0); }}\n}}\n",
+                draw(12),
+                draw(12),
+                draw(12),
+            ));
+            files.push((format!("crates/{package}/src/lib.rs"), lib));
+        }
+        files.push((
+            "crates/a/tests/t.rs".to_string(),
+            format!("#[test]\nfn t() {{ assert!(f{}() > 0); }}\n", draw(12)),
+        ));
+        let borrowed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, source)| (path.as_str(), source.as_str()))
+            .collect();
+        let index = parsed_index(&borrowed)?;
+        for owner in index.functions().iter() {
+            let expected = tested_through_production_caller_reference(owner, &index);
+            assert_eq!(
+                owner_tested_through_production_caller(owner, &index),
+                expected,
+                "owner {} in\n{files:#?}",
+                owner.id
+            );
+            if expected {
+                through += 1;
+            } else {
+                not_through += 1;
+            }
+        }
+    }
+    // Generator controls: both answers occur often enough to compare.
+    assert!(through > 50, "{through} tested-through answers");
+    assert!(not_through > 50, "{not_through} other answers");
+    Ok(())
 }
