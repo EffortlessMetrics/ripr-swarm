@@ -325,23 +325,23 @@ fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), Strin
 
 const INV: &str = "fn inv(x: u32) -> u32 { 100 - x }";
 
-/// CodeRabbit on #18364: the width rule on its own. Neither helper has a
-/// cast, so nothing but the return type separates the two rows: the `u32`
-/// helper folds to 20 and leaves the guard false, and the `u64` one is not
-/// folded under the owner's `u32` results.
+/// CodeRabbit on #18364: the width rule on its own. The helper's cast is
+/// on its own parameter, so no owner-side cast refusal applies and only the
+/// return type separates the two rows: the `u32` helper folds to 20 and
+/// leaves the guard false, and the `u64` one is not folded under the
+/// owner's `u32` results. With the return-width comparison removed from
+/// `fold_helper_call`, the second row reads weakly and this test fails.
 #[test]
 fn a_helper_whose_return_width_differs_from_the_owners_is_not_folded() -> Result<(), String> {
-    let same_width =
-        guard_lib(true, "api(80)", 0, "0").replace(INV, "fn inv(x: u32) -> u32 { x - 60 }");
-    assert!(same_width.contains("x - 60"));
+    let same_width = guard_lib(true, "api(80)", 0, "0");
     check_reading(
         "same return width",
         &same_width,
         ExposureClass::WeaklyExposed,
         "Weak",
     )?;
-    let wider = same_width.replace("-> u32 { x - 60 }", "-> u64 { 20 }");
-    assert!(wider.contains("-> u64 { 20 }"));
+    let wider = same_width.replace(INV, "fn inv(x: u32) -> u64 { 100 - x as u64 }");
+    assert_ne!(wider, same_width);
     check_reading("wider return", &wider, ExposureClass::Exposed, "Yes")
 }
 
