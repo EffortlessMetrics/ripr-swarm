@@ -3080,6 +3080,17 @@ fn only_field_reads_between(
         {
             return true;
         }
+        // #19658: the whole binding as a later argument of a formatting or
+        // assertion macro (`format!("{:?}", c)`) is taken by reference.
+        let before = window[..at].trim_end();
+        if before.ends_with(',')
+            && read_only_macro_argument(before)
+            && [",", ")", "}", "]"]
+                .iter()
+                .any(|ok| after.trim_start().starts_with(ok))
+        {
+            return true;
+        }
         let Some(rest) = after.strip_prefix(field.as_str()) else {
             return false;
         };
@@ -3111,7 +3122,8 @@ fn only_field_reads_between(
                 // only a statement end, a comparison, a shared borrow or an
                 // assertion argument is a read. A literal-indexed element
                 // on the right of `=` (`let f = o.log[0];`) is a copy: a
-                // non-`Copy` element cannot be moved out of an index.
+                // non-`Copy` element cannot be moved out of an index. A
+                // `ref` pattern (`let ref mut f = o.log[0];`) aliases it.
                 let pre = window[..at].trim_end();
                 let next = rest.trim_start();
                 let shared_borrow = pre.ends_with('&') && !pre.ends_with("&&");
@@ -3133,13 +3145,26 @@ fn only_field_reads_between(
                         && !next.starts_with(">="));
                 !pre.ends_with("ref mut")
                     && !pre.ends_with("&mut")
-                    && ((next.starts_with(';') && (indexed.is_some() || !pre.ends_with('=')))
+                    && ((next.starts_with(';')
+                        && (!pre.ends_with('=')
+                            || (indexed.is_some() && !binds_by_reference(pre))))
                         || compared
                         || ((shared_borrow || assert_argument || macro_argument)
                             && [",", ")", "}", "]"].iter().any(|ok| next.starts_with(ok))))
             }
         }
     })
+}
+
+/// Whether the statement that `pre` ends binds its right-hand side through a
+/// `ref` pattern (`let ref mut first = `), which aliases instead of copying.
+fn binds_by_reference(pre: &str) -> bool {
+    let statement = pre
+        .rfind([';', '{', '}'])
+        .map_or(pre, |end| &pre[end + 1..]);
+    statement
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .any(|word| word == "ref")
 }
 
 /// What follows a literal index `[N]` at the start of `rest`, if `rest`

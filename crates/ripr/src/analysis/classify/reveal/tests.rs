@@ -338,6 +338,8 @@ fn field_collection_read_refuses_rewrites_and_should_panic() {
         "assert_eq!(format!(\"{:?}\", o.log), format!(\"{:?}\", vec![4]));",
         "assert_eq!(o.log[0], 4);",
         "assert!(o.log[0] == 4);",
+        "let s = format!(\"{:?}\", o);",
+        "assert_eq!(format!(\"{:?}\", o), format!(\"{:?}\", Ob::new()));",
     ] {
         let lines = format!("{setup}\n    {peek}");
         assert!(confirms(Vec::new(), &lines, read), "{peek}");
@@ -348,6 +350,10 @@ fn field_collection_read_refuses_rewrites_and_should_panic() {
         "let r = &mut o.log[0]; *r = 4;",
         "o.log[0] -= 1;",
         "o.log[i] = 4;",
+        "let ref mut first = o.log[0]; *first = 4;",
+        "let (ref mut first) = o.log[0]; *first = 4;",
+        "let s = format!(\"{:?}\", consume(1, o));",
+        "let s = format!(\"{:?}\", o.reset_to(&[4]));",
     ] {
         let lines = format!("{setup}\n    {rewrite}");
         assert!(!confirms(Vec::new(), &lines, read), "{rewrite}");
@@ -9650,6 +9656,9 @@ fn macro_arguments_and_literal_indexes_are_read_in_place() {
     ] {
         assert_eq!(read_only_macro_argument(before), expected, "{before}");
     }
+    assert!(binds_by_reference("x; let ref mut first ="));
+    assert!(!binds_by_reference("let first ="));
+    assert!(!binds_by_reference("let prefix ="));
     assert_eq!(literal_index_rest("[0])"), Some(")"));
     assert_eq!(literal_index_rest("[ 12 ] = 4"), Some(" = 4"));
     assert_eq!(literal_index_rest("[i]"), None);
