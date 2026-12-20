@@ -175,6 +175,36 @@ pub(crate) fn attribute_test_build_availability(attr_text: &str) -> Option<bool>
     attribute_build_availability(attr_text, true)
 }
 
+/// Whether a `mod` declaration gate is an unevaluable plain `cfg` atom: a
+/// direct `#[cfg(..)]` whose test-build availability is [`None`], or a
+/// `#[cfg_attr(<P>, ..)]` whose `<P>` is known true in a test build and the
+/// attributes it introduces carry only an unevaluable effective `cfg` gate
+/// (for example `#[cfg_attr(all(), cfg(feature = ".."))]`).
+///
+/// `Some(true)` matches the `module_declaration_unestablished_gate` reader;
+/// `Some(false)` means no unevaluable `cfg` gate; [`None`] means provably
+/// off, malformed, an unestablished `cfg_attr` condition, or a nested or
+/// non-`cfg` introduction ripr cannot treat as that atom.
+pub(crate) fn attribute_carries_unestablished_cfg_gate(attr_text: &str) -> Option<bool> {
+    let compact: String = attr_text.chars().filter(|c| !c.is_whitespace()).collect();
+    let gated_shape = compact.starts_with("#[cfg(")
+        || compact.starts_with("#![cfg(")
+        || compact.starts_with("#[cfg_attr(")
+        || compact.starts_with("#![cfg_attr(");
+    match attribute_test_build_availability(attr_text) {
+        Some(true) => return gated_shape.then_some(false),
+        Some(false) => return None,
+        None => {}
+    }
+    if compact.starts_with("#[cfg(") || compact.starts_with("#![cfg(") {
+        return Some(true);
+    }
+    if gated_shape {
+        return cfg_attr_evaluable_unestablished_cfg_gate(attr_text);
+    }
+    None
+}
+
 /// Availability with the test atom fixed and target, feature and custom atoms unknown.
 pub(crate) fn attribute_build_availability(attr_text: &str, test: bool) -> Option<bool> {
     let tokens: Vec<_> = positioned_tokens(attr_text)?
@@ -1055,6 +1085,63 @@ fn availability_all(values: &[Option<bool>]) -> Option<bool> {
         Some(true)
     } else {
         None
+    }
+}
+
+fn attribute_envelope_body(tokens: &[Token]) -> Option<&[Token]> {
+    match tokens {
+        [
+            Token::Punct('#'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ]
+        | [
+            Token::Punct('#'),
+            Token::Punct('!'),
+            Token::Punct('['),
+            body @ ..,
+            Token::Punct(']'),
+        ] => Some(body),
+        _ => None,
+    }
+}
+
+fn cfg_attr_evaluable_unestablished_cfg_gate(attr_text: &str) -> Option<bool> {
+    let tokens: Vec<_> = positioned_tokens(attr_text)?
+        .into_iter()
+        .map(|positioned| positioned.token)
+        .collect();
+    let body = attribute_envelope_body(tokens.as_slice())?;
+    let [
+        Token::Word(name),
+        Token::Punct('('),
+        inner @ ..,
+        Token::Punct(')'),
+    ] = body
+    else {
+        return None;
+    };
+    if name != "cfg_attr" || !body_is_balanced(inner) {
+        return None;
+    }
+    let parts = availability_arguments(inner).ok()?;
+    let (condition, introduced) = parts.split_first()?;
+    if introduced.is_empty() {
+        return None;
+    }
+    if availability_predicate(condition, 0) != Ok(Some(true)) {
+        return None;
+    }
+    let introduced = introduced
+        .iter()
+        .map(|part| availability_attribute(part, 1, true))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    match availability_all(&introduced) {
+        None => Some(true),
+        Some(true) => Some(false),
+        Some(false) => None,
     }
 }
 
