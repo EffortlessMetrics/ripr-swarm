@@ -2256,7 +2256,14 @@ StaticUnknown families always pass it.
   and no relative module is imported as a namespace. A callback handed to a
   runner function (`test`, `it`, `describe`, `suite`, a hook, or a chain from
   one such as `test.each(rows)`) takes no parameter: a runner context can
-  carry the captured console output. So
+  carry the captured console output. Neither file holds a class, a named
+  function expression, or a function expression or arrow anywhere but as the
+  whole initializer of a variable or (test file only) written directly as a
+  call argument; no call goes through a parameter or a plain variable; and
+  the functions a file names do not call one another in a cycle. The owner's
+  functions call no function of the file or of a relative module at all. A
+  recursion can sit one call away from a stack overflow, and the deleted call
+  would be that call. So
   does an observed local that leaves the assertions: each of its mentions in
   the file must be its one `const` declaration or a read inside an `expect`
   or `assert` call. The same holds for a test file

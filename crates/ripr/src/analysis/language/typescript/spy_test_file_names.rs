@@ -187,6 +187,17 @@ fn names_are_known(source: &str, file: &Path, owner: bool) -> bool {
         && text_mask_agrees(source, &names.text_spans)
         && names.scopes.is_empty()
         && names.value_reads.is_disjoint(&names.call_only)
+        // A call through a parameter or a plain variable runs a function
+        // the call graph cannot name.
+        && names.called.iter().all(|name| {
+            names.call_only.contains(name)
+                || names.imported.contains(name)
+                || !names.bound_anywhere.contains(name)
+        })
+        && !names.has_call_cycle()
+        // The owner's functions call no function of the file or of a
+        // relative module at all: such a module could call back.
+        && !(owner && !names.called.is_disjoint(&names.call_only))
         && names
             .free
             .iter()
@@ -236,6 +247,18 @@ struct Names {
     scopes: Vec<Scope>,
     free: BTreeSet<String>,
     in_parameters: usize,
+    /// The next function expression is written directly as a call argument.
+    callback_argument: bool,
+    /// The named functions around the node being visited, innermost last.
+    function_names: Vec<String>,
+    /// Direct calls by name, as (calling function, callee).
+    calls: BTreeSet<(String, String)>,
+    /// Every name called directly.
+    called: BTreeSet<String>,
+    /// Every name the file binds, in any scope.
+    bound_anywhere: BTreeSet<String>,
+    /// Names bound by imports.
+    imported: BTreeSet<String>,
     /// Parser spans of text that is not code: see [`text_mask_agrees`].
     text_spans: Vec<(u32, u32, bool)>,
     /// The file holds the changed line: see [`owner_file_names_are_known`].
@@ -259,6 +282,59 @@ impl Names {
             }
             None => self.refused = true,
         }
+        self.bound_anywhere.insert(name.to_string());
+    }
+
+    /// Records a direct call of `name` from the named function around it.
+    fn call(&mut self, name: &str) {
+        self.read(name);
+        self.called.insert(name.to_string());
+        if let Some(caller) = self.function_names.last() {
+            self.calls.insert((caller.clone(), name.to_string()));
+        }
+    }
+
+    /// Visits call arguments; a function written directly as an argument is
+    /// a callback the callee runs.
+    fn call_arguments<'a>(&mut self, arguments: &[Argument<'a>]) {
+        for argument in arguments {
+            self.callback_argument = matches!(
+                argument,
+                Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+            );
+            self.visit_argument(argument);
+            self.callback_argument = false;
+        }
+    }
+
+    /// Whether this function expression or arrow sits where the file can
+    /// only run it by name or hand it straight to a callee.
+    fn function_is_held_by_name(&mut self) -> bool {
+        let named = std::mem::take(&mut self.named_initializer);
+        let callback = std::mem::take(&mut self.callback_argument);
+        named || (callback && !self.owner)
+    }
+
+    /// Whether the functions the file names can call one another in a
+    /// cycle: unbounded recursion reaches a stack depth where one more call
+    /// (the deleted one) decides whether the stack overflows.
+    fn has_call_cycle(&self) -> bool {
+        let mut reach: BTreeSet<(String, String)> = self.calls.clone();
+        loop {
+            let mut grown = reach.clone();
+            for (from, via) in &reach {
+                for (start, to) in &self.calls {
+                    if start == via {
+                        grown.insert((from.clone(), to.clone()));
+                    }
+                }
+            }
+            if grown.len() == reach.len() {
+                break;
+            }
+            reach = grown;
+        }
+        reach.iter().any(|(from, to)| from == to)
     }
 
     fn close_scope(&mut self) {
@@ -299,6 +375,7 @@ impl Names {
             self.refused = true;
         }
         self.bind(local);
+        self.imported.insert(local.to_string());
     }
 }
 
@@ -332,14 +409,10 @@ impl<'a> Visit<'a> for Names {
         if it.declare || it.body.is_none() {
             self.refused = true;
         }
-        if it.is_expression() {
-            if self.owner && !std::mem::take(&mut self.named_initializer) {
-                self.refused = true;
-            }
-            // The inner name of a function expression reads its text too.
-            if let Some(id) = &it.id {
-                self.call_only.insert(id.name.to_string());
-            }
+        // The inner name of a function expression reads its text and calls
+        // it again under a name the call graph does not follow.
+        if it.is_expression() && (!self.function_is_held_by_name() || it.id.is_some()) {
+            self.refused = true;
         }
         // The walk binds the name inside the function's own scope; a
         // declaration also binds it in the scope that holds it.
@@ -348,6 +421,10 @@ impl<'a> Visit<'a> for Names {
         {
             self.bind(id.name.as_str());
             self.call_only.insert(id.name.to_string());
+            self.function_names.push(id.name.to_string());
+            walk::walk_function(self, it, flags);
+            self.function_names.pop();
+            return;
         }
         walk::walk_function(self, it, flags);
     }
@@ -372,32 +449,16 @@ impl<'a> Visit<'a> for Names {
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        if self.owner && !std::mem::take(&mut self.named_initializer) {
+        if !self.function_is_held_by_name() {
             self.refused = true;
         }
         walk::walk_arrow_function_expression(self, it);
     }
 
-    fn visit_class(&mut self, it: &Class<'a>) {
-        // A method's text is readable through any instance.
-        if it.declare || self.owner {
-            self.refused = true;
-        }
-        if let Some(id) = &it.id {
-            self.call_only.insert(id.name.to_string());
-        }
-        // The walk binds the name before it opens the class scope; a class
-        // expression's name is visible only inside the class.
-        if it.is_expression() {
-            self.scopes.push(Scope::default());
-            walk::walk_class(self, it);
-            self.close_scope();
-        } else {
-            if let Some(id) = &it.id {
-                self.call_only.insert(id.name.to_string());
-            }
-            walk::walk_class(self, it);
-        }
+    fn visit_class(&mut self, _it: &Class<'a>) {
+        // A method's text is readable through any instance, and a method
+        // can call itself through `this` or a parameter.
+        self.refused = true;
     }
 
     fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
@@ -422,7 +483,9 @@ impl<'a> Visit<'a> for Names {
             self.call_only.insert(id.name.to_string());
             if let Some(init) = &it.init {
                 self.named_initializer = !matches!(init, Expression::ParenthesizedExpression(_));
+                self.function_names.push(id.name.to_string());
                 self.visit_expression(init);
+                self.function_names.pop();
                 self.named_initializer = false;
             }
             self.bind(id.name.as_str());
@@ -551,23 +614,20 @@ impl<'a> Visit<'a> for Names {
         }
         // A value imported from a relative module (the owner under test)
         // may only be called: `String(run)` reads its source text.
-        if let Expression::Identifier(callee) = &it.callee {
+        match &it.callee {
             // A direct callee is not a value read.
-            self.read(callee.name.as_str());
-            self.visit_arguments(&it.arguments);
-            return;
+            Expression::Identifier(callee) => self.call(callee.name.as_str()),
+            callee => self.visit_expression(callee),
         }
-        walk::walk_call_expression(self, it);
+        self.call_arguments(&it.arguments);
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
-        if let Expression::Identifier(callee) = &it.callee {
-            // A direct callee is not a value read.
-            self.read(callee.name.as_str());
-            self.visit_arguments(&it.arguments);
-            return;
+        match &it.callee {
+            Expression::Identifier(callee) => self.call(callee.name.as_str()),
+            callee => self.visit_expression(callee),
         }
-        walk::walk_new_expression(self, it);
+        self.call_arguments(&it.arguments);
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {

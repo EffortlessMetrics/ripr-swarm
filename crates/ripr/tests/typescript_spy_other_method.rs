@@ -246,6 +246,21 @@ fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
             "{line}"
         );
     }
+    // A recursive owner can sit one call away from a stack overflow, and
+    // the logged call is that call. Owner functions call no local function.
+    for body in [
+        "if (n > 0) {\n    process(n - 1);\n  }\n  ",
+        "helper();\n  ",
+    ] {
+        let old = format!(
+            "export function process(n: number): number {{\n  {body}console.log('x');\n  return n * 2;\n}}\nfunction helper(): void {{}}\n"
+        );
+        assert_eq!(
+            class_in(&old, "console.log('x');", &test)?,
+            "exposed",
+            "{body}"
+        );
+    }
     // An async owner can absorb a stack overflow and report its depth.
     let old = "export async function process(n: number): Promise<number> {\n  console.log('x');\n  return n * 2;\n}\n";
     assert_eq!(class_in(old, "console.log('x');", &test)?, "exposed");
@@ -598,6 +613,11 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "const q = {} / (keep(1)) / 1;",
         // A handler or a two-callback `then` absorbs what the owner throws.
         "try { fwd(); } catch { keep(1); }",
+        // Functions that call each other in a cycle, a call through a
+        // parameter, and a function held by an object.
+        "}); function down(): void { up(); } function up(): void { down(); } afterEach(() => {",
+        "}); function apply(f: any): void { f(); } afterEach(() => {",
+        "const holder = { go: () => 1 }; keep(holder);",
         "keep(String(process));",
         "const again = process; keep(again);",
         // A name the scan would take for bound while it reads a global.
