@@ -2123,15 +2123,19 @@ pub(super) const DYNAMIC_LOOKUPS: &[&str] = &[
     "exec",
     "f_globals",
     "f_locals",
+    "get_objects",
+    "get_referrers",
     "getattr",
     "getmembers",
     "getmodule",
     "globals",
     "import_module",
+    "importorskip",
     "locals",
     "methodcaller",
     "modules",
     "reload",
+    "stack",
     "vars",
 ];
 
@@ -2181,10 +2185,13 @@ fn test_may_use_local_name(
 /// leading underscore, then some suffix that starts with two underscores and
 /// is a local name. The class part is not checked, so this only over-matches.
 fn mangled_local(word: &str, local: &BTreeSet<String>) -> bool {
+    // Every offset is tried: a class name may itself end in an underscore
+    // (`_TestShop___probe` for `__probe` of `TestShop_`).
     word.starts_with('_')
-        && word
-            .match_indices("__")
-            .any(|(at, _)| at > 0 && local.contains(&word[at..]))
+        && (1..word.len()).any(|at| {
+            word.get(at..)
+                .is_some_and(|tail| tail.starts_with("__") && local.contains(tail))
+        })
 }
 
 /// Where one function sits in its file: its byte range from `def` (or

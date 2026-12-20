@@ -134,6 +134,11 @@ fn any_route_to_a_local_definition_keeps_the_helper_reach() -> Result<(), String
     let private = format!("{IMPORT}{private}");
     assert!(reach_of(&private, "test_a")?);
     assert!(!reach_of(&private, "test_b")?);
+    // The class name may end in an underscore, so the private name starts
+    // inside a longer run of underscores.
+    let private = private.replace("TestShop", "TestShop_");
+    assert!(reach_of(&private, "test_a")?);
+    assert!(!reach_of(&private, "test_b")?);
     Ok(())
 }
 
