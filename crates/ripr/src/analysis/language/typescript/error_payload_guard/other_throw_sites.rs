@@ -159,14 +159,34 @@ fn control_header_shares_call_line(body_chars: &[char], open_paren: usize) -> bo
         .position(|c| *c == '\n')
         .map_or(body_chars.len(), |at| open_paren + at);
     let line = &body_chars[line_start..line_end];
-    for keyword in ["if", "else", "while", "for"] {
+    for keyword in ["if", "else", "while", "for", "do"] {
         let mut search = 0usize;
         while search < line.len() {
             let Some(kw_at) = find_word_start(line, keyword, search) else {
                 break;
             };
             let abs_kw = line_start + kw_at;
-            let header_open = skip_ws(body_chars, abs_kw + keyword.len());
+            let after_kw = skip_ws(body_chars, abs_kw + keyword.len());
+            if matches!(keyword, "else" | "do") {
+                let arm_start = if keyword == "else"
+                    && word_at(body_chars, after_kw, "if")
+                    && body_chars.get(skip_ws(body_chars, after_kw + 2)) == Some(&'(')
+                {
+                    let if_open = skip_ws(body_chars, after_kw + 2);
+                    let Some(if_close) = matching_close_paren(body_chars, if_open) else {
+                        break;
+                    };
+                    skip_ws(body_chars, if_close + 1)
+                } else {
+                    after_kw
+                };
+                if open_paren > arm_start && body_chars.get(arm_start) != Some(&'{') {
+                    return true;
+                }
+                search = kw_at + keyword.len();
+                continue;
+            }
+            let header_open = after_kw;
             if body_chars.get(header_open) != Some(&'(') {
                 search = kw_at + keyword.len();
                 continue;
@@ -183,9 +203,13 @@ fn control_header_shares_call_line(body_chars: &[char], open_paren: usize) -> bo
     false
 }
 
+fn word_at(chars: &[char], at: usize, word: &str) -> bool {
+    find_word_start(chars, word, at) == Some(at)
+}
+
 fn inside_braced_control_arm(body_chars: &[char], open_paren: usize) -> bool {
     let mut depth = 0i32;
-    let mut control_depth = 0i32;
+    let mut control_depths = Vec::<i32>::new();
     for (index, ch) in body_chars.iter().enumerate() {
         if index >= open_paren {
             break;
@@ -194,19 +218,22 @@ fn inside_braced_control_arm(body_chars: &[char], open_paren: usize) -> bool {
             '{' => {
                 depth += 1;
                 if brace_opens_control_arm(body_chars, index) {
-                    control_depth = depth;
+                    control_depths.push(depth);
                 }
             }
             '}' => {
-                if depth == control_depth {
-                    control_depth = 0;
+                if control_depths
+                    .last()
+                    .is_some_and(|control| *control == depth)
+                {
+                    control_depths.pop();
                 }
                 depth -= 1;
             }
             _ => {}
         }
     }
-    control_depth > 0
+    !control_depths.is_empty()
 }
 
 fn brace_opens_control_arm(body_chars: &[char], brace_at: usize) -> bool {
