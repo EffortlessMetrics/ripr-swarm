@@ -7947,6 +7947,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             .zip(method_return_proof)
             .map(|(index, proof)| MethodReturnReceiver {
                 index,
+                test,
                 proof: Some(proof),
             })
     } else {
@@ -8616,6 +8617,9 @@ pub(super) type MethodReturnReceiverProof = String;
 #[derive(Clone, Copy)]
 struct MethodReturnReceiver<'a> {
     index: &'a RustIndex,
+    /// The test whose call is read: a trait factory counts only when its
+    /// trait is established in scope there.
+    test: &'a TestSummary,
     proof: Option<&'a std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
 }
 
@@ -9117,7 +9121,16 @@ fn indexed_method_receiver_types(
                     && trait_path.split_whitespace().collect::<String>() == spelling.as_str()
                     && let Some(ty) = concrete_method_receiver_type(self_ty)
                 {
-                    types.insert(ty);
+                    // The impl supplies the default to its type only in a
+                    // build that compiles it: one removed in every build is
+                    // no implementor, and a conditional one is not read.
+                    match indexed_factory_availability(other, index) {
+                        FactoryAvailability::Available => {
+                            types.insert(ty);
+                        }
+                        FactoryAvailability::Unavailable => {}
+                        FactoryAvailability::Unknown => return None,
+                    }
                 }
             }
             Some(types)
@@ -9398,27 +9411,6 @@ fn method_return_initializer_names_type(
     let by_value = receiver_ranked
         .iter()
         .any(|(_, mode)| *mode == FactoryReceiverMode::Value);
-    let inherent = |function: &FunctionSummary| {
-        matches!(function.item.container, FunctionContainer::Inherent { .. })
-    };
-    // A by-value trait factory outranks an autoref candidate only when the
-    // trait is in scope at the call and its impl for this receiver is compiled.
-    // Neither is established here (implementor rows are counted without their
-    // own cfg or the call site's imports), and when either fails Rust calls
-    // the autoref factory, whose return can be a different type. Refuse the
-    // displacement rather than credit a method on a return the test may
-    // never get. An inherent by-value factory needs neither: its own
-    // availability was read above.
-    if by_value
-        && receiver_ranked
-            .iter()
-            .any(|(_, mode)| *mode != FactoryReceiverMode::Value)
-        && !receiver_ranked
-            .iter()
-            .any(|(function, mode)| *mode == FactoryReceiverMode::Value && inherent(function))
-    {
-        return false;
-    }
     let mut applicable: Vec<&FunctionSummary> = if by_value {
         receiver_ranked
             .iter()
@@ -9467,6 +9459,56 @@ fn method_return_initializer_names_type(
     let [selected] = without_defaults.as_slice() else {
         return false;
     };
+    let selected_trait = match &selected.item.container {
+        FunctionContainer::Trait { trait_name } => Some(impl_trait_name_from_path(trait_name)),
+        FunctionContainer::TraitImpl { trait_path, .. } => {
+            Some(impl_trait_name_from_path(trait_path))
+        }
+        _ => None,
+    };
+    // A trait method is a candidate only where its trait is in scope. When it
+    // is not, rustc takes whichever other `name` the call can reach (an
+    // inherent autoref method, a blanket or prelude trait), whose return is
+    // another type.
+    if let Some(owner_trait) = selected_trait
+        && !factory_trait_in_scope(context.index, context.test, owner_trait)
+    {
+        return false;
+    }
+    // A blanket impl's row names a type parameter, so it was never ranked
+    // against the receiver, yet its method applies to every type. A by-value
+    // factory is probed before any such rival that matters; an autoref one
+    // is not when the rival takes `self` by value or its receiver is
+    // unreadable. An empty blanket impl that relies on its trait's default
+    // writes no row and is not read here.
+    let selected_by_value = receiver_ranked
+        .iter()
+        .any(|(function, mode)| function.id == selected.id && *mode == FactoryReceiverMode::Value);
+    if !selected_by_value
+        && methods.iter().any(|(function, _)| {
+            let unranked_everywhere = match &function.item.container {
+                FunctionContainer::TraitImpl {
+                    trait_path,
+                    impl_generics,
+                    ..
+                } => {
+                    impl_generics.is_some()
+                        && Some(impl_trait_name_from_path(trait_path)) != selected_trait
+                }
+                _ => false,
+            };
+            unranked_everywhere
+                && !receiver_ranked
+                    .iter()
+                    .any(|(ranked, _)| ranked.id == function.id)
+                && !matches!(
+                    indexed_factory_receiver_mode(function, context.index),
+                    Some(FactoryReceiverMode::Ref | FactoryReceiverMode::RefMut)
+                )
+        })
+    {
+        return false;
+    }
     let Some(returned) = declared_return_type(selected, context.index, impl_type) else {
         return false;
     };
@@ -9484,6 +9526,79 @@ fn method_return_initializer_names_type(
         *proof.borrow_mut() = Some(returned_type);
     }
     true
+}
+
+/// Whether the trait named `trait_leaf` is established in scope at the test's
+/// call: the test's function, or an item list around it, declares the trait
+/// or names it in a `use`, with `use super::*;` followed one item list up
+/// inside the same file. Any other glob, a parent in another file and an
+/// import rooted outside the workspace are not read and leave it
+/// unestablished.
+fn factory_trait_in_scope(index: &RustIndex, test: &TestSummary, trait_leaf: &str) -> bool {
+    let bare = |text: &str| text.trim_start_matches("r#") == trait_leaf.trim_start_matches("r#");
+    let names_trait = |item: &ast::Use| {
+        item.syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .any(|tree| {
+                tree.use_tree_list().is_none()
+                    && tree.star_token().is_none()
+                    && tree
+                        .path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| bare(&name.text()))
+            })
+    };
+    if file_imports_name_from_external_crate(index, &test.file, trait_leaf) {
+        return false;
+    }
+    let Ok(Some(function)) = parent_tuple_import::test_function_node(index, test) else {
+        return false;
+    };
+    if function
+        .syntax()
+        .descendants()
+        .filter_map(ast::Use::cast)
+        .any(|item| names_trait(&item))
+    {
+        return true;
+    }
+    let mut scope = function.syntax().parent();
+    while let Some(node) = scope {
+        let file_root = ast::SourceFile::can_cast(node.kind());
+        if !file_root && !ast::ItemList::can_cast(node.kind()) {
+            scope = node.parent();
+            continue;
+        }
+        let mut parent_glob = false;
+        for child in node.children() {
+            if ast::Trait::cast(child.clone())
+                .and_then(|declared| declared.name())
+                .is_some_and(|name| bare(&name.text()))
+            {
+                return true;
+            }
+            if let Some(item) = ast::Use::cast(child) {
+                if names_trait(&item) {
+                    return true;
+                }
+                let compact: String = item
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect();
+                parent_glob |= compact == "usesuper::*;";
+            }
+        }
+        if file_root || !parent_glob {
+            return false;
+        }
+        // The item list's module, then the item list or file that holds it.
+        scope = node.parent().and_then(|module| module.parent());
+    }
+    false
 }
 
 /// Whether a `use` imports `name` or a glob, which may shadow a same-spelled

@@ -1116,19 +1116,16 @@ fn a_borrowed_factory_receiver_is_not_the_owned_value() -> Result<(), String> {
     Ok(())
 }
 
-/// Rust probes a by-value receiver before an autorefd one, so an inherent
-/// `&self` factory does not displace a `self` trait factory that is callable.
-/// Whether it is callable (trait in scope at the call, impl compiled) is not
-/// established here, and otherwise the inherent factory runs and returns a
-/// different type, so that shape is withheld. A same-priority inherent
-/// factory still wins.
+/// Rust probes a by-value receiver before an autorefd one. An inherent
+/// `&self` factory therefore does not displace a `self` trait factory, while
+/// a same-priority inherent factory still wins.
 #[test]
 fn method_return_factory_resolution_respects_receiver_priority() -> Result<(), String> {
     let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.write_all(b\"hi\");";
     let autoref_inherent = format!(
         "{WRITER}impl BytesMut {{\n    pub fn writer(&self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n"
     );
-    assert!(!direct(&autoref_inherent, WRITER_WRITE_ALL, body)?);
+    assert!(direct(&autoref_inherent, WRITER_WRITE_ALL, body)?);
 
     let by_value_inherent = format!(
         "{WRITER}impl BytesMut {{\n    pub fn writer(self) -> Limit {{ Limit {{ left: 0 }} }}\n}}\n"
@@ -1140,18 +1137,27 @@ fn method_return_factory_resolution_respects_receiver_priority() -> Result<(), S
 /// Review probes on #19557 (threads 4905667473 and 4905667545), checked there
 /// against `cargo test`: `BytesMut` has an inherent `writer(&self) -> Limit`
 /// beside the trait's by-value `writer(self) -> Writer<Self>`. With the
-/// trait's impl removed in every build, or the trait not imported at the
+/// trait's impl removed in every build, or the trait not in scope at the
 /// call, rustc runs the inherent factory and `Limit::store_all`; the test
-/// never calls `Writer<BytesMut>::store_all`. The callable twin differs only
-/// in facts this resolver does not read, so every row with the inherent
-/// factory is withheld, and each row's twin without it keeps the typed read.
+/// never calls `Writer<BytesMut>::store_all`. Each withheld row has a twin
+/// that differs only in the fact the resolver must read, and stays credited.
 #[test]
-fn a_by_value_trait_factory_does_not_displace_an_autoref_inherent_one() -> Result<(), String> {
+fn a_trait_factory_needs_its_impl_compiled_and_its_trait_in_scope() -> Result<(), String> {
     let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.store_all(b\"hi\");";
-    let root = concrete_store_all_fixture();
+    let inherent = "impl BytesMut {\n    pub fn writer(&self) -> Limit { Limit { left: 0 } }\n}\n\
+        impl StoreAll for Limit {\n    fn store_all(&mut self, src: &[u8]) { let _ = src; }\n}\n";
+    let root = format!("{}{inherent}", concrete_store_all_fixture());
+    assert!(direct(&root, CONCRETE_STORE_OWNER, body)?);
+
     let bufmut_impl = "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n";
-    let disabled_impl = root.replacen(bufmut_impl, &format!("#[cfg(any())]\n{bufmut_impl}"), 1);
-    assert_ne!(disabled_impl, root);
+    for gate in ["#[cfg(any())]\n", "#[cfg(feature = \"buf\")]\n"] {
+        let gated = root.replacen(bufmut_impl, &format!("{gate}{bufmut_impl}"), 1);
+        assert_ne!(gated, root);
+        assert!(!direct(&gated, CONCRETE_STORE_OWNER, body)?, "{gate}");
+    }
+
+    // The trait and its impl live in a module; the root names the trait only
+    // by path, so `use super::*` in the test module does not bring it in.
     let trait_decl = "pub trait BufMut {\nfn advance_mut(&mut self, cnt: usize);\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n}\n";
     let moved = root
         .replacen(trait_decl, "", 1)
@@ -1160,38 +1166,56 @@ fn a_by_value_trait_factory_does_not_displace_an_autoref_inherent_one() -> Resul
         moved.len() + trait_decl.len() + bufmut_impl.len(),
         root.len()
     );
-    let in_module = format!(
-        "pub mod extension {{\nuse super::{{BytesMut, Writer}};\n{trait_decl}{bufmut_impl}}}\n\
-         use extension::BufMut;\n{moved}"
+    let by_path = moved.replace("BufMut", "extension::BufMut");
+    let out_of_scope = format!(
+        "pub mod extension {{\nuse super::{{BytesMut, Writer}};\n{trait_decl}{bufmut_impl}}}\n{by_path}"
     );
-    let inherent = "impl BytesMut {\n    pub fn writer(&self) -> Limit { Limit { left: 0 } }\n}\n\
-        impl StoreAll for Limit {\n    fn store_all(&mut self, src: &[u8]) { let _ = src; }\n}\n";
-    // Withheld with the inherent factory present, whatever makes the trait
-    // factory callable or not.
-    for (row, production) in [
-        ("trait at the crate root", &root),
-        ("impl removed in every build", &disabled_impl),
-        ("trait declared in a module", &in_module),
-    ] {
-        assert!(
-            !direct(
-                &format!("{production}{inherent}"),
-                CONCRETE_STORE_OWNER,
-                body
-            )?,
-            "{row}: the by-value trait factory must not displace the inherent one"
-        );
-    }
-    // Without the inherent factory nothing competes for the call, so the
-    // refusals above are this rule's and not a broken fixture.
+    assert!(!direct(&out_of_scope, CONCRETE_STORE_OWNER, body)?);
+    let imported = format!("use extension::BufMut;\n{out_of_scope}");
+    assert!(direct(&imported, CONCRETE_STORE_OWNER, body)?);
+    Ok(())
+}
+
+/// Second review hold on #19557: the autoref rival is a blanket impl, whose
+/// row names a type parameter and is never ranked against the receiver.
+/// With the by-value trait factory's impl removed in every build, rustc runs
+/// `Alt::writer(&self)`. A blanket by-value rival beside an inherent `&self`
+/// factory is withheld too: the blanket method is probed first.
+#[test]
+fn a_blanket_impl_rival_does_not_leave_a_factory_credited() -> Result<(), String> {
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.store_all(b\"hi\");";
+    let limit_store =
+        "impl StoreAll for Limit {\n    fn store_all(&mut self, src: &[u8]) { let _ = src; }\n}\n";
+    let alt = "pub trait Alt {\n    fn writer(&self) -> Limit;\n}\n\
+        impl<T> Alt for T {\n    fn writer(&self) -> Limit { Limit { left: 0 } }\n}\n";
+    let root = format!("{}{limit_store}{alt}", concrete_store_all_fixture());
+    // Compiled and in scope, the by-value trait factory is probed before the
+    // blanket autoref one.
     assert!(direct(&root, CONCRETE_STORE_OWNER, body)?);
-    assert!(direct(
-        &format!(
-            "{root}impl StoreAll for Limit {{\n    fn store_all(&mut self, src: &[u8]) {{ let _ = src; }}\n}}\n"
-        ),
-        CONCRETE_STORE_OWNER,
-        body
-    )?);
+    let bufmut_impl = "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n";
+    let disabled = root.replacen(bufmut_impl, &format!("#[cfg(any())]\n{bufmut_impl}"), 1);
+    assert_ne!(disabled, root);
+    assert!(!direct(&disabled, CONCRETE_STORE_OWNER, body)?);
+
+    // An inherent `&self` factory returning the writer, beside a blanket
+    // by-value `writer` returning `Limit`.
+    let inherent_writer = disabled.replacen(
+        "pub fn new() -> BytesMut { BytesMut { len: 0, cap: 8 } }\n",
+        "pub fn new() -> BytesMut { BytesMut { len: 0, cap: 8 } }\n\
+         pub fn writer(&self) -> Writer<BytesMut> { Writer { buf: BytesMut::new() } }\n",
+        1,
+    );
+    assert_ne!(inherent_writer, disabled);
+    let without_rival = inherent_writer.replacen(alt, "", 1);
+    assert_ne!(without_rival, inherent_writer);
+    assert!(direct(&without_rival, CONCRETE_STORE_OWNER, body)?);
+    let by_value_rival = inherent_writer.replacen(
+        "fn writer(&self) -> Limit { Limit { left: 0 } }",
+        "fn writer(self) -> Limit { Limit { left: 0 } }",
+        1,
+    );
+    assert_ne!(by_value_rival, inherent_writer);
+    assert!(!direct(&by_value_rival, CONCRETE_STORE_OWNER, body)?);
     Ok(())
 }
 
