@@ -314,3 +314,57 @@ fn error_path_class_is_independent_of_assertion_source_order() -> Result<(), Str
     }
     Ok(())
 }
+
+const TARGET_TOTAL_DIFF: &str = "diff --git a/src/rules.py b/src/rules.py\nindex 1111111..2222222 100644\n--- a/src/rules.py\n+++ b/src/rules.py\n@@ -1,3 +1,3 @@\n class Target:\n     def total(self, count):\n-        return count\n+        return count + 1\n";
+
+fn declared_receiver_check(label: &str, receiver: &str) -> Result<PythonCheck, String> {
+    let test = format!(
+        "from src.rules import Target\n\n\nclass Rival:\n    def total(self, count):\n        return count\n\n\ndef make_target():\n    return Target()\n\n\ndef test_declared():\n    subject: Target = {receiver}\n    assert subject.total(1) > 0\n"
+    );
+    check_python(
+        label,
+        &[
+            ("src/__init__.py", ""),
+            (
+                "src/rules.py",
+                "class Target:\n    def total(self, count):\n        return count + 1\n",
+            ),
+            ("tests/__init__.py", ""),
+            ("tests/test_rules.py", &test),
+        ],
+        TARGET_TOTAL_DIFF,
+    )
+}
+
+/// #11058, #18811: a declared receiver (`subject: Target = make_target()`) may
+/// start a repair at its test, while the same declaration over a different
+/// class's construction names no test at all. Neither changes the class.
+#[test]
+fn declared_method_receiver_starts_a_repair_only_when_it_is_the_owner_class() -> Result<(), String>
+{
+    let declared = declared_receiver_check("declared-receiver", "make_target()")?;
+    let finding = declared.only_finding()?;
+    if str_field(finding, "classification") != Some("weakly_exposed") {
+        return Err(format!("expected a weakly exposed finding: {finding}"));
+    }
+    let name = finding
+        .get("python_repair_card")
+        .and_then(|card| card.get("suggested_location"))
+        .and_then(|location| location.get("test_name"))
+        .and_then(Value::as_str);
+    if name != Some("test_declared") {
+        return Err(format!(
+            "the declared receiver must place the repair at its test: {finding}"
+        ));
+    }
+    let rival = declared_receiver_check("declared-receiver-rival", "Rival()")?;
+    let finding = rival.only_finding()?;
+    if str_field(finding, "classification") != Some("weakly_exposed")
+        || finding.get("python_repair_card").is_some()
+    {
+        return Err(format!(
+            "a declaration over another class's construction must get no card: {finding}"
+        ));
+    }
+    Ok(())
+}

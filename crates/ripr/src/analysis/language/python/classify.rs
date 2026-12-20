@@ -991,8 +991,12 @@ fn classify_change_for_owner_inner<'a>(
                 .then(|| names_changed_attribute(test))
         },
     );
-    // Match the same first runnable relation the repair-placement producer
-    // selects. Strong credit elsewhere already closes the finding.
+    // Match the first runnable relation by oracle and verify command, as the
+    // repair-placement producer does before its own filters. The method-owner
+    // receiver filter (`repair_placement_from`, #11058) is not applied here:
+    // this read only picks the module-constant sink a weak read names, and a
+    // test it picks may still get no repair target. Strong credit elsewhere
+    // already closes the finding.
     let module_read = module_value
         .is_empty()
         .then(|| {

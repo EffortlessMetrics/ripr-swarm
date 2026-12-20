@@ -4,6 +4,7 @@ use super::super::{PythonOwner, PythonTest};
 use super::{
     PythonRelatedCandidate, PythonRelationKind, TestLookup, apply_class_facts,
     python_repair_placement_on, strong_test_calls_owner_method_on_bound_receiver,
+    test_calls_method_on_bound_receiver,
 };
 use crate::domain::{ExposureClass, OracleKind, OracleStrength, RelatedTest, RelatedTestRole};
 use std::path::Path;
@@ -747,5 +748,121 @@ fn a_foreign_write_or_fixture_substitution_gets_no_card() -> Result<(), String> 
             "fixture substitution, {label}: no repair card"
         );
     }
+    Ok(())
+}
+
+/// Which classes of `source` record a `make` classmethod as a total instance
+/// factory (#18811), read from each class's `total` method owner.
+fn total_factories_by_class(source: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    let mut owners = extract_owners(Path::new("rules.py"), source);
+    apply_class_facts(&mut owners);
+    Ok(owners
+        .iter()
+        .filter(|owner| owner.name == "total")
+        .map(|owner| {
+            (
+                owner.class_path.clone(),
+                owner.class_facts.total_instance_factories.to_vec(),
+            )
+        })
+        .collect())
+}
+
+/// `constructs_own_class_on_every_path` is read only by the repair-placement
+/// receiver: a classmethod is a total factory only when it is the one plain
+/// `@classmethod` definition, its body ends in a top-level `return`, and every
+/// return is `cls(...)`. Every other shape is rejected, including the
+/// conservative ones a human would accept (`if`/`else` both returning).
+#[test]
+fn a_classmethod_is_a_total_factory_only_on_the_plain_trailing_return_shape() -> Result<(), String>
+{
+    let classes = [
+        (
+            "Plain",
+            "    @classmethod\n    def make(cls, base):\n        return cls(base)\n",
+        ),
+        (
+            "IfElse",
+            "    @classmethod\n    def make(cls, base):\n        if base:\n            return cls(base)\n        else:\n            return cls(0)\n",
+        ),
+        (
+            "Raises",
+            "    @classmethod\n    def make(cls, base):\n        if base:\n            return cls(base)\n        raise ValueError(base)\n",
+        ),
+        (
+            "NestedDef",
+            "    @classmethod\n    def make(cls, base):\n        if base:\n            return cls(base)\n\n        def helper():\n            return cls(0)\n",
+        ),
+        (
+            "Asynchronous",
+            "    @classmethod\n    async def make(cls, base):\n        return cls(base)\n",
+        ),
+        (
+            "Yields",
+            "    @classmethod\n    def make(cls, base):\n        yield cls(base)\n        return cls(base)\n",
+        ),
+        (
+            "Decorated",
+            "    @classmethod\n    @wrapper\n    def make(cls, base):\n        return cls(base)\n",
+        ),
+        (
+            "Duplicate",
+            "    @classmethod\n    def make(cls, base):\n        return cls(base)\n\n    @classmethod\n    def make(cls, base):\n        return cls(base)\n",
+        ),
+        (
+            "Rebound",
+            "    @classmethod\n    def make(cls, base):\n        cls = Plain\n        return cls(base)\n",
+        ),
+    ];
+    let source: String = classes
+        .iter()
+        .map(|(name, make)| {
+            format!("class {name}:\n{make}\n    def total(self, n):\n        return n\n\n\n")
+        })
+        .collect();
+    let factories = total_factories_by_class(&source)?;
+    assert_eq!(factories.len(), classes.len(), "{factories:?}");
+    for (class, made) in &factories {
+        if class == "Plain" {
+            assert_eq!(made.as_slice(), ["make".to_string()], "control: {class}");
+        } else {
+            assert!(
+                made.is_empty(),
+                "{class} must not be a total factory: {made:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The `module_rebinds` guard of `test_calls_method_on_bound_receiver` is not
+/// dead: a module-qualified class local (`rules.Target`) is built from an
+/// `import rules` that `owner_class_locals` does not itself check against a
+/// module-level `rules = other`. The same test with the import untouched is
+/// bound.
+#[test]
+fn a_rebound_module_qualifier_is_not_a_bound_receiver() -> Result<(), String> {
+    let owners = owners()?;
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Target.total")
+        .ok_or("missing Target.total")?;
+    let body = "def test_it():\n    assert rules.Target().total(1)\n";
+    let bound = |prefix: &str| -> Result<(bool, bool), String> {
+        let tests = extract_tests(Path::new("tests/test_rules.py"), &format!("{prefix}{body}"));
+        let [test] = tests.as_slice() else {
+            return Err(format!("expected one test, parsed {}", tests.len()));
+        };
+        Ok((
+            !super::owner_class_locals(test, owner, "Target").is_empty(),
+            test_calls_method_on_bound_receiver(test, owner, "Target", "total"),
+        ))
+    };
+    assert_eq!(bound("import rules\n\n\n")?, (true, true), "control");
+    assert_eq!(
+        bound("import rules\nrules = other\n\n\n")?,
+        (true, false),
+        "the class local survives `owner_class_locals`; only the guard refuses"
+    );
     Ok(())
 }

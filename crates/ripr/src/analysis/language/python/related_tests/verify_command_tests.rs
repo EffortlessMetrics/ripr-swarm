@@ -560,3 +560,93 @@ fn method_placement_requires_a_call_on_the_changed_owner() -> Result<(), String>
     );
     Ok(())
 }
+
+const BOUND_AND_UNBOUND_ERROR_TESTS: &str = "import pytest\nfrom rival import Target as Other\nfrom rules import Target as Local\n\n\ndef test_unbound_value_error():\n    with pytest.raises(ValueError):\n        Other().total(8)\n\n\ndef test_unbound_index_error():\n    with pytest.raises(IndexError):\n        Other().total(8)\n\n\ndef test_bound_plain():\n    subject = Local()\n    assert subject.total(8)\n\n\ndef test_bound_index_error():\n    subject = Local()\n    with pytest.raises(IndexError):\n        subject.total(8)\n";
+
+fn method_error_placement(
+    names: &[&str],
+    raised: Option<&[String]>,
+) -> Result<Option<String>, String> {
+    use super::super::owners_tests::extract_owners;
+    let owners = extract_owners(
+        Path::new("rules.py"),
+        "class Target:\n    def total(self, n):\n        raise ValueError(n)\n",
+    );
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "Target.total")
+        .ok_or("missing Target.total")?;
+    let tests = extract_tests(
+        Path::new("tests/test_rules.py"),
+        BOUND_AND_UNBOUND_ERROR_TESTS,
+    );
+    let mut candidates = Vec::new();
+    for name in names {
+        let test = tests
+            .iter()
+            .find(|test| test.name == *name)
+            .ok_or_else(|| format!("missing test {name}"))?;
+        candidates.push(PythonRelatedCandidate {
+            test,
+            relation: PythonRelationKind::SyntacticCall,
+            forwarder: None,
+        });
+    }
+    Ok(python_repair_placement(
+        &ExposureClass::WeaklyExposed,
+        Some(owner),
+        &candidates,
+        &ProbeFamily::ErrorPath,
+        raised,
+    )
+    .map(|placement| placement.suggested_test_name))
+}
+
+#[test]
+fn error_path_selection_composes_with_the_bound_receiver_filter() -> Result<(), String> {
+    // #11058, #18811, #19813. The receiver filter runs before error-path
+    // selection: a test that does not call the owner's method on the owner's
+    // class is not evidence either way, so it neither wins nor vetoes.
+    let value_error: Vec<String> = ["ValueError", "Exception", "BaseException"]
+        .map(String::from)
+        .to_vec();
+    // (a) An exception test on an unbound receiver (`Other` is another
+    // class) does not pre-empt the bound test, although error-path selection
+    // alone prefers exception tests.
+    assert_eq!(
+        method_error_placement(&["test_unbound_value_error", "test_bound_plain"], None)?,
+        Some("test_bound_plain".to_string())
+    );
+    assert_eq!(
+        method_error_placement(
+            &["test_unbound_value_error", "test_bound_plain"],
+            Some(&value_error)
+        )?,
+        Some("test_bound_plain".to_string())
+    );
+    // Control: the unbound exception test alone has no route at all.
+    assert_eq!(
+        method_error_placement(&["test_unbound_value_error"], Some(&value_error))?,
+        None
+    );
+    // (b) The #19813 rule still holds for a bound test: its `IndexError`
+    // cannot catch the `ValueError` raise, and the unbound test is no
+    // substitute, so there is no placement.
+    assert_eq!(
+        method_error_placement(
+            &["test_bound_index_error", "test_unbound_value_error"],
+            Some(&value_error)
+        )?,
+        None
+    );
+    // (c) An unbound exception test that cannot catch the raise is dropped
+    // before selection, so it does not veto the bound plain test.
+    assert_eq!(
+        method_error_placement(
+            &["test_unbound_index_error", "test_bound_plain"],
+            Some(&value_error)
+        )?,
+        Some("test_bound_plain".to_string())
+    );
+    Ok(())
+}

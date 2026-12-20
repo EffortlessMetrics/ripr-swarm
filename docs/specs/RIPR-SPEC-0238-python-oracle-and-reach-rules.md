@@ -1004,8 +1004,12 @@ substitutes the owner, and another file's write to the test module's global,
 subclass or class name also close these shapes. These bindings are
 not evidence for an `exposed` classification, which keeps its narrower
 receiver rule. An unannotated factory, a loop element and a classmethod of
-another class, with another return, or whose body can run off its end
-without a `return` stay unbound (#18811).
+another class stay unbound. A classmethod is a constructor for this reader only
+when it is the one non-async, non-generator definition decorated with exactly
+`@classmethod`, its body ends in a top-level `return cls(...)`, and every `return`
+in its own scope is `cls(...)` on an unrebound `cls`. A body that ends in an
+`if`/`else` (even with both arms returning `cls(...)`), a `raise` or a nested
+`def`, or can run off its end, is not read (#18811).
 
 This order is the existing behavior and is normative. A callable passed
 by name, as in `self.assertRaisesRegex(E, r, f, '')` or
