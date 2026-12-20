@@ -328,12 +328,9 @@ fn unicode_throw_line_mapping_does_not_panic() {
 
 #[test]
 fn a_throw_continuing_past_the_changed_line_fails_closed_by_position() {
-    let owner = "function parse(supplied) {\n  throw new Error('new')\n    && supplied;\n}";
+    let owner = "function parse(supplied) { throw new Error('new')\n    && supplied; }";
     let changed = "export function parse(supplied) { throw new Error('new')";
-    assert_eq!(
-        other_throw_sites_with_line(owner, &[], changed, 1, 1),
-        None
-    );
+    assert_eq!(other_throw_sites_with_line(owner, &[], changed, 1, 1), None);
 }
 
 #[test]
