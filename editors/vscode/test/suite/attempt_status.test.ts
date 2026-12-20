@@ -22,7 +22,7 @@ import {
   resolveActiveAttempt,
   type AttemptStatusTone
 } from '../../src/attemptStatus';
-import { RiprClientController, RiprClientRuntime } from '../../src/client';
+import { BatchShimRefusal, RiprClientController, RiprClientRuntime } from '../../src/client';
 import { RiprConfig } from '../../src/config';
 import { compatibleLspEvidence } from './testCompatibility';
 
@@ -558,6 +558,31 @@ suite('Show Repair Attempt Status command (#4643)', () => {
     await controllerFor(h).showAttemptStatus();
     assert.strictEqual(h.bar.text, '$(warning) ripr: attempt status unavailable');
     assert.ok(!h.bar.tooltip.includes('--phase after'));
+  });
+
+  test('a refused batch-shim command line reaches the status bar instead of a schema verdict (#17823)', async () => {
+    const refusal = 'ripr at /npm/ripr.cmd is a batch-file shim, and cmd.exe would rewrite the argument "/work!space". Set ripr.server.path to the ripr.exe the shim starts.';
+    const refused = harness({
+      inventory: {},
+      selected: {},
+      onRunRipr: async () => {
+        throw new BatchShimRefusal(refusal);
+      }
+    });
+    await controllerFor(refused).showAttemptStatus();
+    assert.strictEqual(refused.bar.text, '$(warning) ripr: attempt status unavailable');
+    assert.strictEqual(refused.bar.tooltip, refusal);
+
+    // Control: any other failed read keeps the schema verdict.
+    const failed = harness({
+      inventory: {},
+      selected: {},
+      onRunRipr: async () => {
+        throw new Error('spawn failed');
+      }
+    });
+    await controllerFor(failed).showAttemptStatus();
+    assert.ok(failed.bar.tooltip.includes('CLI schema is unrecognized'), failed.bar.tooltip);
   });
 
   test('several current attempts require an explicit pick and the pick is remembered per root', async () => {

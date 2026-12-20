@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Row-local related-test miss controls (#5495, RIPR-SPEC-0224).
 //!
 //! Each case writes a real owner module and test file under a temporary
@@ -565,6 +566,7 @@ fn class_gate_withholds_every_row_miss() -> Result<(), String> {
                     changed_field: None,
                     changed_fields: &[],
                     unchanged_shorthand: None,
+                    changed_return: None,
                     key_change: None,
                 },
                 discriminator: None,
@@ -667,6 +669,7 @@ impl<'a> TsRowMissContext<'a> {
                 changed_field: None,
                 changed_fields: &[],
                 unchanged_shorthand: None,
+                changed_return: None,
                 key_change: None,
             },
             discriminator: None,

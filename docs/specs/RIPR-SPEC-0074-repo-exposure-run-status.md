@@ -222,6 +222,15 @@ tool ran to completion, so this is a notification, not a refusal
 alert with no source location). A healthy run emits no `invocations` and is
 byte-identical to before.
 
+A seam cut alone is disclosed the same way in standard SARIF fields (#17411):
+`tool.driver.notifications[]` declares `repo_seam_limit_applied`, and
+`runs[0].invocations[0]` (`executionSuccessful: true`) carries one
+warning-level entry naming `seams_analyzed` of `seams_total` and the shared
+repo-exposure repair route. When the evidence pass also failed, its
+`seam_evidence_limited` entries follow in the same invocation. Warning, not
+error: the run executed and its results are valid, matching the diff-scoped
+incomplete-analysis notification (#17337).
+
 `ripr agent status` (the pilot withheld-every-seam stop) reads the retained
 pilot `repo-exposure.json` by `limitations[]` category as well as `run_status`.
 A pass-wide `producer_failure` (or `limited_seam_evidence`) replaces the

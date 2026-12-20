@@ -208,6 +208,136 @@ fn step_is_pull_request_only_and_precedes_the_test_run() -> Result<(), String> {
     Ok(())
 }
 
+/// A history-sync subject: the PR head is itself a two-parent merge that brings
+/// an unrelated source history into the branch, and the tested checkout is the
+/// merge of that head into `main` as it stood at admission. `origin/main` is then
+/// advanced by `move_base`. Returns the checkout and the PR head.
+fn admitted_history_sync_merge(
+    case: &str,
+    move_base: impl Fn(&Path) -> Result<(), String>,
+) -> Result<(PathBuf, String), String> {
+    let root = std::env::temp_dir().join(format!("merge-ref-sync-{}-{case}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let origin = root.join("origin.git");
+    let work = root.join("work");
+    fs::create_dir_all(&origin).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    git(&origin, &["init", "-q", "--bare", "-b", "main"])?;
+    git(&work, &["init", "-q", "-b", "main"])?;
+    let url = origin.to_string_lossy().to_string();
+    git(&work, &["remote", "add", "origin", &url])?;
+    commit_file(&work, "reveal.rs", "fn reveal() -> u8 { 1 }\n", "base")?;
+    commit_file(&work, "other.txt", "x\n", "other")?;
+    git(&work, &["push", "-q", "origin", "main"])?;
+    git(&work, &["checkout", "-q", "--orphan", "source"])?;
+    git(&work, &["rm", "-q", "-rf", "."])?;
+    commit_file(&work, "source.txt", "public history\n", "source")?;
+    git(&work, &["checkout", "-q", "-b", "sync", "main"])?;
+    git(
+        &work,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "--allow-unrelated-histories",
+            "source",
+            "-m",
+            "sync",
+        ],
+    )?;
+    commit_file(
+        &work,
+        "reveal.rs",
+        "fn reveal() -> u8 { 2 }\n",
+        "sync repair",
+    )?;
+    let parents = git(&work, &["rev-list", "--parents", "-n", "1", "HEAD~1"])?;
+    if parents.split_whitespace().count() != 3 {
+        return Err(format!("the sync commit must have two parents: {parents}"));
+    }
+    let head = git(&work, &["rev-parse", "--short", "HEAD"])?;
+    git(&work, &["checkout", "-q", "--detach", "main"])?;
+    git(&work, &["merge", "-q", "--no-ff", "sync", "-m", "merge"])?;
+    let merged = git(&work, &["rev-parse", "HEAD"])?;
+    git(&work, &["checkout", "-q", "main"])?;
+    move_base(&work)?;
+    git(&work, &["push", "-q", "origin", "main"])?;
+    git(&work, &["checkout", "-q", "--detach", &merged])?;
+    Ok((work, head))
+}
+
+/// The history-sync continuity witness accepts a base that live main has moved
+/// past. That relaxation covers a clean move only: this step runs for every
+/// pull_request subject, a history-sync import included, and still refuses when
+/// the moved base conflicts with the head.
+#[test]
+fn history_sync_head_is_still_refused_when_the_moved_base_conflicts() -> Result<(), String> {
+    let (work, head) = admitted_history_sync_merge("conflict", |w| {
+        commit_file(
+            w,
+            "reveal.rs",
+            "fn reveal() -> u8 { 3 }\n",
+            "main edits reveal",
+        )
+    })?;
+    if !merge_tree_supported(&work) {
+        return Ok(());
+    }
+    let out = run_step(&work, "main")?;
+    let text = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(
+        text.contains("::error title=Base moved and now conflicts::main moved"),
+        "{text}"
+    );
+    assert!(text.contains(&format!("PR head {head}")), "{text}");
+
+    let (clean, _) = admitted_history_sync_merge("clean", |w| {
+        commit_file(w, "other.txt", "y\n", "unrelated base change")
+    })?;
+    let out = run_step(&clean, "main")?;
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert!(!stdout(&out).contains("::error"), "{}", stdout(&out));
+    Ok(())
+}
+
+/// Neither base-conflict step may carry an admission-route exemption: the
+/// condition names the event only, and the shell never reads the admission
+/// reason or the history-sync inputs.
+#[test]
+fn base_conflict_steps_have_no_history_sync_exemption() -> Result<(), String> {
+    for (name, condition) in [
+        (
+            "Base still merges cleanly",
+            "        if: github.event_name == 'pull_request'\n",
+        ),
+        (
+            "Prepare fresh base merge for goldens",
+            "        if: github.event_name == 'pull_request' && inputs.subject-sha == ''\n",
+        ),
+    ] {
+        let start = WORKFLOW
+            .find(&format!("      - name: {name}\n"))
+            .ok_or_else(|| format!("step `{name}` is named"))?;
+        let rest = &WORKFLOW[start + 1..];
+        let end = rest.find("\n      - name: ").unwrap_or(rest.len());
+        let block = &rest[..end];
+        assert!(block.contains(condition), "{name}: condition changed");
+        assert_eq!(block.matches("        if: ").count(), 1, "{name}");
+        for exempting in ["admission", "history-sync", "history_sync", "SYNC_"] {
+            assert!(
+                !block.contains(exempting),
+                "{name} must not read `{exempting}`"
+            );
+        }
+        assert!(
+            block.contains("::error title=Base moved and now conflicts::"),
+            "{name} keeps the conflict refusal"
+        );
+    }
+    Ok(())
+}
+
 fn verify_slice_carrier(
     repo: &Path,
     reference: &str,

@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/oracle_confirmation_mixed/input
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 1 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
@@ -11,14 +11,14 @@ Start here:
   State: a test gap to inspect or repair
   Safe next action: follow the Next step below; this is static advisory evidence only
   File: ./src/lib.rs:2
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Static exposure: unrevealed (severity: warning, confidence 0.79)
+  Why unrevealed: a related test reaches this change, but no assertion observes the changed behavior
   Gap ID (for scripts): gap:rust:src/lib.rs:analyze_diff:call_deletion:call_deletion:record_effect_rows
   Changed behavior: record_effect(rows)
-  Missing check: No strong assertion was detected
+  Missing check (1 of 3): No detected assertion observes the changed value, error, field, or effect
   No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
-  Next step: Strengthen the related assertion so it discriminates the changed behavior
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+  Next step: Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect
+  Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: Related tests appear to reach analyze_diff: calls_owner_without_observing_effect
     - infection yes: Reachable tests can plausibly activate this changed behavior
