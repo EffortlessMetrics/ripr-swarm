@@ -15,13 +15,14 @@
 //! one-worker runs; 1002 to 1011 reads in 50 four-worker runs.
 //!
 //! Measured 2026-12-20 on Linux x86_64, one worker: 1146 reads on main
-//! `88ed3090`, 1151 with the module-level shadow check (#14466 / #19878). That
-//! check reads a related test's home file once per (file, owner) for the run.
+//! `88ed3090`, 1151 with the module-level shadow check (#14466). That check
+//! reads a related test's home file once per (file, owner) for the run, which
+//! is one read for each of this diff's five owners; before it kept a memo it
+//! read the file once per test and assertion (1304). The earlier ceiling of
+//! 1150 had four reads left, so it moves to 1320, about 15% over the measure.
 //!
-//! Measured 2026-12-20 on Linux x86_64, one worker: 1210 reads with #19785's
-//! literal-fold neither-version withhold on owner pins (this PR, before #19878
-//! lands on main). After both stack, re-measure here; 1320 already covers 1151
-//! with #14466 headroom and remains above 1210.
+//! Measured 2026-12-20 on Linux x86_64, one worker: 1215 reads stacked with
+//! #19785's literal-fold neither-version withhold on top of #14466 (#19861).
 //!
 //! The ceiling has about 15% headroom on purpose. Analyzer changes add a few
 //! reads for good reasons, and a pin that every such change must bump stops
@@ -42,7 +43,7 @@ const ROW_PREFIX: &str = "ripr_probe_read_trace ";
 /// Classifier calls the five-gap diff produces: one row each.
 const PROBES: usize = 8;
 
-/// Total indexed reads across all rows. Measured: 1210 (#19785); #19878 uses 1320.
+/// Total indexed reads across all rows. Measured: 1215 stacked (#14466 + #19785).
 const READS_CEILING: u64 = 1_320;
 
 /// Below this the trace has stopped counting or the subject has shrunk. A
