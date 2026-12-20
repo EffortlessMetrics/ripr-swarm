@@ -10,6 +10,8 @@ refuses.
 
 It is a local pre-landing check for the operator, not hosted proof, a merge or
 a lease on main: the receipt names the exact M it judged.
+It runs on Linux or WSL only: each gate gets its own process group, which
+native Windows does not provide, and the check refuses there.
 
 The check outlasts the interval between landings on a busy main, so `guard`
 is the read made immediately before the merge. It passes when live main is
@@ -60,20 +62,35 @@ def git(repo: Path, *args: str) -> tuple[int, str]:
     return done.returncode, done.stdout.strip()
 
 
+def stop_group(child: subprocess.Popen) -> None:
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.wait()
+
+
 def run_gate(command: Sequence[str], cwd: Path,
              timeout: float = GATE_TIMEOUT_SECONDS) -> int:
-    """Run one gate in its own process group; a timeout kills the group and fails."""
+    """Run one gate in its own process group (POSIX only).
+
+    The group is outside the terminal's foreground group, so Ctrl-C reaches
+    only this process. Every exit from the wait other than the gate's own
+    status therefore kills the group first: a timeout fails with 124, and an
+    interrupt or any other exception is re-raised once the gate is gone, so
+    the caller never removes the worktree under a running gate.
+    """
+    require(os.name == 'posix', 'the landing check runs on Linux or WSL only')
     child = subprocess.Popen(tuple(command), cwd=cwd, start_new_session=True)
     try:
         return child.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        child.wait()
+        stop_group(child)
         print(f"`{' '.join(command)}` exceeded {timeout:g}s and was stopped", file=sys.stderr)
         return 124
+    except BaseException:
+        stop_group(child)
+        raise
 
 
 def check(repo: Path, main: str, head: str, runner: Runner = run_gate,

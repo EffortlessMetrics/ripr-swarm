@@ -7,11 +7,13 @@ run cargo.
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from history_sync_landing import (GATE_TIMEOUT_SECONDS, GATES, MAX_AHEAD, Refused, check, guard,
@@ -193,6 +195,35 @@ class GateRunnerTests(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 10)
             time.sleep(2)
             self.assertFalse(marker.exists(), 'the gate child outlived the timeout')
+
+    def test_an_interrupted_caller_stops_the_gate_before_returning(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            started, marker = Path(cwd) / 'gate-started', Path(cwd) / 'gate-survived'
+            gate = (f"import time; open({str(started)!r}, 'w').close(); "
+                    f"time.sleep(1.5); open({str(marker)!r}, 'w').close()")
+            caller = ('import sys; from pathlib import Path; '
+                      'from history_sync_landing import run_gate; '
+                      f'run_gate((sys.executable, "-c", {gate!r}), Path({cwd!r}))')
+            parent = subprocess.Popen((sys.executable, '-c', caller),
+                                      cwd=Path(__file__).resolve().parent,
+                                      stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + 20
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(started.exists(), 'the gate never started')
+            # Only the caller is signalled, as Ctrl-C does now that the gate
+            # has left the terminal's process group.
+            parent.send_signal(signal.SIGINT)
+            self.assertNotEqual(parent.wait(timeout=20), 0)
+            time.sleep(2)
+            self.assertFalse(marker.exists(), 'the gate outlived its interrupted caller')
+
+    def test_native_windows_is_refused(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            cwd, command = Path(scratch), (sys.executable, '-c', 'pass')
+            with unittest.mock.patch('history_sync_landing.os.name', 'nt'), \
+                    self.assertRaisesRegex(Refused, 'Linux or WSL only'):
+                run_gate(command, cwd)
 
     def test_a_timed_out_gate_refuses_the_check(self):
         with tempfile.TemporaryDirectory() as scratch:
