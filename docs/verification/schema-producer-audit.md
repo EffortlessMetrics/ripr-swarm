@@ -162,9 +162,11 @@ rule for which bytes count:
   `not_run` unless live artifacts are passed with `--artifact`.
 - **Exempt rows** are the reserved envelopes and the capability schema, whose
   narrower authorities are named in the audit table above.
-- **Authority rows** (`repair-attempt`, `execution_result`) have no committed
-  producer bytes either; a named test checks real producer bytes instead (see
-  below). They report `authority_only` without `--artifact`.
+- **Authority rows** have no committed producer bytes; a named integration test
+  checks real producer bytes instead (see below). Six authority rows also have
+  `--live-replay` producers (`repair-attempt`, `execution_result`, `badge`,
+  `repo-exposure-summary`, `cache-export`, `cache-status`); the rest report
+  `authority_only` without `--artifact` during replay.
 
 Hand-written edge fixtures are counted apart from producer bytes, so they can
 never be a row's only subjects.
@@ -214,8 +216,9 @@ inventory, and that the required gate keeps the step and its three artifacts.
 
 ### Exact-cut replay
 
-A qualification run replays every row, including the five with no committed
-producer bytes, with one command on a binary built from the candidate:
+A qualification run replays every row, including the runtime-only and authority
+rows that have a `--live-replay` producer below, with one command on a binary
+built from the candidate:
 
 ```bash
 cargo build -p ripr
@@ -230,6 +233,10 @@ inputs, so the replay needs no hand-assembled recipe:
 | `doctor` | `ripr doctor --json` | stdout |
 | `pr-evidence` | `ripr pr-evidence --base B --head H` | `target/ripr/pr/repo-exposure.json` |
 | `review-comments` | `ripr review-comments --base B --head H --out F` | `F` |
+| `badge` | `ripr check --format repo-badge-json` on the scratch fixture | stdout |
+| `repo-exposure-summary` | `ripr check --format repo-exposure-summary-json` on the scratch fixture | stdout |
+| `cache-export` | populate cache via `ripr agent brief --json`, then `ripr cache export` | stdout |
+| `cache-status` | `ripr cache status --json` with a populated relative `RIPR_CACHE_DIR` | stdout |
 | `repair-attempt` | `ripr agent repair --phase before`, one boundary test, then `--phase after` | `target/ripr/repair-attempts/<id>/attempt.json` |
 | `execution_result` | `ripr reports gap-ledger`, `ripr agent packet`, then `ripr agent verify-execute --result-json` | the `result` object |
 
@@ -245,11 +252,46 @@ inside it as an edit, and the gap ledger and `verify-execute` packet stay inside
 the checkout because a source outside the root makes them stale.
 
 The default binary is `target/debug/ripr`. A passing replay records
-`artifact_validated` in the packet for every runtime-only and authority row
-(the console shows the runtime-only ones as `1 live artifact(s) validated`) and leaves only the exempt rows outside the producer count. The
-manual form remains valid for a single row: run the producer and pass
+`artifact_validated` in the packet for every runtime-only row and every
+authority row listed above (the console shows the runtime-only ones as
+`1 live artifact(s) validated`). Each other `Corpus::Authority` row records
+`authority_only` and relies on its named integration test in the hosted Rust
+test step instead; the inventory is pinned in
+`cargo test -p xtask schema_producer_sweep` and below. The manual form remains
+valid for a single row: run the producer and pass
 `--artifact SCHEMA[#POINTER]=FILE[#POINTER]`, with `execution_result` passed as
 `schemas/ripr/repair-assurance.schema.json#/$defs/execution_result=FILE#/result`.
+
+<!-- live-replay-authority-integration-only:start -->
+
+Authority rows without a `--live-replay` producer (integration-test authority only):
+
+| schema binding | named integration authority |
+| --- | --- |
+| `schemas/ripr/agent-status.schema.json` | agent_status_json_conforms_at_every_stage_of_a_repair_loop in crates/ripr/tests/agent_s... |
+| `schemas/ripr/agent-receipt.schema.json` | issued_agent_receipts_conform_to_the_published_schema in crates/ripr/tests/agent_receip... |
+| `schemas/ripr/help.schema.json` | help_json_conforms_and_reaches_every_branch in crates/ripr/tests/help_json_schema.rs va... |
+| `schemas/ripr/rerun.schema.json` | rerun_json_conforms_for_every_selector_and_option in crates/ripr/tests/rerun_json_schem... |
+| `schemas/ripr/capabilities.schema.json` | capabilities_json_conforms_to_the_published_schema in crates/ripr/tests/capabilities_co... |
+| `schemas/ripr/check-timeout-refusal.schema.json` | timeout_refusal_with_stashed_context_renders_input_context_at_generation_0_3 in crates/... |
+| `schemas/ripr/cli-refusal.schema.json` | check_json_argv_usage_errors_emit_cli_refusal and context_selector_miss_emits_cli_refus... |
+| `schemas/ripr/diff.schema.json` | diff_json_conforms_to_the_published_schema_in_each_completion_state in crates/ripr/test... |
+| `schemas/ripr/diff-refusal.schema.json` | diff_json_refusals_conform_to_the_published_schema in crates/ripr/tests/diff_json_schem... |
+| `schemas/ripr/rerun-refusal.schema.json` | rerun_json_refusals_conform_to_the_published_schema in crates/ripr/tests/refusal_envelo... |
+| `schemas/ripr/agent-brief-refusal.schema.json` | agent_brief_json_refusals_conform_to_the_published_schema in crates/ripr/tests/refusal_... |
+| `schemas/ripr/agent-packet.schema.json` | agent_packet_json_conforms_for_every_fixture_seam in crates/ripr/tests/agent_packet_jso... |
+| `schemas/ripr/agent-seam-packets.schema.json` | agent_seam_packets_json_conforms_for_each_document_variant in crates/ripr/tests/agent_p... |
+| `schemas/ripr/agent-packet.schema.json#/$defs/repair_start` | repair_start_stdout_conforms_for_both_start_routes and saved_start_packets_conform_and_... |
+| `schemas/ripr/agent-gap-packet.schema.json` | agent_gap_packet_json_conforms_for_each_document_variant in crates/ripr/tests/agent_pac... |
+| `schemas/ripr/agent-packet-refusal.schema.json` | agent_packet_json_refusals_conform_to_the_published_schema in crates/ripr/tests/refusal... |
+| `schemas/ripr/context-refusal.schema.json` | context_json_refusals_conform_to_the_published_schema in crates/ripr/tests/refusal_enve... |
+| `schemas/ripr/context.schema.json` | context_json_conforms_for_every_finding_of_the_covering_fixtures in crates/ripr/tests/c... |
+| `schemas/ripr/pr-evidence-ledger.schema.json` | recorded_pr_evidence_ledgers_conform_to_the_published_schema in crates/ripr/tests/pr_ev... |
+| `schemas/ripr/repo-seams.schema.json` | repo_seams_json_conforms_to_the_published_schema in crates/ripr/tests/repo_seams_json_s... |
+| `schemas/ripr/repo-exposure.schema.json` | repo_exposure_json_conforms_to_the_published_schema in crates/ripr/tests/repo_exposure_... |
+| `schemas/ripr/gap-decision-ledger.schema.json` | gap_decision_ledger_json_conforms_to_the_published_schema in crates/ripr/tests/gap_deci... |
+
+<!-- live-replay-authority-integration-only:end -->
 
 The `review-comments --gap-ledger` route (#3913) does not need a live artifact
 on the sweep. Two `cargo test -p xtask` tests in `xtask/src/reports/review_comments.rs`

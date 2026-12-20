@@ -2610,6 +2610,91 @@ mod tests {
         Ok(())
     }
 
+    fn authority_binding_row_id(schema_path: &str, pointer: Option<&str>) -> String {
+        match pointer {
+            Some(pointer) => format!("{schema_path}#{pointer}"),
+            None => schema_path.to_string(),
+        }
+    }
+
+    #[test]
+    fn every_authority_row_is_live_replayed_or_named_in_the_audit_doc() -> Result<(), String> {
+        use std::collections::BTreeSet;
+
+        use crate::schema_cut_replay::LIVE_REPLAY_AUTHORITY_BINDING_IDS;
+
+        let audit = include_str!("../../docs/verification/schema-producer-audit.md");
+        let section = audit
+            .split("<!-- live-replay-authority-integration-only:start -->")
+            .nth(1)
+            .and_then(|rest| {
+                rest.split("<!-- live-replay-authority-integration-only:end -->")
+                    .next()
+            })
+            .ok_or(
+                "docs/verification/schema-producer-audit.md is missing the \
+                 live-replay-authority-integration-only markers",
+            )?;
+        let live: BTreeSet<&str> = LIVE_REPLAY_AUTHORITY_BINDING_IDS.iter().copied().collect();
+        let mut integration_only = BTreeSet::new();
+        for line in section.lines() {
+            let line = line.trim();
+            if !line.starts_with('|') || line.starts_with("| ---") {
+                continue;
+            }
+            let cells: Vec<_> = line
+                .split('|')
+                .map(str::trim)
+                .filter(|cell| !cell.is_empty())
+                .collect();
+            if cells.first().is_some_and(|cell| *cell == "schema binding") {
+                continue;
+            }
+            let Some(binding) = cells.first() else {
+                continue;
+            };
+            let binding = binding.trim_matches('`');
+            if binding.is_empty() {
+                continue;
+            }
+            integration_only.insert(binding);
+        }
+        for binding in VERIFICATION_CORPUS_BINDINGS {
+            let Corpus::Authority(_) = &binding.corpus else {
+                continue;
+            };
+            let id = authority_binding_row_id(binding.schema_path, binding.pointer);
+            if live.contains(id.as_str()) {
+                continue;
+            }
+            if integration_only.contains(id.as_str()) {
+                continue;
+            }
+            return Err(format!(
+                "authority row `{id}` has no --live-replay producer and is not listed under \
+                 live-replay-authority-integration-only in docs/verification/schema-producer-audit.md"
+            ));
+        }
+        for id in integration_only {
+            if live.contains(id) {
+                return Err(format!(
+                    "`{id}` is both live-replayed and listed as integration-test-only"
+                ));
+            }
+            let listed = VERIFICATION_CORPUS_BINDINGS.iter().any(|binding| {
+                matches!(&binding.corpus, Corpus::Authority(_))
+                    && authority_binding_row_id(binding.schema_path, binding.pointer) == id
+            });
+            if !listed {
+                return Err(format!(
+                    "audit lists integration-only authority `{id}` that is not a \
+                     Corpus::Authority binding"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn live_replay_flags_parse_and_ripr_requires_replay() -> Result<(), String> {
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
