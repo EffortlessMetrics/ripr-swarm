@@ -1156,9 +1156,19 @@ fn classify_change_for_owner_inner<'a>(
     // A changed `self.<field>` store whose field no `return`/`yield` that can
     // follow it reads cannot reach the returned value, so a bound-receiver
     // assertion on the result observes nothing of it (#19409).
-    let unreturned_field_store = owner_source.is_some_and(|source| {
-        super::bound_receiver_guard::unreturned_field_store(source, owner, line, line_text)
+    let field_store_carry = owner_source.map_or_else(Default::default, |source| {
+        super::bound_receiver_guard::field_store_carry(source, owner, line, line_text)
     });
+    let unreturned_field_store = matches!(
+        field_store_carry,
+        super::bound_receiver_guard::FieldStoreCarry::Unreturned
+    );
+    // Only a returned `self` carries the stored fields: a bound-receiver
+    // assertion must read one of them (#19495 item 2).
+    let self_returned_fields: &[String] = match &field_store_carry {
+        super::bound_receiver_guard::FieldStoreCarry::SelfOnly(fields) => fields,
+        _ => &[],
+    };
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -1182,6 +1192,7 @@ fn classify_change_for_owner_inner<'a>(
             module_globals: &module_globals,
             feeds_return,
             unreturned_field_store,
+            self_returned_fields,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -3025,6 +3036,7 @@ fn classify_change_for_owner_inner<'a>(
                 module_globals: &module_globals,
                 feeds_return,
                 unreturned_field_store,
+                self_returned_fields,
             },
         );
         let reason = strength_only.alignment_reason;
@@ -3859,6 +3871,7 @@ fn classify_change_for_owner_inner<'a>(
             module_globals: &module_globals,
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,
+            self_returned_fields,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

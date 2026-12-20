@@ -599,3 +599,59 @@ fn pytest_collection_controls_keep_their_own_diagnosis() {
         );
     }
 }
+
+/// #19328: the unevaluated `approx` band limit names pytest's full default tolerances.
+#[test]
+fn unevaluated_approx_band_limit_names_pytests_default_rel_and_abs() -> Result<(), String> {
+    use super::super::assertion_selection::PythonAssertionFocus;
+    use super::super::owners_tests::{extract_owners, extract_tests};
+    use super::super::probe_shape;
+    use super::super::related_tests::related_test_candidates;
+    use std::path::Path;
+
+    let owner_source = "def band(text):\n    return int(text) + 1\n";
+    let old = "    return int(text) + 1";
+    let new = "    return int(text) + 1 + 1e-9";
+    let test_source = "def test_band():\n    assert band(\"1\") == pytest.approx(2.0)\n";
+    let owners = extract_owners(Path::new("band.py"), owner_source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "band")
+        .ok_or_else(|| "expected owner `band`".to_string())?;
+    let tests = extract_tests(Path::new("test_band.py"), test_source);
+    let candidates = related_test_candidates(owner, &tests);
+    if candidates.is_empty() {
+        return Err("expected a related test candidate".to_string());
+    }
+    let focus =
+        PythonAssertionFocus::for_change(probe_shape::classify_probe_shape(new).0, new, Some(old));
+    let limit = static_limit_for_focused_change(
+        new,
+        Some(old),
+        None,
+        &focus,
+        owner,
+        super::super::approx_band::PythonBandSource {
+            text: owner_source,
+            sole_line_replacement: false,
+        },
+        &candidates,
+    )
+    .ok_or_else(|| "expected an unevaluated approx band static limit".to_string())?;
+    if limit.kind != StaticLimitKind::UnsupportedSyntax {
+        return Err(format!("expected unsupported_syntax, got {:?}", limit.kind));
+    }
+    if !limit.missing.contains("rel=1e-6") {
+        return Err(format!(
+            "expected rel=1e-6 in limit text, got {}",
+            limit.missing
+        ));
+    }
+    if !limit.missing.contains("abs=1e-12") {
+        return Err(format!(
+            "expected abs=1e-12 in limit text, got {}",
+            limit.missing
+        ));
+    }
+    Ok(())
+}
