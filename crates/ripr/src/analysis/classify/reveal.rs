@@ -7684,6 +7684,7 @@ fn use_statements_import_foreign_callee_name(
         false,
         &std::collections::BTreeSet::new(),
         &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
     )
 }
 
@@ -7692,6 +7693,8 @@ fn use_statements_import_foreign_callee_name(
 /// names the test crate, not the owner's library. `local_module_names` holds
 /// modules declared in that file; `inline_local_module_names` is the inline
 /// subset for bare `use common::item;` paths (#19892).
+/// `library_reexport_inline_modules` names inline modules that `pub use` the
+/// callee from a workspace package without defining their own item (#19892).
 pub(in crate::analysis) fn use_statements_import_foreign_callee_name_in_test_file(
     statements: &[String],
     callee: &str,
@@ -7699,6 +7702,7 @@ pub(in crate::analysis) fn use_statements_import_foreign_callee_name_in_test_fil
     integration_test_file: bool,
     local_module_names: &std::collections::BTreeSet<String>,
     inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
 ) -> bool {
     if callee.is_empty() {
         return false;
@@ -7715,6 +7719,7 @@ pub(in crate::analysis) fn use_statements_import_foreign_callee_name_in_test_fil
             integration_test_file,
             local_module_names,
             inline_local_module_names,
+            library_reexport_inline_modules,
         ) {
             return true;
         }
@@ -7763,6 +7768,7 @@ fn use_statement_import_of_callee_is_foreign(
     integration_test_file: bool,
     local_module_names: &std::collections::BTreeSet<String>,
     inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
 ) -> bool {
     for path in use_statement_paths_binding_callee(statement, callee) {
         let segments: Vec<&str> = path
@@ -7785,11 +7791,17 @@ fn use_statement_import_of_callee_is_foreign(
         }
         if segment_names_owner_crate_in_unit_tests(first_segment) {
             let rest = &segments[1..];
-            if rest
-                .first()
-                .is_some_and(|module| local_module_names.contains(*module))
-            {
-                return true;
+            if let Some(&module) = rest.first() {
+                if local_module_names.contains(module) {
+                    if library_reexport_inline_modules.contains(module) {
+                        continue;
+                    }
+                    if inline_local_module_names.contains(module) {
+                        return true;
+                    }
+                    // Out-of-line module: same as bare `use module::callee` (#14466).
+                    continue;
+                }
             }
             if rest == [callee] {
                 return true;
@@ -7803,6 +7815,9 @@ fn use_statement_import_of_callee_is_foreign(
             return true;
         }
         if inline_local_module_names.contains(first_segment) {
+            if library_reexport_inline_modules.contains(first_segment) {
+                continue;
+            }
             return true;
         }
         if local_module_names.contains(first_segment) {
@@ -7830,6 +7845,7 @@ pub(in crate::analysis) fn file_imports_foreign_callee_name(
         false,
         &std::collections::BTreeSet::new(),
         &std::collections::BTreeSet::new(),
+        &std::collections::BTreeSet::new(),
     )
 }
 
@@ -7842,6 +7858,7 @@ pub(in crate::analysis) fn file_imports_foreign_callee_name_in_test_file(
     integration_test_file: bool,
     local_module_names: &std::collections::BTreeSet<String>,
     inline_local_module_names: &std::collections::BTreeSet<String>,
+    library_reexport_inline_modules: &std::collections::BTreeSet<String>,
 ) -> bool {
     use_statements_import_foreign_callee_name_in_test_file(
         &file_use_statements(source),
@@ -7850,6 +7867,7 @@ pub(in crate::analysis) fn file_imports_foreign_callee_name_in_test_file(
         integration_test_file,
         local_module_names,
         inline_local_module_names,
+        library_reexport_inline_modules,
     ) // #7985: a macro that may define an item of the name rebinds it as
         // an import does, for every direct caller of this shared gate.
         || super::macro_item_names::macro_may_define_item_named(source, callee)

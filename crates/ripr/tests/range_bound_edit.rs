@@ -1164,6 +1164,30 @@ fn an_import_through_crate_from_an_inline_test_module_does_not_supply_a_separati
     Ok(())
 }
 
+const INLINE_COMMON_SUM_TO_REEXPORT: &str = "mod common {\n    pub use ranges::sum_to;\n}\n";
+
+#[test]
+fn an_import_through_self_from_a_library_reexport_still_supplies_a_separating_input()
+-> Result<(), String> {
+    for import in ["use self::common::sum_to;", "use crate::common::sum_to;"] {
+        let test = format!(
+            "{INLINE_COMMON_SUM_TO_REEXPORT}{import}\n\n#[test]\nfn pins() {{\n    assert_eq!(sum_to(4), 10);\n}}\n"
+        );
+        let findings = findings_on_changed_line(
+            &sum_to("(0..=n).sum()"),
+            "    (0..=n).sum()",
+            "    (0..n).sum()",
+            &test,
+        )?;
+        assert_eq!(
+            infection_states(&findings),
+            vec!["Yes".to_string()],
+            "{import}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn an_inline_owner_file_crate_import_still_supplies_a_separating_input() -> Result<(), String> {
     let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\n#[cfg(test)]\nmod inline {\n    use crate::sum_to;\n\n    #[test]\n    fn pins() {\n        assert_eq!(sum_to(4), 10);\n    }\n}\n";

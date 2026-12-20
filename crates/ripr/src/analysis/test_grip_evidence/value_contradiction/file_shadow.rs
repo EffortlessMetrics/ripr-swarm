@@ -91,9 +91,11 @@ fn read_root_binding(
     // virtual workspace, so the own names are the ones the test's crate
     // imports the owner's library under plus those modules.
     let (local_module_names, inline_local_module_names) = local_module_names_in_file(&root);
+    let own_crates =
+        owner_import_crate_names(index, Some(owner), &test.file, owner_name).into_owned();
+    let library_reexport_inline_modules =
+        inline_modules_library_reexport_callee(&root, owner_name, &own_crates);
     let rival_when_unsettled = root_use_renames_another_item_to(&root, owner_name) || {
-        let own_crates =
-            owner_import_crate_names(index, Some(owner), &test.file, owner_name).into_owned();
         file_imports_foreign_callee_name_in_test_file(
             &root_use_source,
             owner_name,
@@ -101,6 +103,7 @@ fn read_root_binding(
             integration_test_root(index, &test.file),
             &local_module_names,
             &inline_local_module_names,
+            &library_reexport_inline_modules,
         )
     };
     TestFileRootBinding::Imported {
@@ -241,7 +244,7 @@ fn root_level_non_mod_item_source(root: &ast::SourceFile) -> String {
         .join("\n")
 }
 
-/// Top-level `const` / `static` items in the test-file root module only.
+/// Top-level module items in the test-file root module only.
 fn local_module_names_in_file(root: &ast::SourceFile) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut all = BTreeSet::new();
     let mut inline = BTreeSet::new();
@@ -258,6 +261,89 @@ fn local_module_names_in_file(root: &ast::SourceFile) -> (BTreeSet<String>, BTre
         }
     }
     (all, inline)
+}
+
+fn segment_names_workspace_package(segment: &str, crate_names: &BTreeSet<String>) -> bool {
+    crate_names
+        .iter()
+        .any(|name| name == segment || name.replace('-', "_") == segment)
+}
+
+/// Inline modules that `pub use` `callee` from a workspace package and do not
+/// define their own item of that name (Devin #19932 / #19892).
+fn inline_modules_library_reexport_callee(
+    root: &ast::SourceFile,
+    callee: &str,
+    crate_names: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut reexports = BTreeSet::new();
+    for item in root.items() {
+        let ast::Item::Module(module) = item else {
+            continue;
+        };
+        let Some(item_list) = module.item_list() else {
+            continue;
+        };
+        let Some(name) = module.name().map(|name| name.text().to_string()) else {
+            continue;
+        };
+        if inline_module_defines_item_named(&item_list, callee) {
+            continue;
+        }
+        if item_list.items().any(|item| match item {
+            ast::Item::Use(import) => import.use_tree().is_some_and(|tree| {
+                use_tree_pub_reexports_callee_from_library(&tree, callee, crate_names)
+            }),
+            _ => false,
+        }) {
+            reexports.insert(name);
+        }
+    }
+    reexports
+}
+
+fn inline_module_defines_item_named(item_list: &ast::ItemList, name: &str) -> bool {
+    item_list.items().any(|item| match item {
+        ast::Item::Fn(function) => function
+            .name()
+            .is_some_and(|declared| declared.text() == name),
+        ast::Item::Const(item) => item.name().is_some_and(|declared| declared.text() == name),
+        ast::Item::Static(item) => item.name().is_some_and(|declared| declared.text() == name),
+        _ => false,
+    })
+}
+
+fn use_tree_pub_reexports_callee_from_library(
+    tree: &ast::UseTree,
+    callee: &str,
+    crate_names: &BTreeSet<String>,
+) -> bool {
+    if let Some(list) = tree.use_tree_list() {
+        return list
+            .use_trees()
+            .any(|child| use_tree_pub_reexports_callee_from_library(&child, callee, crate_names));
+    }
+    let Some(path) = tree.path() else {
+        return false;
+    };
+    let segments: Vec<String> = path
+        .segments()
+        .flat_map(|segment| {
+            segment
+                .name_ref()
+                .map(|name_ref| name_ref.text().to_string())
+        })
+        .collect();
+    let Some(first) = segments.first() else {
+        return false;
+    };
+    if !segment_names_workspace_package(first, crate_names) {
+        return false;
+    }
+    if let Some(rename) = tree.rename().and_then(|rename| rename.name()) {
+        return rename.text() == callee;
+    }
+    segments.last().is_some_and(|terminal| terminal == callee)
 }
 
 fn module_level_item_binds_owner_name(file: &ast::SourceFile, owner_name: &str) -> bool {
