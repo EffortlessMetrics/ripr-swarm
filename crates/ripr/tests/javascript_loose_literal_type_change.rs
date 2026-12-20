@@ -355,6 +355,92 @@ fn a_loose_literal_still_pins_an_edit_that_keeps_the_type() -> Result<(), String
 }
 
 #[test]
+fn a_loose_literal_pins_type_preserving_method_literal_edits() -> Result<(), String> {
+    for (label, head, old_return, new_return, assertion) in [
+        (
+            "charAt",
+            "function first(s) {",
+            "return s.charAt(0);",
+            "return s.charAt(1);",
+            "assert.equal(first('ab'), 'a');",
+        ),
+        (
+            "codePointAt",
+            "function first(s) {",
+            "return s.codePointAt(0);",
+            "return s.codePointAt(1);",
+            "assert.equal(first('ab'), 97);",
+        ),
+        (
+            "slice",
+            "function first(s) {",
+            "return s.slice(0, 1);",
+            "return s.slice(1, 2);",
+            "assert.equal(first('ab'), 'a');",
+        ),
+    ] {
+        assert_exposed(
+            label,
+            &Case {
+                head,
+                old_return,
+                new_return,
+                assertion,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn at_element_swap_with_loose_equal_and_mixed_row_reads_weak() -> Result<(), String> {
+    let head = "export function pick(row) {";
+    let assertion = "assert.equal(pick([8080, \"8080\"]), 8080);";
+    for (label, old_return, new_return) in [
+        ("at index", "return row.at(0);", "return row.at(1);"),
+        (
+            "at negative index",
+            "return row.at(-1);",
+            "return row.at(-2);",
+        ),
+        (
+            "optional at index",
+            "return row?.at(0);",
+            "return row?.at(1);",
+        ),
+        (
+            "spaced at index",
+            "return row.at( 0 );",
+            "return row.at( 1 );",
+        ),
+    ] {
+        assert_weak(
+            label,
+            &Case {
+                head,
+                old_return,
+                new_return,
+                assertion,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn strict_equal_still_pins_at_element_swap() -> Result<(), String> {
+    assert_exposed(
+        "strictEqual on at swap",
+        &Case {
+            head: "export function pick(row) {",
+            old_return: "return row.at(0);",
+            new_return: "return row.at(1);",
+            assertion: "assert.strictEqual(pick([8080, \"8080\"]), 8080);",
+        },
+    )
+}
+
+#[test]
 fn a_loose_literal_still_pins_a_rewrite_between_string_forms() -> Result<(), String> {
     // A `+` chain with a string literal operand and a template literal are
     // strings whatever `n` holds, so the rewrite keeps the value's type.

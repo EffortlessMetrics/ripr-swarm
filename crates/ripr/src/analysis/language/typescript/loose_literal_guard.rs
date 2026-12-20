@@ -198,8 +198,9 @@ fn literal_type(expected: Option<&str>) -> Option<&'static str> {
 /// operator swapped for another, or one comparison operator swapped for
 /// another. Each such edit leaves the type of every expression on the line
 /// as it was. A literal used as an index (`row[0]` against `row[1]`,
-/// `row["id"]` against `row["qty"]`) selects another element, whose type the
-/// line does not show, so it does not qualify; nor does a `BigInt` literal.
+/// `row.at(0)` against `row.at(1)`, `row["id"]` against `row["qty"]`)
+/// selects another element, whose type the line does not show, so it does
+/// not qualify; nor does a `BigInt` literal.
 pub(crate) fn ts_edit_keeps_value_types(old: &str, new: &str) -> bool {
     let old_masked = ts_mask_literals_and_comments(old.trim());
     let new_masked = ts_mask_literals_and_comments(new.trim());
@@ -234,9 +235,65 @@ fn is_plain_number(token: &str) -> bool {
     token.starts_with(|c: char| c.is_ascii_digit()) && !token.ends_with('n')
 }
 
-/// `true` when the token at `index` is alone between `[` and `]`.
+/// `true` when the token at `index` is the numeric part of `[n]`, `[−n]`,
+/// `.at(n)`, `.at(−n)`, or `?.at(n)` (not `charAt` and similar names).
 fn is_index(tokens: &[&str], index: usize) -> bool {
-    index > 0 && tokens[index - 1] == "[" && tokens.get(index + 1) == Some(&"]")
+    is_bracket_index(tokens, index) || is_at_method_index(tokens, index)
+}
+
+/// `true` when `index` points at the digits of `..[n]..` or `..[−n]..`.
+fn is_bracket_index(tokens: &[&str], index: usize) -> bool {
+    let Some(number_idx) = numeric_literal_index(tokens, index) else {
+        return false;
+    };
+    let open = if tokens.get(number_idx.wrapping_sub(1)) == Some(&"-") {
+        number_idx.saturating_sub(2)
+    } else {
+        number_idx.saturating_sub(1)
+    };
+    tokens.get(open) == Some(&"[") && tokens.get(number_idx + 1) == Some(&"]")
+}
+
+/// `true` when `index` points at the digits of `..at(n)..` or `..at(−n)..`
+/// with `.` or `?.` immediately before the method name `at`.
+fn is_at_method_index(tokens: &[&str], index: usize) -> bool {
+    let Some(number_idx) = numeric_literal_index(tokens, index) else {
+        return false;
+    };
+    let paren_open = if tokens.get(number_idx.wrapping_sub(1)) == Some(&"-") {
+        number_idx.saturating_sub(2)
+    } else {
+        number_idx.saturating_sub(1)
+    };
+    if tokens.get(paren_open) != Some(&"(") {
+        return false;
+    }
+    if tokens.get(number_idx + 1) != Some(&")") {
+        return false;
+    }
+    let Some(method_at) = paren_open.checked_sub(1) else {
+        return false;
+    };
+    if tokens.get(method_at) != Some(&"at") {
+        return false;
+    }
+    match tokens.get(method_at.wrapping_sub(1)) {
+        Some(token) if *token == "." => true,
+        Some(token) if *token == "?" => {
+            method_at >= 2 && tokens.get(method_at - 2).is_some_and(|t| *t == ".")
+        }
+        _ => false,
+    }
+}
+
+/// `Some(number_idx)` when `index` is a plain number literal or the digit
+/// run after a unary `-` in source.
+fn numeric_literal_index(tokens: &[&str], index: usize) -> Option<usize> {
+    let token = tokens.get(index)?;
+    if is_plain_number(token) {
+        return Some(index);
+    }
+    None
 }
 
 /// `true` when a quoted literal stands alone between `[` and `]`: a property
