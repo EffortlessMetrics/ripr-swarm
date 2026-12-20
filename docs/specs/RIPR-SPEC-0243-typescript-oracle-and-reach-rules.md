@@ -392,7 +392,9 @@ declares more than the row and its index, or a rest, binds nothing, since
 the further parameter is the array itself. A loop over such a binding is
 read only when every row fits its header pattern (an array for an array
 pattern, anything but a falsy or unknown value for an object pattern), since
-a row that does not throws while the file is collected; and an
+a row that does not throws while the file is collected, and a header that
+does not fit binds no name; a table is read only by statements after its
+declaration; and an
 `import r = t.x` alias anywhere in the file withholds every table. Two
 readings follow, and both
 need the values to be known:

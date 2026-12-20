@@ -408,7 +408,22 @@ fn a_registration_before_the_exit_keeps_its_credit() -> Result<(), String> {
 /// Shapes whose loop never runs its callback or whose table is emptied
 /// before it: no registration is credited and the owner is not `exposed`
 /// (review of #19085).
-const NEVER_CREDITED: [(&str, &str); 12] = [
+const NEVER_CREDITED: [(&str, &str); 15] = [
+    // The outer header throws on the row (`meta` is missing), so neither
+    // the inner loop nor a row flag it binds is read.
+    (
+        "outer-header-throws-before-the-inner-loop",
+        "const rows = [{ cases: [['a', '/a']] }];\nfor (const { cases, meta: { y } } of rows) {\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\n",
+    ),
+    (
+        "outer-header-throws-before-the-row-flag",
+        "const rows = [{ todo: 0, a: 'a', b: '/a', cases: 5 }];\nfor (const { todo, a, b, cases: [x] } of rows) {\n  if (!todo) {\n    REGISTRATION\n  }\n}\n",
+    ),
+    // The loop reads the table before its `const` has run.
+    (
+        "table-declared-after-its-nested-loop",
+        "for (const { cases } of rows) {\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\nconst rows = [{ cases: [['a', '/a']] }];\n",
+    ),
     // A numeric key and its string spelling are one property.
     (
         "pattern-numeric-key-reads-the-same-property",

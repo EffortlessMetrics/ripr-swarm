@@ -1191,14 +1191,12 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
     let mut untrusted_hook_entries = Vec::new();
     let mut sites = Vec::new();
     let mut iterables = Vec::new();
-    let mut tables = Vec::new();
     let mut returned = false;
     let mut shared_bindings: Option<ScopeBindings> = None;
     let mut registration_scope: Option<RegistrationScope> = None;
     for stmt in statements {
         if !returned {
             collect_const_iterables(stmt, &mut iterables);
-            collect_const_tables(stmt, &mut tables);
         }
         let start = level.len();
         collect_scope_bindings(
@@ -1293,7 +1291,10 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             .collect(),
     );
     scope.iterables.push(iterables);
-    scope.tables.push(tables);
+    // Filled statement by statement below: a table is read only by what
+    // follows its declaration, since a loop ahead of it throws on the
+    // uninitialized `const` (review of #19085).
+    scope.tables.push(Vec::new());
     // #18939: a `return`, `continue` or `break` before a registration can
     // skip it on every pass, so each later registration in this list is
     // indexed for reach without credit.
@@ -1319,6 +1320,11 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             .any(|(name, _)| name == "Deno")
         || imports.iter().any(|import| import.local == "Deno");
     for (index, stmt) in statements.iter().enumerate() {
+        if let Some(declared) = index.checked_sub(1).and_then(|at| statements.get(at))
+            && let Some(tables) = scope.tables.last_mut()
+        {
+            collect_const_tables(declared, tables);
+        }
         if !exit_guarded
             && let Some(exit) = first_exit.filter(|exit| index > *exit)
             && let Some(exit) = statements.get(exit)
@@ -5886,6 +5892,8 @@ impl TestScope {
                     && declaration.kind != oxc_ast::ast::VariableDeclarationKind::Var
                     && let [declarator] = declaration.declarations.as_slice()
                     && let Some(items) = self.iteration_values(&for_of.right)
+                    // A header that throws on a row binds nothing.
+                    && pattern_fits(&declarator.id, &items)
                 {
                     bind_pattern(&declarator.id, &items, &mut bound);
                 }
@@ -5897,6 +5905,7 @@ impl TestScope {
                     && let Some(parameter) =
                         call.arguments.first().and_then(first_callback_parameter)
                     && let Some(items) = self.iteration_values(&member.object)
+                    && pattern_fits(parameter, &items)
                 {
                     bind_pattern(parameter, &items, &mut bound);
                 }
