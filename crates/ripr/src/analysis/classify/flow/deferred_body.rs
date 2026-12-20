@@ -80,7 +80,7 @@ pub(super) fn predicate_return_matches_probe_enclosure(
     owner_fn: &FunctionSummary,
     return_line: usize,
 ) -> bool {
-    let Some(probe_anchor) = probe_line_byte_anchor(owner_fn, probe) else {
+    let Some(probe_anchor) = predicate_probe_line_byte_anchor(owner_fn, probe) else {
         return false;
     };
     let Some(return_anchor) = line_byte_anchor(owner_fn, return_line, None) else {
@@ -103,17 +103,8 @@ pub(super) fn predicate_return_matches_probe_enclosure(
     probe_scope == return_scope
 }
 
-fn probe_line_byte_anchor(owner: &FunctionSummary, probe: &Probe) -> Option<TextSize> {
-    let offset = probe.location.line.checked_sub(owner.start_line)?;
-    let line_start = if offset == 0 {
-        0
-    } else {
-        owner
-            .body
-            .match_indices('\n')
-            .nth(offset - 1)
-            .map(|(position, _)| position + 1)?
-    };
+fn predicate_probe_line_byte_anchor(owner: &FunctionSummary, probe: &Probe) -> Option<TextSize> {
+    let line_start = owner_body_line_start(owner, probe.location.line)?;
     let line = owner
         .body
         .get(line_start..)?
@@ -121,14 +112,25 @@ fn probe_line_byte_anchor(owner: &FunctionSummary, probe: &Probe) -> Option<Text
         .next()
         .unwrap_or_default();
     let expression = probe.expression.trim();
+    let anchor = (!expression.is_empty())
+        .then(|| line.find(expression))
+        .flatten()
+        .or_else(|| line.find(|ch: char| !ch.is_whitespace()))?;
+    let byte = line_start.checked_add(anchor)?;
+    u32::try_from(byte).ok().map(TextSize::from)
+}
+
+fn error_probe_line_byte_anchor(owner: &FunctionSummary, probe: &Probe) -> Option<TextSize> {
+    let line_start = owner_body_line_start(owner, probe.location.line)?;
+    let line = owner
+        .body
+        .get(line_start..)?
+        .split('\n')
+        .next()
+        .unwrap_or_default();
     let anchor = line
         .find("Err(")
         .or_else(|| line.find("Err::<"))
-        .or_else(|| {
-            (!expression.is_empty())
-                .then(|| line.find(expression))
-                .flatten()
-        })
         .or_else(|| line.find(|ch: char| !ch.is_whitespace()))?;
     let byte = line_start.checked_add(anchor)?;
     u32::try_from(byte).ok().map(TextSize::from)
@@ -174,7 +176,7 @@ pub(super) fn comparison_in_nested_enclosure(
     let Some(owner) = owner_fn else {
         return false;
     };
-    let Some(anchor) = probe_line_byte_anchor(owner, probe) else {
+    let Some(anchor) = predicate_probe_line_byte_anchor(owner, probe) else {
         return false;
     };
     let Some(parse) = parse_clean_source_file(&owner.body) else {
@@ -203,7 +205,7 @@ pub(super) fn error_built_in_closure_or_async_block(
     let Some(owner) = owner_fn else {
         return false;
     };
-    let Some(anchor) = probe_line_byte_anchor(owner, probe) else {
+    let Some(anchor) = error_probe_line_byte_anchor(owner, probe) else {
         return false;
     };
     let Some(parse) = parse_clean_source_file(&owner.body) else {
@@ -217,4 +219,12 @@ pub(super) fn error_built_in_closure_or_async_block(
         return false;
     }
     deferred_closure_or_async_scope(&scope)
+}
+
+#[cfg(test)]
+pub(super) fn predicate_probe_line_byte_anchor_for_test(
+    owner: &FunctionSummary,
+    probe: &Probe,
+) -> Option<TextSize> {
+    predicate_probe_line_byte_anchor(owner, probe)
 }

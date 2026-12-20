@@ -2904,6 +2904,32 @@ fn predicate_return_matches_probe_enclosure_uses_one_parse_scope_identity() {
     ));
 }
 
+#[test]
+fn predicate_probe_line_anchor_prefers_expression_over_err_on_same_line() {
+    let body =
+        "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || Err::<(), ()>(()); (a, a >= 0)\n}";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    probe.owner = Some(owner.id.clone());
+    probe.location.file = owner.file.clone();
+    let anchor = usize::from(
+        deferred_body::predicate_probe_line_byte_anchor_for_test(&owner, &probe).expect("anchor"),
+    );
+    assert!(
+        owner.body[anchor..].starts_with("a >= 0"),
+        "predicate anchor must sit on the comparison, not earlier Err/closure text: {:?}",
+        owner.body.get(anchor.saturating_sub(4)..anchor + 12)
+    );
+    assert!(!owner.body[anchor..].starts_with("Err"));
+    assert!(!deferred_body::comparison_in_nested_enclosure(
+        &probe,
+        Some(&owner)
+    ));
+    assert!(deferred_body::predicate_return_matches_probe_enclosure(
+        &probe, &owner, 2
+    ));
+}
+
 // ── #18694: an error built in a closure or `async` block is not the owner's ──
 
 /// Body line `n` (0-based from the `fn` line) is source line `n + 1`.

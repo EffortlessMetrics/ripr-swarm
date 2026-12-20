@@ -266,6 +266,14 @@ fn predicate_flow_sinks(
             owner,
         )];
     }
+    if let Some(text) = side_effecting_let_tuple_comparison_sink_text(probe, owner_fn) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            text,
+            probe.location.line,
+            owner,
+        )];
+    }
     if let Some(error) = first_error_return(owner_fn, probe.location.line) {
         return vec![flow_sink(
             FlowSinkKind::ErrorVariant,
@@ -482,6 +490,9 @@ fn dead_let_bound_comparison(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
     {
         return None;
     }
+    if !comparison_expression_effect_free(&initializer) {
+        return None;
+    }
     // The same comparison text elsewhere on the line (an `if` condition ahead
     // of the `let`) may be the changed probe, so the line must hold it once.
     let line = owner.body.lines().nth(offset)?;
@@ -516,6 +527,74 @@ fn dead_let_bound_comparison(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
         }
         _ => None,
     }
+}
+
+/// Tuple `let` initializer whose matching field is not effect-free: credit the
+/// initializer on the probe line instead of a later owner return (#16006).
+fn side_effecting_let_tuple_comparison_sink_text(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+) -> Option<String> {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self},
+    };
+
+    let owner = owner_fn?;
+    if probe.owner.as_ref() != Some(&owner.id) || !probe.location.file.ends_with(&owner.file) {
+        return None;
+    }
+    let code = |text: &str| {
+        crate::analysis::language::mask_rust_comments_and_strings(text)
+            .trim()
+            .to_string()
+    };
+    let expression = code(&probe.expression);
+    let offset = probe.location.line.checked_sub(owner.start_line)?;
+    let parse = parse_clean_source_file(&owner.body)?;
+    let mut lets = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|statement| {
+            let start = usize::from(statement.syntax().text_range().start());
+            owner.body.get(..start).is_some_and(|before| {
+                before.bytes().filter(|byte| *byte == b'\n').count() == offset
+            })
+        });
+    let statement = lets.next()?;
+    if lets.next().is_some()
+        || statement.let_else().is_some()
+        || statement.syntax().text().to_string().contains('\n')
+    {
+        return None;
+    }
+    let mut initializer = statement.initializer()?;
+    while let ast::Expr::ParenExpr(parenthesized) = initializer.clone() {
+        initializer = parenthesized.expr()?;
+    }
+    let ast::Expr::TupleExpr(tuple) = &initializer else {
+        return None;
+    };
+    let line = owner.body.lines().nth(offset)?;
+    let matching_field = tuple.fields().find(|field| {
+        predicate_comparison_matches_probe(
+            probe,
+            field,
+            owner,
+            probe.location.line,
+            &expression,
+            &code,
+        )
+    })?;
+    if comparison_expression_effect_free(&matching_field)
+        || code(line).matches(expression.as_str()).count() != 1
+    {
+        return None;
+    }
+    Some(initializer.syntax().text().to_string())
 }
 
 /// Whether the plain `if` / `else` that starts on `probe_line` (one line or
