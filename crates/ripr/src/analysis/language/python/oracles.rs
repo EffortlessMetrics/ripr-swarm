@@ -354,6 +354,7 @@ fn make_assertions_unknown(assertions: &mut [PythonAssertion]) {
         assertion.bare_bool_call = None;
         assertion.known_equality_helper = None;
         assertion.owner_exact_callee = None;
+        assertion.exception_message_membership = None;
     }
 }
 
@@ -1086,6 +1087,7 @@ fn calls_into(expr: &Expr, name: &str) -> bool {
         }
         Expr::Tuple(tuple) => tuple.elts.iter().any(recurse),
         Expr::List(list) => list.elts.iter().any(recurse),
+        Expr::Set(set) => set.elts.iter().any(recurse),
         Expr::Name(_) | Expr::Constant(_) => false,
         _ => true,
     }

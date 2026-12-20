@@ -4729,6 +4729,14 @@ fn assertin_conjunct_and_chain_pins_changed_exception_message() -> Result<(), St
 }
 
 #[test]
+fn assertin_literal_set_conjunct_pins_changed_exception_message() -> Result<(), String> {
+    let tests = "import pytest\nfrom io import StringIO\nfrom src.subject import load\n\ndef test_incorrect_load():\n    with pytest.raises(TypeError) as exc_info:\n        load(StringIO(\"x=1\"))\n    assert len(exc_info.value.args) == 1 and str(exc_info.value) in {\n        \"File must be opened in binary mode\",\n        \"bytes object expected; got str\",\n    }\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
 fn assertin_literal_membership_fails_closed_when_both_messages_match() -> Result<(), String> {
     let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(\n            str(exc_info.exception),\n            (\"File must be opened in binary mode\", \"File should be opened in binary mode\"),\n        )\n";
     let finding = classify_load_message_change(tests)?;

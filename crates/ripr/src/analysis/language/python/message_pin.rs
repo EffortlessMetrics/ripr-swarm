@@ -120,6 +120,9 @@ pub(super) fn exception_membership_discriminates(
     old_message: &str,
     new_message: &str,
 ) -> bool {
+    if exception != "BaseException" && builtin_exception_parent(exception).is_none() {
+        return false;
+    }
     let old_display = exception_str_display(exception, old_message);
     let new_display = exception_str_display(exception, new_message);
     members.iter().any(|member| member == &old_display)
