@@ -424,12 +424,12 @@ fn legacy_undimensioned_populations_compare_without_fabricated_slices() -> Resul
 }
 
 #[test]
-fn incomplete_slice_dimensions_are_rejected() {
+fn incomplete_slice_dimensions_are_rejected() -> Result<(), String> {
     let mut population = cases(1, 0);
     population.cases[0].classification_cluster = Some(vec!["no_static_path".to_string()]);
-    let err = population
-        .totals()
-        .expect_err("partial dimensions must fail");
+    let Err(err) = population.totals() else {
+        return Err("partial dimensions must fail".to_string());
+    };
     assert!(err.contains("incomplete slice dimensions"), "{err}");
 
     for missing in 0..6 {
@@ -442,15 +442,16 @@ fn incomplete_slice_dimensions_are_rejected() {
             4 => population.cases[0].classification_cluster = None,
             _ => population.cases[0].stop_reasons = None,
         }
-        let err = population
-            .totals()
-            .expect_err("every missing metadata field must fail");
+        let Err(err) = population.totals() else {
+            return Err("every missing metadata field must fail".to_string());
+        };
         assert!(err.contains("incomplete slice dimensions"), "{err}");
     }
+    Ok(())
 }
 
 #[test]
-fn malformed_slice_dimensions_are_rejected() {
+fn malformed_slice_dimensions_are_rejected() -> Result<(), String> {
     for reasons in [
         vec!["transitive_reach_unresolved", "static_probe_unknown"],
         vec!["static_probe_unknown", "static_probe_unknown"],
@@ -460,17 +461,17 @@ fn malformed_slice_dimensions_are_rejected() {
         let mut population = with_dimensions(cases(1, 0));
         population.cases[0].stop_reasons =
             Some(reasons.iter().map(|reason| (*reason).to_string()).collect());
-        let err = population
-            .totals()
-            .expect_err("malformed dimensions must fail");
+        let Err(err) = population.totals() else {
+            return Err("malformed dimensions must fail".to_string());
+        };
         assert!(err.contains("invalid slice dimension"), "{err}");
     }
 
     let mut population = with_dimensions(cases(1, 0));
     population.cases[0].classification_cluster = Some(vec!["static_unkn0wn".to_string()]);
-    let err = population
-        .totals()
-        .expect_err("an unknown classification must fail");
+    let Err(err) = population.totals() else {
+        return Err("an unknown classification must fail".to_string());
+    };
     assert!(err.contains("invalid slice dimension"), "{err}");
 
     for (field, value) in [
@@ -484,11 +485,12 @@ fn malformed_slice_dimensions_are_rejected() {
             "truth" => population.cases[0].truth = Some(value.to_string()),
             _ => population.cases[0].outcome = Some(value.to_string()),
         }
-        let err = population
-            .totals()
-            .expect_err("a noncanonical scalar dimension must fail");
+        let Err(err) = population.totals() else {
+            return Err("a noncanonical scalar dimension must fail".to_string());
+        };
         assert!(err.contains("invalid slice dimension"), "{err}");
     }
+    Ok(())
 }
 
 #[test]
