@@ -665,7 +665,7 @@ fn an_alias_call_of_an_owner_under_a_gated_module_declaration_is_not_credited() 
     let test = chain_test("demo::api");
     let nested_test = chain_test("demo::outer::api");
     let unit = "\n#[cfg(test)]\nmod tests {\n    use crate::api::{C as D, Check};\n\n    fn check(q: u32) -> bool {\n        q > 10\n    }\n\n    #[test]\n    fn t() {\n        assert_eq!(D::check(10), false);\n    }\n}\n";
-    let rows: [(&str, Vec<(&str, String)>); 5] = [
+    let rows: [(&str, Vec<(&str, String)>); 7] = [
         (
             "`mod api;` and an inline mock under opposite feature cfgs",
             vec![
@@ -720,6 +720,31 @@ fn an_alias_call_of_an_owner_under_a_gated_module_declaration_is_not_credited() 
                 (
                     "src/outer.rs",
                     "#![cfg(feature = \"fast\")]\n\npub mod api;\n".to_string(),
+                ),
+                ("src/outer/api.rs", API_FILE.to_string()),
+                ("tests/t.rs", nested_test.clone()),
+            ],
+        ),
+        // A raw-identifier `cfg` gates like `cfg` but does not parse as a cfg
+        // meta; only the package scan sees it on the module chain.
+        (
+            "a raw `#[r#cfg]` `mod api;` beside a re-exported mock",
+            vec![
+                (
+                    "src/lib.rs",
+                    "#[r#cfg(feature = \"fast\")]\npub mod api;\n\n#[cfg(not(feature = \"fast\"))]\npub use mock as api;\n\npub mod mock {\n    pub struct C;\n\n    pub trait Check {\n        fn check(_q: u32) -> bool {\n            false\n        }\n    }\n\n    impl Check for C {}\n}\n".to_string(),
+                ),
+                ("src/api.rs", API_FILE.to_string()),
+                ("tests/t.rs", test.clone()),
+            ],
+        ),
+        (
+            "an intermediate file's raw inner `#![r#cfg]`",
+            vec![
+                ("src/lib.rs", "pub mod outer;\n".to_string()),
+                (
+                    "src/outer.rs",
+                    "#![r#cfg(feature = \"fast\")]\n\npub mod api;\n".to_string(),
                 ),
                 ("src/outer/api.rs", API_FILE.to_string()),
                 ("tests/t.rs", nested_test.clone()),
