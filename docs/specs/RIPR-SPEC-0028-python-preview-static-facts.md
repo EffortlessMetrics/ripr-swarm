@@ -2778,7 +2778,7 @@ Pinned by `python_module_qualified_helper_caller` and
 An import in the calling function's own body is an edge too (#19926). When a
 top-level function of another module binds the helper with `from <helper
 module> import <name>` (aliased or not) in its own scope, including inside an
-`if`, `try`, `with` or loop block of that scope, and calls that local bare in
+`if`, `try`, `with`, `match` or loop block of that scope, and calls that local bare in
 its own scope or in a scope nested in it (`cached` importing `_wrapper` and
 calling it from its inner `decorator`), the first hop enters as for a
 module-level import and the finding reads the same `static_unknown`. The

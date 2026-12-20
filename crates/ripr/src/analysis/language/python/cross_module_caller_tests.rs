@@ -518,6 +518,56 @@ fn given_an_in_body_import_that_may_not_be_the_owner_then_no_edge_is_made() -> R
             "def checkout(price):\n    from wscore.core import discount\n\n    def apply():\n        global discount\n        return discount(price)\n\n    return apply()\n",
             vec![],
         ),
+        // A keyword-only parameter of the caller has the same name.
+        (
+            "def checkout(price, *, discount=None):\n    if price:\n        from wscore.core import discount\n    return discount(price)\n",
+            vec![],
+        ),
+        // A `**kwargs` parameter of a nested def shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def apply(**discount):\n        return discount(price)\n\n    return apply()\n",
+            vec![],
+        ),
+        // A nested def's type parameter shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def apply[discount](value):\n        return discount(value)\n\n    return apply(price)\n",
+            vec![],
+        ),
+        // An `async def` nested two levels down binds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def outer():\n        async def inner():\n            discount = len\n            return discount(price)\n\n        return inner\n\n    return outer()\n",
+            vec![],
+        ),
+        // A set comprehension target shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    return {discount(price) for discount in (len,)}\n",
+            vec![],
+        ),
+        // A dict comprehension target shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    return {1: discount(price) for discount in (len,)}\n",
+            vec![],
+        ),
+        // A walrus in the caller's scope rebinds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    if (discount := len):\n        pass\n    return discount(price)\n",
+            vec![],
+        ),
+        // A `with ... as` target rebinds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    with open(price) as discount:\n        pass\n    return discount(price)\n",
+            vec![],
+        ),
+        // A `match` capture rebinds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    match price:\n        case [discount]:\n            pass\n    return discount(price)\n",
+            vec![],
+        ),
+        // A nested class body binds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    class Box:\n        discount = len\n        value = discount(price)\n\n    return Box.value\n",
+            vec![],
+        ),
         // A parameter of the caller has the same name.
         (
             "def checkout(price, discount=None):\n    from wscore.core import discount\n    return discount(price)\n",
