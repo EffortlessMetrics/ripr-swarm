@@ -16,6 +16,17 @@ Updated:
 ## Pending — python_constructor_base_class_off_boundary_no_credit (2)
 
 Reason:
+RIPR-SPEC-0028: #19864 a dunder base method keeps the constructor rows abstaining
+
+Command:
+`cargo xtask goldens bless python_constructor_base_class_off_boundary_no_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — python_constructor_base_class_off_boundary_no_credit (3)
+
+Reason:
 RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363.
 
 Operation:
