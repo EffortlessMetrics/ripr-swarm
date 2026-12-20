@@ -351,10 +351,11 @@ pub(crate) fn plain_not_ready_reason(reason: &str) -> String {
 /// (#13790). The decision is already made; this only names why when the
 /// record says the finding has no repair card and the finding's Missing check
 /// says the changed predicate holds several comparisons, and adds the
-/// by-hand test shape. A finding whose boundary input the producer could not
+/// by-hand test shape, and adds the shared generic explanation when the ledger
+/// would. A finding whose boundary input the producer could not
 /// place (#10985; since #14345 every several-comparison predicate) gets the
-/// conditional inspect-and-run step instead. Every other refusal keeps the
-/// owner's reason as is.
+/// conditional inspect-and-run step instead. Uncredited-boundary and operand
+/// declines keep the owner's reason unchanged.
 fn python_not_ready_reason(finding: &Finding, record: &GapRecord, reason: String) -> String {
     let no_card = record.static_limit_kind.as_deref()
         == Some(
@@ -375,13 +376,25 @@ fn python_not_ready_reason(finding: &Finding, record: &GapRecord, reason: String
             crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
         );
     }
+    if crate::output::human::uncredited_boundary_test(&finding.evidence).is_some()
+        || crate::output::human::unresolved_boundary_operand(&finding.missing).is_some()
+        || finding
+            .missing
+            .iter()
+            .any(|line| line.contains("Some strong related calls have unresolved inputs"))
+    {
+        return reason;
+    }
     match crate::output::human::multi_comparison_predicate(&finding.missing) {
         Some(predicate) => format!(
             "{reason} ({}).\nBy hand: {}",
             predicate.reason(),
             predicate.manual_test_shape()
         ),
-        None => reason,
+        None => format!(
+            "{reason} ({})",
+            crate::output::human::python_no_card_generic_reason(&finding.missing)
+        ),
     }
 }
 

@@ -126,6 +126,18 @@ impl MultiComparisonPredicate {
 }
 
 /// The several-comparison predicate the Missing check names, if any (#13790).
+/// When a weakly exposed Python preview finding declines its repair card for a
+/// generic reason, `ripr check` and the gap ledger name whether static
+/// evidence printed a Missing check. Shared with the gap-bound agent refusal
+/// (#19903) so the two surfaces cannot drift.
+pub(crate) fn python_no_card_generic_reason(missing: &[String]) -> &'static str {
+    if missing.iter().any(|line| !line.trim().is_empty()) {
+        "static evidence names the missing check but not enough to build a card from it"
+    } else {
+        "static evidence names no concrete missing check"
+    }
+}
+
 pub(crate) fn multi_comparison_predicate(missing: &[String]) -> Option<MultiComparisonPredicate> {
     missing.iter().find_map(|line| {
         let rest = line.split("The changed predicate `").nth(1)?;
