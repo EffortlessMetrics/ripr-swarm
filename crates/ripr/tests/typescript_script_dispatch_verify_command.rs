@@ -176,6 +176,24 @@ fn readiness_counts_registered_node_suites_under_a_dispatcher() -> Result<(), St
 }
 
 #[test]
+fn a_non_ascii_space_before_the_registration_is_read_as_indentation() -> Result<(), String> {
+    // U+00A0 is JavaScript whitespace. The registration reader once sliced
+    // inside it, which stopped the whole readiness report for the repository.
+    let body = NODE_TEST_JS.replace("\ntest('pads'", "\n\u{a0}test('pads'");
+    assert_ne!(body, NODE_TEST_JS, "premise: the fixture was indented");
+    let subject = Subject::create("pnpm run /^test:/", &body)?;
+    let readiness = subject.readiness()?;
+    assert_eq!(readiness["runner_status"], "resolved");
+    assert_eq!(readiness["verify_command_count"], 1);
+    assert!(
+        subject
+            .check_json()?
+            .contains("node --test test/size.test.js")
+    );
+    Ok(())
+}
+
+#[test]
 fn only_a_direct_runner_with_a_quoted_pattern_accepts_the_file() -> Result<(), String> {
     for (script, count) in [
         ("node scripts/runner.cjs -t 'a|b'", 1),

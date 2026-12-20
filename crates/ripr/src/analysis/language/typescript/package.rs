@@ -619,9 +619,13 @@ fn node_test_registration_line(line: &str, bindings: &[String]) -> bool {
         return false;
     };
     let head = line[..open].trim_end();
+    // Step past the delimiter by its own width: it can be a multi-byte
+    // character such as U+00A0 used as indentation.
     let start = head
-        .rfind(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.')))
-        .map_or(0, |at| at + 1);
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| !(ch.is_alphanumeric() || matches!(ch, '_' | '$' | '.')))
+        .map_or(0, |(at, ch)| at + ch.len_utf8());
     let mut callee = &head[start..];
     for modifier in [".only", ".skip", ".todo"] {
         callee = callee.strip_suffix(modifier).unwrap_or(callee);

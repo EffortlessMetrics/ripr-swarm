@@ -1346,6 +1346,10 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
         "group('pads', () => {",
         "run('pads', () => {",
         "run.it('pads', () => {",
+        // A multi-byte character before the callee is a delimiter, not a
+        // slice point inside it.
+        "\u{a0}test('pads', () => {",
+        "\u{3000}\u{a0}spec('pads', () => {",
     ] {
         assert!(node_test_registration_line(line, &bindings), "{line}");
     }
@@ -1353,6 +1357,7 @@ fn node_test_registration_reads_only_calls_bound_to_node_test() {
         "mock('pads')",
         "suite('pads', () => {",
         "check('pads', () => {",
+        "\u{a0}check('pads', () => {",
         "no call",
     ] {
         assert!(!node_test_registration_line(line, &bindings), "{line}");
