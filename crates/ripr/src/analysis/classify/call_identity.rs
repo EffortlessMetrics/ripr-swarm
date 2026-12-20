@@ -4953,8 +4953,10 @@ fn owner_module_chain_is_ungated(index: &RustIndex, file: &Path) -> bool {
 fn owner_impl_is_ungated_module_item(declaration: &ra_ap_syntax::ast::Fn) -> bool {
     use ra_ap_syntax::ast::HasAttrs;
     use ra_ap_syntax::{AstNode, ast};
-    fn ungated(item: &impl HasAttrs) -> bool {
-        item.attrs().all(|attr| {
+    // Inner attributes (`impl C { #![cfg(..)] .. }`, a `fn` body's
+    // `#![cfg(..)]`, an inline `mod`'s) gate the item as much as outer ones.
+    fn ungated(item: &dyn HasAttrs) -> bool {
+        ast::attrs_including_inner(item).all(|attr| {
             attr.path()
                 .and_then(|path| path.segment())
                 .is_some_and(|segment| {

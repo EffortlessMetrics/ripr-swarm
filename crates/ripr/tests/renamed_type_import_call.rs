@@ -594,6 +594,14 @@ fn an_alias_call_of_a_gated_or_nested_owner_impl_is_not_credited() -> Result<(),
             "    impl C {\n        #[cfg(feature = \"x\")]\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }".to_string(),
         ),
         (
+            "inner `#![cfg]` in the impl",
+            "    impl C {\n        #![cfg(feature = \"x\")]\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }".to_string(),
+        ),
+        (
+            "inner `#![cfg]` in the owner's body",
+            "    impl C {\n        pub fn check(qty: u32) -> bool {\n            #![cfg(feature = \"x\")]\n            qty >= 10\n        }\n    }".to_string(),
+        ),
+        (
             "fn-local impl",
             format!("    pub fn setup() {{\n        {OWNER_IMPL}\n    }}"),
         ),
@@ -606,6 +614,18 @@ fn an_alias_call_of_a_gated_or_nested_owner_impl_is_not_credited() -> Result<(),
         let lib = lib_with_placed_owner(owner_impl);
         assert_no_exposure(&[("src/lib.rs", &lib), ("tests/t.rs", &test)], what)?;
     }
+    // An inline module gated by its own inner `#![cfg]`, beside a mock that
+    // stands in for it in the default build.
+    let gated = lib_with_placed_owner(&format!("    {OWNER_IMPL}")).replacen(
+        "pub mod api {\n",
+        "pub mod api {\n    #![cfg(feature = \"x\")]\n",
+        1,
+    );
+    let lib = format!("{gated}\n#[cfg(not(feature = \"x\"))]\n{MOCK_API}");
+    assert_no_exposure(
+        &[("src/lib.rs", &lib), ("tests/t.rs", &test)],
+        "inner `#![cfg]` in the inline module",
+    )?;
     // Control: a module-level ungated impl is credited.
     let lib = lib_with_placed_owner(&format!("    {OWNER_IMPL}"));
     assert_eq!(
