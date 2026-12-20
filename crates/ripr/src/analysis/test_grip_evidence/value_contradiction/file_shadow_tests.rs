@@ -13,27 +13,45 @@ const LIB: &str = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n   
 const MANIFEST: &str =
     "[package]\nname = \"ranges\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n";
 
-fn index_with_test(test: &str) -> Result<crate::analysis::RustIndex, String> {
-    let root = PathBuf::from("fixtures/file-shadow-test");
-    let files = [
-        (PathBuf::from("Cargo.toml"), MANIFEST.as_bytes().to_vec()),
-        (PathBuf::from("src/lib.rs"), LIB.as_bytes().to_vec()),
-        (PathBuf::from("tests/it.rs"), test.as_bytes().to_vec()),
-    ];
-    build_index_from_loaded_files_with_cache_and_test_harnesses(&root, &files, &[])
+/// Build the index of `files` under a root of its own in the system temp
+/// directory, removed once the index is built. The build persists a fact
+/// cache under its root, so a root inside the checkout would leave untracked
+/// files there and be shared by every test process.
+fn index_of(
+    name: &str,
+    files: &[(PathBuf, Vec<u8>)],
+) -> Result<crate::analysis::RustIndex, String> {
+    let root = std::env::temp_dir().join(format!(
+        "ripr-file-shadow-{name}-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
+    let built = build_index_from_loaded_files_with_cache_and_test_harnesses(&root, files, &[])
         .map(|cached| cached.index)
-        .map_err(|error| format!("index builds: {error}"))
+        .map_err(|error| format!("index builds: {error}"));
+    let _ = std::fs::remove_dir_all(&root);
+    built
+}
+
+fn index_with_test(test: &str) -> Result<crate::analysis::RustIndex, String> {
+    index_of(
+        "test",
+        &[
+            (PathBuf::from("Cargo.toml"), MANIFEST.as_bytes().to_vec()),
+            (PathBuf::from("src/lib.rs"), LIB.as_bytes().to_vec()),
+            (PathBuf::from("tests/it.rs"), test.as_bytes().to_vec()),
+        ],
+    )
 }
 
 fn index_with_inline_lib_test(lib: &str) -> Result<crate::analysis::RustIndex, String> {
-    let root = PathBuf::from("fixtures/file-shadow-inline-lib");
-    let files = [
-        (PathBuf::from("Cargo.toml"), MANIFEST.as_bytes().to_vec()),
-        (PathBuf::from("src/lib.rs"), lib.as_bytes().to_vec()),
-    ];
-    build_index_from_loaded_files_with_cache_and_test_harnesses(&root, &files, &[])
-        .map(|cached| cached.index)
-        .map_err(|error| format!("index builds: {error}"))
+    index_of(
+        "inline-lib",
+        &[
+            (PathBuf::from("Cargo.toml"), MANIFEST.as_bytes().to_vec()),
+            (PathBuf::from("src/lib.rs"), lib.as_bytes().to_vec()),
+        ],
+    )
 }
 
 fn owner_from_index(
