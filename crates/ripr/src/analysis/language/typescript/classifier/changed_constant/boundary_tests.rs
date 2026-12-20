@@ -315,6 +315,93 @@ fn another_edit_in_the_file_withholds_the_old_constant() -> Result<(), String> {
 }
 
 #[test]
+fn strict_equality_does_not_credit_bigint_against_number_boundary() -> Result<(), String> {
+    for (label, removed, added, asserts) in [
+        (
+            "strict-eq-number-boundary-bigint-arg",
+            "  if (x === 5) {",
+            "  if (x === 4) {",
+            "  expect(pick(4n)).toBe(\"b\");",
+        ),
+        (
+            "strict-neq-number-boundary-bigint-arg",
+            "  if (x !== 5) {",
+            "  if (x !== 4) {",
+            "  expect(pick(4n)).toBe(\"a\");",
+        ),
+        (
+            "strict-eq-bigint-boundary-number-arg",
+            "  if (x === 5n) {",
+            "  if (x === 4n) {",
+            "  expect(pick(4)).toBe(\"b\");",
+        ),
+    ] {
+        let finding = run(label, removed, added, "number | bigint", asserts)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: mixed bigint/number must not witness strict equality"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn strict_equality_bigint_boundary_credits_matching_bigint_argument() -> Result<(), String> {
+    let finding = run(
+        "strict-eq-bigint-boundary-bigint-arg",
+        "  if (x === 5n) {",
+        "  if (x === 4n) {",
+        "number | bigint",
+        "  expect(pick(4n)).toBe(\"b\");",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert!(
+        named(&finding).iter().any(|value| value.contains("5")),
+        "{:?}",
+        named(&finding)
+    );
+    Ok(())
+}
+
+#[test]
+fn ordering_and_loose_equality_still_credit_mixed_number_bigint() -> Result<(), String> {
+    for (label, removed, added, asserts, class) in [
+        (
+            "ordering-gte-mixed-kind",
+            "  if (x >= 4) {",
+            "  if (x >= 5) {",
+            "  expect(pick(4n)).toBe(\"b\");",
+            ExposureClass::Exposed,
+        ),
+        (
+            "loose-eq-mixed-kind",
+            "  if (x == 5) {",
+            "  if (x == 4) {",
+            "  expect(pick(4n)).toBe(\"a\");",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let finding = run(label, removed, added, "number | bigint", asserts)?;
+        assert_eq!(finding.class, class, "{label}");
+    }
+    let loose = run(
+        "loose-eq-mixed-kind-at-discriminator",
+        "  if (x == 5) {",
+        "  if (x == 4) {",
+        "number | bigint",
+        "  expect(pick(5n)).toBe(\"b\");",
+    )?;
+    assert_eq!(loose.class, ExposureClass::Exposed);
+    assert!(
+        named(&loose).iter().any(|value| value == "x == 5"),
+        "{:?}",
+        named(&loose)
+    );
+    Ok(())
+}
+
+#[test]
 fn a_clause_of_a_larger_condition_credits_no_constant() -> Result<(), String> {
     // `x > 5 && enabled` to `x > 4 && enabled`: `pick(5, false)` returns
     // "b" in both versions; the call's `enabled` is not read, so neither

@@ -1,5 +1,7 @@
 //! Change classifier for the TypeScript preview adapter.
 
+#[cfg(test)]
+mod boundary_numeric_kind_tests;
 mod changed_constant;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
@@ -5186,6 +5188,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         {
             argument_lists.push(initializer_arguments);
         }
+        let strict_numeric_kind = comparison_requires_strict_numeric_kind(line_text);
         for arguments in argument_lists {
             // #4104-E3: an argument that names a boundary constant in the
             // test's own scope is the resolved constant value by entity
@@ -5243,6 +5246,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                         &effective_left,
                         &effective_right,
                         owner,
+                        strict_numeric_kind,
                     )
                 })
             };
@@ -9132,6 +9136,7 @@ fn boundary_literal_reaches_read_argument(
     left: &str,
     right: &str,
     owner: &TypeScriptOwner,
+    strict_numeric_kind: bool,
 ) -> bool {
     let operand = if is_boundary_literal(right) {
         left
@@ -9152,7 +9157,7 @@ fn boundary_literal_reaches_read_argument(
                 .position(|name| name == base)
                 .and_then(|index| arguments.get(index))
                 .is_some_and(|argument| {
-                    object_argument_pins_literal(argument, field, literal)
+                    object_argument_pins_literal(argument, field, literal, strict_numeric_kind)
                         || (field == "length"
                             && argument_pins_length(owner, base, argument, literal))
                 });
@@ -9169,8 +9174,8 @@ fn boundary_literal_reaches_read_argument(
     };
     arguments.iter().enumerate().any(|(idx, argument)| {
         readable(idx)
-            && (argument_stands_alone_as_literal(argument, literal)
-                || object_argument_pins_literal(argument, operand, literal))
+            && (argument_stands_alone_as_literal(argument, literal, strict_numeric_kind)
+                || object_argument_pins_literal(argument, operand, literal, strict_numeric_kind))
     })
 }
 
@@ -9218,11 +9223,56 @@ fn argument_pins_length(
 /// decimal (`50`, `50.0`, `1_000`, `50n`), the same quoted string, or the
 /// bare token (`true` / `false` / `null` / `undefined` / an identifier
 /// operand).
-fn argument_stands_alone_as_literal(argument: &str, literal: &str) -> bool {
+/// `true` when `token` is a numeric literal written as a bigint (`4n`, `-4n`,
+/// `1_000n`), including one layer of wrapping parentheses.
+fn numeric_literal_is_bigint(token: &str) -> bool {
+    let mut token = token.trim();
+    while let Some(inner) = token
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        if inner.contains(['(', ')']) {
+            break;
+        }
+        token = inner.trim();
+    }
+    if token.starts_with('-') || token.starts_with('+') {
+        token = token[1..].trim_start();
+    }
+    token.ends_with('n')
+}
+
+/// `true` when the canonical decimal values of two numeric literals match and,
+/// when `strict_numeric_kind` is set, their bigint versus number kind matches
+/// (`4` and `4n` must not match under strict equality).
+fn numeric_literals_match_kind(argument: &str, literal: &str, strict_numeric_kind: bool) -> bool {
+    let Some(expected) = numeric_literal_value(literal) else {
+        return false;
+    };
+    let Some(actual) = numeric_literal_value(argument) else {
+        return false;
+    };
+    if expected != actual {
+        return false;
+    }
+    !strict_numeric_kind
+        || numeric_literal_is_bigint(argument) == numeric_literal_is_bigint(literal)
+}
+
+fn comparison_requires_strict_numeric_kind(line_text: &str) -> bool {
+    changed_comparison_operator(line_text)
+        .is_some_and(|operator| operator == "===" || operator == "!==")
+}
+
+fn argument_stands_alone_as_literal(
+    argument: &str,
+    literal: &str,
+    strict_numeric_kind: bool,
+) -> bool {
     let argument = argument.trim();
     let literal = literal.trim();
-    if let Some(expected) = numeric_literal_value(literal) {
-        return numeric_literal_value(argument).is_some_and(|value| value == expected);
+    if numeric_literal_value(literal).is_some() {
+        return numeric_literals_match_kind(argument, literal, strict_numeric_kind);
     }
     if let Some(body) = literal
         .strip_prefix(['"', '\'', '`'])
@@ -9243,7 +9293,12 @@ fn argument_stands_alone_as_literal(argument: &str, literal: &str) -> bool {
 /// `applyDiscount({ total: 50 })` for `total >= 50`. A same-value field
 /// binding keeps the effective input known, unlike containment in a larger
 /// expression.
-fn object_argument_pins_literal(argument: &str, operand: &str, literal: &str) -> bool {
+fn object_argument_pins_literal(
+    argument: &str,
+    operand: &str,
+    literal: &str,
+    strict_numeric_kind: bool,
+) -> bool {
     let key = last_identifier_segment(operand);
     if key.is_empty() {
         return false;
@@ -9263,7 +9318,7 @@ fn object_argument_pins_literal(argument: &str, operand: &str, literal: &str) ->
             return false;
         };
         name.trim().trim_matches(['"', '\'']) == key
-            && argument_stands_alone_as_literal(value.trim(), literal)
+            && argument_stands_alone_as_literal(value.trim(), literal, strict_numeric_kind)
     })
 }
 
