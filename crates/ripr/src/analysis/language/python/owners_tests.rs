@@ -750,17 +750,14 @@ fn owner_from_function(
     } else {
         Vec::new()
     };
-    // `module_callees` keeps its over-approximation for the relations that
-    // already read it. The route-helper relation claims the handler calls the
-    // helper itself, so it reads the handler's own scope only (#14150 review).
-    // The calls it awaits are kept beside the calls: a coroutine function's
-    // body runs only through an awaited call (#15882 review).
-    let (route_scope_callees, route_scope_awaited_callees) = if routed_handler {
-        let calls = super::module_callees::own_scope_callees(context.source, body, &parameters);
-        (calls.callees, calls.awaited)
-    } else {
-        (Vec::new(), Vec::new())
-    };
+    // `module_callees` keeps its over-approximation for relations that still
+    // read it alone. `route_scope_callees` names each owner's own-scope calls
+    // for the route relation (#14150 review), the caller walk (#19921), and
+    // the awaited-call reading beside it (#15882 review).
+    let own_scope_calls =
+        super::module_callees::own_scope_callees(context.source, body, &parameters);
+    let route_scope_callees = own_scope_calls.callees;
+    let route_scope_awaited_callees = own_scope_calls.awaited;
     let value_refs = super::module_callees::own_scope_value_refs(body, &parameters);
     let alias_callees = if transparent_decorators || click_command || routed_handler {
         super::module_callees::own_scope_alias_calls(body, &parameters)

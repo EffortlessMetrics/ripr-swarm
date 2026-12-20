@@ -907,33 +907,7 @@ fn class_or_module_helper_candidates<'a>(
         } else if !helper_owner_is_unique_top_level_function(owner, owners) {
             return Vec::new();
         } else {
-            let mut callers = module_function_callers(owner, owners);
-            // A method that bare-calls the helper is reached through the
-            // operators of its class too: `Version(1) < Version(2)` runs
-            // `__lt__`, which calls `self.compare`, which calls `_cmp`
-            // (#17472). Its same-class dunder entries are callers on the
-            // same path, after every direct caller.
-            // The dunder reaches the owner through the method, then the
-            // method's own path (#17855).
-            let mut dunders: Vec<HelperCaller<'_>> = Vec::new();
-            for (caller, crossed, via) in &callers {
-                for dunder in dunder_entry_callers(caller, owners, by_class).unwrap_or_default() {
-                    if !callers
-                        .iter()
-                        .any(|(seen, _, _)| std::ptr::eq(*seen, dunder))
-                        && !dunders
-                            .iter()
-                            .any(|(seen, _, _)| std::ptr::eq(*seen, dunder))
-                    {
-                        let through = std::iter::once(caller.name.clone())
-                            .chain(via.iter().cloned())
-                            .collect();
-                        dunders.push((dunder, *crossed, through));
-                    }
-                }
-            }
-            callers.extend(dunders);
-            callers.sort_by_key(|(_, crossed, _)| *crossed);
+            let callers = module_function_callers_with_dunder_entries(owner, owners, by_class);
             (callers, true)
         };
     let import_time_callers = if dunder_module_helper {
@@ -1026,6 +1000,40 @@ pub(super) fn module_function_callers<'o>(
     owners: &'o [PythonOwner],
 ) -> Vec<HelperCaller<'o>> {
     module_function_caller_chain(owner, owners).callers
+}
+
+/// [`module_function_callers`], then each direct caller's same-class dunder
+/// entries that reach it through an intermediate method (#17472, #17855,
+/// #19921). Same ordering as [`class_or_module_helper_candidates`].
+pub(super) fn module_function_callers_with_dunder_entries<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+    by_class: Option<&DunderOwnerIndex>,
+) -> Vec<HelperCaller<'o>> {
+    if !helper_owner_is_unique_top_level_function(owner, owners) {
+        return Vec::new();
+    }
+    let mut callers = module_function_callers(owner, owners);
+    let mut dunders: Vec<HelperCaller<'_>> = Vec::new();
+    for (caller, crossed, via) in &callers {
+        for dunder in dunder_entry_callers(caller, owners, by_class).unwrap_or_default() {
+            if !callers
+                .iter()
+                .any(|(seen, _, _)| std::ptr::eq(*seen, dunder))
+                && !dunders
+                    .iter()
+                    .any(|(seen, _, _)| std::ptr::eq(*seen, dunder))
+            {
+                let through = std::iter::once(caller.name.clone())
+                    .chain(via.iter().cloned())
+                    .collect();
+                dunders.push((dunder, *crossed, through));
+            }
+        }
+    }
+    callers.extend(dunders);
+    callers.sort_by_key(|(_, crossed, _)| *crossed);
+    callers
 }
 
 /// The callers [`module_function_callers`] follows, and whether a bound
@@ -1286,7 +1294,18 @@ fn calls_through_local_alias(caller: &PythonOwner, name: &str) -> bool {
 /// which over-approximates: a call that owner makes only in a nested scope is
 /// followed still.
 fn calls_in_own_scope(caller: &PythonOwner, callee: Option<&PythonOwner>, name: &str) -> bool {
-    caller.route_paths.is_empty() || calls_in_own_scope_awaited(caller, callee, name)
+    if !caller.route_paths.is_empty()
+        || !caller.class_path.is_empty()
+        || !caller.route_scope_callees.is_empty()
+        || !caller.route_scope_awaited_callees.is_empty()
+    {
+        return calls_in_own_scope_awaited(caller, callee, name);
+    }
+    caller
+        .module_callees
+        .iter()
+        .any(|callee_name| callee_name == name)
+        || calls_through_local_alias(caller, name)
 }
 
 /// Whether the routed handler `caller` calls `name` in its own scope, and

@@ -880,6 +880,44 @@ def parse(text):
     return Duration(int(text))
 ";
 
+const ISSUE_19921_INTERMEDIATE_METHOD_PY: &str = "def max_days(year, month):
+    if month in (1, 3, 5, 7, 8, 10, 12):
+        return 31
+    return 30
+
+class Duration:
+    def __init__(self, months):
+        self.months = months
+
+    def days(self, other):
+        return max_days(other, self.months)
+
+    def __add__(self, other):
+        return self.days(other) + 1
+
+def parse(text):
+    return Duration(int(text))
+";
+
+const ISSUE_19921_UNCALLED_NESTED_PY: &str = "def max_days(year, month):
+    if month in (1, 3, 5, 7, 8, 10, 12):
+        return 31
+    return 30
+
+class Duration:
+    def __init__(self, months):
+        self.months = months
+
+    def __add__(self, other):
+        def unused():
+            return max_days(other, self.months)
+
+        return other + 1
+
+def parse(text):
+    return Duration(int(text))
+";
+
 const ISSUE_19921_TRANSITIVE_PY: &str = "def helper_b(a, b):
     return a + b
 
@@ -926,6 +964,34 @@ fn given_factory_operator_without_class_name_when_module_helper_changes_then_dyn
         missing.contains("Duration.__add__"),
         "must name the dunder caller: {missing}"
     );
+    Ok(())
+}
+
+#[test]
+fn given_dunder_reaches_helper_through_same_class_method_when_helper_changes_then_dynamic_dispatch_limit()
+-> Result<(), String> {
+    let tests =
+        "from src.dur import parse\n\n\ndef test_add():\n    assert parse(\"1\") + 2000 == 32\n";
+    let finding = issue_19921_finding(ISSUE_19921_INTERMEDIATE_METHOD_PY, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::DynamicDispatch),
+        "{finding:?}"
+    );
+    assert!(finding.related_tests.is_empty(), "{finding:?}");
+    assert_eq!(finding.ripr.reach.state, StageState::Unknown, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_helper_only_called_in_uncalled_nested_def_under_dunder_when_it_changes_then_no_static_path()
+-> Result<(), String> {
+    let tests =
+        "from src.dur import parse\n\n\ndef test_add():\n    assert parse(\"1\") + 2000 == 32\n";
+    let finding = issue_19921_finding(ISSUE_19921_UNCALLED_NESTED_PY, tests, "return 31")?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
     Ok(())
 }
 
