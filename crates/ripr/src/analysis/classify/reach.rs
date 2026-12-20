@@ -133,6 +133,44 @@ pub(in crate::analysis) fn owner_runs_through_language_dispatch(
     is_trait_impl_method(owner) && !implements_workspace_trait(owner, index)
 }
 
+/// The first caller on `chain` that is a method of a trait the workspace
+/// does not declare ([`owner_runs_through_language_dispatch`]), by name.
+/// A test may run such a method through formatting, operators or generic
+/// code without spelling it, so the changed owner below it is not ruled out
+/// as unreached.
+///
+/// `None` when that caller's name (any name, not only the implicit-dispatch
+/// list) is shared by two or more production trait impl methods, which
+/// covers the RIPR-SPEC-0114 trait-dispatch ambiguity (#11719). That limit
+/// names the calling impls but never moves the class off `no_static_path`,
+/// since a test formatting another type runs another impl.
+pub(in crate::analysis) fn chain_language_dispatch_caller<'c>(
+    chain: &'c super::helper_transfer::HelperChain,
+    index: &RustIndex,
+) -> Option<&'c str> {
+    let caller = &chain
+        .hops
+        .iter()
+        .find(|hop| owner_runs_through_language_dispatch(&hop.caller, index))?
+        .caller;
+    let same_name_trait_impls = index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.name == caller.name
+                && !function.source_role.is_evidence_role()
+                && matches!(
+                    function.item.container,
+                    crate::analysis::facts::FunctionContainer::TraitImpl { .. }
+                )
+                && !function.impl_attrs.iter().any(|attr| {
+                    crate::analysis::facts::cfg_predicates::attribute_requires_test(attr)
+                })
+        })
+        .count();
+    (same_name_trait_impls < 2).then_some(caller.name.as_str())
+}
+
 /// Whether a test could run `owner` without any indexed test body calling it
 /// by name.
 ///
@@ -372,28 +410,62 @@ impl UnseenReachNames {
         }
         let workspace_traits = workspace_trait_names(index);
         let workspace_crates = index.workspace_member_crates().clone();
-        let foreign_imports = index
+        let import_files: Vec<(&PathBuf, &str)> = index
             .files()
             .iter()
-            .filter_map(|(path, file)| {
-                let imported: HashSet<String> = foreign_imported_names(&file.source)
-                    .into_iter()
-                    .filter(|name| workspace_traits.contains(name))
-                    .collect();
-                (!imported.is_empty()).then(|| (path.clone(), imported))
-            })
+            .map(|(path, file)| (path, file.data().source.as_ref()))
             .collect();
-        let workspace_imports = index
-            .files()
+        // The same masked-use scan answers both import questions. Like the
+        // name tallies above, it is pure in the source text and the workspace
+        // crate set, so the run memo serves overlapping reach indexes instead
+        // of masking every file again.
+        // The memo key must name every input besides the source. Crate names
+        // are already ordered (`BTreeSet`); trait names are not, so sort them
+        // before folding them into the same length-prefixed key.
+        let mut scan_key = String::new();
+        for krate in &workspace_crates {
+            scan_key.push_str(&krate.len().to_string());
+            scan_key.push(':');
+            scan_key.push_str(krate);
+            scan_key.push(';');
+        }
+        scan_key.push('|');
+        let mut trait_key: Vec<&str> = workspace_traits.iter().map(String::as_str).collect();
+        trait_key.sort_unstable();
+        for trait_name in trait_key {
+            scan_key.push_str(&trait_name.len().to_string());
+            scan_key.push(':');
+            scan_key.push_str(trait_name);
+            scan_key.push(';');
+        }
+        let import_queries: Vec<crate::analysis::syntax::run_memo::MemoQuery<'_>> = import_files
             .iter()
-            .filter_map(|(path, file)| {
-                let imported: HashSet<String> =
-                    workspace_imported_names(&file.source, &workspace_crates)
-                        .into_iter()
-                        .collect();
-                (!imported.is_empty()).then(|| (path.clone(), imported))
+            .map(|(_, source)| crate::analysis::syntax::run_memo::MemoQuery {
+                discriminator: 0,
+                extra: &scan_key,
+                source,
             })
             .collect();
+        let import_batches = crate::analysis::syntax::run_memo::memoize_many_with(
+            crate::analysis::syntax::run_memo::Product::ReachImportNames,
+            &import_queries,
+            |query| reach_imported_names(query.source, &workspace_crates, &workspace_traits),
+        );
+        let mut foreign_imports = HashMap::new();
+        let mut workspace_imports = HashMap::new();
+        for ((path, _), (foreign, workspace)) in import_files.iter().zip(import_batches) {
+            let foreign: HashSet<String> = foreign
+                .into_iter()
+                .filter(|name| workspace_traits.contains(name))
+                .collect();
+            if !foreign.is_empty() {
+                foreign_imports.insert((*path).clone(), foreign);
+            }
+            let workspace: HashSet<String> = workspace.into_iter().collect();
+            if !workspace.is_empty() {
+                workspace_imports.insert((*path).clone(), workspace);
+            }
+        }
         Self {
             workspace_traits,
             foreign_imports,
@@ -413,8 +485,15 @@ impl UnseenReachNames {
             .contains(name)
     }
 
-    pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
-        (is_trait_impl_method(owner)
+    /// The trait-impl language-dispatch clause of [`Self::may_reach_unseen`],
+    /// answered from the same workspace scan. Callers that ask this question
+    /// per owner must not fall back to the per-owner file scan when the
+    /// shared tables exist.
+    pub(in crate::analysis) fn runs_through_language_dispatch(
+        &self,
+        owner: &FunctionSummary,
+    ) -> bool {
+        is_trait_impl_method(owner)
             && !implements_trait_in(
                 owner,
                 &self.workspace_traits,
@@ -430,7 +509,11 @@ impl UnseenReachNames {
                         .get(&owner.file)
                         .is_some_and(|imported| imported.contains(name))
                 },
-            ))
+            )
+    }
+
+    pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
+        self.runs_through_language_dispatch(owner)
             || self.external_docs
             || named_outside_own_body(
                 owner,
@@ -737,10 +820,46 @@ fn workspace_imported_names(source: &str, workspace_crates: &BTreeSet<String>) -
     imported_names(source, |root| workspace_crates.contains(root))
 }
 
+/// Foreign and workspace-member imports of one source from one masked walk.
+/// A workspace-rooted import is also foreign by the foreign scan's rule.
+/// `foreign` is filtered to workspace trait names here because the only
+/// consumer applies that filter after collecting; skipping the other names
+/// avoids one owned string per unrelated import without changing the answer.
+fn reach_imported_names(
+    source: &str,
+    workspace_crates: &BTreeSet<String>,
+    workspace_traits: &HashSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let mut foreign = Vec::new();
+    let mut workspace = Vec::new();
+    scan_imported_names(
+        source,
+        |root| !matches!(root, "crate" | "self" | "super"),
+        |root, name| {
+            if workspace_crates.contains(root) {
+                workspace.push(name.to_string());
+            }
+            if workspace_traits.contains(name) {
+                foreign.push(name.to_string());
+            }
+        },
+    );
+    (foreign, workspace)
+}
+
 fn imported_names(source: &str, keep_root: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut imported = Vec::new();
+    scan_imported_names(source, keep_root, |_, name| imported.push(name.to_string()));
+    imported
+}
+
+fn scan_imported_names(
+    source: &str,
+    keep_root: impl Fn(&str) -> bool,
+    mut visit: impl FnMut(&str, &str),
+) {
     let masked = mask_comments_and_strings(source);
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
-    let mut names = Vec::new();
     let mut from = 0;
     while let Some(found) = masked[from..].find("use") {
         let at = from + found;
@@ -762,11 +881,12 @@ fn imported_names(source: &str, keep_root: impl Fn(&str) -> bool) -> Vec<String>
         let body = masked[from..end].trim_start();
         let root = body.split(|c: char| !is_ident(c)).next().unwrap_or("");
         if keep_root(root) {
-            names.extend(identifiers_outside_fn_definition(body).map(str::to_string));
+            for name in identifiers_outside_fn_definition(body) {
+                visit(root, name);
+            }
         }
         from = end;
     }
-    names
 }
 
 /// How many production caller hops [`owner_tested_through_production_caller`]
@@ -807,71 +927,136 @@ pub(in crate::analysis) fn owner_tested_through_production_caller(
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
-    use super::super::facts::FunctionSourceRole;
     if owner.name.is_empty() {
         return false;
     }
-    let production = || {
-        index
-            .functions()
-            .iter()
-            .filter(|function| function.source_role == FunctionSourceRole::Production)
-    };
-    let mut definitions: HashMap<&str, usize> = HashMap::new();
-    for function in production() {
-        *definitions.entry(function.name.as_str()).or_default() += 1;
-    }
-    // A registered test calls `name`, or calls a test-side helper (one hop)
-    // that calls it. A helper no registered test calls is dead evidence and
-    // never counts.
-    let test_calls = |name: &str| {
-        index
-            .tests()
-            .iter()
-            .any(|test| test.calls.iter().any(|call| call.name == name))
-    };
-    let tested = |name: &str| {
-        test_calls(name)
-            || index.functions().iter().any(|function| {
-                function.source_role != FunctionSourceRole::Production
-                    && !function.name.is_empty()
-                    && function.calls.iter().any(|call| call.name == name)
-                    && test_calls(&function.name)
-            })
-    };
+    // The walk depends on the whole function set, whichever probe paid for
+    // the tables, so every probe records that read.
+    let _functions = index.functions();
+    let links = index
+        .call_identity_memos
+        .production_caller_links(|| ProductionCallerLinks::build(index));
     let owner_package = package_prefix(&owner.file);
-    let mut seen: BTreeSet<&str> = BTreeSet::from([owner.name.as_str()]);
+    let mut seen: HashSet<&str> = HashSet::from([owner.name.as_str()]);
     let mut frontier: Vec<&str> = vec![owner.name.as_str()];
     for _ in 0..PRODUCTION_CALLER_HOPS {
         let mut next: Vec<&str> = Vec::new();
-        for function in production() {
-            let name = function.name.as_str();
-            if function.id == owner.id
-                || name.is_empty()
-                || seen.contains(name)
-                || package_prefix(&function.file) != owner_package
-                || definitions.get(name).copied().unwrap_or(0) > MAX_LINK_DEFINITIONS
-            {
-                continue;
+        for callee in &frontier {
+            for link in links.callers_of(callee) {
+                if link.id == owner.id
+                    || seen.contains(link.name.as_str())
+                    || link.package != owner_package
+                {
+                    continue;
+                }
+                seen.insert(link.name.as_str());
+                next.push(link.name.as_str());
             }
-            if function
-                .calls
-                .iter()
-                .any(|call| frontier.contains(&call.name.as_str()))
-            {
-                seen.insert(name);
-                next.push(name);
-            }
-        }
-        if next.iter().any(|name| tested(name)) {
-            return true;
         }
         if next.is_empty() {
             return false;
         }
+        // Whether a test calls a link depends on the whole test set.
+        let _tests = index.tests();
+        if next.iter().any(|name| links.tested.contains(*name)) {
+            return true;
+        }
         frontier = next;
     }
     false
+}
+
+/// One production function that can be a link of the caller walk: it has a
+/// name that at most [`MAX_LINK_DEFINITIONS`] production functions define.
+struct ProductionLink {
+    id: crate::domain::SymbolId,
+    name: String,
+    package: Option<String>,
+}
+
+/// The whole-index tables [`owner_tested_through_production_caller`] reads.
+/// None depends on the owner, so one index builds them once: before, every
+/// probe counted every production definition, scanned every test's calls
+/// for each candidate link, and derived each function's package from its
+/// path on every hop (#19543).
+pub(in crate::analysis) struct ProductionCallerLinks {
+    links: Vec<ProductionLink>,
+    /// Callee name to the positions in `links` of the functions calling it.
+    callers: HashMap<String, Vec<usize>>,
+    /// Names a registered test calls, directly or through a test-side
+    /// helper (one hop) that a registered test calls. A helper no registered
+    /// test calls is dead evidence and never counts.
+    tested: HashSet<String>,
+}
+
+impl ProductionCallerLinks {
+    fn build(index: &RustIndex) -> Self {
+        use super::super::facts::FunctionSourceRole;
+        let functions = index.functions();
+        let mut definitions: HashMap<&str, usize> = HashMap::new();
+        for function in functions
+            .iter()
+            .filter(|function| function.source_role == FunctionSourceRole::Production)
+        {
+            *definitions.entry(function.name.as_str()).or_default() += 1;
+        }
+        let test_called: HashSet<&str> = index
+            .tests()
+            .iter()
+            .flat_map(|test| test.calls.iter().map(|call| call.name.as_str()))
+            .collect();
+        let mut tested: HashSet<String> =
+            test_called.iter().map(|name| (*name).to_string()).collect();
+        let mut packages: HashMap<&Path, Option<String>> = HashMap::new();
+        let mut links: Vec<ProductionLink> = Vec::new();
+        let mut callers: HashMap<String, Vec<usize>> = HashMap::new();
+        for function in functions.iter() {
+            let name = function.name.as_str();
+            if function.source_role != FunctionSourceRole::Production {
+                if !name.is_empty() && test_called.contains(name) {
+                    tested.extend(function.calls.iter().map(|call| call.name.clone()));
+                }
+                continue;
+            }
+            if name.is_empty() || definitions.get(name).copied().unwrap_or(0) > MAX_LINK_DEFINITIONS
+            {
+                continue;
+            }
+            let position = links.len();
+            let mut calls_any = false;
+            for call in function.calls.iter() {
+                let positions = callers.entry(call.name.clone()).or_default();
+                if positions.last() != Some(&position) {
+                    positions.push(position);
+                }
+                calls_any = true;
+            }
+            if calls_any {
+                links.push(ProductionLink {
+                    id: function.id.clone(),
+                    name: function.name.clone(),
+                    package: packages
+                        .entry(function.file.as_path())
+                        .or_insert_with(|| package_prefix(&function.file))
+                        .clone(),
+                });
+            }
+        }
+        Self {
+            links,
+            callers,
+            tested,
+        }
+    }
+
+    /// The link functions that call `callee` by name, in index order.
+    fn callers_of(&self, callee: &str) -> impl Iterator<Item = &ProductionLink> {
+        self.callers
+            .get(callee)
+            .into_iter()
+            .flatten()
+            .filter_map(|position| self.links.get(*position))
+    }
 }
 
 /// Parser-backed owner ids carry their impl segment
@@ -927,18 +1112,20 @@ fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
 /// `use .. as` alias), or it is the whole path of a quoted string assigned with `=`
 /// (`#[serde(default = "kb")]`) or passed to a non-transparent macro
 /// (`twice!("kb")`), which names a function by
-/// string. `"4.1 kb"` is prose: it has a space before the name.
+/// string. `"4.1 kb"` is prose: it has a space before the name. A mention
+/// followed by one of those tokens on a whole-line comment where it cannot
+/// run is not a reference (see [`on_line_comment_that_cannot_run`]).
 fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
     let after = &source[at + ident.len()..];
     let trimmed = after.trim_start();
     if trimmed.starts_with(['(', ')', ',', ';', '}', ']', ':']) {
-        return true;
+        return !on_line_comment_that_cannot_run(source, at);
     }
     if trimmed
         .strip_prefix("as")
         .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_whitespace()))
     {
-        return true;
+        return !on_line_comment_that_cannot_run(source, at);
     }
     let path_start = source[..at]
         .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
@@ -964,6 +1151,66 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
         .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
         .len();
     !TRANSPARENT_TEST_MACROS.contains(&&line[macro_name..bang])
+}
+
+/// Whether byte `at` of `source`, a mention the mask places outside code,
+/// sits on a whole-line comment where it cannot run (#19141):
+///
+/// - on a line that starts with a plain `//` (`////` included), when no
+///   `*/`, `"` or `\` stands between that `//` and the mention and the line
+///   above does not end in a `\`. The line may be a real line comment, or a line
+///   of a block doc comment or doc string, where it is doctest text. There a
+///   line starts in code, in a block comment or in a string: in code the
+///   `//` comments out the rest of the line, and the other two need a `*/`
+///   or a quote before the mention to end (`/* c\n// */ kb();`). In a doc
+///   string a `\` can spell either by escape, and a `\` line continuation
+///   would glue the `//` to other text.
+/// - on a `///` or `//!` doc line, only when one backtick opens the path the
+///   mention ends (`` `kb()` ``, `` [`crate::kb()`] ``). A backtick is not a
+///   Rust token, so a name written directly after one is never code that
+///   compiles, whether the line is prose, sits inside a fenced or indented
+///   doctest, or is joined to a doc block this scan cannot see (an inner doc,
+///   a `#[doc = ..]` attribute, a macro). Nothing about the surrounding doc
+///   block is read, so nothing about it can be misread.
+///
+/// Fail closed: a doc-line mention with no backtick before it (prose such as
+/// `See kb() for details` as much as a doctest call), a double backtick, a
+/// trailing comment after code, a block-comment line and a string line that
+/// do not start with `//` answer `false`, so the mention keeps counting as a
+/// naming. The line is read by its text alone, so a `//` line of a string
+/// literal is read as Rust even when something that is not Rust consumes
+/// the string.
+fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
+    let line_start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
+    let line_end = source[at..]
+        .find('\n')
+        .map_or(source.len(), |newline| at + newline);
+    if doc_line_text(&source[line_start..line_end]).is_none() {
+        // Not a doc line: inert only when it is a plain `//` comment line
+        // that nothing before the mention can turn back into code.
+        let before = &source[line_start..at];
+        let continued = source[..line_start]
+            .trim_end_matches(['\n', '\r'])
+            .ends_with('\\');
+        return before.trim_start().starts_with("//")
+            && !before.contains("*/")
+            && !before.contains(['"', '\\'])
+            && !continued;
+    }
+    let before_path = source[line_start..at]
+        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':');
+    before_path.ends_with('`') && !before_path.ends_with("``")
+}
+
+/// The text after the `///` or `//!` marker when `line` is a doc-comment
+/// line (`////` is a plain comment).
+fn doc_line_text(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    if let Some(text) = line.strip_prefix("//!") {
+        return Some(text);
+    }
+    line.strip_prefix("///")
+        .filter(|text| !text.starts_with('/'))
 }
 
 /// One source's identifier tallies for [`UnseenReachNames`]: how often it
@@ -1003,35 +1250,23 @@ impl SourceNamings {
     }
 }
 
-fn tally<'a>(names: impl Iterator<Item = &'a str>) -> HashMap<&'a str, usize> {
-    let mut counts: HashMap<&'a str, usize> = HashMap::new();
-    for name in names {
-        *counts.entry(name).or_insert(0) += 1;
-    }
-    counts
-}
-
 fn scan_source_namings(source: &str) -> SourceNamings {
-    let named = tally(identifiers_outside_fn_definition(source));
-    let free = tally(free_function_namings(source));
-    let mut keys: Vec<&str> = named
-        .keys()
-        .chain(free.keys().filter(|name| !named.contains_key(*name)))
-        .copied()
-        .collect();
-    keys.sort_unstable();
-    let count = |map: &HashMap<&str, usize>, name: &str| {
-        map.get(name)
-            .map_or(0, |n| u32::try_from(*n).unwrap_or(u32::MAX))
-    };
-    let mut names = String::with_capacity(keys.iter().map(|name| name.len()).sum());
-    let mut tallies = Vec::with_capacity(keys.len());
-    for name in keys {
+    let mut counts: HashMap<&str, (u32, u32)> = HashMap::new();
+    for (name, can_name_free_function) in identifier_namings(source) {
+        let (named, free) = counts.entry(name).or_default();
+        *named = named.saturating_add(1);
+        *free = free.saturating_add(u32::from(can_name_free_function));
+    }
+    let mut entries: Vec<_> = counts.into_iter().collect();
+    entries.sort_unstable_by_key(|&(name, _)| name);
+    let mut names = String::with_capacity(entries.iter().map(|(name, _)| name.len()).sum());
+    let mut tallies = Vec::with_capacity(entries.len());
+    for (name, (named, free)) in entries {
         names.push_str(name);
         tallies.push(NameTally {
             end: u32::try_from(names.len()).unwrap_or(u32::MAX),
-            named: count(&named, name),
-            free: count(&free, name),
+            named,
+            free,
         });
     }
     SourceNamings {
@@ -1054,6 +1289,7 @@ fn add_tally(total: &mut HashMap<String, usize>, name: &str, count: usize) {
 
 #[cfg(test)]
 thread_local! {
+    static IDENTIFIER_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static SOURCE_NAMINGS_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -1099,16 +1335,18 @@ fn source_namings_many(sources: &[&str]) -> Vec<std::sync::Arc<SourceNamings>> {
 /// than prose (see [`reference_shaped_outside_code`]), and the same qualifier
 /// rule holds, evaluated on the raw text.
 fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
+    identifier_namings(source).filter_map(|(name, free)| free.then_some(name))
+}
+
+/// Classify each occurrence while its original byte offset is available.
+fn identifier_namings(source: &str) -> impl Iterator<Item = (&str, bool)> {
     let masked = mask_comments_and_strings(source);
-    identifiers_outside_fn_definition(source).filter(move |ident| {
+    identifiers_outside_fn_definition(source).map(move |ident| {
         let at = ident.as_ptr() as usize - source.as_ptr() as usize;
-        if !super::related_tests::name_may_denote_free_function_at(source, at, ident) {
-            return false;
-        }
-        let in_code = masked
-            .get(at..at + ident.len())
-            .is_some_and(|slice| slice == *ident);
-        in_code || reference_shaped_outside_code(source, at, ident)
+        let free = super::related_tests::name_may_denote_free_function_at(source, at, ident)
+            && (masked.get(at..at + ident.len()) == Some(ident)
+                || reference_shaped_outside_code(source, at, ident));
+        (ident, free)
     })
 }
 
@@ -1116,6 +1354,8 @@ fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
 /// a non-ASCII owner name such as `café` is one identifier, not an ASCII
 /// fragment) that does not sit directly after the `fn` keyword.
 fn identifiers_outside_fn_definition(source: &str) -> impl Iterator<Item = &str> {
+    #[cfg(test)]
+    IDENTIFIER_WALKS.with(|walks| walks.set(walks.get() + 1));
     let is_ident = |c: char| c.is_alphanumeric() || c == '_';
     let mut start = 0;
     std::iter::from_fn(move || {

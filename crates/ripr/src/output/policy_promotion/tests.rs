@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 fn input(target_mode: &str, operations_json: Result<String, String>) -> PolicyPromotionInput {

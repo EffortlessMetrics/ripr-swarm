@@ -6,6 +6,7 @@ use crate::domain::{Probe, RelationReason};
 
 pub(in crate::analysis) struct ProbeContext<'a> {
     pub propagation_origin: Option<&'a crate::analysis::diff::ChangedLine>,
+    pub whole_function_arm: Option<crate::analysis::probes::WholeFunctionArm>,
     pub probe: &'a Probe,
     pub owner_fn: Option<&'a FunctionSummary>,
     /// Related tests paired with their relation reason so `reveal_evidence`
@@ -74,6 +75,10 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// whole-body constant-tail edge then claims no direct return, and no
     /// sink (including the #13037 bare-name tail sink) credits propagation.
     pub owner_may_be_swapped: bool,
+    /// #16041: the only reach-establishing relations are tests that run the
+    /// owner through a generic entry's trait dispatch. No hop is shown to
+    /// hand the owner's result to the asserted value, so propagation abstains.
+    pub generic_dispatch_only_reach: bool,
     /// #12040: the changed line is, or declares a constant named by, a
     /// same-file compile-time assertion. Selects the `compile_time_invariant`
     /// stop reason and withholds a ruled-out reach (`no_static_path`) as
@@ -94,12 +99,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// predicate's infection by folding both versions; `None` keeps the
     /// ordinary reading.
     pub literal_condition: Option<super::LiteralConditionChange>,
-    /// #15272: the base-side text of an owner whose only changed line is the
-    /// probe's, as the diff establishes it, when the related tests assert
-    /// the owner only where both versions return the same value. Lets the
-    /// infection stage withhold their credit; `None` keeps the ordinary
-    /// reading.
-    pub owner_baseline: Option<String>,
+    /// The verified one-line baseline when all asserted inputs agree (#15272)
+    /// or the two literal count ranges themselves are equal (#18534).
+    pub owner_baseline: Option<super::OwnerBaseline>,
     #[cfg(feature = "lang-rust")]
     pub tier_flow: Option<super::TierFlow>,
     /// #14387: the diff's old text of the probe's line when that line is the
@@ -107,6 +109,24 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// removed inside the owner). `None` when the diff is not at hand or
     /// changes the owner elsewhere.
     pub owner_sole_change: Option<String>,
+    /// #19067: the probe the activation stage reads a moved comparison
+    /// threshold's boundary from, when [`Self::owner_sole_change`] differs
+    /// from the new line in the threshold alone. `None` keeps
+    /// [`Self::probe`].
+    pub moved_threshold_probe: Option<Probe>,
+    /// #17347: the new-side lines the diff adds or removes in the probe's
+    /// file. `None` when the diff is not at hand.
+    pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// #19190: the owner's text before the diff up to the probe's line, rebuilt
+    /// by putting each added line there back to the removed line it replaces;
+    /// later lines keep their new text. `None` when the diff is not at hand,
+    /// the probe's line is the owner's only change, or that prefix has an
+    /// added line with no positional replacement or a removed line that
+    /// replaces nothing, so its old text is not shown.
+    pub owner_old_body: Option<String>,
+    /// #19572: no diff line after the probe's field line changed inside the
+    /// owner, so the rebuilt old owner's suffix matches the new one.
+    pub owner_suffix_unchanged: bool,
     pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
@@ -135,6 +155,7 @@ impl<'a> ProbeContext<'a> {
     ) -> Self {
         Self {
             propagation_origin: None,
+            whole_function_arm: None,
             probe,
             owner_fn,
             related_tests,
@@ -157,6 +178,7 @@ impl<'a> ProbeContext<'a> {
             constant_tail_change: None,
             deleted_guard_agreement: None,
             owner_may_be_swapped: false,
+            generic_dispatch_only_reach: false,
             compile_time_guarded: false,
             in_compile_error: false,
             unary_tail: None,
@@ -165,10 +187,21 @@ impl<'a> ProbeContext<'a> {
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
             owner_sole_change: None,
+            moved_threshold_probe: None,
+            owner_file_changed_lines: None,
+            owner_old_body: None,
+            owner_suffix_unchanged: false,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             owner_removes_unpaired: false,
         }
+    }
+
+    /// The probe the activation stage reads the changed boundary from:
+    /// [`Self::moved_threshold_probe`] when the edit moved a threshold,
+    /// otherwise [`Self::probe`].
+    pub(in crate::analysis) fn boundary_probe(&self) -> &Probe {
+        self.moved_threshold_probe.as_ref().unwrap_or(self.probe)
     }
 
     /// Share one classification run's per-file `use` scan across probes.
@@ -208,6 +241,16 @@ impl<'a> ProbeContext<'a> {
         match self.unseen_reach_names {
             Some(names) => names.may_reach_unseen(owner),
             None => super::owner_may_be_reached_unseen(owner, self.index),
+        }
+    }
+
+    pub(in crate::analysis) fn owner_runs_through_language_dispatch(
+        &self,
+        owner: &FunctionSummary,
+    ) -> bool {
+        match self.unseen_reach_names {
+            Some(names) => names.runs_through_language_dispatch(owner),
+            None => super::owner_runs_through_language_dispatch(owner, self.index),
         }
     }
 

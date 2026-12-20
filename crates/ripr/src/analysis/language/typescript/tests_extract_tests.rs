@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Focused extraction tests for active Jest/Vitest declaration forms.
 
 use super::*;
@@ -384,7 +385,15 @@ test.sequential("serial", () => {
     assert_eq!(tests[0].local_name, "focused");
     assert_eq!(tests[1].local_name, "parallel");
     assert_eq!(tests[2].local_name, "serial");
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![1, 0, 0]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -491,7 +500,15 @@ describe.concurrent.each([[1], [2]])("parallel %i", () => {
     assert_eq!(tests[0].describe_names, vec!["amount %i".to_string()]);
     assert_eq!(tests[1].name, "parallel %i adds");
     assert_eq!(tests[1].describe_names, vec!["parallel %i".to_string()]);
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![0, 1]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -559,7 +576,15 @@ describe.sequential.concurrent("mixed suite flags", () => {
     assert_eq!(tests[1].local_name, "repeated concurrent");
     assert_eq!(tests[2].local_name, "mixed execution flags");
     assert_eq!(tests[3].name, "mixed suite flags nested active");
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![1, 0, 0, 0]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -634,7 +659,7 @@ test.only("discount boundary", () => {
         params: Vec::new(),
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
@@ -732,7 +757,15 @@ suite("totals", function () {
             "totals focused normalizes",
         ]
     );
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![0, 0, 1]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 /// `node:test` / Vitest options objects sit between the title and the
@@ -2082,6 +2115,81 @@ fn tap_named_test_binding_registers_callback_equal_assertions() {
 }
 
 #[test]
+fn tap_esm_test_members_require_an_intact_runner_and_callback() {
+    let body = "ctx.equal(value(), 1); ctx.end();";
+    for header in [
+        "import runner from 'tap';",
+        "import * as runner from 'tap';",
+    ] {
+        let check = |source: String| extract_tests(Path::new("test.mjs"), &source);
+        let register = format!("runner.test('works', ctx => {{ {body} }});");
+        let actual = check(format!("{header} {register}"));
+        assert_eq!(actual.len(), 1, "{header}");
+        assert_eq!(actual[0].assertions.len(), 1, "{header}");
+        assert_eq!(actual[0].assertions[0].oracle_kind, OracleKind::ExactValue);
+        for change in [
+            format!("const other = runner; {register}"),
+            format!("runner.test = () => {{}}; {register}"),
+            format!("describe('suite', () => {{ const runner = {{test() {{}}}}; {register} }});"),
+            register.replace("runner.test(", "runner.test.only("),
+            register.replace("runner.test(", "runner("),
+            register.replace("'works',", "'works', {skip: true},"),
+        ] {
+            assert!(
+                check(format!("{header} {change}")).is_empty(),
+                "{header} {change}"
+            );
+        }
+        let unfinished = check(format!("{header} {}", register.replace("ctx.end();", "")));
+        assert_eq!(unfinished.len(), 1);
+        assert!(unfinished[0].assertions.is_empty());
+    }
+    for header in [
+        "import runner from 'other';",
+        "import { same as runner } from 'tap';",
+    ] {
+        let source = format!("{header} runner.test('x', ctx => {{ {body} }});");
+        assert!(
+            extract_tests(Path::new("test.mjs"), &source).is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn tap_member_registrations_withhold_a_runner_reachable_through_another_test() {
+    let last = "runner.test('later', ctx => { ctx.equal(value(), 1); ctx.end(); });";
+    for header in [
+        "import runner from 'tap';",
+        "import * as runner from 'tap';",
+    ] {
+        for earlier in [
+            "runner.test('first', t => { t.parent.test = () => {}; t.end(); });",
+            "runner.test('first', t => { changeRunner(t); t.end(); });",
+            "runner.test('first', function(t) { this.parent.test = () => {}; t.end(); });",
+            "runner.test('first', function(t) { arguments[0].parent.test = () => {}; t.end(); });",
+            "import other from 'tap/lib/tap.js'; other.test = () => {};",
+            "import {test as other} from 'tap'; other('first', t => { t.parent.test = () => {}; t.end(); });",
+        ] {
+            let source = format!("{header} {earlier} {last}");
+            assert!(
+                extract_tests(Path::new("test.mjs"), &source)
+                    .iter()
+                    .all(|test| test.name != "later"),
+                "{source}"
+            );
+        }
+        let source = format!(
+            "{header} runner.test('first', t => {{ t.same(value(), 1); t.end(); }}); {last}"
+        );
+        let tests = extract_tests(Path::new("test.mjs"), &source);
+        assert_eq!(tests.len(), 2, "{source}");
+        assert!(tests[0].assertions.is_empty());
+        assert_eq!(tests[1].assertions.len(), 1);
+    }
+}
+
+#[test]
 fn tap_registration_keeps_namespace_and_binding_refusals() {
     for prelude in [
         "const test = require('tap');",
@@ -2250,10 +2358,66 @@ fn every_dynamic_load_callee_records_its_literal_specifier() {
     ] {
         assert_eq!(specifiers_of(load), ["../src/a".to_string()], "{load}");
     }
-    // Controls: a non-literal argument and a callee outside the list record
-    // nothing.
-    for load in ["require(name)", "jest.requireMock('../src/a')"] {
-        assert!(specifiers_of(load).is_empty(), "{load}");
+    // A load whose whole argument is not one plain literal may name any
+    // module, so it records the fail-closed `*` entry (#13750); a literal
+    // with import attributes keeps its specifier.
+    for load in [
+        "require(name)",
+        "await import(`../src/${name}`)",
+        "require('../src/' + name)",
+        "require()",
+    ] {
+        assert_eq!(
+            specifiers_of(load),
+            [super::tests_extract::NON_LITERAL_LOAD.to_string()],
+            "{load}"
+        );
+    }
+    assert_eq!(
+        specifiers_of("await import('../src/a', { with: { type: 'json' } })"),
+        ["../src/a".to_string()]
+    );
+    // Control: a callee outside the list records nothing.
+    assert!(specifiers_of("jest.requireMock('../src/a')").is_empty());
+}
+
+/// #13750 / #18624 review: an inline Node `createRequire` load is recorded
+/// only when the callee is the imported factory and the base is the current
+/// module. A parameter, block, loop-header or `case` binding of the same name
+/// shadows the import.
+#[test]
+fn inline_node_loader_records_only_the_imported_factory_binding() {
+    let file = Path::new("tests/utils.test.ts");
+    let specifiers_of = |invoke: &str| -> Vec<String> {
+        let source = format!(
+            "import {{ createRequire as load }} from 'node:module';\nimport {{ it, expect }} from 'vitest';\n{invoke}\nit('loads', () => {{\n  expect(1).toBe(1);\n}});\n"
+        );
+        let tests = extract_tests(file, &source);
+        assert_eq!(tests.len(), 1, "{invoke}: {tests:?}");
+        tests
+            .iter()
+            .flat_map(|test| test.dynamic_load_specifiers_in_file.iter().cloned())
+            .collect()
+    };
+    for invoke in [
+        "load(import.meta.url)('../src/a');",
+        "describe('setup', () => { load(import.meta.url)('../src/a'); });",
+        "beforeEach(() => load(import.meta.url)('../src/a'));",
+        "for (const other of [1]) { load(import.meta.url)('../src/a'); }",
+    ] {
+        assert_eq!(specifiers_of(invoke), ["../src/a".to_string()], "{invoke}");
+    }
+    for invoke in [
+        "((load) => load(import.meta.url)('../src/a'))(localFactory);",
+        "{ const load = localFactory; load(import.meta.url)('../src/a'); }",
+        "for (const load of [localFactory]) { load(import.meta.url)('../src/a'); }",
+        "for (const load in { localFactory }) { load(import.meta.url)('../src/a'); }",
+        "for (let load = localFactory; load; load = null) { load(import.meta.url)('../src/a'); }",
+        "switch (mode) { case 1: const load = localFactory; case 2: load(import.meta.url)('../src/a'); }",
+        "const path = '../src/a'; load(import.meta.url)(path);",
+        "load('/some/other/file.js')('../src/a');",
+    ] {
+        assert!(specifiers_of(invoke).is_empty(), "{invoke}");
     }
 }
 
@@ -2470,4 +2634,49 @@ fn an_unused_closure_in_a_deno_callback_is_masked_for_reach() {
     );
     assert_eq!(tests.len(), 1);
     assert!(tests[0].reach_body_text.is_none());
+}
+
+#[test]
+fn an_unindexed_vitest_registration_alias_in_a_wrapper_is_disclosed() {
+    let file = Path::new("test/wrapper.test.ts");
+    let source = r#"import { describe as suite, it as vIt } from 'vitest';
+const group = (name, define) => suite(name, () => {
+    const register = (label, body) => {
+        if (label === 'disabled') { vIt.skip(label, () => {}); return; }
+        vIt(label, () => body({ check: Boolean }));
+    };
+    define(register);
+});
+group('suite', it => { it('active', t => t.check(true)); });"#;
+    let tests = extract_tests(file, source);
+    assert!(tests.is_empty());
+    let gap = detect_partial_test_extraction(file, source, &tests);
+    assert_eq!(gap.as_ref().map(|gap| gap.sample_line), Some(5));
+    assert!(gap.is_some_and(|gap| gap.snippet.contains("vIt(label")));
+    for control in [
+        source.replace(
+            "it as vIt } from 'vitest'",
+            "} from 'vitest'; import { it as vIt } from './fake'",
+        ),
+        source.replace("vIt(label, () => body", "vIt.skip(label, () => body"),
+        source.replace(
+            "vIt(label, () => body",
+            "vIt(label, { skip: true }, () => body",
+        ),
+        source.replace(
+            "const register = (label, body)",
+            "const register = (label, body, vIt)",
+        ),
+        source.replace(
+            "vIt(label, () => body({ check: Boolean }));",
+            "vIt(() => label, false);",
+        ),
+        "import { it as vIt } from 'vitest'; vIt('indexed', () => {});".to_string(),
+    ] {
+        let tests = extract_tests(file, &control);
+        assert!(
+            detect_partial_test_extraction(file, &control, &tests).is_none(),
+            "{control}"
+        );
+    }
 }

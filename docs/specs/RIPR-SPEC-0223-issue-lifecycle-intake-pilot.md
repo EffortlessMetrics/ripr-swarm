@@ -138,7 +138,7 @@ that intake dispositions are accurate or useful beyond the captured rows.
 
 ## Test Mapping
 
-- `xtask/src/issue_lifecycle_intake.rs::tests` — the ten intake controls:
+- Test module `xtask/src/issue_lifecycle_intake.rs::tests` — the ten intake controls:
   committed six-category corpus shape; false duplicate corrected by root
   review; overlapping PR blocks duplicate pickup; narrow issue skips spec
   bureaucracy; architecture ambiguity stops at `root_decision_required`;

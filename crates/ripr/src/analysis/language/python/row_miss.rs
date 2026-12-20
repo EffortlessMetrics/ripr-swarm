@@ -50,6 +50,17 @@
 //!   family-selected assertion but does not pin the finding's exact
 //!   discriminator (#5575 / `row_discriminator_coverage`).
 //!
+//! A `helper_owner_call`, `cross_module_caller_call` or `route_helper_call`
+//! row (the test calls a caller of the owner, #4568, #12955, #14150) is
+//! reach-only: it never earns oracle credit, so the finding's
+//! class, stages and repair routing never read its assertion. It still shows
+//! the assertion the test makes on the caller's result (#17855): the row's
+//! `oracle` text and `oracle_kind` are filled from the family-selected
+//! assertion, its `oracle_strength` stays `unknown` ("not graded against this
+//! probe") and its miss is `observation_unconfirmed`. Without this the row
+//! read "uses no oracle" for a test that asserts the exact result of the
+//! public call.
+//!
 //! `missing_input` carries `RelatedTest::miss_support` (#5564): the finding's
 //! predicate boundary fact, attached only because this row's own omission
 //! proof holds against it. When no boundary fact exists the row keeps the miss
@@ -57,16 +68,16 @@
 //! support.
 
 use super::admission::PythonAssertionAdmission;
-use super::assertion_selection::PythonAssertionFocus;
+use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::boundary::python_row_boundary_omission;
 use super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
 use super::row_discriminator_coverage::evaluate_row_discriminator_coverage;
 use super::row_reach::row_cannot_reach_owner;
 use super::sink_alignment::{
-    AlignmentPrep, PythonRowSinkAlignmentState, classify_sink_alignment_prepared,
-    row_sink_alignments_prepared,
+    AlignmentPrep, AlignmentSite, ChangedLineFacts, PythonRowSinkAlignmentState,
+    classify_sink_alignment_prepared, row_sink_alignments_prepared,
 };
-use super::{PythonOracleShape, PythonOwner, PythonTest};
+use super::{PythonOwner, PythonTest};
 use crate::domain::{
     ExposureClass, MissingDiscriminatorFact, OracleStrength, ProbeFamily, RelatedTest,
     RelatedTestMiss, RelatedTestMissSupport,
@@ -77,12 +88,20 @@ pub(super) struct RowMissChange<'a> {
     pub(super) owner: &'a PythonOwner,
     pub(super) line_text: &'a str,
     pub(super) old_line_text: Option<&'a str>,
-    /// Every strong related call provably enters the guards around the line
-    /// (#9833), so a guarded write is read as run, as the finding read it.
-    pub(super) guard_entered: bool,
+    /// What the finding read about the changed line (#9833 guard entry,
+    /// #17962 unread effect), so each row is read the same way.
+    pub(super) line_facts: ChangedLineFacts,
+    /// The changed line can decide the owner's returned value
+    /// (`owner_method_result::changed_line_feeds_return`, #18849).
+    pub(super) feeds_return: bool,
     /// The joined enclosing literal (new, old) of a multi-line literal element
     /// change, so a row is rechecked against the same element gate as the finding.
     pub(super) literal_pair: Option<&'a (String, String)>,
+    /// Names the owner declares `global` (#17644).
+    pub(super) module_globals: &'a [String],
+    pub(super) result_selectors: Option<&'a [String]>,
+    /// The changed line is a `self` field store the returned value cannot carry (#19409).
+    pub(super) unreturned_field_store: bool,
     pub(super) focus: &'a PythonAssertionFocus,
     /// The finding's changed-boundary fact. It describes the change, not a
     /// row: a row may carry it as `miss_support` only after that row's own
@@ -120,6 +139,11 @@ pub(super) fn annotate_row_misses(
     // Built once per owner by the caller; each strong row is still aligned on
     // its own.
     for (row, candidate) in rows.iter_mut().zip(candidates) {
+        if show_caller_assertion(row, candidate, change.focus) {
+            row.miss = Some(RelatedTestMiss::ObservationUnconfirmed);
+            row.miss_support = None;
+            continue;
+        }
         row.miss = row_miss(row, candidate, candidates, change, prep);
         // #5564: `missing_input` is assigned only from this row's own
         // omission proof, so the boundary that proof was made against is
@@ -135,6 +159,37 @@ pub(super) fn annotate_row_misses(
             _ => None,
         };
     }
+}
+
+/// For a caller-reach row (`helper_owner_call`, `cross_module_caller_call`,
+/// `route_helper_call`) with no oracle, show the assertion its test
+/// makes on the caller's result (#17855). The assertion is shown, never
+/// graded: `oracle_strength` stays `unknown`, and the caller returns `true` so
+/// the row is marked `observation_unconfirmed`. Runs after the class and
+/// every stage are final, so no decision reads what it writes.
+fn show_caller_assertion(
+    row: &mut RelatedTest,
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    if !matches!(
+        candidate.relation,
+        PythonRelationKind::HelperOwnerCall
+            | PythonRelationKind::CrossModuleCallerCall
+            | PythonRelationKind::RouteHelperCall
+    ) || row.oracle.is_some()
+        || row.oracle_strength != OracleStrength::Unknown
+    {
+        return false;
+    }
+    let Some(assertion) =
+        select_relevant_assertion(&candidate.test.assertions, Some(focus)).assertion()
+    else {
+        return false;
+    };
+    row.oracle = Some(assertion.text.clone());
+    row.oracle_kind = assertion.oracle_kind.clone();
+    true
 }
 
 fn row_miss(
@@ -156,6 +211,17 @@ fn row_miss(
         return no_assertion_miss(candidate.test, change.owner);
     }
     match row.oracle_strength {
+        // A plain truthiness check can catch a changed arm of a compound
+        // predicate. Its smoke grade alone cannot establish that it misses.
+        OracleStrength::Smoke
+            if matches!(change.focus.family(), ProbeFamily::Predicate)
+                && selected_assertion(row, candidate)
+                    .and_then(|assertion| assertion.bare_bool_call.as_ref())
+                    .is_some_and(|call| call.callee == change.owner.name)
+                && super::boundary::relational_operators(change.line_text).len() > 1 =>
+        {
+            Some(RelatedTestMiss::ObservationUnconfirmed)
+        }
         OracleStrength::Weak | OracleStrength::Smoke => Some(RelatedTestMiss::WeakAssertion),
         OracleStrength::Strong => strong_row_miss(row, candidate, candidates, change, prep),
         _ => None,
@@ -222,11 +288,18 @@ fn strong_row_miss(
         change.old_line_text,
         std::slice::from_ref(row),
         prep,
-        change.guard_entered,
-        change.literal_pair,
+        change.line_facts,
+        AlignmentSite {
+            literal_pair: change.literal_pair,
+            result_selectors: change.result_selectors,
+            module_globals: change.module_globals,
+            feeds_return: change.feeds_return,
+            unreturned_field_store: change.unreturned_field_store,
+        },
     );
     if alignment.observes() {
-        let oracle_shape = selected_assertion_shape(row, candidate);
+        let oracle_shape =
+            selected_assertion(row, candidate).map(|assertion| assertion.oracle_shape);
         let result = evaluate_row_discriminator_coverage(
             change.focus.family(),
             change.exact_discriminator_fact,
@@ -246,8 +319,14 @@ fn strong_row_miss(
         change.old_line_text,
         std::slice::from_ref(row),
         prep,
-        change.guard_entered,
-        change.literal_pair,
+        change.line_facts,
+        AlignmentSite {
+            literal_pair: change.literal_pair,
+            result_selectors: change.result_selectors,
+            module_globals: change.module_globals,
+            feeds_return: change.feeds_return,
+            unreturned_field_store: change.unreturned_field_store,
+        },
     );
     match row_states.first().map(|state| state.state) {
         Some(PythonRowSinkAlignmentState::AffirmativelyOtherSink) => None,
@@ -255,16 +334,15 @@ fn strong_row_miss(
     }
 }
 
-fn selected_assertion_shape(
+fn selected_assertion<'a>(
     row: &RelatedTest,
-    candidate: &PythonRelatedCandidate<'_>,
-) -> Option<PythonOracleShape> {
+    candidate: &PythonRelatedCandidate<'a>,
+) -> Option<&'a super::PythonAssertion> {
     row.oracle.as_ref().and_then(|text| {
         candidate
             .test
             .assertions
             .iter()
             .find(|assertion| assertion.text == *text)
-            .map(|assertion| assertion.oracle_shape)
     })
 }

@@ -76,13 +76,21 @@ fn run_self_test(script: &str, expected: &str) -> Result<(), String> {
 fn history_sync_scope_real_bash_controls_pass() -> Result<(), String> {
     // Includes the native H/G phase and allocation controls from the same
     // checked-in workflow shell; history-sync keeps its full proof route.
-    run_python_control("test_history_sync_scope.py", "-q", "Ran 50 tests in")
+    run_python_control("test_history_sync_scope.py", "-q", "Ran 51 tests in")
 }
 
 #[cfg(unix)]
 #[test]
 fn history_sync_live_authorization_controls_pass() -> Result<(), String> {
-    run_python_control("test_history_sync_live.py", "-q", "Ran 26 tests in")
+    run_python_control("test_history_sync_live.py", "-q", "Ran 31 tests in")
+}
+
+#[cfg(unix)]
+#[test]
+fn history_sync_landing_composition_controls_pass() -> Result<(), String> {
+    // Real-Git controls for the pre-landing check of live main merged with H
+    // and for the guard read made immediately before the merge.
+    run_python_control("test_history_sync_landing.py", "-q", "Ran 18 tests in")
 }
 
 #[cfg(unix)]

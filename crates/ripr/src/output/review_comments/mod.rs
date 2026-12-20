@@ -16,6 +16,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub(crate) mod digest;
+mod guidance;
+mod markdown;
 mod placement;
 mod publish_plan;
 mod render;
@@ -35,13 +37,14 @@ pub(crate) use placement::{
 };
 pub(crate) use render::display_paths;
 
+use markdown::render_review_comments_markdown_value;
 use publish_plan::{
     card_is_actionable, changed_reaching_tests, changed_test_paths, gap_record_cap_suppressed_json,
     review_warnings_json, suppressed_json, withheld_changed_gap_json,
 };
 use render::{
     analysis_scope_json, gap_record_comment_json, gap_record_dedupe_key,
-    render_review_comments_markdown_value, review_recommendation_json, seam_claimed_dedupe_keys,
+    review_recommendation_json, seam_claimed_dedupe_keys,
 };
 
 #[cfg(test)]
@@ -262,11 +265,23 @@ pub(crate) fn render_review_comments_json_with_scope(
     // Always emitted (0 when none) so a consumer can tell "nothing omitted"
     // from a producer that predates the disclosure.
     scope_json["cap_omitted_seams"] = json!(selection.omitted_by_cap);
+    // #17806: whether the cap can have dropped a seam on a changed line.
+    // Emitted only with a nonzero cap so other documents stay byte-stable.
+    if selection.omitted_by_cap > 0 {
+        scope_json["cap_omitted_seams_may_include_changed_lines"] =
+            json!(cap_may_omit_changed_line_seams(selection));
+    }
     scope_json["omitted_by_policy"] = json!(selection.omitted_by_policy);
     // #14082: the part of the policy omissions ripr could not judge. Emitted
     // only when nonzero so documents with nothing withheld stay byte-stable.
     if selection.omitted_static_limited > 0 {
         scope_json["static_limited_omitted_seams"] = json!(selection.omitted_static_limited);
+    }
+    // #18050: the strongly gripped part of the policy omissions was
+    // evaluated, so baseline diff may read an absent entry as resolved when
+    // it is the only policy omission. Emitted only when nonzero.
+    if selection.omitted_strongly_gripped > 0 {
+        scope_json["strongly_gripped_omitted_seams"] = json!(selection.omitted_strongly_gripped);
     }
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
@@ -534,7 +549,7 @@ pub(crate) fn gap_ledger_analysis_scope_json(
     owner_opt_outs: Option<&Value>,
 ) -> Value {
     let mut scope = if let Some(coverage) = coverage {
-        json!({
+        let mut scope = json!({
             "scope": "rust_workspace_complete",
             "run_status": "complete",
             "basis": "repo_exposure_complete_run",
@@ -542,7 +557,19 @@ pub(crate) fn gap_ledger_analysis_scope_json(
             "records_total": records.len(),
             "records_digest": coverage.get("records_digest").cloned().unwrap_or(Value::Null),
             "downstream_consumable": true,
-        })
+        });
+        // #10166: admitted without comparing machine-level Cargo setup; say so
+        // beside the scope, additive and absent on the same-path route.
+        if coverage
+            .get(crate::output::gap_source_subject::IN_TREE_ONLY_KEY)
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            scope["workspace_inputs_compared"] = json!("in_tree_only");
+            scope["workspace_inputs_note"] =
+                json!(crate::output::gap_source_subject::IN_TREE_ONLY_NOTE);
+        }
+        scope
     } else {
         let mut scope =
             analysis_scope_json(&ReviewCommentsAnalysisScope::gap_ledger_artifact(records));
@@ -562,6 +589,26 @@ pub(crate) fn gap_ledger_analysis_scope_json(
 }
 
 pub(crate) const LLM_PROMPT_VERIFY_SENTENCE: &str = "Verify with ripr agent verify.";
+
+/// Whether the brief cap can have dropped a seam on a changed line (#17806).
+/// The selection ranks explicit and changed-line seams ahead of every other
+/// why-now reason, and a cap or retention drop removes only seams ranked at
+/// or below the last one kept. So when the last kept seam is not on a changed
+/// line, no changed-line seam was dropped. A retention overflow, or a
+/// selection with nothing kept, keeps the conservative reading.
+fn cap_may_omit_changed_line_seams(selection: &AgentBriefSelection<'_>) -> bool {
+    selection
+        .warnings
+        .iter()
+        .any(|warning| warning == crate::app::agent_brief::RETENTION_OVERFLOW_WARNING)
+        || selection.top_seams.last().is_none_or(|last| {
+            matches!(
+                last.why_now.reason,
+                AgentBriefWhyNowReason::ExplicitSeamId
+                    | AgentBriefWhyNowReason::ChangedLineIntersectsSeam
+            )
+        })
+}
 
 #[cfg(test)]
 mod tests;
