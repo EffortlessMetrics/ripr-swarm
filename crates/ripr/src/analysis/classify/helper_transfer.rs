@@ -48,6 +48,8 @@ mod returned_ledger;
 pub(crate) use returned_ledger::{ReturnedLedger, returned_ledger};
 #[cfg(test)]
 mod asserting_entry_tests;
+#[cfg(test)]
+mod closure_shadow_tests;
 mod field_projection;
 #[cfg(test)]
 mod method_hop_tests;
@@ -1064,6 +1066,22 @@ pub(crate) fn call_sites(
         // under the bare callee name, and name identity is not callee
         // identity. Only a direct free-function call site may bind.
         if is_direct_call_site(&call.text, callee_name) {
+            // #19913: a bare call may name a local closure or binding, not the
+            // workspace function the chain resolves by name alone.
+            if local_binding_shadows(
+                index,
+                LocalBindingSubject {
+                    file: &caller.file,
+                    body: caller.body.as_str(),
+                    start_line: caller.start_line,
+                    nested_fn_names: &caller.nested_fn_names,
+                    let_bindings: &caller.let_bindings,
+                },
+                callee_name,
+                call.line,
+            ) {
+                continue;
+            }
             let arguments = direct_call_paren(&call.text, callee_name).and_then(|name_start| {
                 // `direct_call_paren` is where the callee name starts.
                 call_arguments(caller, call, name_start + callee_name.len())
