@@ -275,6 +275,27 @@ fn snapshot_strengths(pipeline: &Pipeline) -> Vec<OracleStrength> {
         .collect()
 }
 
+#[test]
+fn callback_wrappers_can_share_a_const_forwarding_helper() -> Result<(), String> {
+    let source = format!(
+        "{CALLBACK_HEADER}const register = (name, body) => vIt(name, body);\nconst alpha = (name, fn) => vDescribe(name, () => fn(register));\nconst beta = (name, fn) => vDescribe(name, () => fn(register));\nalpha('first', it => {{ it('wrapped', () => expect(sumAll([9])).toBe(9)); }});\nbeta('second', it => {{ it('wrapped', () => expect(sumAll([9])).toBe(9)); }});"
+    );
+    let got = pipeline("shared-register", &source, &[])?;
+    let names: Vec<_> = got.tests.iter().map(|test| test.name.as_str()).collect();
+    assert_eq!(names, ["first wrapped", "second wrapped"]);
+    assert!(got.tests.iter().all(|test| test.assertions.len() == 1));
+    assert!(got.gap.is_none());
+    for adapter in [
+        "function register(name, body) { vIt(name, body); }\nregister = () => {};",
+        "const register = (name, body) => vIt(name, body);\nregister = () => {};",
+    ] {
+        let mutable = source.replace("const register = (name, body) => vIt(name, body);", adapter);
+        let got = pipeline("reassigned-register", &mutable, &[])?;
+        assert!(got.tests.is_empty());
+    }
+    Ok(())
+}
+
 const CALLBACK_HEADER: &str = "import { describe as vDescribe, it as vIt, expect } from 'vitest';\nimport { sumAll } from '../src/sum';\n";
 const CALLBACK_CALL: &str =
     "describe('sum', it => { it('adds', () => { expect(sumAll([2, 3, 4])).toBe(9); }); });\n";

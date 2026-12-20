@@ -5,7 +5,7 @@ use oxc_ast::ast::{
     FormalParameters, Function, FunctionBody, IdentifierReference, ImportDeclarationSpecifier,
     ImportOrExportKind, ObjectPropertyKind, PropertyKind, Statement, VariableDeclarationKind,
 };
-use oxc_ast_visit::Visit;
+use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 use std::collections::BTreeMap;
 
@@ -93,15 +93,33 @@ fn definition<'a>(stmt: &'a Statement<'a>) -> Option<(&'a str, Definition<'a>)> 
 }
 
 #[derive(Default)]
-struct Names<'a>(BTreeMap<&'a str, usize>);
+struct Names<'a> {
+    references: BTreeMap<&'a str, usize>,
+    bindings: BTreeMap<&'a str, usize>,
+    sole_arguments: BTreeMap<&'a str, usize>,
+}
+
+impl Names<'_> {
+    fn mentions(&self, name: &str) -> usize {
+        self.references.get(name).copied().unwrap_or(0)
+            + self.bindings.get(name).copied().unwrap_or(0)
+    }
+}
 
 impl<'a> Visit<'a> for Names<'a> {
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-        *self.0.entry(id.name.as_str()).or_default() += 1;
+        *self.references.entry(id.name.as_str()).or_default() += 1;
     }
 
     fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
-        *self.0.entry(id.name.as_str()).or_default() += 1;
+        *self.bindings.entry(id.name.as_str()).or_default() += 1;
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let [Argument::Identifier(id)] = call.arguments.as_slice() {
+            *self.sole_arguments.entry(id.name.as_str()).or_default() += 1;
+        }
+        walk::walk_call_expression(self, call);
     }
 }
 
@@ -178,7 +196,7 @@ pub(super) fn expansions<'a>(
     calls.into_iter().flat_map(move |(name, calls)| {
         let mut expanded = Vec::new();
         let def = &defs[name];
-        if names.0.contains_key("eval") || names.0.get(name) != Some(&(1 + calls.len())) {
+        if names.mentions("eval") != 0 || names.mentions(name) != 1 + calls.len() {
             return expanded;
         }
         let total = calls.len();
@@ -286,12 +304,20 @@ fn expand_call<'a>(
         }
         forwarded
     } else if let Some(adapter) = defs.get(register) {
-        if (!adapter.hoisted && adapter.span.end > call.span.start)
-            || names.0.get(register) != Some(&2)
+        let sole_use = names.mentions(register) == 2;
+        if adapter.hoisted {
+            if !sole_use {
+                return None;
+            }
+        } else if adapter.span.end > call.span.start
+            || names.bindings.get(register) != Some(&1)
+            || names.references.get(register) != names.sole_arguments.get(register)
         {
             return None;
         }
-        covered.push(adapter.span);
+        if sole_use {
+            covered.push(adapter.span);
+        }
         forwarding_runner(adapter, &[], runners)?
     } else {
         (register, false)
