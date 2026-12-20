@@ -3276,16 +3276,32 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let setattr_hook = format!(
         "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n    def __setattr__(self, name, value):\n        object.__setattr__(self, name, max(value, 0))\n"
     );
+    // A base abstains unless it is `object` or an empty class of this
+    // module that nothing else mentions (#19864): a base method, a patch, a
+    // `global` rebinding or an import can each change what the store writes.
     let based = format!(
-        "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+        "class Base:\n    def normalize(self):\n        return 0\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
     );
-    // `object` may name another class: any explicit base abstains.
+    let patched_base = format!(
+        "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n\nBase.retries = property(lambda s: 0)\n"
+    );
+    let global_base = format!(
+        "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n\ndef swap():\n    global Base\n    Base = int\n"
+    );
+    let imported_base = format!(
+        "from other import Base\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
+    // `object` may name another class: a rebound `object` abstains.
     let rebound_object = format!(
         "class Clamp:\n    def __setattr__(self, name, value):\n        super().__setattr__(name, max(value, 0))\n\n\nobject = Clamp\n\n\nclass Config(object):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
     );
-    // An ordinary `object` base abstains too: a conservative trade-off.
+    // An ordinary `object` base and an empty base class keep the rows
+    // (#19864); they are read below.
     let plain_object = init.replace("class Config:", "class Config(object):");
     assert_ne!(plain_object, init);
+    let empty_base = format!(
+        "class Base:\n    \"\"\"Marker.\"\"\"\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
     // #18123 review (15e01ded): a module-level `dataclass` wrapper, a
     // decorated constructor method and a class-level `match` capture can
     // each change the value the guard reads.
@@ -3349,9 +3365,11 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (multiline_marker.as_str(), 13),
         (multiline_field.as_str(), 12),
         (setattr_hook.as_str(), 4),
-        (based.as_str(), 8),
+        (based.as_str(), 9),
+        (patched_base.as_str(), 8),
+        (global_base.as_str(), 8),
+        (imported_base.as_str(), 7),
         (rebound_object.as_str(), 12),
-        (plain_object.as_str(), 4),
         (shadowed_dataclass.as_str(), 13),
         (relative_dataclass.as_str(), 9),
         (relative_typing.as_str(), 10),
@@ -3377,6 +3395,29 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
                 ExposureClass::Exposed,
                 Some("strong_oracle_observes_changed_sink_token".to_string()),
                 false,
+            ),
+            "{owner}"
+        );
+    }
+    // An `object` base and an empty base class of this module keep the rows,
+    // so the off-boundary tests report the boundary input unmatched, as they
+    // do for the same class with no base (#19864; pytest passes on both
+    // versions).
+    for (owner, line) in [(plain_object.as_str(), 4), (empty_base.as_str(), 8)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, off_boundary),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(
+            reading(finding),
+            (
+                ExposureClass::WeaklyExposed,
+                Some("strong_oracle_observes_changed_sink_token".to_string()),
+                true,
             ),
             "{owner}"
         );
