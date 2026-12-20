@@ -108,12 +108,14 @@ same limitation through a function that encloses it, when:
    (`re.sub(pattern, repl, text)`).
 3. Some test reaches the enclosing function: it relates to it under the
    ordinary relation rules, or through the weak `helper_owner_call` caller
-   relation, or, for a method, through the same-class route above. A test
-   related only by name proximity (same file stem, a similar test name, a
-   fixture name) only mentions the function and is not a witness; neither is a
-   test that never runs (an unconditional skip) or one whose activation is not
+   relation, or, for a method, through the same-class route above. On the
+   direct and caller relations, a test related only by name proximity (same
+   file stem, a similar test name, a fixture name) only mentions the function
+   and is not a witness; neither is a test that never runs (an unconditional
+   skip; a `skipif` condition is not evaluated) or one whose activation is not
    established. For an enclosing method, a directly related test must also
-   import the method's class.
+   import the method's class in its own file. The same-class route keeps its
+   own witness rules, unchanged here.
 
 When the enclosing function has no such test and is itself a nested `Function`
 its own enclosing body never calls (a decorator's `wrapper` inside `decorator`
