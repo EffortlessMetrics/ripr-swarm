@@ -8457,6 +8457,28 @@ fn tax_reveal_with_operand(
     reaches: &dyn Fn(Option<&str>, &str) -> bool,
     operand_value: &dyn Fn(&TestSummary, &str) -> Option<String>,
 ) -> (StageEvidence, OracleStrength) {
+    tax_reveal_with_owner_pin(
+        expression,
+        test,
+        owner_parameters,
+        reaches,
+        operand_value,
+        &|_, _| false,
+    )
+}
+
+/// [`tax_reveal_with_operand`] with the owner-return pin answer. The joined
+/// identity gate (#12010) binds a bare boolean assertion on the owner call
+/// (`assert!(!tax(101))`) through this pin, which the classifier supplies for
+/// a whole boolean tail.
+fn tax_reveal_with_owner_pin(
+    expression: &str,
+    test: &TestSummary,
+    owner_parameters: &[String],
+    reaches: &dyn Fn(Option<&str>, &str) -> bool,
+    operand_value: &dyn Fn(&TestSummary, &str) -> Option<String>,
+    owner_return_pin: &dyn Fn(&TestSummary, &OracleFact) -> bool,
+) -> (StageEvidence, OracleStrength) {
     let probe = owned_probe(ProbeFamily::ReturnValue, expression, "tax");
     let (_, discriminate, related, _) = reveal_evidence_with_expression(
         &probe,
@@ -8471,7 +8493,7 @@ fn tax_reveal_with_operand(
             returned_closure_pin_required: false,
             primitive_bool_projected_result_identity: &|_, _| false,
             owner_is_free_function: false,
-            owner_return_pin: &|_, _| false,
+            owner_return_pin,
             fixture_receiver_pin: &|_, _| false,
             wrapper_return_pin: &|_, _| false,
             reached_tail_pin: &|_, _| false,
@@ -8660,9 +8682,29 @@ fn an_operand_literal_confirms_only_as_an_owner_input_never_as_the_expected_valu
         state("Some(100)", "assert_eq!(tax(0), Some(100));"),
         StageState::Yes
     );
+    // The joined identity gate (#12010) binds a bare boolean assertion on the
+    // owner call through the owner-return pin the classifier supplies for a
+    // whole boolean tail (`ripr check` reads this shape `exposed`). Without
+    // the pin the boundary literal alone identifies nothing.
+    let pinned_state = |expression: &str, assertion: &str| {
+        let test = test_with_assertions("owner_pin", vec![exact(assertion)]);
+        let (discriminate, _) = tax_reveal_with_owner_pin(
+            expression,
+            &test,
+            &[],
+            &|_, _| false,
+            &|_, _| None,
+            &|_, _| true,
+        );
+        discriminate.state
+    };
+    assert_eq!(
+        pinned_state("amount > 101", "assert!(!tax(101));"),
+        StageState::Yes
+    );
     assert_eq!(
         state("amount > 101", "assert!(!tax(101));"),
-        StageState::Yes
+        StageState::Weak
     );
     // The fold's value confirms; its operand does not.
     assert_eq!(

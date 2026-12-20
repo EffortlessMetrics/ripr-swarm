@@ -62,14 +62,19 @@ fn a_filled_return_value_stub_is_related_but_unconfirmed_after_the_import() -> R
         ]);
         let out = String::from_utf8_lossy(&check.stdout).into_owned();
         let err = String::from_utf8_lossy(&check.stderr).into_owned();
-        assert!(
-            out.contains("find_sku_return_value_test"),
-            "the filled stub must be the related test: {out}\n{err}"
-        );
-        assert!(
-            !out.contains("miss=observation_unconfirmed"),
-            "the stub's own assertion must be credited: {out}"
-        );
+        let report: serde_json::Value = serde_json::from_str(&out)
+            .map_err(|error| format!("check JSON: {error}: {out}\n{err}"))?;
+        let finding = &report["findings"][0];
+        let related = finding["related_tests"]
+            .as_array()
+            .ok_or_else(|| format!("no related tests: {out}"))?;
+        let stub_row = related
+            .iter()
+            .find(|row| row["name"] == "find_sku_return_value_test")
+            .ok_or_else(|| format!("the filled stub must be the related test: {out}"))?;
+        assert_eq!(stub_row["oracle_kind"], "exact_value", "{out}");
+        assert_eq!(stub_row["miss"], "observation_unconfirmed", "{out}");
+        assert_ne!(finding["classification"], "exposed", "{out}");
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&root);
