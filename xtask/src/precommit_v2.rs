@@ -2701,6 +2701,81 @@ mod tests {
         Ok(())
     }
 
+    /// #19956: when an earlier Clippy fails, the report discloses that the
+    /// Rust-only ripr library Clippy did not run; when that step itself
+    /// fails, it is not listed as skipped; ci-policy never runs it.
+    #[test]
+    fn rust_only_ripr_clippy_is_disclosed_when_unrun_and_never_runs_in_ci_policy()
+    -> Result<(), String> {
+        // (ci_policy, fail the default Clippy, fail the Rust-only Clippy,
+        //  expect a Rust-only call, expect the skipped row)
+        for (ci_policy, fail_default, fail_rust_only, expect_call, expect_skipped) in [
+            (false, true, false, false, true),
+            (false, false, true, true, false),
+            (true, false, false, false, false),
+        ] {
+            let fixture = TestRepo::new()?;
+            fixture.write(
+                "Cargo.toml",
+                "[workspace]\nmembers = [\"crates/ripr\"]\nresolver = \"2\"\n",
+            )?;
+            fixture.write(
+                "crates/ripr/Cargo.toml",
+                "[package]\nname = \"ripr\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f() {}\n")?;
+            fixture.git(&["add", "."])?;
+            fixture.git(&["commit", "-q", "-m", "base"])?;
+            fixture.write("crates/ripr/src/lib.rs", "pub fn f_changed() {}\n")?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let rust_only = rust_only_ripr_lib_clippy_args(&root);
+            let mut clippy_calls = Vec::new();
+            let result = run_composition_in(
+                root.clone(),
+                ci_policy,
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
+                        clippy_calls.push(args.to_vec());
+                        let is_rust_only = args == rust_only.as_slice();
+                        if (is_rust_only && fail_rust_only) || (!is_rust_only && fail_default) {
+                            return run_status("git", &["no-such-subcommand".to_string()]);
+                        }
+                        // Stand in for Clippy without compiling the fixture.
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            );
+            let case = format!(
+                "ci_policy={ci_policy} fail_default={fail_default} fail_rust_only={fail_rust_only}"
+            );
+            require(
+                result.is_err() == (fail_default || fail_rust_only),
+                format!("{case}: result {result:?}"),
+            )?;
+            require(
+                clippy_calls.contains(&rust_only) == expect_call,
+                format!("{case}: Clippy calls {clippy_calls:?}"),
+            )?;
+            if ci_policy {
+                // ci-policy writes no local report on success.
+                require(
+                    clippy_calls.is_empty(),
+                    format!("{case}: ci-policy ran Clippy {clippy_calls:?}"),
+                )?;
+                continue;
+            }
+            let report = fs::read_to_string(root.join(REPORT_JSON))
+                .map_err(|error| format!("{case}: read report: {error}"))?;
+            require(
+                report.contains(RUST_ONLY_RIPR_CLIPPY_SKIPPED) == expect_skipped,
+                format!("{case}: report {report}"),
+            )?;
+        }
+        Ok(())
+    }
+
     /// RIPR-SPEC-0280 Rule 9 (#14201): a package the local change set cannot
     /// reach is handed to the policy leg as unreached and disclosed; nothing
     /// is unreached for an incomplete change set, a workspace-wide control
