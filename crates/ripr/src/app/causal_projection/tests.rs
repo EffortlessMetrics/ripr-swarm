@@ -84,6 +84,11 @@ fn invalid_artifact_names_the_producer_and_optional_file() -> Result<(), Box<dyn
         ("{", "parse canonical delta failed"),
         ("{}", "canonical delta missing schema_version"),
         (r#"{"schema_version":"9"}"#, "this ripr reads `0.1`"),
+        // No payload and no subject: still malformed, not merely stale.
+        (
+            r#"{"schema_version":"0.1"}"#,
+            "canonical delta missing coverage",
+        ),
     ] {
         fs::write(&path, input)?;
         let (artifact, warning) = CausalDeltaArtifact::load_optional(root.path(), None);

@@ -237,12 +237,6 @@ impl CausalDeltaArtifact {
                 "unsupported canonical delta schema_version `{schema_version}`; this ripr reads `{SCHEMA_VERSION}`. Run {DELTA_PRODUCER}"
             ));
         }
-        // A readable artifact of this schema applies only to the run it
-        // describes (#18061); a malformed one keeps its own repair message.
-        if let Some(reason) = canonical_delta_subject_mismatch(&value, subject) {
-            return Ok(CanonicalDeltaLoad::NotApplicable(reason));
-        }
-
         let coverage_value = value
             .get("coverage")
             .ok_or_else(|| format!("canonical delta missing coverage. Run {DELTA_PRODUCER}"))?;
@@ -288,6 +282,12 @@ impl CausalDeltaArtifact {
             }
         }
 
+        // A well-formed artifact applies only to the run it describes
+        // (#18061). Payload validation runs first so a malformed file stays a
+        // load error rather than passing as a stale one.
+        if let Some(reason) = canonical_delta_subject_mismatch(&value, subject) {
+            return Ok(CanonicalDeltaLoad::NotApplicable(reason));
+        }
         Ok(CanonicalDeltaLoad::Loaded(Self {
             coverage: CausalComparisonCoverage {
                 counts,

@@ -164,7 +164,7 @@ fn materialize_snapshot(
         let args = vec![
             "pilot".to_string(),
             "--root".to_string(),
-            snapshot_root(&worktree, root),
+            snapshot_root(repo, &worktree, root)?,
             "--out".to_string(),
             output_dir.display().to_string(),
             "--mode".to_string(),
@@ -230,13 +230,27 @@ fn materialize_snapshot(
     }
 }
 
-fn snapshot_root(worktree: &Path, root: &str) -> String {
+/// The analysis root inside the detached worktree of one revision. An
+/// absolute root is mapped to its place under `repo` so the snapshot still
+/// reads the pinned commit; analyzing the live checkout instead would record
+/// commits the evidence did not come from (#18061). A root outside `repo`
+/// cannot be pinned, so the side is refused.
+fn snapshot_root(repo: &Path, worktree: &Path, root: &str) -> Result<String, String> {
     let root_path = Path::new(root);
-    if root_path.is_absolute() {
-        root.to_string()
-    } else {
-        worktree.join(root_path).display().to_string()
+    if !root_path.is_absolute() {
+        return Ok(worktree.join(root_path).display().to_string());
     }
+    let canonical = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let relative = canonical(root_path)
+        .strip_prefix(canonical(repo))
+        .map(Path::to_path_buf)
+        .map_err(|_| {
+            format!(
+                "root {root} is outside the repository {}, so its snapshot cannot be pinned to a commit",
+                repo.display()
+            )
+        })?;
+    Ok(worktree.join(relative).display().to_string())
 }
 
 #[cfg(test)]
@@ -244,14 +258,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshot_root_preserves_relative_and_absolute_scope() {
+    fn snapshot_root_pins_relative_and_absolute_scope_to_the_worktree() -> Result<(), String> {
+        let repo = std::env::temp_dir().join(format!(
+            "ripr-snapshot-root-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|err| err.to_string())?
+                .as_nanos()
+        ));
+        let scoped = repo.join("crates/ripr");
+        fs::create_dir_all(&scoped).map_err(|err| err.to_string())?;
         let worktree = Path::new("snapshot-worktree");
-        assert_eq!(
-            snapshot_root(worktree, "crates/ripr"),
-            worktree.join("crates/ripr").display().to_string()
-        );
-        let absolute = std::env::temp_dir().join("snapshot-workspace/crates/ripr");
-        let absolute_string = absolute.display().to_string();
-        assert_eq!(snapshot_root(worktree, &absolute_string), absolute_string);
+        let expected = worktree.join("crates/ripr").display().to_string();
+        let relative = snapshot_root(&repo, worktree, "crates/ripr");
+        // #18061: an absolute root inside the repository reads the pinned
+        // worktree, the same as its relative spelling, never the live checkout.
+        let absolute = snapshot_root(&repo, worktree, &scoped.display().to_string());
+        let outside = std::env::temp_dir().join("ripr-snapshot-root-outside");
+        let refused = snapshot_root(&repo, worktree, &outside.display().to_string());
+        fs::remove_dir_all(&repo).map_err(|err| err.to_string())?;
+        assert_eq!(relative, Ok(expected.clone()));
+        assert_eq!(absolute, Ok(expected));
+        match refused {
+            Err(reason) if reason.contains("cannot be pinned") => Ok(()),
+            other => Err(format!(
+                "a root outside the repository must be refused: {other:?}"
+            )),
+        }
     }
 }
