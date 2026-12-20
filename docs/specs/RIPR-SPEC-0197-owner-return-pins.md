@@ -5323,3 +5323,26 @@ helper whose parameter or return type differs from the owner's return type, an
 `assert!(inc(weight(4)) == 13)`, a helper in a parent module reached through a
 glob and a helper another module imports by name all keep `weakly_exposed`.
 The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.
+
+### An asserted operand that reads the owner's value through other code (#17872)
+
+For a changed comparison, an equality whose operand holds the owner call
+inside arithmetic or a method (`assert_eq!(size(100).max(5), 5)`) is
+checked by folding the operand.
+
+When the owner declares a primitive integer return, the call's arguments are
+literals and the operand folds, the operand is evaluated at the owner's
+baseline value and at its changed value. Equal results mean the assertion
+passes on both versions, so it is not an exact observation of the change.
+Different results, or anything that does not fold (`size(100).abs()`, a
+receiver, a test local in the operand), keep the exact reading.
+
+A boolean test of the value is one more folded method, not a rule of its own.
+`assert_eq!(size(100).is_positive(), true)` is capped because both versions
+answer `true`. An `is_*()` test the fold cannot evaluate keeps its reading:
+`assert_eq!(pick(10).is_some(), true)` on an owner that moves from `None` to
+`Some(10)` stays exact, since `is_some` is the bit that tells the versions
+apart.
+
+The rule only withholds the exact reading. The tests are
+`crates/ripr/tests/collapsed_owner_operand.rs`.

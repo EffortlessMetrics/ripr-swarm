@@ -136,6 +136,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// to such a helper is masked for a predicate probe.
     pub(in crate::analysis) owner_value_helper_ignores_argument:
         &'a dyn Fn(&TestSummary, &str) -> bool,
+    /// #17872: whether this assertion compares the owner's result only
+    /// through arithmetic that folds to one value on the baseline and on the
+    /// change (`test_grip_evidence::asserted_operand_collapses_change`), so
+    /// relative to this probe it is masked like a discarded call.
+    pub(in crate::analysis) asserted_operand_collapses_change:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// Whether a function of this name transitively calls the changed
     /// owner. An equality whose one side calls the owner and whose other
     /// side reaches it computes its expected value through the changed
@@ -225,6 +231,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// `log::` sink the test installs before calling the owner.
     pub(in crate::analysis) captured_log_exact_membership_confirms:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #16227: an owner-established non-reflexive or hand-written-equality
+    /// authority admits this copy self-comparison for the current probe.
+    pub(in crate::analysis) self_copy_comparison_admitted:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
 }
 
 #[cfg(test)]
@@ -269,6 +279,7 @@ fn reveal_evidence_closed_constant(
             closed_constant_call,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -287,6 +298,7 @@ fn reveal_evidence_closed_constant(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -327,6 +339,7 @@ fn reveal_evidence_with_exit(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -345,6 +358,7 @@ fn reveal_evidence_with_exit(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            self_copy_comparison_admitted: &|_, _| false,
         },
         None,
     );
@@ -405,6 +419,7 @@ fn reveal_evidence_proximity_reach_pinning(
             closed_constant_call: &|_, _, _| false,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
+            asserted_operand_collapses_change: &|_, _| false,
             expected_reaches_owner: &|_, _| false,
             expected_operand_value: &|_, _| None,
             effect_state_carried: &|_, _| true,
@@ -422,6 +437,7 @@ fn reveal_evidence_proximity_reach_pinning(
             constructor_starts_empty: &|_, _, _| false,
             call_cannot_store: &|_, _, _, _| None,
             captured_log_exact_membership_confirms: &|_, _| false,
+            self_copy_comparison_admitted: &|_, _| false,
             out_parameter_read: &|_, _| None,
         },
         None,
@@ -5375,8 +5391,10 @@ fn analyze_related_assertions(
             // weak, never confirming. The one exception is the #6692
             // clone-field pin, which establishes the derived `PartialEq` and
             // the hand-written `clone` it tests.
-            let compared_with_own_copy =
-                matched && !owner_pinned && compares_value_with_its_own_copy(&assertion.text);
+            let compared_with_own_copy = matched
+                && !owner_pinned
+                && !(return_admission.self_copy_comparison_admitted)(test, assertion)
+                && compares_value_with_its_own_copy(&assertion.text);
             let self_computed = self_computed
                 || empty_after_skipped_push
                 || seeded_after_skipped_push
@@ -5443,7 +5461,13 @@ fn analyze_related_assertions(
                                 (return_admission.owner_value_helper_ignores_argument)(test, name)
                             },
                         ) == OwnerValueFlow::Masked
-                    });
+                    })
+                    // #17872: the operand carries the value through
+                    // arithmetic that collapses both versions to one.
+                    // A boolean test of the value (`.is_positive()`) is
+                    // capped the same way, by the fold and not by spelling.
+                    || (predicate_family
+                        && (return_admission.asserted_operand_collapses_change)(test, assertion));
                 // #19097: the whole-object effect observer must refuse what
                 // the field-collection read refuses: a compared side the
                 // owner may have written through a helper inside a struct
@@ -5487,6 +5511,12 @@ fn analyze_related_assertions(
                     test,
                     assertion,
                 );
+                // #16227: an admitted non-reflexive push self-comparison reads the
+                // same `&mut` collection the owner mutated; only `side_effect`
+                // probes, never `call_deletion` or shape-only credit.
+                let self_copy_side_effect_confirmed =
+                    matches!(probe.family, ProbeFamily::SideEffect)
+                        && (return_admission.self_copy_comparison_admitted)(test, assertion);
                 let observation_confirmed = !self_computed
                     // Refusal withholds kind-only credit, not an independently
                     // confirmed token. Retain the token path's existing identity gates.
@@ -5495,8 +5525,10 @@ fn analyze_related_assertions(
                             && field_write.is_none()
                             && direct_collection_mutation_receiver(&probe.expression).is_none())
                         || field_collection_read
-                        || direct_collection_read)
+                        || direct_collection_read
+                        || self_copy_side_effect_confirmed)
                     && (!confirm_required
+                        || self_copy_side_effect_confirmed
                         || (confirms_observation
                             && (direct_collection_read || field_collection_read
                                 || collection_argument_read
@@ -6196,9 +6228,13 @@ mod tuple_operand_read;
 /// relation at extraction (RIPR-SPEC-0231 step 3); this reads the copy forms
 /// relative to a probe, so the #6692 clone-field pin can still admit them.
 pub(crate) fn compares_value_with_its_own_copy(assertion: &str) -> bool {
+    self_copy_compared_place(assertion).is_some()
+}
+
+/// The stable place both operands of a copy self-comparison read, when
+/// [`compares_value_with_its_own_copy`] would admit the assertion.
+pub(in crate::analysis::classify) fn self_copy_compared_place(assertion: &str) -> Option<String> {
     fn place(operand: &str) -> Option<String> {
-        // #16154 review: spacing is not part of a place (`b.0.clone ()`,
-        // `b . 0`), but two words in a row are (`&mut x`), so those refuse.
         let tokens: Vec<&str> = operand.split_whitespace().collect();
         let word_edge = |ch: Option<char>| ch.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
         if tokens
@@ -6235,9 +6271,8 @@ pub(crate) fn compares_value_with_its_own_copy(assertion: &str) -> bool {
             }))
         .then(|| segments.join("."))
     }
-    equality_operands(&with_parenthesized_equality_macro(assertion)).is_some_and(|[left, right]| {
-        place(&left).is_some_and(|left| place(&right).is_some_and(|right| left == right))
-    })
+    let [left, right] = equality_operands(&with_parenthesized_equality_macro(assertion))?;
+    place(&left).filter(|left| place(&right).as_ref() == Some(left))
 }
 
 /// #16154 review: `assert_eq![a, b]` and `assert_eq!{a, b}` are the same

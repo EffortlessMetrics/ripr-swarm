@@ -12,12 +12,16 @@
 //! The reason a fixture carries its card lives in that fixture's `SPEC.md`.
 
 use self::RepairCardAlignment::{
-    Direct, DirectThroughModule, FamilySelection, NoStrongOracle, Orthogonal,
+    ChangedSinkToken, Direct, DirectThroughModule, FamilySelection, NoStrongOracle, Orthogonal,
 };
 
 /// Alignment category of one Python repair card in the corpus inventory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum RepairCardAlignment {
+    /// A strong oracle observes the changed sink by token, but the boundary
+    /// gate found no call that places the changed input (#19864). The ledger
+    /// has no delegatable route for this pair. Never delegated.
+    ChangedSinkToken,
     /// A strong oracle observes the changed owner by name or on a bound
     /// receiver. Packet-eligible.
     Direct,
@@ -85,6 +89,12 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_api_route_decorator_repair_gap", NoStrongOracle, 1),
     ("python_argparse_output_repair_gap", NoStrongOracle, 1),
     ("python_base_exception_sibling_message", Direct, 1),
+    ("python_bool_method_non_bool_weak", NoStrongOracle, 1),
+    (
+        "python_bool_method_unsettled_receiver_weak",
+        NoStrongOracle,
+        5,
+    ),
     (
         "python_bound_receiver_replaced_method_no_exposed_credit",
         Orthogonal,
@@ -120,6 +130,11 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     (
         "python_constant_arithmetic_qualified_import_no_exposed_credit",
         DirectThroughModule,
+        1,
+    ),
+    (
+        "python_constructor_empty_base_off_boundary",
+        ChangedSinkToken,
         1,
     ),
     (

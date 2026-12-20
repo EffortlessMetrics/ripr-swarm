@@ -47,6 +47,8 @@ Linked issues:
 - #16349 (methods of an anonymous default-exported class; rule 19)
 - #19460 (class prototype written by its own source file; rule 29. Static
   property or second export beside a class whole export; rule 19)
+- #19486 (class prototype reached through an escaped prototype or class, a
+  late alias, `__proto__` or `.constructor.prototype`; rule 29)
 - #16365 (TypeScript `export = Name;` and `import x = require()`; rule 19)
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
@@ -1071,7 +1073,25 @@ RangeError("x")`), only the class check can separate the versions: a
 `name` or instance class credits when it names exactly one side's built-in
 class, an AVA `instanceOf` credits only for a built-in sibling swap that
 names one side (AVA tests `instanceof`), and a payload with no class check
-does not credit (#17576). An
+does not credit (#17576). No other `throw` statement or `reject(...)` call in
+the owner may throw the message an object or instance pins: one that holds it as a literal, builds a
+message from a template or a `+` concatenation that could form it, or holds
+no literal at all (a forwarded error, a message read from a name) lets the
+test pass on both versions without reaching the changed line, so it reads
+`broad_error` / weak, as does an owner ripr cannot read (amended
+2026-12-10, #18868). Another site is ruled out only when it throws a
+primitive or a built-in error class and ripr reads every
+argument as a literal, a number or a flat `+` chain: a user class or
+factory may build any message from a literal argument, and an
+argument that picks between alternatives or calls something
+(`cond ? supplied : 'fallback'`, `supplied || 'fallback'`,
+`format('fallback', supplied)`) may throw the pinned message whatever
+unrelated literal it holds (amended 2026-12-12, #18868). A number is
+compared only when it is plain decimal digits (`0x10` is the message
+`16`), a following line that can only continue the expression belongs to
+the site, and an owner that rebinds a built-in error class name (a
+parameter or declaration named `Error`) is unread (amended 2026-12-13,
+#18868). An
 anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
@@ -1519,6 +1539,19 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **Exported namespace functions (#18443).** A directly exported concrete
+   function in a top-level runtime TypeScript namespace owns its body as
+   `Namespace.member`. An ordinary named import, including a renamed import
+   or resolved barrel, can call that member. Its bare calls to imported helpers
+   use the same bounded cross-module rules above. Function overloads and
+   erased type declarations can coexist with the implementation. Ambient,
+   nested, private, duplicate and runtime-merged declarations supply no entry.
+   An ordinary call to a generator leaves its body dormant. A function that
+   reads `this` in its body or a parameter default can expose the namespace.
+   The namespace object must retain its identity in the declaring and test
+   modules. A static member read into a variable or argument preserves it,
+   while a write, a computed member, a use of the object as a value or an
+   inherited member refuses it. A shadowed receiver cannot establish a call.
    **Closure continuation (#13592).** The same-module graph also records
    closure edges: a reference to another top-level declaration that is not a
    recorded bare call, read from the AST of the declaration's code (a
@@ -1592,6 +1625,14 @@ Candidates come from the first non-empty tier:
    owner module, with no shadow (including an enclosing describe-level or
    test-callback binding), mock or comment/string-only mention; it reads at
    most `weakly_exposed`.
+
+   A named exported class can also be the terminal importer (#18519). Calling
+   its public static method reaches a named value import that the implementation
+   calls directly. The class, method and helper must retain their identities
+   through imports, aliases and barrels. A replaced member, escaped class,
+   computed member, type-only import or call inside a deferred function adds no
+   edge. This indirect helper reach carries `static_unknown` and supplies no
+   repair packet.
 
 Relation rank, `uses_oracle` and reason:
 
@@ -1989,6 +2030,34 @@ a `__proto__` assignment, an assignment to a class's `prototype` property
 itself (not writable), and the read-only calls listed below. Known limit: a
 source file that re-parents an instance onto another class
 (`Object.setPrototypeOf(this, Other.prototype)`) keeps its relation.
+
+Amended 2026-12-13 (#19486), same scan and same reading. A member written on
+any prototype-shaped base names the method it withholds, in any scope:
+`C.prototype.NAME = ...` on a parameter or inside a function body,
+`x.__proto__.NAME = ...`, `x.constructor.prototype.NAME = ...`,
+`Object.getPrototypeOf(x).NAME = ...`. A bare name assigned a prototype
+after its declaration (`var p; p = Class.prototype;`) is an alias like a
+declared one. A prototype handed to code the scan does not follow withholds
+every instance method: a call argument other than a first argument that a
+second one follows (`patch(Class.prototype)`, `patch('m', Class.prototype)`)
+and an array-literal element (`[Class.prototype].forEach(...)`). Exempt
+calls, by their intrinsic receiver: the read-only calls listed below,
+`Object.keys`, `Object.values`, `Object.entries`,
+`Object.getOwnPropertySymbols`, `Object.getPrototypeOf`,
+`Reflect.getPrototypeOf`, `Reflect.ownKeys`, `Object.isFrozen`,
+`Object.isSealed`, `Object.isExtensible`, `Object.freeze`, `Object.seal`,
+`Object.preventExtensions`, `setPrototypeOf` and a later argument of
+`Object.assign`; a parenthesis after `if`, `typeof`, `return` and the other
+statement keywords is not a call, and a `typeof` operand is not handed over.
+A member write on the prototype of a name the file declares as a class or a
+function, or imports (`Class.prototype.NAME = ...`), stays with the statement
+rule above, which keeps a wrap of the original
+(`Cart.prototype.total = wrap(Cart.prototype.total)`); a variable that may
+alias the class (`var C = Class; C.prototype.NAME = ...`) is not exempt.
+Known limits: a
+prototype that leaves through a `return`, an object-literal value, a default
+parameter or a member (`this.p = Class.prototype`) is not followed; a class
+handed to another module is not followed.
 
 Rule 29 also applies to the test file (#18227): a class-method relation is
 withheld (`no_static_path`) when the related test file, anywhere including
@@ -3928,6 +3997,23 @@ keys); do not take the next number.
     by an assertion, and bodies asserting through `node:assert` or chai
     bindings. An AVA receiver assertion (`t.is`) under an environment
     condition is withheld without the named site.
+    Nested forms (#18640): the environment `return` also withholds when
+    it sits at any statement depth inside the statement before the
+    assertion (`if (data) { if (process.env.CI) return; }`, a block, a
+    loop body, a `switch` arm, `try`/`catch`/`finally`, or a data
+    `return` under an environment `if`); a `return` in a callback or a
+    nested function, a nested guard that throws, and a guard in a branch
+    a constant condition never runs do not. An arm of an environment `if`
+    or `switch` counts as asserting only when every path through it runs
+    an assertion: `else if (x) { expect(...) }`,
+    `else { if (x) expect(...) }`, an arm that returns on the test's data
+    before its assertion, and an arm whose assertion sits in a loop, a
+    `switch` or the body of a `try` that has a `catch` are withheld; an
+    `if`/`else` whose arms both assert, a `try` body without a `catch`
+    and a loop over a non-empty array literal whose body asserts on
+    every path still count. Not
+    read: environment values reached through an alias or a helper, and an
+    environment loop condition.
     A `try` is an unconditional exit too (#9138) when its finalizer
     exits, or when its block exits and it has no `catch` or its `catch`
     exits as well (`try { return; } finally { cleanup(); }`,
@@ -4429,6 +4515,22 @@ keys); do not take the next number.
   Vitest) are in the test comments. The fixture
   `fixtures/javascript_class_source_prototype_assign_withheld` and its
   honesty-corpus case pin the `Object.assign` row at `no_static_path`.
+- #19486 (rule 29, prototype escapes and late aliases): the same test file
+  runs fifteen more source spellings that replace `first` (a prototype as a
+  call argument in three positions, through an alias and through
+  `Object.getPrototypeOf`, a prototype or the class in an array literal, the
+  class as a call argument or through a variable, a late alias, `__proto__`,
+  `.constructor.prototype`, `Object.getPrototypeOf(x).first` and
+  `this.prototype.first` in a static): each reads `no_static_path` and names
+  the prototype write. Seventeen controls keep `exposed`: the same spellings
+  naming `other`, a late alias that only reads, a class handed to a call
+  that writes no prototype member, and prototype reads (`Object.keys`,
+  `Object.getPrototypeOf`, one-argument `Object.create`, `Object.freeze`, a
+  comparison, an `if` condition, `typeof (...)`). Jest 29.7 and Vitest
+  old/new columns are in the test comments. The fixture
+  `fixtures/javascript_class_source_prototype_escape_withheld` and its
+  honesty-corpus case pin the `patch(Negotiator.prototype)` row at
+  `no_static_path`.
 - #16349 (rule 19, anonymous default class):
   `crates/ripr/src/analysis/language/typescript/tests/anonymous_default_class_tests.rs`
   runs `analyze_diff` on a method of `export default class {}` (also
