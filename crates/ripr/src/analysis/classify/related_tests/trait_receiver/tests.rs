@@ -1200,6 +1200,52 @@ fn a_trait_factory_needs_its_impl_compiled_and_its_trait_in_scope() -> Result<()
         CONCRETE_STORE_OWNER,
         &own_import
     )?);
+
+    // Fourth review hold (probes h9, h9b, h12, h13). A `cfg` on the `use`,
+    // on a module in its path or on the trait declaration leaves the trait
+    // unestablished...
+    let gated_own = format!("#[cfg(any())] use super::extension::BufMut; {body}");
+    assert!(!direct(&out_of_scope, CONCRETE_STORE_OWNER, &gated_own)?);
+    for gate in ["#[cfg(any())]\n", "#[cfg_attr(test, cfg(any()))]\n"] {
+        let gated_use = format!("{gate}{imported}");
+        assert!(!direct(&gated_use, CONCRETE_STORE_OWNER, body)?, "{gate}");
+        let gated_module = imported.replacen(
+            "pub mod extension {",
+            &format!("{gate}pub mod extension {{"),
+            1,
+        );
+        assert_ne!(gated_module, imported);
+        assert!(
+            !direct(&gated_module, CONCRETE_STORE_OWNER, body)?,
+            "{gate}"
+        );
+        let gated_trait = imported.replacen(trait_decl, &format!("{gate}{trait_decl}"), 1);
+        assert_ne!(gated_trait, imported);
+        assert!(!direct(&gated_trait, CONCRETE_STORE_OWNER, body)?, "{gate}");
+        let gated_root_trait = root.replacen(trait_decl, &format!("{gate}{trait_decl}"), 1);
+        assert_ne!(gated_root_trait, root);
+        assert!(
+            !direct(&gated_root_trait, CONCRETE_STORE_OWNER, body)?,
+            "{gate}"
+        );
+    }
+    // ...and so does any other binding of the trait's name in a scope that
+    // is read: a declared item, or a `use` that binds the name to an item
+    // that is not the trait. The reading is refused, not resolved.
+    for other_binding in [
+        "struct BufMut;",
+        "use super::Limit as BufMut;",
+        "use super::{BytesMut as BufMut};",
+    ] {
+        let shadowed = format!("{other_binding} {body}");
+        assert!(
+            !direct(&root, CONCRETE_STORE_OWNER, &shadowed)?,
+            "{other_binding}"
+        );
+    }
+    // A rename of the trait itself, in a nested list, still establishes it.
+    let renamed = format!("use super::extension::{{BufMut as B}}; {body}");
+    assert!(direct(&out_of_scope, CONCRETE_STORE_OWNER, &renamed)?);
     Ok(())
 }
 

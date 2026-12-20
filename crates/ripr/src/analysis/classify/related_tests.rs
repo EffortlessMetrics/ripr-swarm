@@ -9532,10 +9532,15 @@ fn method_return_initializer_names_type(
 /// call. Established means: the test function's own top-level statements, or
 /// an item list around the function, declare the trait or hold a `use` whose
 /// path resolves, through inline modules of this same file, to the item list
-/// that declares it. `use super::*;` is followed one item list up. A `use`
-/// in a nested block, a path into another file or crate, a re-export, any
-/// other glob and a same-named item that is not the trait all leave it
-/// unestablished.
+/// that declares it. `use super::*;` is followed one item list up.
+///
+/// The read fails closed by rule. Any `cfg` or `cfg_attr` on the `use`, on a
+/// module in the resolved path or on the trait declaration leaves the trait
+/// unestablished. So does any other binding of the trait's name in a scope
+/// that is read: a declared item of that name, or a `use` whose bound name
+/// (its `as` name, else its last segment) is the name and which did not
+/// resolve to the trait. A `use` in a nested block, a path into another file
+/// or crate, a re-export and any other glob are not read.
 fn factory_trait_in_scope(index: &RustIndex, test: &TestSummary, trait_leaf: &str) -> bool {
     if file_imports_name_from_external_crate(index, &test.file, trait_leaf) {
         return false;
@@ -9548,43 +9553,131 @@ fn factory_trait_in_scope(index: &RustIndex, test: &TestSummary, trait_leaf: &st
     };
     // A `use` among the function's top-level statements covers the whole
     // body; one in a nested block covers only that block.
-    if function
-        .body()
-        .and_then(|body| body.stmt_list())
-        .is_some_and(|statements| {
-            statements
-                .syntax()
-                .children()
-                .filter_map(ast::Use::cast)
-                .any(|item| use_names_trait_declaration(&item, &home, &test.file, trait_leaf))
-        })
-    {
-        return true;
+    if let Some(statements) = function.body().and_then(|body| body.stmt_list()) {
+        match trait_scope_reading(statements.syntax(), &home, &test.file, trait_leaf) {
+            TraitScope::Established => return true,
+            TraitScope::Refused => return false,
+            TraitScope::Open { .. } => {}
+        }
     }
     let mut scope = Some(home);
     while let Some(node) = scope {
-        if container_declares_trait(&node, trait_leaf) {
-            return true;
+        match trait_scope_reading(&node, &node, &test.file, trait_leaf) {
+            TraitScope::Established => return true,
+            TraitScope::Refused | TraitScope::Open { parent_glob: false } => return false,
+            TraitScope::Open { parent_glob: true } => scope = parent_item_container(&node),
         }
-        let mut parent_glob = false;
-        for item in node.children().filter_map(ast::Use::cast) {
-            if use_names_trait_declaration(&item, &node, &test.file, trait_leaf) {
-                return true;
-            }
-            let compact: String = item
+    }
+    false
+}
+
+/// What one scope says about the trait's name.
+enum TraitScope {
+    /// The scope declares the trait or imports it, and binds the name no
+    /// other way.
+    Established,
+    /// The scope binds the name to something that is not established as the
+    /// trait, or under a `cfg`.
+    Refused,
+    /// The scope does not bind the name; `parent_glob` is whether an ungated
+    /// `use super::*;` passes the parent's names through.
+    Open { parent_glob: bool },
+}
+
+/// Whether `node` carries a `cfg` or `cfg_attr` attribute.
+fn has_cfg_attribute(node: &SyntaxNode) -> bool {
+    ast::AnyHasAttrs::cast(node.clone()).is_some_and(|owner| {
+        ast::HasAttrs::attrs(&owner).any(|attr| {
+            let text: String = attr
                 .syntax()
                 .text()
                 .to_string()
                 .split_whitespace()
                 .collect();
-            parent_glob |= compact == "usesuper::*;";
+            text.starts_with("#[cfg(") || text.starts_with("#[cfg_attr(")
+        })
+    })
+}
+
+/// Read the items directly in `scope` (an item list, a source file or a
+/// function's statement list). `container` is the item list paths written
+/// there are relative to.
+fn trait_scope_reading(
+    scope: &SyntaxNode,
+    container: &SyntaxNode,
+    file: &Path,
+    trait_leaf: &str,
+) -> TraitScope {
+    let is_leaf = |text: &str| text.trim_start_matches("r#") == trait_leaf.trim_start_matches("r#");
+    let mut established = false;
+    let mut bound_otherwise = false;
+    let mut parent_glob = false;
+    for child in scope.children() {
+        let gated = has_cfg_attribute(&child);
+        let Some(item) = ast::Use::cast(child.clone()) else {
+            // A declared item: its name is its direct `Name` child.
+            if child
+                .children()
+                .find_map(ast::Name::cast)
+                .is_some_and(|name| is_leaf(name.text()))
+            {
+                if ast::Trait::can_cast(child.kind()) && !gated {
+                    established = true;
+                } else {
+                    bound_otherwise = true;
+                }
+            }
+            continue;
+        };
+        let compact: String = item
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        if compact.ends_with("usesuper::*;") {
+            if gated || !compact.starts_with("use") {
+                bound_otherwise = true;
+            } else {
+                parent_glob = true;
+            }
+            continue;
         }
-        if !parent_glob {
-            return false;
+        for tree in item
+            .syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+        {
+            let Some(segments) = use_tree_segments(&tree) else {
+                bound_otherwise = true;
+                continue;
+            };
+            let Some((last, modules)) = segments.split_last() else {
+                continue;
+            };
+            let names_trait = is_leaf(last)
+                && resolve_inline_module_path(container, modules, file)
+                    .is_some_and(|target| container_declares_ungated_trait(&target, trait_leaf));
+            // `as _` binds no name; any other rename binds its own.
+            let bound = match tree.rename() {
+                Some(rename) => rename.name().map(|name| name.text().to_string()),
+                None => Some(last.clone()),
+            };
+            if names_trait && !gated {
+                established = true;
+            } else if names_trait || bound.as_deref().is_some_and(is_leaf) {
+                bound_otherwise = true;
+            }
         }
-        scope = parent_item_container(&node);
     }
-    false
+    if bound_otherwise {
+        TraitScope::Refused
+    } else if established {
+        TraitScope::Established
+    } else {
+        TraitScope::Open { parent_glob }
+    }
 }
 
 /// The item list or source file that holds `node`.
@@ -9603,61 +9696,43 @@ fn parent_item_container(container: &SyntaxNode) -> Option<SyntaxNode> {
     enclosing_item_container(&container.parent()?)
 }
 
-fn container_declares_trait(container: &SyntaxNode, trait_leaf: &str) -> bool {
+/// Whether `container` directly declares `trait trait_leaf` under no `cfg`.
+fn container_declares_ungated_trait(container: &SyntaxNode, trait_leaf: &str) -> bool {
     container
         .children()
         .filter_map(ast::Trait::cast)
         .any(|declared| {
-            declared.name().is_some_and(|name| {
-                name.text().trim_start_matches("r#") == trait_leaf.trim_start_matches("r#")
-            })
+            !has_cfg_attribute(declared.syntax())
+                && declared.name().is_some_and(|name| {
+                    name.text().trim_start_matches("r#") == trait_leaf.trim_start_matches("r#")
+                })
         })
 }
 
-/// Whether `item`, written in `container`, has a tree whose last segment is
-/// `trait_leaf` and whose module path resolves inside this file to an item
-/// list that declares that trait.
-fn use_names_trait_declaration(
-    item: &ast::Use,
-    container: &SyntaxNode,
-    file: &Path,
-    trait_leaf: &str,
-) -> bool {
-    item.syntax()
-        .descendants()
+/// The path segments a leaf use tree names, with the prefix of every
+/// enclosing `{..}` list, outermost first. `None` when a part has no path.
+fn use_tree_segments(tree: &ast::UseTree) -> Option<Vec<String>> {
+    let mut trees: Vec<ast::UseTree> = tree
+        .syntax()
+        .ancestors()
         .filter_map(ast::UseTree::cast)
-        .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
-        .any(|tree| {
-            // The segments of every enclosing `{..}` prefix, outermost first.
-            let mut trees: Vec<ast::UseTree> = tree
-                .syntax()
-                .ancestors()
-                .filter_map(ast::UseTree::cast)
-                .collect();
-            trees.reverse();
-            let mut segments = Vec::new();
-            for part in trees {
-                let Some(path) = part.path() else {
-                    return false;
-                };
-                segments.extend(
-                    path.segments()
-                        .map(|segment| segment.syntax().text().to_string()),
-                );
-            }
-            let Some((leaf, modules)) = segments.split_last() else {
-                return false;
-            };
-            leaf.trim_start_matches("r#") == trait_leaf.trim_start_matches("r#")
-                && resolve_inline_module_path(container, modules, file)
-                    .is_some_and(|target| container_declares_trait(&target, trait_leaf))
-        })
+        .collect();
+    trees.reverse();
+    let mut segments = Vec::new();
+    for part in trees {
+        segments.extend(
+            part.path()?
+                .segments()
+                .map(|segment| segment.syntax().text().to_string()),
+        );
+    }
+    Some(segments)
 }
 
 /// The item list `modules` names from `start`, read only through `self`,
-/// `super`, inline `mod name { .. }` items and, in a crate root file,
-/// `crate`. A bare one-segment import, an out-of-line module and a name that
-/// is not a module here are `None`.
+/// `super`, inline `mod name { .. }` items under no `cfg` and, in a crate
+/// root file, `crate`. A bare one-segment import, an out-of-line module and
+/// a name that is not a module here are `None`.
 fn resolve_inline_module_path(
     start: &SyntaxNode,
     modules: &[String],
@@ -9680,17 +9755,20 @@ fn resolve_inline_module_path(
         current = if segment == "super" {
             parent_item_container(&current)?
         } else {
-            current
+            let module = current
                 .children()
                 .filter_map(ast::Module::cast)
                 .find(|module| {
                     module.name().is_some_and(|name| {
                         name.text().trim_start_matches("r#") == segment.trim_start_matches("r#")
                     })
-                })?
-                .item_list()?
-                .syntax()
-                .clone()
+                })?;
+            // A conditionally compiled module is not a path this read
+            // follows.
+            if has_cfg_attribute(module.syntax()) {
+                return None;
+            }
+            module.item_list()?.syntax().clone()
         };
     }
     Some(current)
