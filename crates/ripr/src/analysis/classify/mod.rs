@@ -92,6 +92,8 @@ mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
 mod reveal;
+mod self_copy_comparison;
+pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 mod scanner_transfer;
 mod slice_boundary;
 mod slice_counter_boundary;
@@ -139,9 +141,9 @@ pub(in crate::analysis) use binding_return_flow::{
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, assertion_is_discriminating, assertion_reads_bound_boundary_bool,
     has_same_test_boundary_oracle_pairing, has_wrapper_boundary_oracle_pairing,
-    helper_argument_is_boundary_call, observed_owner_call_rows_on_line, returned_boundary_probe,
-    same_test_pairing_missing_summary, test_helper_call_arguments, threshold_move_oracle_pairs,
-    unpaired_return_gate, wrapper_return_boundary_pinned,
+    observed_owner_call_rows_on_line, returned_boundary_probe,
+    same_file_helper_routes_boundary_pairing, same_test_pairing_missing_summary,
+    threshold_move_oracle_pairs, unpaired_return_gate, wrapper_return_boundary_pinned,
 };
 pub(in crate::analysis) use builder_override::{
     constructor_starts_empty, function_returns_value, getter_plainly_reads,

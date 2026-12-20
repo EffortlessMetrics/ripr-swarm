@@ -2064,6 +2064,13 @@ impl ClassifiedProbeEvidence {
                         glob_root_may_name_another_crate(&facts.source, owner_source.as_deref())
                     }))
         };
+        let self_copy_authority = context.owner_fn.and_then(|owner| {
+            crate::analysis::classify::SelfCopyComparisonAuthority::establish(
+                context.probe,
+                owner,
+                context.index,
+            )
+        });
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2675,6 +2682,14 @@ impl ClassifiedProbeEvidence {
                         },
                         context.index,
                     )
+                },
+                self_copy_comparison_admitted: &|test, assertion| {
+                    let Some(owner) = context.owner_fn else {
+                        return false;
+                    };
+                    self_copy_authority.as_ref().is_some_and(|authority| {
+                        authority.admits(test, assertion, owner, context.index, pin_syntax)
+                    })
                 },
             },
             arm_selector.as_ref(),
