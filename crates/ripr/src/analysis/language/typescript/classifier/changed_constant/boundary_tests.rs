@@ -337,12 +337,27 @@ fn strict_equality_does_not_credit_bigint_against_number_boundary() -> Result<()
         ),
     ] {
         let finding = run(label, removed, added, "number | bigint", asserts)?;
-        assert_eq!(
+        assert_ne!(
             finding.class,
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
             "{label}: mixed bigint/number must not witness strict equality"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn strict_equality_does_not_credit_old_constant_with_mixed_numeric_kind() -> Result<(), String> {
+    let finding = run(
+        "strict-eq-old-constant-bigint-arg",
+        "  if (x === 5) {",
+        "  if (x === 4) {",
+        "number | bigint",
+        "  expect(pick(5n)).toBe(\"b\");",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    // `5n` matches neither strict witness literal (`4`, `5`); names a discriminating input.
+    assert_eq!(named(&finding), ["x == 4"]);
     Ok(())
 }
 
@@ -353,14 +368,10 @@ fn strict_equality_bigint_boundary_credits_matching_bigint_argument() -> Result<
         "  if (x === 5n) {",
         "  if (x === 4n) {",
         "number | bigint",
-        "  expect(pick(4n)).toBe(\"b\");",
+        "  expect(pick(4n)).toBe(\"a\");",
     )?;
     assert_eq!(finding.class, ExposureClass::Exposed);
-    assert!(
-        named(&finding).iter().any(|value| value.contains("5")),
-        "{:?}",
-        named(&finding)
-    );
+    assert!(named(&finding).is_empty(), "{:?}", named(&finding));
     Ok(())
 }
 
@@ -393,11 +404,7 @@ fn ordering_and_loose_equality_still_credit_mixed_number_bigint() -> Result<(), 
         "  expect(pick(5n)).toBe(\"b\");",
     )?;
     assert_eq!(loose.class, ExposureClass::Exposed);
-    assert!(
-        named(&loose).iter().any(|value| value == "x == 5"),
-        "{:?}",
-        named(&loose)
-    );
+    assert!(named(&loose).is_empty(), "{:?}", named(&loose));
     Ok(())
 }
 

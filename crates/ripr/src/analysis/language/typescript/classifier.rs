@@ -9219,27 +9219,12 @@ fn argument_pins_length(
         })
 }
 
-/// `true` when the whole argument is exactly the literal value: a plain
-/// decimal (`50`, `50.0`, `1_000`, `50n`), the same quoted string, or the
-/// bare token (`true` / `false` / `null` / `undefined` / an identifier
-/// operand).
-/// `true` when `token` is a numeric literal written as a bigint (`4n`, `-4n`,
-/// `1_000n`), including one layer of wrapping parentheses.
+/// `true` when `token` is a bigint spelling accepted by [`numeric_literal_value`]
+/// (`4n`, `1_000n`): unsigned plain decimal digits with a trailing `n`.
 fn numeric_literal_is_bigint(token: &str) -> bool {
-    let mut token = token.trim();
-    while let Some(inner) = token
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        if inner.contains(['(', ')']) {
-            break;
-        }
-        token = inner.trim();
-    }
-    if token.starts_with('-') || token.starts_with('+') {
-        token = token[1..].trim_start();
-    }
-    token.ends_with('n')
+    let token = token.trim();
+    let digits = token.replace('_', "");
+    digits.ends_with('n') && numeric_literal_value(token).is_some()
 }
 
 /// `true` when the canonical decimal values of two numeric literals match and,
@@ -9264,6 +9249,10 @@ fn comparison_requires_strict_numeric_kind(line_text: &str) -> bool {
         .is_some_and(|operator| operator == "===" || operator == "!==")
 }
 
+/// `true` when the whole argument is exactly the literal value: a plain
+/// decimal (`50`, `50.0`, `1_000`, `50n`), the same quoted string, or the
+/// bare token (`true` / `false` / `null` / `undefined` / an identifier
+/// operand).
 fn argument_stands_alone_as_literal(
     argument: &str,
     literal: &str,
