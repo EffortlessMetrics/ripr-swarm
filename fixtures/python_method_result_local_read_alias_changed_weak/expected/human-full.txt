@@ -54,8 +54,7 @@ Repair placement
   suggested file: tests/test_view.py
   suggested test: test_payload_for
   pytest node: tests/test_view.py::test_payload_for
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_read_alias_changed_weak/input && python -m pytest tests/test_view.py::test_payload_for)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_read_alias_changed_weak/input && python -m pytest tests/test_view.py::test_payload_for) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_method_result_local_read_alias_changed_weak/input --diff <cwd>/fixtures/python_method_result_local_read_alias_changed_weak/diff.patch --mode fast probe:app_view.py:python_preview:e3877bf5

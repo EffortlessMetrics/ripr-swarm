@@ -54,8 +54,7 @@ Repair placement
   suggested file: tests/test_box.py
   suggested test: test_render_runs
   pytest node: tests/test_box.py::test_render_runs
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_owner_name_foreign_attribute/input && python -m pytest tests/test_box.py::test_render_runs)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_owner_name_foreign_attribute/input && python -m pytest tests/test_box.py::test_render_runs) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_owner_name_foreign_attribute/input --diff <cwd>/fixtures/python_owner_name_foreign_attribute/diff.patch --mode fast probe:src_box.py:python_preview:738b01b6

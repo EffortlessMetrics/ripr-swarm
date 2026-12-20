@@ -28,8 +28,7 @@ Start here:
   Suggested test file: tests/test_counter.py
   Suggested test: test_step
   Test node: tests/test_counter.py::test_step
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_value_insensitive_input_no_exposed_credit/input && python -m pytest tests/test_counter.py::test_step)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_value_insensitive_input_no_exposed_credit/input && python -m pytest tests/test_counter.py::test_step) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

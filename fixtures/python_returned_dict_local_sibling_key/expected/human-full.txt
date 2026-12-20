@@ -54,8 +54,7 @@ Repair placement
   suggested file: tests/test_report.py
   suggested test: test_build
   pytest node: tests/test_report.py::test_build
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_returned_dict_local_sibling_key/input && python -m pytest tests/test_report.py::test_build)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_returned_dict_local_sibling_key/input && python -m pytest tests/test_report.py::test_build) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_returned_dict_local_sibling_key/input --diff <cwd>/fixtures/python_returned_dict_local_sibling_key/diff.patch --mode fast probe:src_report.py:python_preview:c97fff76

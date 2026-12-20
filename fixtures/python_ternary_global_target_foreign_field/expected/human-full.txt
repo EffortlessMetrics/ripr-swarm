@@ -54,8 +54,7 @@ Repair placement
   suggested file: tests/test_status.py
   suggested test: test_refresh_failure
   pytest node: tests/test_status.py::test_refresh_failure
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_ternary_global_target_foreign_field/input && python -m pytest tests/test_status.py::test_refresh_failure)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_ternary_global_target_foreign_field/input && python -m pytest tests/test_status.py::test_refresh_failure) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_ternary_global_target_foreign_field/input --diff <cwd>/fixtures/python_ternary_global_target_foreign_field/diff.patch --mode fast probe:app_status.py:python_preview:7e140940

@@ -30,8 +30,7 @@ Start here:
   Suggested test file: tests/test_triple.py
   Suggested test: test_pairs3
   Test node: tests/test_triple.py::test_pairs3
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_dropped_next_default_tee_mismatch/input && python -m pytest tests/test_triple.py::test_pairs3)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_dropped_next_default_tee_mismatch/input && python -m pytest tests/test_triple.py::test_pairs3) (high)
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect
     assertion for the missing check `call `pairs3` with an input that exhausts `t2` before this
     `next``

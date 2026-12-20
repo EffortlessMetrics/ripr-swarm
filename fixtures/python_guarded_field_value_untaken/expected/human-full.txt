@@ -70,8 +70,7 @@ Python repair card (preview/advisory)
   suggested file: tests/test_views.py
   suggested test: test_view_ok
   pytest node: tests/test_views.py::test_view_ok
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_guarded_field_value_untaken/input && python -m pytest tests/test_views.py::test_view_ok)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_guarded_field_value_untaken/input && python -m pytest tests/test_views.py::test_view_ok) (high)
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

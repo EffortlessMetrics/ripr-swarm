@@ -54,8 +54,7 @@ Repair placement
   suggested file: tests/test_rx.py
   suggested test: test_regex
   pytest node: tests/test_rx.py::test_regex
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_builtin_token_changed_sink/input && python -m pytest tests/test_rx.py::test_regex)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_builtin_token_changed_sink/input && python -m pytest tests/test_rx.py::test_regex) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_builtin_token_changed_sink/input --diff <cwd>/fixtures/python_builtin_token_changed_sink/diff.patch --mode fast probe:src_rx.py:python_preview:d83310e5

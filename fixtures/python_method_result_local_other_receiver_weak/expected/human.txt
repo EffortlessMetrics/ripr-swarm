@@ -28,8 +28,7 @@ Start here:
   Suggested test file: tests/test_cache.py
   Suggested test: test_patch_cache_headers
   Test node: tests/test_cache.py::test_patch_cache_headers
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_other_receiver_weak/input && python -m pytest tests/test_cache.py::test_patch_cache_headers)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_other_receiver_weak/input && python -m pytest tests/test_cache.py::test_patch_cache_headers) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `patch_cache_headers`

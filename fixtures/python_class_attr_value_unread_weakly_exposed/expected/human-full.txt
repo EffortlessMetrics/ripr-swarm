@@ -67,8 +67,7 @@ Python repair card (preview/advisory)
   suggested file: tests/test_clock.py
   suggested test: test_days
   pytest node: tests/test_clock.py::test_days
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_class_attr_value_unread_weakly_exposed/input && python -m pytest tests/test_clock.py::test_days)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_class_attr_value_unread_weakly_exposed/input && python -m pytest tests/test_clock.py::test_days) (high)
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

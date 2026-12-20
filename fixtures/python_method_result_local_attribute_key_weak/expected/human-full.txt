@@ -68,8 +68,7 @@ Python repair card (preview/advisory)
   suggested file: tests/test_view.py
   suggested test: test_payload_for
   pytest node: tests/test_view.py::test_payload_for
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_attribute_key_weak/input && python -m pytest tests/test_view.py::test_payload_for)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_attribute_key_weak/input && python -m pytest tests/test_view.py::test_payload_for) (high)
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

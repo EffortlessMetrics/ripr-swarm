@@ -58,8 +58,7 @@ Repair placement
   suggested file: svc/a/tests/test_pricing.py
   suggested test: test_above
   pytest node: svc/a/tests/test_pricing.py::test_above
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_class_export_constant_boundary/input/svc/a && python -m pytest tests/test_pricing.py::test_above)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_class_export_constant_boundary/input/svc/a && python -m pytest tests/test_pricing.py::test_above) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_class_export_constant_boundary/input --diff <cwd>/fixtures/python_class_export_constant_boundary/diff.patch --mode fast probe:svc_a_pkg_core.py:python_preview:ccf4834d

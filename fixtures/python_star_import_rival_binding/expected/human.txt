@@ -28,8 +28,7 @@ Start here:
   Suggested test file: tests/test_core.py
   Suggested test: test_limit
   Test node: tests/test_core.py::test_limit
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_star_import_rival_binding/input && python -m pytest tests/test_core.py::test_limit)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_star_import_rival_binding/input && python -m pytest tests/test_core.py::test_limit) (high)
   Next step — Python preview: a related test already calls `limit` with `n == 10`, but static
     evidence cannot confirm its assertion reads that call's result; check that the assertion
     observes the changed behavior rather than adding another boundary case

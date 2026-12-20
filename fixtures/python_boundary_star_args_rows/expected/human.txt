@@ -30,8 +30,7 @@ Start here:
   Suggested test file: tests/test_clamp.py
   Suggested test: test_clamp
   Test node: tests/test_clamp.py::test_clamp
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_boundary_star_args_rows/input && python -m pytest tests/test_clamp.py::test_clamp)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_boundary_star_args_rows/input && python -m pytest tests/test_clamp.py::test_clamp) (high)
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `clamp`

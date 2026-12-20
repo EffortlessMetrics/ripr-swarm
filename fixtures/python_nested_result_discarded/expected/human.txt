@@ -29,8 +29,7 @@ Start here:
   Suggested test file: tests/test_tally.py
   Suggested test: test_tally
   Test node: tests/test_tally.py::test_tally
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_nested_result_discarded/input && python -m pytest tests/test_tally.py::test_tally)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_nested_result_discarded/input && python -m pytest tests/test_tally.py::test_tally) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value
     assertion for the missing check `an assertion on a value computed from the result of
     `tally.inner``

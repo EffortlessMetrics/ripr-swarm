@@ -28,8 +28,7 @@ Start here:
   Suggested test file: tests/test_aliased_mock.py
   Suggested test: test_local_aliased_mock
   Test node: tests/test_aliased_mock.py::test_local_aliased_mock
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_local_owner_stand_ins/input && python -m pytest tests/test_aliased_mock.py::test_local_aliased_mock)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_local_owner_stand_ins/input && python -m pytest tests/test_aliased_mock.py::test_local_aliased_mock) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

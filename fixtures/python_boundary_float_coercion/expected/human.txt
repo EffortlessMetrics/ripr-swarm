@@ -28,8 +28,7 @@ Start here:
   Suggested test file: tests/test_stamp.py
   Suggested test: test_negative_seconds
   Test node: tests/test_stamp.py::test_negative_seconds
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_boundary_float_coercion/input && python -m pytest tests/test_stamp.py::test_negative_seconds)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_boundary_float_coercion/input && python -m pytest tests/test_stamp.py::test_negative_seconds) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `value == 0`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

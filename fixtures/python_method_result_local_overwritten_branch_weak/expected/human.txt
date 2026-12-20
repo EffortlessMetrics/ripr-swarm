@@ -28,8 +28,7 @@ Start here:
   Suggested test file: tests/test_view.py
   Suggested test: test_headers_for
   Test node: tests/test_view.py::test_headers_for
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/input && python -m pytest tests/test_view.py::test_headers_for)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_overwritten_branch_weak/input && python -m pytest tests/test_view.py::test_headers_for) (high)
   Next step — Python preview: a related test already calls `headers_for` with `status == 500`, but
     static evidence cannot confirm its assertion reads that call's result; check that the assertion
     observes the changed behavior rather than adding another boundary case

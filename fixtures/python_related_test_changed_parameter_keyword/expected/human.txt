@@ -28,8 +28,7 @@ Start here:
   Suggested test file: tests/test_b_limit.py
   Suggested test: test_limit
   Test node: tests/test_b_limit.py::test_limit
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_related_test_changed_parameter_keyword/input && python -m pytest tests/test_b_limit.py::test_limit)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_related_test_changed_parameter_keyword/input && python -m pytest tests/test_b_limit.py::test_limit) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `age == max_age`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

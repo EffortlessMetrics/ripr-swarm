@@ -54,8 +54,7 @@ Repair placement
   suggested file: tests/test_views.py
   suggested test: test_unrelated_client_get
   pytest node: tests/test_views.py::test_unrelated_client_get
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_ternary_local_target_foreign_field/input && python -m pytest tests/test_views.py::test_unrelated_client_get)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_ternary_local_target_foreign_field/input && python -m pytest tests/test_views.py::test_unrelated_client_get) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_ternary_local_target_foreign_field/input --diff <cwd>/fixtures/python_ternary_local_target_foreign_field/diff.patch --mode fast probe:app_views.py:python_preview:50193bab

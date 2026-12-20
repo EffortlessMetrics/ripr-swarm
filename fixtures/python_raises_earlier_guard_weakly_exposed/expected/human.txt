@@ -26,8 +26,7 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_wrong_type
   Test node: tests/test_lib.py::test_wrong_type
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_raises_earlier_guard_weakly_exposed/input && python -m pytest tests/test_lib.py::test_wrong_type)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_raises_earlier_guard_weakly_exposed/input && python -m pytest tests/test_lib.py::test_wrong_type) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 2 related Python test(s) found for owner `total`

@@ -54,8 +54,7 @@ Repair placement
   suggested file: tests/test_ver.py
   suggested test: test_bump_pre_is_repeatable
   pytest node: tests/test_ver.py::test_bump_pre_is_repeatable
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_self_comparison_no_exposed_credit/input && python -m pytest tests/test_ver.py::test_bump_pre_is_repeatable)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_self_comparison_no_exposed_credit/input && python -m pytest tests/test_ver.py::test_bump_pre_is_repeatable) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_method_result_self_comparison_no_exposed_credit/input --diff <cwd>/fixtures/python_method_result_self_comparison_no_exposed_credit/diff.patch --mode fast probe:src_ver.py:python_preview:89036195

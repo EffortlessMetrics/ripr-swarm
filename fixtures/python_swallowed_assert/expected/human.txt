@@ -26,8 +26,7 @@ Start here:
   Suggested test file: tests/test_fees.py
   Suggested test: test_suppress_fee
   Test node: tests/test_fees.py::test_suppress_fee
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_suppress_fee)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_swallowed_assert/input && python -m pytest tests/test_fees.py::test_suppress_fee) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `return value == <expected value>`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

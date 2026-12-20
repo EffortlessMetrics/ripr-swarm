@@ -68,8 +68,7 @@ Python repair card (preview/advisory)
   suggested file: tests/test_manager.py
   suggested test: test_is_blocked
   pytest node: tests/test_manager.py::test_is_blocked
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/input && python -m pytest tests/test_manager.py::test_is_blocked)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_owner_same_named_class_other_module_weak/input && python -m pytest tests/test_manager.py::test_is_blocked) (high)
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

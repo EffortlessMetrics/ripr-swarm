@@ -68,8 +68,7 @@ Python repair card (preview/advisory)
   suggested file: tests/test_counter.py
   suggested test: test_step
   pytest node: tests/test_counter.py::test_step
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_value_insensitive_input_no_exposed_credit/input && python -m pytest tests/test_counter.py::test_step)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_method_result_value_insensitive_input_no_exposed_credit/input && python -m pytest tests/test_counter.py::test_step) (high)
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

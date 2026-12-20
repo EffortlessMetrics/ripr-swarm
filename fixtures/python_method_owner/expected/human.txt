@@ -26,8 +26,7 @@ Start here:
   Suggested test file: tests/test_policy.py
   Suggested test: test_discount_policy_apply
   Test node: tests/test_policy.py::test_discount_policy_apply
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_owner/input && python -m pytest tests/test_policy.py::test_discount_policy_apply)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_owner/input && python -m pytest tests/test_policy.py::test_discount_policy_apply) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `amount == threshold`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

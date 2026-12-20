@@ -70,3 +70,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_raise_continuation_fstring_no_credit (7)
+
+Reason:
+RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363; resolve the current-main conflict without sweeping unrelated active wording migrations
+
+Command:
+`cargo xtask goldens bless python_raise_continuation_fstring_no_credit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

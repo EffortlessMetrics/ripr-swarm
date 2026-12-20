@@ -40,8 +40,7 @@ Start here:
   Suggested test file: tests/test_view.py
   Suggested test: test_build
   Test node: tests/test_view.py::test_build
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_later_store_weak/input && python -m pytest tests/test_view.py::test_build)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_later_store_weak/input && python -m pytest tests/test_view.py::test_build) (high)
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `build`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `r = {'k': [7, 8]}`

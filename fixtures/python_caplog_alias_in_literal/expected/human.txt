@@ -28,8 +28,7 @@ Start here:
   Suggested test file: tests/test_audit.py
   Suggested test: test_low_balance
   Test node: tests/test_audit.py::test_low_balance
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_caplog_alias_in_literal/input && python -m pytest tests/test_audit.py::test_low_balance)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_caplog_alias_in_literal/input && python -m pytest tests/test_audit.py::test_low_balance) (high)
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call includes "msgs: 5"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

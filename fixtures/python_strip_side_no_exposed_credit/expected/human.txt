@@ -30,8 +30,7 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_clean
   Test node: tests/test_lib.py::test_clean
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_strip_side_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_clean)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_strip_side_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_clean) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value
     assertion for the missing check `call `clean` with `s` with text followed by trailing
     whitespace`

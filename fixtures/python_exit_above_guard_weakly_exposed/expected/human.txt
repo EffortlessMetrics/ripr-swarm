@@ -29,8 +29,7 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_grade
   Test node: tests/test_lib.py::test_grade
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_exit_above_guard_weakly_exposed/input && python -m pytest tests/test_lib.py::test_grade)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_exit_above_guard_weakly_exposed/input && python -m pytest tests/test_lib.py::test_grade) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `not (n >= 90) and n >= 50`
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

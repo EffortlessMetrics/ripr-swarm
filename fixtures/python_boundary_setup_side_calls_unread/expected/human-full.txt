@@ -55,8 +55,7 @@ Repair placement
   suggested file: tests/test_module_level.py
   suggested test: test_positive_count
   pytest node: tests/test_module_level.py::test_positive_count
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/test_module_level.py::test_positive_count)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/test_module_level.py::test_positive_count) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast probe:src_retries.py:python_preview:12afe94b
@@ -146,8 +145,7 @@ Repair placement
   suggested file: tests/test_same_file_fixture.py
   suggested test: test_positive_count
   pytest node: tests/test_same_file_fixture.py::test_positive_count
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/test_same_file_fixture.py::test_positive_count)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/test_same_file_fixture.py::test_positive_count) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast probe:src_retries.py:python_preview:9b67bcae
@@ -193,8 +191,7 @@ Repair placement
   suggested file: tests/conftest_case/test_conftest_fixture.py
   suggested test: test_positive_count
   pytest node: tests/conftest_case/test_conftest_fixture.py::test_positive_count
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/conftest_case/test_conftest_fixture.py::test_positive_count)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/conftest_case/test_conftest_fixture.py::test_positive_count) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast probe:src_retries.py:python_preview:48234c32
@@ -239,8 +236,7 @@ Repair placement
   suggested file: tests/body_and_fixture_case/test_body_and_fixture.py
   suggested test: test_positive_count
   pytest node: tests/body_and_fixture_case/test_body_and_fixture.py::test_positive_count
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/body_and_fixture_case/test_body_and_fixture.py::test_positive_count)
-  verify confidence: high
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_setup_side_calls_unread/input && python -m pytest tests/body_and_fixture_case/test_body_and_fixture.py::test_positive_count) (high)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_boundary_setup_side_calls_unread/input --diff <cwd>/fixtures/python_boundary_setup_side_calls_unread/diff.patch --mode fast probe:src_retries.py:python_preview:d9d8c794

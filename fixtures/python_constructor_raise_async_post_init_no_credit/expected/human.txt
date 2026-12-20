@@ -40,8 +40,7 @@ Start here:
   Suggested test file: tests/test_config.py
   Suggested test: test_negative
   Test node: tests/test_config.py::test_negative
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_raise_async_post_init_no_credit/input && python -m pytest tests/test_config.py::test_negative)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_raise_async_post_init_no_credit/input && python -m pytest tests/test_config.py::test_negative) (high)
   Next step — Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching "retries must be positive"`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `__post_init__`

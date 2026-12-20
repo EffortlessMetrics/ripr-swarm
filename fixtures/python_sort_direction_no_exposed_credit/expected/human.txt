@@ -30,8 +30,7 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_top
   Test node: tests/test_lib.py::test_top
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_sort_direction_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_top)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_sort_direction_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_top) (high)
   Next step — Python preview: strengthen the existing related test with an exact return-value
     assertion for the missing check `call `top` with `xs` holding two or more different elements`
   Evidence: reach yes · infection weak · propagation yes · observation weak · assertion weak

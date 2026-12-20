@@ -29,8 +29,7 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_just_now
   Test node: tests/test_lib.py::test_just_now
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_guarded_statement_unreached_arm_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_just_now)
-  Verify confidence: high
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_guarded_statement_unreached_arm_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_just_now) (high)
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `months >= 1 and diff < 1000`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
