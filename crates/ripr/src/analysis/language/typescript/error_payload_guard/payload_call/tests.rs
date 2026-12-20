@@ -305,6 +305,37 @@ fn an_incomplete_arrow_initializer_on_one_line_is_unresolved() {
 }
 
 #[test]
+fn an_opaque_member_or_bind_callback_is_unresolved_not_a_confirmed_miss() {
+    let body = test_with_body(
+        "parse('a/b')\nconst fn = () => other()\nassert.throws(helpers.run, { message: 'x' })",
+    );
+    for observed in ["helpers.run", "this.fn", "cases[0].fn", "fn.bind(null, x)"] {
+        assert!(
+            matches!(
+                payload_call_reach_owner(&body, Some(observed), "parse", &[]),
+                Unresolved
+            ),
+            "{observed}"
+        );
+    }
+    assert!(matches!(
+        payload_call_reach_owner(&body, Some("() => other()"), "parse", &[]),
+        ConfirmedMiss
+    ));
+    assert!(matches!(
+        payload_call_reach_owner(
+            &test_with_body(
+                "parse('a/b')\nawait assert.rejects(pending.catch(() => parseStrict('')), { message: 'x' })"
+            ),
+            Some("pending.catch(() => parseStrict(''))"),
+            "parse",
+            &[]
+        ),
+        ConfirmedMiss
+    ));
+}
+
+#[test]
 fn a_masked_comment_does_not_make_the_callback_reach_the_owner() {
     assert!(matches!(
         payload_call_reach_owner(

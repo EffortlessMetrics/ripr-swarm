@@ -90,7 +90,77 @@ pub(crate) fn payload_call_reach_owner(
             None => PayloadCallReach::Unresolved,
         };
     }
-    PayloadCallReach::ConfirmedMiss
+    match inline_callback_expression_masked(&observed) {
+        Some(inline) if names_owner(inline) => PayloadCallReach::Reaches,
+        Some(_) => PayloadCallReach::ConfirmedMiss,
+        None => PayloadCallReach::Unresolved,
+    }
+}
+
+/// Masked assertion argument when an inline arrow or `function` body was
+/// available to read—including as the sole argument to `.catch(..)` or
+/// `.finally(..)` on a bound promise—not an opaque reference such as
+/// `helpers.run`, `this.fn`, or `fn.bind(...)`.
+fn inline_callback_expression_masked(masked_observed: &str) -> Option<&str> {
+    let trimmed = masked_observed.trim();
+    if inspected_inline_callback_body(trimmed) {
+        return Some(trimmed);
+    }
+    peel_promise_handler_callback(trimmed)
+}
+
+/// The inline callback argument to a trailing `.catch(` or `.finally(` call.
+fn peel_promise_handler_callback(masked_observed: &str) -> Option<&str> {
+    for suffix in [".catch(", ".finally("] {
+        let Some(open) = masked_observed.rfind(suffix) else {
+            continue;
+        };
+        let args_start = open + suffix.len();
+        let rest = masked_observed[args_start..].trim();
+        if !rest.ends_with(')') {
+            continue;
+        }
+        let inner = rest[..rest.len() - 1].trim();
+        if inner.is_empty() || inner.starts_with("...") || has_top_level_comma(inner) {
+            continue;
+        }
+        if inspected_inline_callback_body(inner) {
+            return Some(inner);
+        }
+    }
+    None
+}
+
+/// `true` when `masked_observed` is an inline arrow or `function` expression.
+fn inspected_inline_callback_body(masked_observed: &str) -> bool {
+    let trimmed = masked_observed.trim();
+    if trimmed.starts_with("function")
+        || trimmed.starts_with("async function")
+        || trimmed.starts_with("async\nfunction")
+        || trimmed.starts_with("async\tfunction")
+    {
+        return true;
+    }
+    arrow_expression_separator(trimmed).is_some()
+}
+
+/// Byte offset of the first `=>` at bracket depth zero in `masked_observed`.
+fn arrow_expression_separator(masked_observed: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let bytes = masked_observed.as_bytes();
+    let mut index = 0usize;
+    while index + 1 < bytes.len() {
+        match bytes[index] as char {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 && bytes[index] == b'=' && bytes[index + 1] == b'>' {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
 }
 
 /// Whether a one-line declarator initializer is complete enough to read.
