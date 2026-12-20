@@ -82,7 +82,15 @@ fn history_sync_scope_real_bash_controls_pass() -> Result<(), String> {
 #[cfg(unix)]
 #[test]
 fn history_sync_live_authorization_controls_pass() -> Result<(), String> {
-    run_python_control("test_history_sync_live.py", "-q", "Ran 26 tests in")
+    run_python_control("test_history_sync_live.py", "-q", "Ran 31 tests in")
+}
+
+#[cfg(unix)]
+#[test]
+fn history_sync_landing_composition_controls_pass() -> Result<(), String> {
+    // Real-Git controls for the pre-landing check of live main merged with H
+    // and for the guard read made immediately before the merge.
+    run_python_control("test_history_sync_landing.py", "-q", "Ran 18 tests in")
 }
 
 #[cfg(unix)]
