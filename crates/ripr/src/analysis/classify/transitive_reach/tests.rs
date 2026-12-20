@@ -2980,3 +2980,126 @@ fn real() {}
 ";
     assert!(generated_test_sites(Path::new("src/lib.rs"), source).is_empty());
 }
+
+fn blanket_to_text_index(source: &str, tests: TestFact) -> RustIndex {
+    let mut blanket = make_fn_with_body("to_text", vec!["render"], "self.render()".into());
+    blanket.id = SymbolId("src/lib.rs::impl <T: Render> ToText for &T::to_text".into());
+    blanket.item.has_self_param = true;
+    blanket.item.container = crate::analysis::facts::FunctionContainer::TraitImpl {
+        trait_path: "ToText".into(),
+        self_ty: "&T".into(),
+        impl_generics: Some("<T: Render>".into()),
+    };
+    let mut owner = make_fn_with_body("render", vec![], String::new());
+    owner.id = SymbolId("src/lib.rs::impl Render for f64::render".into());
+    owner.item.has_self_param = true;
+    let mut render_trait = make_fn("render", vec![]);
+    render_trait.id = SymbolId("src/lib.rs::render".into());
+    render_trait.item.container = crate::analysis::facts::FunctionContainer::Trait {
+        trait_name: "Render".into(),
+    };
+    render_trait.item.has_self_param = true;
+    let mut to_text_trait = make_fn("to_text", vec![]);
+    to_text_trait.id = SymbolId("src/lib.rs::to_text".into());
+    to_text_trait.item.container = crate::analysis::facts::FunctionContainer::Trait {
+        trait_name: "ToText".into(),
+    };
+    to_text_trait.item.has_self_param = true;
+    index_with_source(
+        vec![blanket, owner, render_trait, to_text_trait],
+        vec![tests],
+        source.to_string(),
+    )
+}
+
+fn render_owner<'a>(index: &'a RustIndex) -> Result<&'a FunctionSummary, String> {
+    index
+        .functions()
+        .iter()
+        .find(|function| function.name == "render")
+        .ok_or_else(|| "premise: render owner in index".to_string())
+}
+
+fn to_text_entry<'a>(index: &'a RustIndex) -> Result<&'a FunctionSummary, String> {
+    index
+        .functions()
+        .iter()
+        .find(|function| function.name == "to_text")
+        .ok_or_else(|| "premise: to_text entry in index".to_string())
+}
+
+fn first_test<'a>(index: &'a RustIndex) -> Result<&'a TestFact, String> {
+    index
+        .tests()
+        .iter()
+        .next()
+        .ok_or_else(|| "premise: one indexed test".to_string())
+}
+
+#[test]
+fn a_concrete_impl_of_the_entry_trait_is_a_rival_to_the_blanket() -> Result<(), String> {
+    let source = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String { String::new() } }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl ToText for f64 {}\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let tests = make_test_at(
+        "t",
+        "tests/it.rs",
+        1,
+        vec!["assert_eq!(1.0f64.to_text(), \"\")"],
+    );
+    let index = blanket_to_text_index(source, tests);
+    let owner = render_owner(&index)?;
+    let entry = to_text_entry(&index)?;
+    if blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter(), &index) {
+        return Err("method-less concrete impl must refuse blanket reach".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_inside_an_uncalled_test_helper_is_not_blanket_reach() -> Result<(), String> {
+    let source = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String; }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let mut tests = make_test_at("t", "src/lib.rs", 1, vec![]);
+    tests.body = "fn helper() -> String { (-0.0f64).to_text() }\nassert_eq!(1 + 1, 2);".into();
+    tests.calls.push(CallFact {
+        line: 1,
+        name: "to_text".to_string(),
+        text: "(-0.0f64).to_text()".into(),
+    });
+    let index = blanket_to_text_index(source, tests);
+    let owner = render_owner(&index)?;
+    let test = first_test(&index)?;
+    if test_reaches_trait_owner_through_blanket_impl(test, owner, &index) {
+        return Err("nested helper call must not establish blanket reach".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_direct_blanket_call_beside_a_nested_helper_still_establishes_reach() -> Result<(), String> {
+    let source = "pub trait Render { fn render(&self) -> String; }\n\
+        pub trait ToText { fn to_text(&self) -> String; }\n\
+        impl<T: Render> ToText for &T { fn to_text(&self) -> String { self.render() } }\n\
+        impl Render for f64 { fn render(&self) -> String { String::new() } }\n";
+    let mut tests = make_test_at("t", "src/lib.rs", 1, vec![]);
+    tests.body =
+        "fn helper() -> String { (-0.0f64).to_text() }\nassert_eq!((-0.0f64).to_text(), \"-0.0\");"
+            .into();
+    tests.calls.push(CallFact {
+        line: 2,
+        name: "to_text".to_string(),
+        text: "(-0.0f64).to_text()".into(),
+    });
+    let index = blanket_to_text_index(source, tests);
+    let owner = render_owner(&index)?;
+    let test = first_test(&index)?;
+    if !test_reaches_trait_owner_through_blanket_impl(test, owner, &index) {
+        return Err("executable blanket call beside nested helper must still reach".to_string());
+    }
+    Ok(())
+}

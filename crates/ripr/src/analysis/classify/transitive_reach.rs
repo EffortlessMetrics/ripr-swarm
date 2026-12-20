@@ -203,6 +203,7 @@ impl WitnessMemo {
 }
 
 struct ReachGraph<'a> {
+    index: &'a RustIndex,
     isolated_test_uses: OnceLock<Option<isolated_calls::TestUses>>,
     all_tests: Vec<&'a TestFact>,
     /// Names of every indexed test function, filled on first use. Test
@@ -579,6 +580,7 @@ impl<'a> ReachGraph<'a> {
             functions.dedup_by(|a, b| a.id == b.id);
         }
         Self {
+            index,
             all_tests,
             isolated_test_uses: OnceLock::new(),
             test_names: OnceLock::new(),
@@ -1054,6 +1056,7 @@ impl<'a> ReachGraph<'a> {
                         function,
                         owner_fn,
                         self.by_name.values().flatten().copied(),
+                        self.index,
                     ) && let Some(ty) = super::related_tests::impl_self_type_name(&owner_fn.id.0)
                     {
                         self_types.push(ty);
@@ -4653,6 +4656,13 @@ fn head_opens_nested_item(head: &str) -> bool {
     false
 }
 
+/// Whether byte offset `at` lies inside a nested item body in `masked`.
+pub(in crate::analysis) fn call_site_in_nested_item(masked: &str, at: usize) -> bool {
+    nested_item_body_ranges(masked)
+        .iter()
+        .any(|&(open, close)| at > open && at < close)
+}
+
 /// Byte ranges of nested item bodies (`fn`, `impl`, `trait`, `mod`) inside
 /// `masked`, so a `self` call in a nested item is not read as the entry's own
 /// call. The entry's own body brace is the first one and is never a range
@@ -4893,10 +4903,69 @@ fn bare_trait_identity_unique<'f>(
 /// index, and no unrelated function shares the entry method's name, because the
 /// test's call is matched by spelling and could be that function. Fail-closed:
 /// anything not established is `false`.
+/// Headers of trait `impl` blocks in `masked` source (`impl Trait for Type`).
+fn trait_impl_headers_in_source(masked: &str) -> Vec<String> {
+    let mut headers = Vec::new();
+    let bytes = masked.as_bytes();
+    let mut search = 0usize;
+    while search < masked.len() {
+        let Some(relative) = masked[search..].find("impl") else {
+            break;
+        };
+        let at = search + relative;
+        if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes.get(at - 1) == Some(&b'_')) {
+            search = at + 4;
+            continue;
+        }
+        let after_impl = at + 4;
+        let rest = &masked[after_impl..];
+        let mut depth = 0usize;
+        let mut header_end = None;
+        for (index, ch) in rest.char_indices() {
+            match ch {
+                '<' => depth = depth.saturating_add(1),
+                '>' => depth = depth.saturating_sub(1),
+                '{' | ';' if depth == 0 => {
+                    header_end = Some(index);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = header_end else {
+            search = after_impl.saturating_add(1);
+            continue;
+        };
+        let header = rest[..end].trim();
+        if header.contains(" for ") {
+            headers.push(format!("impl {header}"));
+        }
+        search = after_impl + end + 1;
+    }
+    headers
+}
+
+/// Whether indexed source spells a concrete (non-blanket) `impl entry_trait for ..`.
+fn concrete_entry_trait_impl_in_file(index: &RustIndex, entry_trait: &str, file: &Path) -> bool {
+    index.files().get(file).is_some_and(|file_facts| {
+        let masked = crate::analysis::extract::mask_comments_and_strings(&file_facts.source);
+        trait_impl_headers_in_source(&masked)
+            .into_iter()
+            .any(|header| {
+                header_trait_path(&header)
+                    .as_deref()
+                    .and_then(bare_trait_name)
+                    .is_some_and(|name| name == entry_trait)
+                    && blanket_impl_type_param(&header).is_none()
+            })
+    })
+}
+
 fn blanket_trait_binding_established<'f>(
     entry: &FunctionSummary,
     owner: &FunctionSummary,
     functions: impl Iterator<Item = &'f FunctionSummary> + Clone,
+    index: &RustIndex,
 ) -> bool {
     let (Some(entry_header), Some(owner_header)) =
         (blanket_impl_header(entry), blanket_impl_header(owner))
@@ -4944,6 +5013,11 @@ fn blanket_trait_binding_established<'f>(
     {
         return false;
     }
+    // A concrete `impl ToText for f64 {}` that inherits a trait default emits
+    // no function fact, so the rival scan below would miss it (#19033).
+    if concrete_entry_trait_impl_in_file(index, entry_trait, &entry.file) {
+        return false;
+    }
     // Any other function with the entry method's name may be what the test's
     // call runs: Rust picks a concrete `impl ToText for f64` over the blanket,
     // and an unrelated trait's method matches the same spelling. Only the
@@ -4988,13 +5062,14 @@ fn blanket_impl_entry_reaches_owner<'f>(
     entry: &FunctionSummary,
     owner: &FunctionSummary,
     functions: impl Iterator<Item = &'f FunctionSummary> + Clone,
+    index: &RustIndex,
 ) -> bool {
     // The cheap structural rejection runs first: masking every function body
     // before the header check made the scan O(tests x functions x body size)
     // (#13041 review).
     blanket_impl_header(entry).is_some_and(|header| blanket_impl_type_param(&header).is_some())
         && blanket_impl_body_calls_self_method(entry, owner.name.as_str())
-        && blanket_trait_binding_established(entry, owner, functions)
+        && blanket_trait_binding_established(entry, owner, functions, index)
 }
 
 /// For every method name that a blanket trait impl entry calls on `self`, the
@@ -5067,7 +5142,7 @@ pub(in crate::analysis) fn test_reaches_trait_owner_through_blanket_impl(
     let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
     index.functions().iter().any(|entry| {
         entry.id != owner.id
-            && blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter())
+            && blanket_impl_entry_reaches_owner(entry, owner, index.functions().iter(), index)
             && {
                 // The entry's own trait is the dispatch trait of the test's
                 // call, so a qualified `ToText::to_text(&-0.0f64)` or
@@ -5082,7 +5157,8 @@ pub(in crate::analysis) fn test_reaches_trait_owner_through_blanket_impl(
                     // must not combine with a discarded site that resolves to
                     // the owner (#13041 review).
                     super::related_tests::method_call_sites(&masked, entry.name.as_str()).any(|at| {
-                        !super::related_tests::call_site_in_let_closure(&masked, at)
+                        !call_site_in_nested_item(&masked, at)
+                            && !super::related_tests::call_site_in_let_closure(&masked, at)
                             && !super::related_tests::call_site_in_dropped_future(&masked, at)
                             && !super::related_tests::call_site_in_discarded_macro(&masked, at)
                             && super::related_tests::method_call_site_resolves_to_impl_type_and_trait_in(
