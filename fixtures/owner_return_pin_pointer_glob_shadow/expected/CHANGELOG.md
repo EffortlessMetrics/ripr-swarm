@@ -259,6 +259,17 @@ Updated:
 ## Pending — owner_return_pin_pointer_glob_shadow (22)
 
 Reason:
+RIPR-SPEC-0122: the Summary's unconfirmed-link qualifier says no test is known to notice or reach the change (#18346)
+
+Command:
+`cargo xtask goldens bless owner_return_pin_pointer_glob_shadow --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — owner_return_pin_pointer_glob_shadow (23)
+
+Reason:
 RIPR-SPEC-0197: the assertion sits in a block that declares a glob import which may rebind the owner's pointer call, so it no longer pins; weakly_exposed becomes reachable_unrevealed (#19523)
 
 Command:
