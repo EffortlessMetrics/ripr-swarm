@@ -9614,8 +9614,9 @@ fn method_return_initializer_names_type(
     }
     // A blanket impl's row names a type parameter, so it was never ranked
     // against the receiver, yet its method applies to every type. Compare
-    // receiver-priority steps: a blanket row probed at the same or an
-    // earlier step than the selected autoref factory is the one Rust runs.
+    // receiver-priority steps: a blanket row probed at an earlier step than
+    // the selected autoref factory is the one Rust runs. At the same step it
+    // beats a trait factory but not an inherent one.
     // An empty blanket impl that relies on its trait's default writes no row
     // and is not read here.
     let selected_by_value = receiver_ranked
@@ -9655,10 +9656,17 @@ fn method_return_initializer_names_type(
                 && !receiver_ranked
                     .iter()
                     .any(|(ranked, _)| ranked.id == function.id)
-                && selected_priority.is_none_or(|selected| {
+                && selected_priority.is_none_or(|selected_step| {
                     indexed_factory_receiver_mode(function, context.index)
                         .and_then(factory_receiver_priority)
-                        .is_none_or(|blanket| blanket <= selected)
+                        .is_none_or(|blanket_step| {
+                            blanket_step < selected_step
+                                || (blanket_step == selected_step
+                                    && !matches!(
+                                        selected.item.container,
+                                        FunctionContainer::Inherent { .. }
+                                    ))
+                        })
                 })
         });
         if blanket_beats_selected {

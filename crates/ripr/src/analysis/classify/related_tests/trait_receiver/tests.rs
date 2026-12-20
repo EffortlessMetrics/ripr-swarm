@@ -1197,6 +1197,34 @@ fn an_unknown_gated_factory_impl_keeps_the_receiver_untyped() -> Result<(), Stri
     Ok(())
 }
 
+/// Inherent methods win over trait methods inside one receiver-priority
+/// step. An in-scope blanket factory taking the same reference receiver is
+/// not a rival to an inherent factory, while a blanket factory probed one
+/// step earlier still is.
+#[test]
+fn a_same_priority_blanket_factory_does_not_beat_an_inherent_factory() -> Result<(), String> {
+    let body = "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.store_all(b\"hi\");";
+    let without_trait_factory = concrete_store_all_fixture().replacen(
+        "fn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n",
+        "",
+        1,
+    );
+    assert_ne!(without_trait_factory, concrete_store_all_fixture());
+    let inherent = "impl BytesMut {\n    pub fn writer(&self) -> Writer<BytesMut> { Writer { buf: BytesMut::new() } }\n}\n";
+    let same_step_blanket = format!(
+        "{without_trait_factory}pub trait Wide {{\n    fn writer(&self) -> Sink;\n}}\n\
+        impl<T> Wide for T {{\n    fn writer(&self) -> Sink {{ Sink }}\n}}\n{inherent}"
+    );
+    assert!(direct(&same_step_blanket, CONCRETE_STORE_OWNER, body)?);
+
+    let earlier_step_blanket = same_step_blanket
+        .replace("fn writer(&self) -> Sink;", "fn writer(self) -> Sink;")
+        .replace("fn writer(&self) -> Sink {", "fn writer(self) -> Sink {");
+    assert_ne!(earlier_step_blanket, same_step_blanket);
+    assert!(!direct(&earlier_step_blanket, CONCRETE_STORE_OWNER, body)?);
+    Ok(())
+}
+
 /// Review probes on #19557 (threads 4905667473 and 4905667545), checked there
 /// against `cargo test`: `BytesMut` has an inherent `writer(&self) -> Limit`
 /// beside the trait's by-value `writer(self) -> Writer<Self>`. With the
