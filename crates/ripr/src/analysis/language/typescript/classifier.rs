@@ -9348,10 +9348,9 @@ fn bigint_matches_number_literal(bigint_digits: &str, number_decimal: &str) -> b
     if !number.is_finite() || number.fract() != 0.0 || number < 0.0 || number >= 2f64.powi(128) {
         return false;
     }
-    // A BigInt compares equal only when that integer is exactly representable
-    // as the Number. The round trip rejects 2^53+1 and its odd successors
-    // while retaining exact values such as 2^53.
-    (bigint as f64) as u128 == bigint && number == bigint as f64
+    // The integer-valued f64 is exact when read back as a u128. Comparing that
+    // integer with the BigInt avoids rounding the exact BigInt a second time.
+    number as u128 == bigint
 }
 
 /// Whether two plain decimal input spellings carry the same value for this
