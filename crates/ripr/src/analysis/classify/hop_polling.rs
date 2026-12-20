@@ -439,11 +439,11 @@ fn scan(
     for node in scope.descendants() {
         if call_name(&node).as_deref() == Some(callee) {
             found = true;
-            if !node_executes_in(&node, scope) || !call_is_driven(&node, helper) {
+            if !node_executes_in(&node, scope, None) || !call_is_driven(&node, helper) {
                 return Sites::Unpolled;
             }
         } else if let Some(call) = ast::MacroCall::cast(node.clone())
-            && node_executes_in(&node, scope)
+            && node_executes_in(&node, scope, None)
         {
             for operand in macro_operands(&call) {
                 let text = format!("fn ripr_hop_operand() {{ let _ = {operand}; }}");
@@ -457,7 +457,7 @@ fn scan(
                 for inner in wrapper.syntax().descendants() {
                     if call_name(&inner).as_deref() == Some(callee) {
                         found = true;
-                        if !node_executes_in(&inner, wrapper.syntax())
+                        if !node_executes_in(&inner, wrapper.syntax(), None)
                             || !call_is_driven(&inner, helper)
                         {
                             return Sites::Unpolled;
