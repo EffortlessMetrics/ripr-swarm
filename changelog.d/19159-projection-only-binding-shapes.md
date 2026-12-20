@@ -1,1 +1,2 @@
+<!-- section: Fixed -->
 - Rust: refuse whole-object equalities whose operands are only projections across fail-open binding shapes in `projection_only` (free helper results, shadowed `let`, and tuple-pattern `let`) for unbounded receiver-lending effects (#19159).
