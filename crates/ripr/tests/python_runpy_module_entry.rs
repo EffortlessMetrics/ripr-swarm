@@ -47,6 +47,27 @@ const HEADER_CALL_ENTRY: &str = "print(\"import (not a docstring)\")\n\n\
 def main():\n    print(\"entry reached\")\n\n\n\
 if __name__ == \"__main__\":\n    main()\n";
 const HEADER_CALL_DIFF: &str = include_str!("fixtures/runpy_header_call.diff");
+const OTHER_PROBE_ENTRY_DIFF: &str = include_str!("fixtures/runpy_other_probe_entry.diff");
+const PROBE_INIT_DIFF: &str = include_str!("fixtures/runpy_probe_init.diff");
+const PROBE_PACKAGE_RUNNER: &str = r#"import io
+import runpy
+import unittest
+from contextlib import redirect_stdout
+
+
+class ModuleEntry(unittest.TestCase):
+    def test_executes(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            runpy.run_module("probe", run_name="__main__")
+        self.assertEqual(output.getvalue(), "entry reached\n")
+
+    def test_quiet(self):
+        runpy.run_module("probe", run_name="probe")
+
+    def test_import(self):
+        import probe
+"#;
 
 struct Workspace<'a> {
     entry_path: &'a str,
@@ -84,6 +105,16 @@ fn report(
     if workspace.entry_path.starts_with("src/probe/") {
         fs::create_dir_all(root.join("src/probe"))?;
         fs::write(root.join("src/probe/__init__.py"), "")?;
+    }
+    if workspace.entry_path.starts_with("other/probe/") {
+        fs::create_dir_all(root.join("other/probe"))?;
+        fs::write(root.join("other/probe/__init__.py"), "")?;
+    }
+    if workspace.entry_path == "probe/__init__.py" {
+        fs::write(
+            root.join("probe/entry.py"),
+            "def main():\n    print(\"entry reached\")\n",
+        )?;
     }
     fs::write(entry, workspace.entry)?;
     fs::write(root.join("test_entry.py"), source)?;
@@ -235,6 +266,38 @@ fn src_layout_pythonpath_resolves_literal_module() -> Result<(), Box<dyn Error>>
         },
         [5, 6],
         true,
+    )
+}
+
+#[test]
+fn non_admitted_module_root_stays_unrelated() -> Result<(), Box<dyn Error>> {
+    check_linked(
+        TEST,
+        None,
+        &Workspace {
+            entry_path: "other/probe/entry.py",
+            entry: ENTRY,
+            diff: OTHER_PROBE_ENTRY_DIFF,
+            extra_files: &[],
+        },
+        [5, 6],
+        false,
+    )
+}
+
+#[test]
+fn package_init_is_not_a_run_module_probe_target() -> Result<(), Box<dyn Error>> {
+    check_linked(
+        PROBE_PACKAGE_RUNNER,
+        None,
+        &Workspace {
+            entry_path: "probe/__init__.py",
+            entry: ENTRY,
+            diff: PROBE_INIT_DIFF,
+            extra_files: &[],
+        },
+        [5, 6],
+        false,
     )
 }
 

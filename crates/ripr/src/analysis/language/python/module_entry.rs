@@ -169,9 +169,10 @@ fn test_target(test: &PythonTest) -> Option<String> {
 /// using the same import-root names as related-test identity.
 fn resolve_literal_module(module: &str, unshadowed: &BTreeSet<PathBuf>) -> Option<PathBuf> {
     let mut paths = unshadowed.iter().filter(|path| {
-        owner_module_paths(path)
-            .iter()
-            .any(|candidate| candidate == module)
+        path.file_name().and_then(|name| name.to_str()) != Some("__init__.py")
+            && owner_module_paths(path)
+                .iter()
+                .any(|candidate| candidate == module)
     });
     let path = paths.next()?;
     paths.next().is_none().then(|| path.clone())
@@ -233,5 +234,19 @@ mod tests {
             if __name__ == \"__main__\":\n    main()\n";
         let lines = entry_lines(Path::new("probe/entry.py"), source);
         assert_eq!(lines, Some([7, 8]), "{lines:?}");
+    }
+
+    #[test]
+    fn resolve_literal_module_skips_package_init() {
+        let unshadowed = BTreeSet::from([
+            PathBuf::from("probe/__init__.py"),
+            PathBuf::from("probe/entry.py"),
+            PathBuf::from("src/probe/__init__.py"),
+        ]);
+        assert_eq!(resolve_literal_module("probe", &unshadowed), None);
+        assert_eq!(
+            resolve_literal_module("probe.entry", &unshadowed),
+            Some(PathBuf::from("probe/entry.py"))
+        );
     }
 }
