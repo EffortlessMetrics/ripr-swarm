@@ -71,6 +71,24 @@ fn a_local_callback_is_read_through_its_one_line_binding() {
 }
 
 #[test]
+fn a_local_callback_on_the_opening_line_is_read_through_its_binding() {
+    let reaches =
+        |body: &str| payload_call_may_reach_owner(&test_with_body(body), Some("bad"), "parse", &[]);
+    assert!(reaches(
+        "parse('a/b')\nit('x', () => { const bad = () => parse(''); assert.throws(bad, { message: 'x' }) })"
+    ));
+    assert!(reaches(
+        "parse('a/b')\nit('x', () => { const bad: () => void = () => { parse(''); }; assert.throws(bad, { message: 'x' }) })"
+    ));
+    assert!(!reaches(
+        "parse('a/b')\nit('x', () => { const bad = () => parseStrict(''); assert.throws(bad, { message: 'x' }) })"
+    ));
+    assert!(!reaches(
+        "parse('a/b')\nit('x', () => { const bad = () => parse(''); const bad = () => parseStrict(''); assert.throws(bad, { message: 'x' }) })"
+    ));
+}
+
+#[test]
 fn a_typed_local_callback_is_read_through_its_initializer() {
     let reaches =
         |body: &str| payload_call_may_reach_owner(&test_with_body(body), Some("bad"), "parse", &[]);

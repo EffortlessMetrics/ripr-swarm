@@ -4262,6 +4262,117 @@ fn typescript_preview_weak_oracle_guidance_names_smoke_exact_value_shape() -> Re
 }
 
 #[test]
+fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Result<(), String> {
+    let owner = test_owner("parse", "index.js");
+    let test = TypeScriptTest {
+        name: "parse lowercases and strict rejects empty".to_string(),
+        local_name: "parse lowercases and strict rejects empty".to_string(),
+        file: PathBuf::from("test/index.test.js"),
+        line: 6,
+        body_text: concat!(
+            "test('parse lowercases and strict rejects empty', () => {\n",
+            "  assert.strictEqual(parse('Text/HTML'), 'text/html')\n",
+            "  assert.throws(() => parseStrict(''), { message: 'invalid media type' })\n",
+            "})"
+        )
+        .to_string(),
+        imports_in_file: vec![TypeScriptImport {
+            source: "../index.js".to_string(),
+            imported: Some("parse".to_string()),
+            local: "parse".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![
+            TypeScriptAssertion {
+                matcher: "strictEqual".to_string(),
+                argument_count: 2,
+                line: 7,
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: None,
+                observed_start: None,
+                observed_expression: Some("parse('Text/HTML')".to_string()),
+                expected_value_or_variant: Some("'text/html'".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: Some(
+                    "assert.strictEqual(parse('Text/HTML'), 'text/html')".to_string(),
+                ),
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                compares_reference_identity: false,
+            },
+            TypeScriptAssertion {
+                matcher: "throws".to_string(),
+                argument_count: 2,
+                line: 8,
+                oracle_kind: OracleKind::ExactErrorVariant,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: Some(TypeScriptErrorPayload {
+                    expected: "{ message: 'invalid media type' }".to_string(),
+                    kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
+                }),
+                observed_start: None,
+                observed_expression: Some("() => parseStrict('')".to_string()),
+                expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: Some(
+                    "assert.throws(() => parseStrict(''), { message: 'invalid media type' })"
+                        .to_string(),
+                ),
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                compares_reference_identity: false,
+            },
+        ])
+    };
+    let finding = classify_change(
+        Path::new("index.js"),
+        5,
+        "  throw new TypeError('invalid media-type');",
+        &[owner],
+        &[test],
+        None,
+        &ReExportIndex::empty(),
+        None,
+    )
+    .ok_or_else(|| "expected TypeScript preview finding".to_string())?;
+
+    assert!(matches!(finding.class, ExposureClass::WeaklyExposed));
+    assert_eq!(finding.related_tests[0].oracle_kind, OracleKind::BroadError);
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("callback does not call the edited function")),
+        "expected callback-mismatch missing summary, got {:?}",
+        finding.missing
+    );
+    let recommended = finding
+        .recommended_next_step
+        .as_deref()
+        .ok_or_else(|| "expected recommended next step".to_string())?;
+    assert!(
+        recommended.contains("callback does not call the edited function `parse`")
+            && recommended.contains("assert the thrown error of a call of `parse`"),
+        "expected callback-mismatch recommendation, got {recommended:?}"
+    );
+    assert!(
+        !recommended.contains("pass the exact expected error as the second argument"),
+        "should not reuse unpinned-payload advice: {recommended:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn typescript_preview_weak_oracle_guidance_keeps_broad_error_advisory() -> Result<(), String> {
     let owner = test_owner("parseUser", "src/lib.ts");
     let test = direct_test_with_assertion(

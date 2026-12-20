@@ -102,6 +102,7 @@ pub(crate) fn weak_oracle_missing_summary(
     probe_family: &ProbeFamily,
     mock_payload_oracle: Option<&str>,
     jest_matcher_form: bool,
+    error_payload_callback_mismatch: bool,
 ) -> String {
     match oracle_kind {
         OracleKind::Snapshot => format!(
@@ -120,6 +121,9 @@ pub(crate) fn weak_oracle_missing_summary(
                 ),
             )
         }
+        OracleKind::BroadError if error_payload_callback_mismatch => format!(
+            "Related test reaches `{owner_name}` but the error assertion's callback does not call the edited function; keep it weak until the thrown callback exercises `{owner_name}`."
+        ),
         OracleKind::BroadError => format!(
             "Related test reaches `{owner_name}` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet."
         ),

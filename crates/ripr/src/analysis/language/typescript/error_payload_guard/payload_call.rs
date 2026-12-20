@@ -10,6 +10,7 @@
 //! (or rejected promise) must name it too; otherwise the payload reads
 //! `broad_error` / weak for this change.
 
+use super::super::related_tests::{BodyWalkEvent, declaration_line_declarators, walk_body_lexical};
 use super::*;
 
 /// Whether an error-payload assertion whose actual argument is `observed`
@@ -154,31 +155,57 @@ fn is_plain_identifier(text: &str) -> bool {
             .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
-/// The text after `=` of the one `const` / `let` / `var` line that binds
-/// `local` in `body`, or the one `function local(` line. `None` when there
-/// is no such line or more than one.
+/// The text after `=` of the one statement-position `const` / `let` / `var`
+/// line that binds `local` in `body`, or the one `function local(` line.
+/// `None` when there is no such binding or more than one. Uses the same
+/// statement-position declaration walk as related-test shadowing, so a
+/// binding on the callback's opening line (`() => { const bad = ...`) is
+/// read too (#19535).
 fn binding_line<'a>(body: &'a str, local: &str) -> Option<&'a str> {
-    let mut found = body.lines().filter_map(|line| {
-        let line = line.trim();
-        if let Some(rest) = ["const ", "let ", "var "]
-            .iter()
-            .find_map(|keyword| line.strip_prefix(keyword))
-        {
-            let rest = rest.trim_start().strip_prefix(local)?.trim_start();
-            if let Some(annotated) = rest.strip_prefix(':') {
-                return initializer_after_annotation(annotated);
-            }
-            let rest = rest.strip_prefix('=')?;
-            return (!rest.starts_with('=')).then_some(rest);
+    let mut found = None;
+    walk_body_lexical(body, |event| {
+        let BodyWalkEvent::DeclarationLine { line, .. } = event else {
+            return;
+        };
+        let Some(initializer) = binding_initializer_on_declaration_line(line, local) else {
+            return;
+        };
+        if found.is_some() {
+            found = Some(None);
+            return;
         }
-        let rest = line
-            .strip_prefix("function ")?
-            .trim_start()
-            .strip_prefix(local)?;
-        rest.trim_start().starts_with('(').then_some(rest)
+        found = Some(Some(initializer));
     });
-    let line = found.next()?;
-    found.next().is_none().then_some(line)
+    match found {
+        Some(Some(initializer)) => Some(initializer),
+        _ => None,
+    }
+}
+
+/// Initializer text for `local` on one declaration line.
+fn binding_initializer_on_declaration_line<'a>(line: &'a str, local: &str) -> Option<&'a str> {
+    if let Some(rest) = line.strip_prefix("function ") {
+        let rest = rest.trim_start().strip_prefix(local)?;
+        return rest.trim_start().starts_with('(').then_some(rest);
+    }
+    if !declaration_line_declarators(line)
+        .iter()
+        .any(|(name, _)| *name == local)
+    {
+        return None;
+    }
+    if let Some(rest) = ["const ", "let ", "var "]
+        .iter()
+        .find_map(|keyword| line.strip_prefix(keyword))
+    {
+        let rest = rest.trim_start().strip_prefix(local)?.trim_start();
+        if let Some(annotated) = rest.strip_prefix(':') {
+            return initializer_after_annotation(annotated);
+        }
+        let rest = rest.strip_prefix('=')?;
+        return (!rest.starts_with('=')).then_some(rest);
+    }
+    None
 }
 
 /// Whether `observed` selects `word` through a string-literal member key

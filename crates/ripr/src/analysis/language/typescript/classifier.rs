@@ -11676,6 +11676,12 @@ fn classify_resolved_owner_once(
         &push_facts,
     );
     let mock_payload_oracle = related_mock_payload_oracle(&related);
+    let error_payload_callback_mismatch = related_candidates_error_payload_callback_mismatch(
+        related_candidates,
+        owner,
+        alias_map,
+        workspace_root,
+    );
 
     // Move flow_sink computation here so it is available to the observation
     // guard and the missing_discriminators gate below (RIPR-SPEC-0098).
@@ -12322,6 +12328,7 @@ fn classify_resolved_owner_once(
                         .iter()
                         .flat_map(|candidate| &candidate.test.assertions)
                         .all(super::oracle::assertion_is_jest_matcher_form),
+                    error_payload_callback_mismatch,
                 )
             }],
         )
@@ -13209,6 +13216,21 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        _ if let Some(discriminator) = missing_discriminators.first()
+            && matches!(strongest_kind, OracleKind::BroadError)
+            && error_payload_callback_mismatch =>
+        {
+            super::oracle::throws_advice::payload_callback_mismatch_recommendation(
+                &owner.name,
+                super::oracle::throws_advice::throws_advice_form(
+                    related_candidates
+                        .iter()
+                        .filter(|candidate| candidate_observes_owner_call(candidate))
+                        .map(|candidate| candidate.test),
+                ),
+                &discriminator.value,
+            )
+        }
         _ if let Some(discriminator) = missing_discriminators.first()
             && matches!(strongest_kind, OracleKind::BroadError) =>
         {
@@ -18016,4 +18038,28 @@ fn module_entry_reach_summary(
         "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.",
         owner.name, entries, owner.name
     )
+}
+
+fn related_candidates_error_payload_callback_mismatch(
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    candidates.iter().any(|candidate| {
+        if !candidate_observes_owner_call(candidate) {
+            return false;
+        }
+        let owner_aliases =
+            if matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod) {
+                Vec::new()
+            } else {
+                import_alias_owner_locals(candidate.test, owner, alias_map, workspace_root)
+            };
+        super::error_payload_guard::test_error_payload_callback_mismatch_owner(
+            candidate.test,
+            &owner.name,
+            &owner_aliases,
+        )
+    })
 }
