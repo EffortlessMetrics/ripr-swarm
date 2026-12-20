@@ -408,7 +408,17 @@ fn a_registration_before_the_exit_keeps_its_credit() -> Result<(), String> {
 /// Shapes whose loop never runs its callback or whose table is emptied
 /// before it: no registration is credited and the owner is not `exposed`
 /// (review of #19085).
-const NEVER_CREDITED: [(&str, &str); 15] = [
+const NEVER_CREDITED: [(&str, &str); 17] = [
+    // A pattern key reaches `Array.prototype` like the member would.
+    (
+        "prototype-reached-through-a-pattern-key",
+        "const { __proto__: P } = [];\nP[Symbol.iterator] = function* () {};\nconst rows = [{ cases: [['a', '/a']] }];\nfor (const { cases } of rows) {\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\n",
+    ),
+    // The innermost header throws on its inline row.
+    (
+        "inline-inner-header-throws",
+        "const rows = [{ cases: [['a', '/a']] }];\nfor (const { cases } of rows) {\n  for (const [a, b] of cases) {\n    for (const [z] of [1]) {\n      REGISTRATION\n    }\n  }\n}\n",
+    ),
     // The outer header throws on the row (`meta` is missing), so neither
     // the inner loop nor a row flag it binds is read.
     (

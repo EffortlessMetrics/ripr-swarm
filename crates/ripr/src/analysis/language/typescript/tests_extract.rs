@@ -2,7 +2,8 @@
 
 use super::registration_tables::{
     Enumeration, TableUses, TableValue, Truthiness, bind_pattern, condition_name, iterated,
-    may_exit_early, may_leave_loop, object_enumeration, pattern_fits, table_value, truthiness,
+    may_exit_early, may_leave_loop, object_enumeration, pattern_fits, pattern_throws, table_value,
+    truthiness,
 };
 use super::*;
 
@@ -5518,8 +5519,9 @@ fn loop_body_from_statement<'a>(
                 }
                 _ => None,
             };
-            if !iterates_nonempty(&for_of.right, scope)
-                && !scope.iterates_table_rows(&for_of.right, pattern)
+            if scope.header_throws(&for_of.right, pattern)
+                || (!iterates_nonempty(&for_of.right, scope)
+                    && !scope.iterates_table_rows(&for_of.right, pattern))
             {
                 return None;
             }
@@ -5550,6 +5552,10 @@ fn loop_body_from_statement<'a>(
                 return None;
             };
             if member.property.name.as_str() != "forEach"
+                || scope.header_throws(
+                    &member.object,
+                    call.arguments.first().and_then(first_callback_parameter),
+                )
                 || !(iterates_nonempty(&member.object, scope)
                     || scope.iterates_table_rows(
                         &member.object,
@@ -5861,6 +5867,20 @@ impl TestScope {
             }
         }
         Some(outer)
+    }
+
+    /// The rows are known and the header `pattern` cannot take one of them
+    /// apart: the loop throws while the file is collected, whatever else
+    /// says it runs (review of #19085).
+    fn header_throws(
+        &self,
+        iterable: &Expression<'_>,
+        pattern: Option<&BindingPattern<'_>>,
+    ) -> bool {
+        pattern.is_some_and(|pattern| {
+            self.iteration_values(iterable)
+                .is_some_and(|items| pattern_throws(pattern, &items))
+        })
     }
 
     /// A loop over literal table rows that has at least one row, each of

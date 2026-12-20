@@ -286,12 +286,24 @@ pub(crate) fn bind_pattern(
 /// `null`/`undefined`. A row the pattern cannot take apart throws while the
 /// file is collected, and nothing it registers runs (review of #19085).
 pub(crate) fn pattern_fits(pattern: &BindingPattern<'_>, values: &[TableValue]) -> bool {
+    fits(pattern, values, false)
+}
+
+/// The reverse reading for a loop another rule already walks: some row is
+/// known not to fit. An unknown row (a call, a spread) is given the benefit
+/// of the doubt here, as that rule gives it.
+pub(crate) fn pattern_throws(pattern: &BindingPattern<'_>, values: &[TableValue]) -> bool {
+    !fits(pattern, values, true)
+}
+
+fn fits(pattern: &BindingPattern<'_>, values: &[TableValue], unknown_fits: bool) -> bool {
+    let unknown = |value: &TableValue| unknown_fits && *value == TableValue::Unknown;
     match pattern {
         BindingPattern::BindingIdentifier(_) => true,
         BindingPattern::ArrayPattern(array) => {
             values
                 .iter()
-                .all(|value| matches!(value, TableValue::Array(_)))
+                .all(|value| matches!(value, TableValue::Array(_)) || unknown(value))
                 && array.elements.iter().enumerate().all(|(index, element)| {
                     let Some(element) = element else {
                         return true;
@@ -305,40 +317,46 @@ pub(crate) fn pattern_fits(pattern: &BindingPattern<'_>, values: &[TableValue]) 
                             _ => TableValue::Unknown,
                         })
                         .collect();
-                    pattern_fits(element, &at)
+                    fits(element, &at, unknown_fits)
                 })
         }
         BindingPattern::ObjectPattern(object) => {
-            values
-                .iter()
-                .all(|value| !matches!(value, TableValue::Falsy | TableValue::Unknown))
-                && object.properties.iter().all(|property| {
-                    if matches!(property.value, BindingPattern::BindingIdentifier(_)) {
-                        return true;
-                    }
-                    let key = match &property.key {
-                        _ if property.computed => return false,
-                        PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
-                        PropertyKey::StringLiteral(literal) => literal.value.as_str(),
-                        _ => return false,
-                    };
-                    let at: Vec<TableValue> = values
-                        .iter()
-                        .map(|value| match value {
-                            TableValue::Object(entries) => entries
-                                .iter()
-                                .find(|(name, _)| name == key)
-                                .map_or(TableValue::Unknown, |(_, value)| value.clone()),
-                            _ => TableValue::Unknown,
-                        })
-                        .collect();
-                    pattern_fits(&property.value, &at)
-                })
+            values.iter().all(|value| {
+                !matches!(value, TableValue::Falsy | TableValue::Unknown) || unknown(value)
+            }) && object.properties.iter().all(|property| {
+                if matches!(property.value, BindingPattern::BindingIdentifier(_)) {
+                    return true;
+                }
+                let key = match &property.key {
+                    _ if property.computed => return unknown_fits,
+                    PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
+                    PropertyKey::StringLiteral(literal) => literal.value.as_str(),
+                    _ => return unknown_fits,
+                };
+                let at: Vec<TableValue> = values
+                    .iter()
+                    .map(|value| match value {
+                        TableValue::Object(entries) => entries
+                            .iter()
+                            .find(|(name, _)| name == key)
+                            .map(|(_, value)| value.clone())
+                            .unwrap_or(
+                                if PROTOTYPE_NAMES.contains(&key) || key.starts_with("__") {
+                                    TableValue::Unknown
+                                } else {
+                                    TableValue::Falsy
+                                },
+                            ),
+                        _ => TableValue::Unknown,
+                    })
+                    .collect();
+                fits(&property.value, &at, unknown_fits)
+            })
         }
         // A default applies only to `undefined`; what it destructures
         // otherwise is the value, which only a plain name always takes.
         BindingPattern::AssignmentPattern(assignment) => {
-            matches!(assignment.left, BindingPattern::BindingIdentifier(_))
+            unknown_fits || matches!(assignment.left, BindingPattern::BindingIdentifier(_))
         }
     }
 }
@@ -773,6 +791,26 @@ pub(crate) fn condition_name<'b, 'a>(test: &'b Expression<'a>) -> Option<(&'b st
 }
 
 impl<'a> Visit<'a> for UseVisitor {
+    /// `const { __proto__: P } = []`, `const { stubGlobal: sg } = vi`: a
+    /// pattern key reads the same member a member expression would, and a
+    /// computed key can spell any of them.
+    fn visit_binding_property(&mut self, it: &oxc_ast::ast::BindingProperty<'a>) {
+        let reaches = match &it.key {
+            _ if it.computed => true,
+            PropertyKey::StaticIdentifier(key) => {
+                key.name == "prototype" || reaches_a_builtin_unnamed(key.name.as_str())
+            }
+            PropertyKey::StringLiteral(key) => {
+                key.value == "prototype" || reaches_a_builtin_unnamed(key.value.as_str())
+            }
+            _ => false,
+        };
+        if reaches {
+            self.uses.dynamic_code = true;
+        }
+        walk::walk_binding_property(self, it);
+    }
+
     fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
         self.entry(it.name.as_str()).declarations += 1;
     }
