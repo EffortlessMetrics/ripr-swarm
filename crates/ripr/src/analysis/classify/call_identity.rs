@@ -4624,7 +4624,7 @@ pub(in crate::analysis) fn renamed_type_call_names_owner(
     // inside one is not credited by a direct call, so settling the call would
     // only take away the reading the test had. A turbofish call is not read
     // by the spelled path either.
-    if !test.nested_fn_names.is_empty() || test.body.contains(&format!("{}::", owner.name)) {
+    if !test.nested_fn_names.is_empty() || name_takes_turbofish(&test.body, &owner.name) {
         return false;
     }
     // Every call of the owner's name in the test must be such an alias call:
@@ -4762,6 +4762,15 @@ fn test_macro_calls_are_inert(body: &str) -> bool {
     {
         return false;
     }
+    // A macro defined in the body (a doc example keeps its `macro_rules!`)
+    // may declare the alias, or shadow an allow-listed name, when expanded.
+    if tree
+        .syntax()
+        .descendants()
+        .any(|node| ast::MacroRules::can_cast(node.kind()) || ast::MacroDef::can_cast(node.kind()))
+    {
+        return false;
+    }
     tree.syntax()
         .descendants()
         .filter_map(ast::MacroCall::cast)
@@ -4810,7 +4819,9 @@ fn test_macro_calls_are_inert(body: &str) -> bool {
 /// from a crate other than `std`/`core`/`alloc`, the crate itself
 /// (`self`/`super`/`crate`) or `crate_name` (the alias's crate, whose files
 /// are read here) in the test's file or in any non-integration-test file of
-/// the owner's or the test's package. An unparseable file, and one with a
+/// the owner's or the test's package. A macro called in item position there
+/// (it may expand to such a definition) also answers yes. An unparseable
+/// file, and one with a
 /// `cfg` spelled as a raw identifier (`#[r#cfg(..)]`, which the cfg readers
 /// of the owner's impl and module chain do not see), also answer yes.
 fn inert_macro_names_may_be_rebound(
@@ -4868,6 +4879,18 @@ fn file_may_rebind_inert_macro_name(index: &RustIndex, path: &Path, crate_name: 
                         "cfg" | "cfg_attr"
                     )
                 });
+        }
+        // A macro called in item position may expand to a macro definition
+        // of an allow-listed name (`install_dbg!();` defining `dbg!`), whose
+        // textual scope reaches later modules.
+        if ast::MacroCall::can_cast(node.kind())
+            && node.parent().is_some_and(|parent| {
+                ast::SourceFile::can_cast(parent.kind())
+                    || ast::ItemList::can_cast(parent.kind())
+                    || ast::MacroItems::can_cast(parent.kind())
+            })
+        {
+            return true;
         }
         if let Some(rules) = ast::MacroRules::cast(node.clone()) {
             return rules.name().is_none_or(|name| inert(name.text()));
@@ -5021,6 +5044,34 @@ fn owner_impl_is_ungated_module_item(declaration: &ra_ap_syntax::ast::Fn) -> boo
         }
         parent = module.syntax().parent();
     }
+}
+
+/// Whether `name` is followed by `::` anywhere in `body` (a turbofish call
+/// such as `X::check::<u8>(..)` or `X::check :: <u8>(..)`, which the call
+/// scanner does not read as a call site), with whitespace and comments
+/// between them skipped.
+fn name_takes_turbofish(body: &str, name: &str) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind};
+    let wrapped = format!("fn __ripr_test_body() {{\n{body}\n}}\n");
+    // An unparseable body is read as taking one: the reading is withheld.
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&wrapped) else {
+        return true;
+    };
+    // Every token, inside macro token trees too, without trivia.
+    let tokens: Vec<_> = parse
+        .tree()
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    tokens.iter().enumerate().any(|(at, token)| {
+        let kind = |offset: usize| tokens.get(at + offset).map(|t| t.kind());
+        token.kind() == SyntaxKind::IDENT
+            && token.text().trim_start_matches("r#") == name
+            && (kind(1) == Some(SyntaxKind::COLON2)
+                || (kind(1) == Some(SyntaxKind::COLON) && kind(2) == Some(SyntaxKind::COLON)))
+    })
 }
 
 /// The text of every `use` item of `source` that carries an attribute.

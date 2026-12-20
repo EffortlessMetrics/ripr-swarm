@@ -364,10 +364,11 @@ macros that declare nothing into the caller's scope (`assert`, `assert_eq`,
 `assert_ne`, the `debug_assert` family, `dbg`, `print`/`println`,
 `eprint`/`eprintln`, `format`, `matches`, `panic`, `todo`, `unimplemented`,
 `unreachable`, `vec`, `write`, `writeln`), its tokens hold no `use` or item
-keyword and no nested call of another macro, every attribute inside the test
-body is a lint level (attributes on the test function itself, such as
+keyword and no nested call of another macro, the body defines no macro (a
+doc example may), every attribute inside the test body is a lint level (attributes on the test function itself, such as
 `#[test]`, are not read), and no allow-listed name may be rebound where the test calls
-it: a macro definition or an import of that name, an attributed
+it: a macro definition or an import of that name, a macro called in item
+position (it may expand to such a definition), an attributed
 `extern crate`, or a glob import from a crate other than `std`, `core`,
 `alloc`, the crate itself or the alias's crate, in the test file or a
 non-integration-test file of the owner's or the test's package, withholds the

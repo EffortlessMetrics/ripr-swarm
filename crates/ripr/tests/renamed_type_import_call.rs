@@ -396,6 +396,12 @@ fn a_nested_function_or_a_turbofish_call_reads_as_before() -> Result<(), String>
         ExposureClass::ReachableUnrevealed,
         "a turbofish alias call:\n{turbofish}"
     );
+    // A spaced turbofish call of another type's `check` beside an alias
+    // call the test does not assert on: the alias must not lend it credit.
+    let spaced = format!(
+        "{FREE}struct X;\n\nimpl X {{\n    fn check<T>(q: u32) -> bool {{\n        q > 10\n    }}\n}}\n\n#[test]\nfn t() {{\n    {USE_C_AS_D}\n    let _ = D::check(11);\n    assert_eq!(X::check :: <u8>(10), false);\n}}\n"
+    );
+    assert_not_credited(LIB, &spaced, "a spaced turbofish rival call")?;
     Ok(())
 }
 
@@ -866,6 +872,24 @@ fn a_rebindable_macro_name_or_a_body_attribute_withholds_the_alias_credit() -> R
     assert_no_exposure(
         &[("src/lib.rs", &macro_use_crate)],
         "`#[macro_use] extern crate` before a unit test",
+    )?;
+    // An item-position macro in the library that expands to a `dbg!`
+    // definition, whose textual scope reaches a later unit-test module.
+    let install = format!(
+        "{LIB_OTHER}\nmacro_rules! install_dbg {{\n    () => {{\n        macro_rules! dbg {{\n            () => {{\n                use crate::Other as D;\n            }};\n        }}\n    }};\n}}\n\ninstall_dbg!();\n\n#[cfg(test)]\nmod cases;\n"
+    );
+    let cases = "use crate::C as D;\n\nfn check(q: u32) -> bool {\n    q > 10\n}\n\n#[test]\nfn t() {\n    dbg!();\n    assert_eq!(D::check(10), false);\n}\n";
+    assert_no_exposure(
+        &[("src/lib.rs", &install), ("src/cases.rs", cases)],
+        "an item-position library macro that defines `dbg!`",
+    )?;
+    // A doc example that defines a macro in its body.
+    let doctest = format!(
+        "/// ```\n/// use demo::C as D;\n/// fn check(q: u32) -> bool {{\n///     q > 10\n/// }}\n/// {{\n///     macro_rules! dbg {{\n///         () => {{\n///             use demo::Other as D;\n///         }};\n///     }}\n///     dbg!();\n///     assert_eq!(D::check(10), false);\n/// }}\n/// ```\n{LIB_OTHER}"
+    );
+    assert_no_exposure(
+        &[("src/lib.rs", &doctest)],
+        "a doc example that defines `dbg!` in its body",
     )?;
     // Controls: the plain alias calls over the plain library are credited.
     assert_credited(LIB, &plain, "plain alias call")?;
