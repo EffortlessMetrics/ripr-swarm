@@ -408,7 +408,17 @@ fn a_registration_before_the_exit_keeps_its_credit() -> Result<(), String> {
 /// Shapes whose loop never runs its callback or whose table is emptied
 /// before it: no registration is credited and the owner is not `exposed`
 /// (review of #19085).
-const NEVER_CREDITED: [(&str, &str); 6] = [
+const NEVER_CREDITED: [(&str, &str); 8] = [
+    // A callback's third parameter, or a rest, is the array itself: an
+    // inline literal emptied through it has no name to follow.
+    (
+        "inline-for-each-array-parameter",
+        "[{ cases: [['a', '/a']] }].forEach(({ cases }, index, all) => {\n  all[0].cases.pop();\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n});\n",
+    ),
+    (
+        "inline-for-each-rest-parameter",
+        "Object.values({ x: [['a', '/a']] }).forEach((cases, ...rest) => {\n  rest[1][0].pop();\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n});\n",
+    ),
     // One row property under two names: emptying it through the second
     // name leaves the first with no row.
     (

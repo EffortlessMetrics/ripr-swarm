@@ -5913,7 +5913,10 @@ fn iteration_source<'b, 'a>(
     })
 }
 
-/// The pattern of a callback's first parameter, when it has no default.
+/// The pattern of a callback's first parameter, when it has no default and
+/// the callback declares at most the row and its index. A third parameter
+/// or a rest names the array being iterated, and an inline literal has no
+/// other name the use scan could follow (review of #19085).
 fn first_callback_parameter<'b, 'a>(
     argument: &'b oxc_ast::ast::Argument<'a>,
 ) -> Option<&'b BindingPattern<'a>> {
@@ -5922,6 +5925,9 @@ fn first_callback_parameter<'b, 'a>(
         oxc_ast::ast::Argument::FunctionExpression(function) => &function.params,
         _ => return None,
     };
+    if params.items.len() > 2 || params.rest.is_some() {
+        return None;
+    }
     let first = params.items.first()?;
     first.initializer.is_none().then_some(&first.pattern)
 }

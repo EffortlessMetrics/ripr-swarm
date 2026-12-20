@@ -386,7 +386,9 @@ name, over `Object.entries`/`keys`/`values` of it or over an inline literal, or
 a `.forEach` over that name or an inline literal, binds each name of its header
 pattern to the values it takes across the rows; a name with a default, a rest
 element, a computed key, or a key the pattern reads twice
-(`{ cases, cases: alias }`) stays unknown. Two readings follow, and both
+(`{ cases, cases: alias }`) stays unknown, and a `.forEach` callback that
+declares more than the row and its index, or a rest, binds nothing, since
+the further parameter is the array itself. Two readings follow, and both
 need the values to be known:
 
 - a loop over such a binding (`for (const [a, b, todo] of cases)`, where
