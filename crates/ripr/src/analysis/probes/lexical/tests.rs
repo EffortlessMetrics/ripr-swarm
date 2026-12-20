@@ -331,6 +331,41 @@ fn a_local_accumulator_update_is_not_a_call_deletion() {
 }
 
 #[test]
+fn wildcard_discard_call_statements_read_as_call_deletion() {
+    for line in [
+        "let _ = compute_fee(amount * 9);",
+        "let _: i32 = compute_fee(amount * 9);",
+        "let _ : i32 = compute_fee(amount * 9);",
+        "let _=compute_fee(amount * 9);",
+    ] {
+        let families = classify_changed_line(line);
+        assert!(
+            families.contains(&ProbeFamily::CallDeletion),
+            "{line}: {families:?}"
+        );
+        assert!(
+            !families.contains(&ProbeFamily::StaticUnknown),
+            "{line} must not stop at static_unknown only: {families:?}"
+        );
+    }
+    for line in [
+        "let _unused = compute_fee(amount * 9);",
+        "let _result = helper(a);",
+    ] {
+        let families = classify_changed_line(line);
+        assert!(
+            !families.contains(&ProbeFamily::CallDeletion),
+            "{line} is a named binding, not call_deletion: {families:?}"
+        );
+        assert_eq!(families, vec![ProbeFamily::StaticUnknown], "{line}");
+    }
+    assert_eq!(
+        classify_changed_line("let _ = amount;"),
+        vec![ProbeFamily::StaticUnknown]
+    );
+}
+
+#[test]
 fn classify_changed_line_detects_core_probe_shapes() {
     let cases = [
         ("if x > 5 { }", ProbeFamily::Predicate),

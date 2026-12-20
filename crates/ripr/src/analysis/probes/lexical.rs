@@ -54,6 +54,21 @@ pub fn classify_changed_line(text: &str) -> Vec<ProbeFamily> {
     if text.starts_with("match ") || has_match_arm_arrow(&masked) {
         out.push(ProbeFamily::MatchArm);
     }
+    // #16126 / RIPR-SPEC-0096: a wildcard-discard `let` whose initializer is a
+    // call is still probed as call deletion so the infection stage can apply
+    // the shared discard predicate. `starts_with_binding_or_control` blocks
+    // call shape on the full line, so this path runs after the usual rules.
+    if crate::analysis::classify::is_wildcard_discard_binding(text)
+        && wildcard_discard_initializer_has_call(text)
+    {
+        out.retain(|family| *family != ProbeFamily::StaticUnknown);
+        if !out
+            .iter()
+            .any(|family| *family == ProbeFamily::CallDeletion)
+        {
+            out.push(ProbeFamily::CallDeletion);
+        }
+    }
     if out.is_empty() {
         out.push(ProbeFamily::StaticUnknown);
     }
@@ -893,6 +908,19 @@ fn has_field_shape(text: &str) -> bool {
 /// its top-level `=` (`Some(Some(..))`), or `Some(None)` when the line
 /// declares without an initializer. `None` when the line is not a `let`
 /// statement.
+/// Whether a wildcard-discard `let` statement's initializer is a deletable call.
+fn wildcard_discard_initializer_has_call(text: &str) -> bool {
+    let Some(Some(initializer)) = let_binding_initializer(text) else {
+        return false;
+    };
+    let scan = initializer.trim();
+    scan.contains('(')
+        && scan.contains(')')
+        && !scan.contains("assert")
+        && !has_return_shape(scan)
+        && call_prefix_is_named(scan)
+}
+
 fn let_binding_initializer(text: &str) -> Option<Option<String>> {
     // Masked first: a comment between `let` and the pattern
     // (`let/* note */value`) separates the tokens like whitespace.
