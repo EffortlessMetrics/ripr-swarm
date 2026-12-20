@@ -225,7 +225,8 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
     match prepass {
         Some(Err(reason)) if super::parse::is_worker_failure(&reason) => return Err(reason),
         Some(Ok(Some(expanded))) if expanded != source => {
-            let mut extraction = extract_tests_expanding_suite_factories(file, &expanded, true)?;
+            let mut extraction =
+                extract_tests_expanding_suite_factories(file, &expanded, true, Vec::new())?;
             if !extraction.0.is_empty() {
                 // Offsets come from the rewritten text; only those inside the
                 // prefix it shares with the file are original call sites.
@@ -235,7 +236,7 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
         }
         _ => {}
     }
-    extract_tests_expanding_suite_factories(file, source, true)
+    extract_tests_expanding_suite_factories(file, source, true, Vec::new())
 }
 
 pub(crate) type Extraction = (
@@ -275,6 +276,7 @@ fn extract_tests_expanding_suite_factories(
     file: &Path,
     source: &str,
     expand: bool,
+    covered: Vec<std::ops::Range<usize>>,
 ) -> Result<Extraction, String> {
     // Same guard as owner extraction (#4101): a file under the nesting
     // budget can still overflow the caller stack, so the parse must
@@ -550,6 +552,7 @@ fn extract_tests_expanding_suite_factories(
             let source_text = SourceText::new(source);
             let mut sample = CreditSites {
                 bindings: Some(&scope.assertion_bindings),
+                covered: &covered,
                 ..CreditSites::default()
             };
             find_conditional_assertion_credit(&ret.program.body, &source_text, source, &mut sample);
@@ -570,13 +573,17 @@ fn extract_tests_expanding_suite_factories(
     };
     // Rerun on the source with the factory calls expanded; a test found in
     // an appended expansion reports its call's line.
-    let (mut tests, mut gap, _) =
-        extract_tests_expanding_suite_factories(file, &expansion.source, false)?;
+    let (mut tests, mut gap, _) = extract_tests_expanding_suite_factories(
+        file,
+        &expansion.source,
+        false,
+        expansion.covered.clone(),
+    )?;
     // A substitution that lands inside a string can leave the expanded source
     // unparsable, which would drop every test the file yielded before
     // expansion; fall back to the unexpanded extraction then.
     if tests.is_empty() {
-        return extract_tests_expanding_suite_factories(file, source, false);
+        return extract_tests_expanding_suite_factories(file, source, false, Vec::new());
     }
     // Factory expansion may append source and helper inlining may shift it.
     // Only offsets within the identical original prefix are call-site evidence.
@@ -6953,6 +6960,7 @@ struct CreditSites<'b> {
     /// `node:assert` or chai assertion is seen (#17987). `None` probes with
     /// the runner-global bindings only.
     bindings: Option<&'b TypeScriptAssertionBindings>,
+    covered: &'b [std::ops::Range<usize>],
 }
 
 impl CreditSites<'_> {
@@ -7005,6 +7013,13 @@ fn find_conditional_assertion_credit(
         .map_or(statements.len(), |index| index + 1);
     let statements = &statements[..live_len];
     for (index, stmt) in statements.iter().enumerate() {
+        let span = stmt.span();
+        if sample
+            .covered
+            .contains(&(span.start as usize..span.end as usize))
+        {
+            continue;
+        }
         // An early `return` followed by an assertion (#17987): the assertion
         // runs only when the guard does not fire. An environment guard, at
         // any statement depth inside `stmt` (#18640), withholds what follows;
