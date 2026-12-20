@@ -148,7 +148,7 @@ pub(in crate::analysis) use const_flow::{
     shares_module_scope,
 };
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
-pub(in crate::analysis) use context::ProbeContext;
+pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
 pub(in crate::analysis) use decision::{
     WRAPPER_ERROR_BINDING_NEXT_STEP, bool_owner_exact_result_next_step,
     carry_enclosing_unsafe_obligation, classify, confidence_score, ensure_unknown_stop_reason,

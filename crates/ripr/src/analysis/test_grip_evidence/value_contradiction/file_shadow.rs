@@ -2,7 +2,7 @@
 
 use crate::analysis::classify::{
     CallTarget, file_imports_foreign_callee_name, file_use_statements, macro_may_define_item_named,
-    shared_owner_call_identity, use_statement_binds_name,
+    owner_import_crate_names, shared_owner_call_identity, use_statement_binds_name,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::rust_index::RustIndex;
@@ -10,8 +10,6 @@ use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, ast, ast::HasModuleItem, ast::HasName};
 use std::collections::HashSet;
 use std::path::Path;
-
-use super::count_name_tokens;
 
 /// Whether the test's home file binds the owner's bare name at module scope to
 /// something other than the owner (explicit rival import, local `fn`, `const`,
@@ -58,7 +56,11 @@ fn root_level_binding_shadows_imports(
     if module_level_item_binds_owner_name(root, owner_name) {
         return true;
     }
-    if file_imports_foreign_callee_name(root_use_source, owner_name, &index.package_names)
+    // The names the test's crate imports the owner's library under: the root
+    // package alone is empty in a virtual workspace, where every
+    // `use member::owner;` would read as foreign.
+    let own_crates = owner_import_crate_names(index, Some(owner), &test.file, owner_name);
+    if file_imports_foreign_callee_name(root_use_source, owner_name, &own_crates)
         || macro_may_define_item_named(root_non_mod_source, owner_name)
     {
         return true;
@@ -66,20 +68,23 @@ fn root_level_binding_shadows_imports(
     if !non_glob_use_binds_name(root_use_source, owner_name) {
         return false;
     }
-    match shared_owner_call_identity(index, owner) {
-        Some(identity) => matches!(identity.resolve_call(test, index, &[]), CallTarget::Other),
-        None => true,
-    }
+    // An explicit root import of the name from this workspace. It shadows the
+    // owner only when the call identity settles the bare name on another
+    // definition. No identity means the owner has no same-named rival in its
+    // crate (or the layout is not classifiable): the import can only name the
+    // owner, as in `use ranges::{other, sum_to};`, and the prior reading
+    // stands.
+    shared_owner_call_identity(index, owner).is_some_and(|identity| {
+        matches!(identity.resolve_call(test, index, &[]), CallTarget::Other)
+    })
 }
 
+/// Whether a root `use` binds `name` explicitly, in a plain path or a brace
+/// list. `file_use_statements` keeps each statement's `use` keyword.
 fn non_glob_use_binds_name(source: &str, name: &str) -> bool {
-    file_use_statements(source).iter().any(|statement| {
-        let statement = format!("use {statement};");
-        if !use_statement_binds_name(&statement, name) {
-            return false;
-        }
-        !statement.contains('*') || count_name_tokens(&statement, name) > 0
-    })
+    file_use_statements(source)
+        .iter()
+        .any(|statement| use_statement_binds_name(statement, name))
 }
 
 fn root_level_fn_named_owner_shadows(
