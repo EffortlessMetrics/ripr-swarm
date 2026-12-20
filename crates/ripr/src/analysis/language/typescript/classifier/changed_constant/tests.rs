@@ -192,6 +192,8 @@ fn two_spellings_of_one_value_name_no_boundary() {
         ("  if (x === 5.0) {", "  if (x === 5) {"),
         ("  if (x !== 5) {", "  if (x !== 5.0) {"),
         ("  if (x == 5.0) {", "  if (x == 5) {"),
+        ("  if (x === -0) {", "  if (x === 0) {"),
+        ("  if (x === -0.0) {", "  if (x === 0) {"),
     ] {
         assert_eq!(read(old, new), Some(TsChangedConstant::Underived), "{new}");
     }

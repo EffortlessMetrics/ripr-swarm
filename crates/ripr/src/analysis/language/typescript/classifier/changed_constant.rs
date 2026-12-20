@@ -226,13 +226,12 @@ fn changed_constant_kind(
         return Some(TsChangedConstant::Underived);
     }
     if matches!(new_operator, "===" | "!==" | "==" | "!=") {
-        // Two spellings of the same Number (`4.0` and `4`) compare exactly
-        // alike under both strict and loose equality, so no input can
-        // discriminate that edit.
-        if decimal_numeric_literal_is_bigint(&old_constant)
-            == decimal_numeric_literal_is_bigint(&new_constant)
-            && let (Some(old_value), Some(new_value)) =
-                (ordered_number(&old_constant), ordered_number(&new_constant))
+        // Two spellings of the same Number (`4.0` and `4`, or `-0` and `0`)
+        // compare exactly alike under both strict and loose equality, so no
+        // input can discriminate that edit. `ordered_number` never parses a
+        // BigInt spelling, so a successful pair is already two Numbers.
+        if let (Some(old_value), Some(new_value)) =
+            (ordered_number(&old_constant), ordered_number(&new_constant))
             && old_value == new_value
         {
             return Some(TsChangedConstant::Underived);

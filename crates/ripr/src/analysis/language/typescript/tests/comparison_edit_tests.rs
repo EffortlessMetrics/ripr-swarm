@@ -266,6 +266,43 @@ fn an_input_where_the_comparisons_differ_keeps_the_credit() -> Result<(), String
 }
 
 #[test]
+fn an_unsafe_mixed_bigint_input_does_not_witness_an_ordering_constant_edit() -> Result<(), String> {
+    let source = "export function pickUnsafe(x: number | bigint): string {\n  if (x > 9007199254740991) {\n    return \"a\";\n  }\n  return \"b\";\n}\n";
+    let test = "import { expect, it } from \"vitest\";\nimport { pickUnsafe } from \"../src/subject\";\n\nit(\"uses the unsafe bigint\", () => {\n  expect(pickUnsafe(9007199254740993n)).toBe(\"a\");\n});\n";
+    let finding = comparison_finding(
+        "unsafe-mixed-ordering",
+        source,
+        "  if (x > 9007199254740993) {",
+        "  if (x > 9007199254740991) {",
+        test,
+    )?;
+    // The Number boundary spelling rounds to 9007199254740992, so the exact
+    // BigInt 9007199254740993n leaves both comparisons true.
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn signed_zero_spellings_name_no_equality_boundary_input() -> Result<(), String> {
+    let source = "export function pickZero(x: number | bigint): string {\n  if (x === 0) {\n    return \"a\";\n  }\n  return \"b\";\n}\n";
+    let test = "import { expect, it } from \"vitest\";\nimport { pickZero } from \"../src/subject\";\n\nit(\"uses zero\", () => {\n  expect(pickZero(0)).toBe(\"a\");\n});\n";
+    let finding = comparison_finding(
+        "signed-zero-equality",
+        source,
+        "  if (x === -0) {",
+        "  if (x === 0) {",
+        test,
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding.activation.missing_discriminators.is_empty(),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    Ok(())
+}
+
+#[test]
 fn an_unreadable_call_keeps_the_credit() -> Result<(), String> {
     for (label, calls) in [
         (
