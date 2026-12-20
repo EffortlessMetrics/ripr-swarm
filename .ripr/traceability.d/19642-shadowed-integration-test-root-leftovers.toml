@@ -12,6 +12,8 @@ tests = [
   "crates/ripr/tests/assertion_helper_credit.rs::second_loader_behind_an_unmet_cfg_gives_a_shadowed_tree_file_no_credit",
   "crates/ripr/tests/assertion_helper_credit.rs::second_loader_in_a_nested_package_does_not_settle_a_shadowed_tree",
   "crates/ripr/tests/assertion_helper_credit.rs::second_loader_discovery_off_by_inherited_edition_does_not_settle_a_shadowed_tree",
+  "crates/ripr/src/analysis/workspace/module_graph/tests.rs::module_a_built_target_shares_with_a_shadowed_tree_keeps_its_escaping_edges",
+  "crates/ripr/src/analysis/workspace/module_graph/tests.rs::shadowed_tree_walk_reads_nothing_outside_the_workspace",
 ]
 code = [
   "crates/ripr/src/analysis/language/rust/mod.rs",

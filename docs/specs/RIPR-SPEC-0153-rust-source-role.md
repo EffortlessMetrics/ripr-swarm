@@ -198,7 +198,8 @@ spells `test`, `harness` or `required-features`, or whose inherited
 edition cannot be read, names no such target. Trees that share a file are
 settled together. A tree
 with an edge the walk cannot follow (a `cfg_attr` or macro-made `#[path]`,
-a non-literal `include!`), with a file that is a target root of its own
+a non-literal `include!`, a path that leaves the analyzed workspace, which
+is then not read), with a file that is a target root of its own
 (a bench, an example, another test, a build script, or the shadowed root
 itself when another explicit target names its path), with a changed file,
 or with a file that only
@@ -207,7 +208,10 @@ package's `#[path]`/`include!` or an incomplete walk keeps is not
 settled: its root and every file the unsettled tree alone would drop stay
 indexed, so the root is never dropped while a file it may load stays
 indexed. A test-holding file that nothing outside such trees names is
-still dropped whenever the walk proves it unreached (#19642). An incomplete walk
+still dropped whenever the walk proves it unreached (#19642). A `#[path]`
+or `include!` declared in a tree file still compiles its target when a
+target of a package also loads that file, or no package walk can rule
+that out; only a file the shadowed root alone loads declares nothing. An incomplete walk
 keeps the file, and so does the production-like opt-in for a changed
 file, since it still seeds probes. The production-like opt-in still wins. Evidence-role files remain fully indexed:
 functions stay available for owner relations, activation input,
@@ -614,7 +618,9 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   disabled or dangling `#[path]` or a non-literal `include!` does not rise
   to `exposed`, and neither does one that is also a bench, an example or a
   `[[test]]` target `cargo test` skips, or whose second loader is such a
-  target.
+  target; a module the package's library also loads keeps the files its
+  `#[path]` compiles in another package, and a shadowed root naming a file
+  above the workspace causes no read of it.
 - Comment/string module mentions (#6979): an unchanged orphan named only
   inside a block comment, nested block comment, doc comment, plain string or
   raw string supplies no related test; real `cfg(test)` and renamed
