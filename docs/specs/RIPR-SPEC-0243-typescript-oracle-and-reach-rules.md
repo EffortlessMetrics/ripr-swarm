@@ -390,6 +390,25 @@ reasons, actionability and preview cards must not invent a candidate test path
 or prescribe an assertion for this unknown. Resolving the call chain from the
 tests' public entry, extracting nested private owners and disclosing a wholly deleted private member (boundaries come from candidate-side source, so removing the entire method stays a silent gap) are future work.
 
+**Rule 21b. An owner a computed module load may reach is unknown (#18359).**
+A test file that both lists files (`readdir`/`readdirSync`, a `glob(...)`/`globSync(...)` call or `import.meta.glob`) and loads a
+module by a non-literal `import(...)` or `require(...)` (for example
+`import(resolve(dir, name))` over a fixture directory) may load any workspace
+source file under its own directory. A loader at the workspace root puts
+nothing in scope, and more than 2,000 candidate files put nothing in scope.
+When a changed owner has no related test and one of those candidate modules
+imports it (resolved through the re-export index), the finding reads
+`static_unknown` with reach, observation and discrimination unknown and names
+the loader file, its computed-load line and the importing module, never the
+confident `no_static_path`. Its stop reason is unmodeled transitive reach, not
+an assertion in an unresolved callback. The rule relates no test and credits no
+oracle; an owner with a related test keeps its ordinary verdict. A literal
+load, a candidate module importing another name, an importer outside the
+loader's directory and a computed load without a file listing keep the
+confident negative. Both detections scan source text, so a file listing or
+computed load that appears only in a comment or string still triggers this
+unknown.
+
 **Rule 22. A test inside `describe.skipIf(cond)` / `describe.runIf(cond)` is reached, never credited (#10629).**
 Vitest's conditional suite factories take a runtime condition static analysis
 does not evaluate. A `describe.skipIf(cond)('name', () => { ... })` or
@@ -1091,8 +1110,10 @@ compared only when it is plain decimal digits (`0x10` is the message
 `16`), a following line that can only continue the expression belongs to
 the site, and an owner that rebinds a built-in error class name (a
 parameter or declaration named `Error`) is unread (amended 2026-12-13,
-#18868). An
-anchored regex credits only when ripr can match it as a plain literal
+#18868). The changed throw is left out of the owner's other sites by
+the changed file line when the owner source line is known; when several
+throws share that line, the owner is unread for this guard (amended
+2026-12-20, #19522). An anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
 `node:assert` tests the regex against `String(err)`: ripr knows it as
@@ -1530,8 +1551,9 @@ Candidates come from the first non-empty tier:
    reach, observe and discriminate are unknown, the first missing line says
    reach through more than 32 importers was not checked, and the
    discriminate summary and next step say so and offer no repair packet (an
-   empty relation set past the limit is not the confident negative). The
-   limit is carried on every changed-line path, deleted lines included. When
+   empty relation set past the limit is not the confident negative). Its stop
+   reason is unmodeled transitive reach, not an assertion in an unresolved
+   callback (#18376). The limit is carried on every changed-line path, deleted lines included. When
    some related tests reach the owner through same-module callers and others
    through other modules' exports, the text names both ("same-module or
    cross-module callers"); the class follows the same-module rule because not
@@ -2734,8 +2756,12 @@ because the search compares the whole value. An added element in the other
 case is never activated, since no lowered argument equals `"B"`. Any other
 argument keeps the plain reading, since an input must still hold the element
 for the search to find it, and a `fromIndex` argument can only skip it, except
-that a negative `fromIndex` moves with the array's length: a test reaching the
-addition only through that shift is not credited. An appended replace widens
+when a negative `fromIndex` on a forward value search (`includes`, `indexOf`,
+not `lastIndexOf`) shifts the search onto the appended element only: an input
+whose evaluated search value matched a prior element in the old search window
+(`elements[old_start..start]` with `old_start = (added_index + fromIndex).max(0)`)
+but not the added element text credits the change there, using the argument's
+`toLowerCase` / `toUpperCase` mode, not an unconditional fold (#19614). An appended replace widens
 its activating set only where the earlier chain is read exactly (#17589).
 Walking back from the appended call: a `trim` step keeps the set unless a
 needle holds whitespace; a replace whose pattern matches a needle may remove
@@ -2748,14 +2774,22 @@ folding comes from a case change or the appended pattern's `i` flag, and every
 needle is one character, because a removal can join neighbours into a longer
 needle (`axb` becomes `ab`). A pattern that is one atom repeated with `+`
 (`/;+/`, `/[xy]+/`) reads as the atom, and `\d` as the ten ASCII digits
-(#19614). A parenthesized base `(s + "text")` or `("text" + s)` that joins a
+(#19614). A replace whose pattern is one literal capture `(c)` and whose
+replacement is a plain string whose only `$` tokens are `$1` for that capture
+expands to the match text holding any one-character needle (#19614). A sticky (`y`) earlier replace whose pattern is one literal character and whose
+replacement holds a one-character needle widens activation to inputs whose
+whole value equals that character, not as a substring; when the chain has an
+earlier step before that sticky replace or the sticky pattern's `i` flag
+disagrees with the chain's folded state, the widening fails closed (#19614). A parenthesized
+base `(s + "text")` or `("text" + s)` that joins a
 plain string to the name puts that text in every result, so when the text
 holds a needle every input activates the call; a text that holds none adds
 nothing, and with a longer needle the join keeps the plain reading. So `s.replace(/&/g, "&amp;")` gaining
 `.replace(/;/g, "")` is activated by an input holding `;` or `&`: `"a&b"`
 witnesses it and `"plain"` does not, and `s.toLowerCase()` gaining
 `.replace(/A/g, "x")` is never activated. A base that is not a name or member
-path, any other call, a sticky (`y`) pattern, a function or `$` replacement, a
+path, any other call, a sticky (`y`) pattern outside the start-match shape
+above, an unreadable `$` replacement, a function replacement, a
 multi-character needle after an earlier replace or an unreadable earlier
 pattern stops the widening and keeps the plain reading (the appended needles
 alone), never the ladder verdict. Those cases under-credit a test whose input
@@ -5290,12 +5324,13 @@ keys); do not take the next number.
   step the rule reads exactly stay `exposed`, inputs that leave it unchanged
   (function and `$` replacements, a joined needle, a case change in the wrong
   direction, an unreadable pattern or base, a later step that removes the
-  written needle, a sticky pattern, a substring of a folded search value) stay
-  `weakly_exposed`, and five rows whose input changes the result through a step the rule cannot read
-  exactly are pinned as known under-credit at `weakly_exposed`. The #19614
-  rows credit a constant arrow replacement, a `(s + ";")` base and `\d+` and
-  one-atom `+` patterns, beside survivors whose input the earlier step does not
-  write the needle for.
+  written needle, a sticky pattern on a non-start match, a substring of a folded
+  search value) stay `weakly_exposed`, and `join-a-b` stays known under-credit
+  because a removal cannot join a two-character needle exactly. The #19614 rows
+  credit a constant arrow replacement, a `(s + ";")` base, `\d+` and one-atom
+  `+` patterns, a readable `$1` capture write, a sticky start match and a
+  negative `fromIndex` shift onto the appended element, beside survivors whose
+  input the earlier step does not write the needle for.
   `widened_needles_bind_to_the_chain_base_parameter` pins the same widened
   texts in a second owner argument at `weakly_exposed` and in the chain's base
   argument at `exposed`. The `must_not_promote` cases
