@@ -16,9 +16,6 @@
 //!
 //! Both contracts are pinned by tests in this file.
 
-#[path = "seam_inventory/compact_prefill.rs"]
-mod compact_prefill;
-
 use super::generated_rust_corpus::{
     AnalyzableRustCorpus, absent_changed_rust_file_limitations, discover_analyzable_rust_corpus,
     discover_analyzable_rust_corpus_for_changed_paths,
@@ -31,6 +28,7 @@ use super::rust_index::{self, ProbeShapeFact, ProbeShapeKind, RustIndex};
 use super::seam_cache::CLASSIFIED_SEAM_CACHE_STORE_LIMIT;
 #[cfg(test)]
 use super::seam_cache::RepoSeamCountCache;
+#[cfg(test)]
 use super::seam_cache::compact_classified_seam_cache_store_limit;
 use super::seam_cache::{
     CLASSIFIED_SEAM_STORE_FAILURE_PATH, CORPUS_FINGERPRINT_STORE_FAILURE_PATH, CacheLoad,
@@ -573,9 +571,6 @@ fn inventory_classified_seams_report_collect(
     // Refuse an invalid seam-limit override (#4529) before the cache lookup
     // and the index build, not after the work it was meant to bound.
     let limit_and_source = repo_exposure_seam_limit()?;
-    // A repair start never reads the compact family, so it skips deriving
-    // it even when an explicit seam limit drops the widening ceiling below.
-    let repair_start = repair_ceiling.is_some();
     let repair_ceiling = repair_ceiling.filter(|ceiling| {
         matches!(&limit_and_source, Some((limit, SeamLimitSource::Default)) if limit < ceiling)
     });
@@ -861,7 +856,7 @@ fn inventory_classified_seams_report_collect(
                 limit_and_source: limit_and_source.clone(),
                 repair_ceiling,
             },
-            |classified, limit_info, lexical_fallback_files, index, pass, total| {
+            |classified, limit_info, lexical_fallback_files, _index, pass, _total| {
                 let store_key = match (repair_ceiling, &limit_and_source) {
                     (Some(ceiling), Some((limit, _))) if classified.len() > *limit => {
                         repair_key(&key, ceiling)
@@ -869,17 +864,11 @@ fn inventory_classified_seams_report_collect(
                     _ => key.clone(),
                 };
                 trace_latency_phase("cold_compute", "ok", compute_started.elapsed());
-                // #13340 applies before either full storage or compact prefill.
-                // Keep this pass alive for canonical compact publication, but
-                // never persist its transient fail-closed stand-ins.
+                // #13340: never persist a fail-closed pass's transient
+                // stand-ins.
                 if pass.warm_failed() {
                     trace_latency_phase(
                         "cache_store",
-                        "skipped_evidence_incomplete",
-                        Duration::ZERO,
-                    );
-                    trace_latency_phase(
-                        "compact_cache_prefill",
                         "skipped_evidence_incomplete",
                         Duration::ZERO,
                     );
@@ -900,11 +889,6 @@ fn inventory_classified_seams_report_collect(
                     || !state.corpus_still_reads_as_hashed(pre_read_fingerprint.as_deref())?
                 {
                     trace_latency_phase("cache_store", "skipped_corpus_changed", Duration::ZERO);
-                    trace_latency_phase(
-                        "compact_cache_prefill",
-                        "skipped_corpus_changed",
-                        Duration::ZERO,
-                    );
                     return Ok(());
                 }
                 // Best-effort write: a write failure does not fail analysis. The
@@ -921,7 +905,7 @@ fn inventory_classified_seams_report_collect(
                     ),
                     Duration::ZERO,
                 );
-                let (store_status, stored) = match cache
+                let (store_status, _stored) = match cache
                     .store_classified_seams_with_limit_and_fallback(
                         &store_key,
                         classified,
@@ -950,46 +934,10 @@ fn inventory_classified_seams_report_collect(
                 };
                 trace_latency_phase("cache_store", &store_status, store_started.elapsed());
 
-                // A repair start never reads the compact family: only the
-                // `repo-exposure-summary-json` renderer does, and it derives
-                // the family on its own miss (#1887).
-                if !stored || repair_start {
-                    return Ok(());
-                }
-
-                let prefill_started = Instant::now();
-                let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    compact_prefill::publish(
-                        &state,
-                        &store_key,
-                        &analyzed_production_files,
-                        index,
-                        pass,
-                        total,
-                        lexical_fallback_files,
-                    )
-                }));
-                let status = match attempt {
-                    Ok(Ok(status)) => status.label,
-                    Ok(Err(failure)) => {
-                        cancellation::checkpoint()?;
-                        if failure.inputs_changed {
-                            return Err(failure.message);
-                        }
-                        let label = cache_store_status_label(&failure.message);
-                        family_store_failures.record_store_failure(
-                            PathBuf::from("repo-compact-classified-seams"),
-                            FileFactStoreError {
-                                stage: FileFactStoreStage::ClassifiedSeamStore,
-                                message: failure.message,
-                            },
-                        );
-                        label
-                    }
-                    Err(_) => "skipped_compact_prefill_panic".to_string(),
-                };
-                trace_latency_phase("compact_cache_prefill", &status, prefill_started.elapsed());
-                cancellation::checkpoint()?;
+                // The compact-classified family is not derived or published
+                // here. The repo-exposure summary was its last production
+                // reader, and since #18294 the summary reads this complete
+                // classified report instead (#19043).
                 Ok(())
             },
         ) {
@@ -1638,12 +1586,8 @@ fn inventory_compact_classified_seams_from_state_with_config(
 /// classified cold walk's dual publication (#12506) so both paths store
 /// records the compact family serves identically.
 ///
-/// Test-only on the joined tree: the summary renderer reads the complete
-/// report (#18294) and the classified walk publishes the compact family
-/// through `compact_prefill`, so no production path calls this. Main's
-/// #19043 stopped publishing the family from the classified walk; the
-/// history-sync join keeps the imported prefill until that change is
-/// re-applied to it.
+/// Test-only since #19043: the classified cold walk no longer derives the
+/// compact family, and the compact reader has been test-only since #18294.
 #[cfg(test)]
 fn compact_classified_seams_from_seams<'a>(
     seams: impl IntoIterator<Item = &'a RepoSeam>,

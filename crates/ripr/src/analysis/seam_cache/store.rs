@@ -20,7 +20,9 @@ use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(test)]
 mod windows;
+#[cfg(test)]
 pub(super) use windows::publish_compact_windows;
 
 #[cfg(test)]

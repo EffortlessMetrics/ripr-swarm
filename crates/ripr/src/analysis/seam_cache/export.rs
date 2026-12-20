@@ -58,10 +58,10 @@ pub(crate) fn verify_current_export_for_test(root: &Path, output: &Path) -> Resu
     let source = cache_base_dir(root);
     let (key, files) = current_cache_keys_at(root, &load_for_root(root)?)?;
     let mut expected = BTreeSet::new();
-    for cache in [
-        RepoSeamFactCache::at(root),
-        RepoSeamFactCache::at_compact_classified(root),
-    ] {
+    // #19043: the classified walk publishes no compact family, so the
+    // classified family is the only seam family a current snapshot carries.
+    {
+        let cache = RepoSeamFactCache::at(root);
         let copied = RepoSeamFactCache::rooted_at(
             relocated(&cache.dir, &source, output)?,
             relocated(&cache.sharded_dir, &source, output)?,

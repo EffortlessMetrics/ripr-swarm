@@ -18853,8 +18853,6 @@ id = "RIPR-SPEC-0222"
 name = "Byte-bounded classified-cache store publication"
 spec = "docs/specs/RIPR-SPEC-0222-byte-bounded-classified-cache-store.md"
 tests = [
-  "crates/ripr/src/analysis/seam_inventory/compact_prefill_generation_tests.rs::compact_windows_zero_total_with_nonempty_index_preserves_prior_generation",
-  "crates/ripr/src/analysis/seam_inventory/compact_prefill_generation_tests.rs::compact_windows_genuinely_empty_index_publishes_a_complete_empty_generation",
   "crates/ripr/src/analysis/seam_cache.rs::tests::classified_reference_budget_rejects_single_and_late_shard_without_a_prefix",
   "crates/ripr/src/analysis/seam_cache.rs::tests::classified_reference_budget_refuses_default_scale_amplification",
   "crates/ripr/src/analysis/seam_cache/related_test_table.rs::tests::classified_reference_budget_tracks_byte_ceiling_and_pretty_writer",

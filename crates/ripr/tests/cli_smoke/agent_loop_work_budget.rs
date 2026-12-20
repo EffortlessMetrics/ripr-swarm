@@ -103,13 +103,8 @@ const REPAIR_BEFORE: ((u64, u64), (u64, u64)) = ((1, 4), (1, 4));
 /// Measured 9 / 9 on a dirty dev build, where `agent card`'s cache cannot
 /// serve this process. Used only then, so a clean build keeps the tight bound.
 const REPAIR_BEFORE_COLD: ((u64, u64), (u64, u64)) = ((4, 12), (4, 12));
-/// Measured 10 / 10 on swarm main before the public history join. The joined
-/// tree measures 18 / 18 (2026-12-12): its compact prefill evaluates the
-/// seams a second time on another thread, and that pass re-parses each
-/// related test body once because the parse memo is per thread. The ceiling
-/// follows the joined measurement; removing the second parse is tracked in
-/// #17712.
-const CONTINUE: ((u64, u64), (u64, u64)) = ((5, 22), (5, 22));
+/// Measured 10 / 10.
+const CONTINUE: ((u64, u64), (u64, u64)) = ((5, 14), (5, 14));
 
 /// The verdict for one single-gap step against the full cold check: it may
 /// not run more classifier calls or more indexed reads, and every call it

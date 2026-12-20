@@ -17,11 +17,6 @@
   boundary call now reports the discriminate stage as discriminating again.
   The history-preserving public import had recorded the narrower pairing
   authority's weaker reading in the fixture's expected output (#16016).
-- A widened (repair) seam-limit run no longer fails its compact prefill with
-  "workspace cache inputs changed during compact prefill". The prefill
-  compared the published repair key against the base key, which differ only
-  in the encoded effective limit, and the compact family was therefore never
-  published (#16016).
 - A negated owner call now observes a predicate's equality boundary when the
   negation is proved value-preserving, matching the probe path the public
   import introduced (#13373). An unproved negation, a masked result and a

@@ -1754,7 +1754,9 @@ pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.73";
 /// remaining audit budget on full-evidence JSON serialization.
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 20_000;
 pub(crate) const CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str = "RIPR_REPO_SEAM_CACHE_LIMIT";
+#[cfg(test)]
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT: usize = 100_000;
+#[cfg(test)]
 pub(crate) const COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV: &str =
     "RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS";
 /// Ordinary encoded single-entry or shard ceiling. Named store-path bound for
@@ -1989,14 +1991,14 @@ fn classified_seam_cache_store_limit_from_env(
     )
 }
 
-// History-sync join: `seam_inventory::compact_prefill` still reads this limit
-// in production, so it is not test-only here as it is on main (#19043).
+#[cfg(test)]
 pub(crate) fn compact_classified_seam_cache_store_limit() -> Result<usize, String> {
     compact_classified_seam_cache_store_limit_from_env(std::env::var(
         COMPACT_CLASSIFIED_SEAM_CACHE_STORE_LIMIT_ENV,
     ))
 }
 
+#[cfg(test)]
 fn compact_classified_seam_cache_store_limit_from_env(
     value: Result<String, std::env::VarError>,
 ) -> Result<usize, String> {
@@ -2082,36 +2084,6 @@ pub(crate) struct RepoSeamCacheKey {
     /// default cut may be widened for repair (`repair_widens_cut`) while an
     /// explicit cut of the same count never is (#1887).
     pub(crate) seam_limit_key: String,
-}
-
-impl RepoSeamCacheKey {
-    /// Whether two keys describe the same workspace inputs. The effective
-    /// seam limit is a run parameter, not a workspace input: a widened
-    /// (repair) run publishes under a distinct limit identity for the very
-    /// same workspace, so the limit identity is compared separately.
-    pub(crate) fn same_workspace_inputs(&self, other: &Self) -> bool {
-        self.schema_version == other.schema_version
-            && self.analyzer_version == other.analyzer_version
-            && self.workspace_root_hash == other.workspace_root_hash
-            && self.files_content_hash == other.files_content_hash
-            && self.cfg_features_hash == other.cfg_features_hash
-            && self.config_hash == other.config_hash
-            && self.test_intent_hash == other.test_intent_hash
-            && self.suppressions_hash == other.suppressions_hash
-            && self.workspace_manifests_hash == other.workspace_manifests_hash
-            && self.lockfile_hash == other.lockfile_hash
-            && self.toolchain_hash == other.toolchain_hash
-    }
-
-    /// Whether `published` is this key's own limit identity or the widened
-    /// repair identity derived from it. A different base limit means the
-    /// effective limit changed after the key was minted.
-    pub(crate) fn limit_identity_matches(&self, published: &Self) -> bool {
-        published.seam_limit_key == self.seam_limit_key
-            || published
-                .seam_limit_key
-                .starts_with(&format!("{}_repair_", self.seam_limit_key))
-    }
 }
 
 /// The cache-key segment for an effective seam limit. An explicit limit equal
@@ -3304,8 +3276,6 @@ impl RepoSeamFactCache {
         self.store_compact_classified_seams_with_limit_and_fallback(key, seams, &[], store_limit)
     }
 
-    // Test-only on the joined tree: production publishes compact windows
-    // through `seam_inventory::compact_prefill` (#18294 retired the reader).
     #[cfg(test)]
     pub(crate) fn store_compact_classified_seams_with_limit_and_fallback(
         &self,
@@ -3324,6 +3294,7 @@ impl RepoSeamFactCache {
     }
 
     /// Publish complete compact evidence while retaining one producer window at a time.
+    #[cfg(test)]
     pub(crate) fn store_compact_classified_windows(
         &self,
         key: &RepoSeamCacheKey,

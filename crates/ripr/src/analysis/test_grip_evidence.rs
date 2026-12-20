@@ -926,6 +926,7 @@ impl<'index> EvidencePass<'index> {
     /// An unavailable or damaged context declines the entire window; opaque
     /// stand-ins from the full path must never become compact cache entries.
     /// Serial evaluation retains the caller's cancellation and source overlay.
+    #[cfg(test)]
     pub(crate) fn compact_evidence_for(
         &self,
         seams: &[RepoSeam],
