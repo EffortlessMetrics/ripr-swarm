@@ -1219,8 +1219,8 @@ fn invoke_perl_lsp_producer(
     // runs, so the timeout/cancellation kill below terminates the whole tree.
     // On Unix the exporter stays in ripr's process group so a terminal
     // Ctrl-C reaches it directly; the kill below then reaches only the
-    // primary, so on Linux it also sweeps the exporter's descendants (a
-    // wrapper's children would otherwise outlive the timeout, #19412).
+    // primary, so it also sweeps the exporter's descendants (a wrapper's
+    // children would otherwise outlive the timeout, #19412, #19417).
     let mut child = crate::process_owner::OwnedProcess::spawn(command)
         .map(crate::process_owner::OwnedProcess::sweep_descendants_on_terminate)
         .map_err(|e| {

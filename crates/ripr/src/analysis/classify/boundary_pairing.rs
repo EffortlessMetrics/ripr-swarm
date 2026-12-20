@@ -461,7 +461,10 @@ fn test_pairs_boundary_input_with_oracle(
                                 own_rows.get_or_init(|| (entry.test_activation)(test)),
                             )
                     })
-                }));
+                }))
+                || same_file_helper_routes_boundary_pairing(
+                    probe, owner, test, assertion, activation, index,
+                );
         }
         let operands = crate::analysis::extract::assertion_oracle_text(&assertion.text)
             .unwrap_or_else(|| assertion.text.clone());
@@ -1566,6 +1569,139 @@ fn owner_call_activates_boundary(
     !result.block_tail
         && sites.len() == 1
         && activation_marks_boundary_call(activation, call, &test.file)
+}
+
+/// A same-file assertion helper credited onto the test pairs only when its
+/// admitted assertion observes an argument whose call activates the boundary
+/// (`#15777`). The observation mapping matches test-helper credit in
+/// [`compared_helper_arguments`]: a discarded closure result or an oracle on
+/// the helper parameter alone does not count.
+fn same_file_helper_routes_boundary_pairing(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    activation: &ActivationEvidence,
+    index: &RustIndex,
+) -> bool {
+    crate::analysis::rust_index::find_owner_function(index, &test.file, assertion.line).is_some_and(
+        |helper| {
+            test_helper_call_arguments(test, &helper.name, index)
+                .into_iter()
+                .any(|(call, arguments)| {
+                    compared_helper_arguments(helper, assertion, &arguments)
+                        .into_iter()
+                        .any(|arg| {
+                            helper_argument_is_boundary_call(
+                                probe, owner, test, arg, &call, activation, index,
+                            )
+                        })
+                })
+        },
+    )
+}
+
+/// Whether `pattern` is one plain literal: a string or char literal with no
+/// escape or inner quote, or a decimal integer. Anything else withholds.
+fn pairing_plain_literal(pattern: &str) -> bool {
+    let pattern = pattern.trim();
+    let is_string = pattern
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .is_some_and(|inner| !inner.contains(['"', '\\']));
+    let is_char = pattern
+        .strip_prefix('\'')
+        .and_then(|inner| inner.strip_suffix('\''))
+        .is_some_and(|inner| !inner.is_empty() && !inner.contains(['\'', '\\']));
+    let is_integer = {
+        let digits = pattern.strip_prefix('-').unwrap_or(pattern);
+        !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
+    };
+    is_string || is_char || is_integer
+}
+
+/// Project this exact helper assertion back to the argument it reads. The
+/// helper body is the equality alone, optionally preceded by a single
+/// binding of a callback's result. Neither a discarded argument nor an
+/// oracle comparing two copies of the same value establishes a pairing.
+fn compared_helper_arguments<'arg>(
+    helper: &FunctionSummary,
+    oracle: &OracleFact,
+    arguments: &'arg [String],
+) -> Vec<&'arg str> {
+    let parameters = function_parameters(helper);
+    let Some(operands) = assertion_comparison_operands(&oracle.text)
+        .map(|[left, right]| [left.trim().to_string(), right.trim().to_string()])
+    else {
+        return Vec::new();
+    };
+    if operands[0] == operands[1] {
+        return Vec::new();
+    }
+    let equality = oracle.text.trim().trim_end_matches(';').trim();
+    if !equality.starts_with("assert_eq!") {
+        return Vec::new();
+    }
+    let Some(prefix) = helper
+        .body
+        .split_once('{')
+        .and_then(|(_, body)| body.trim_end().strip_suffix('}'))
+        .and_then(|body| {
+            body.trim()
+                .trim_end_matches(';')
+                .trim_end()
+                .strip_suffix(equality)
+        })
+        .map(str::trim)
+    else {
+        return Vec::new();
+    };
+    let mut routed = Vec::new();
+    for side in [0, 1] {
+        let position = |name: &str| parameters.iter().position(|param| param == name);
+        let expected = position(&operands[1 - side])
+            .and_then(|at| arguments.get(at))
+            .map_or(operands[1 - side].as_str(), String::as_str);
+        if !matches!(expected.trim(), "true" | "false") && !pairing_plain_literal(expected) {
+            continue;
+        }
+        let subject = operands[side].as_str();
+        if prefix.is_empty() {
+            if let Some(at) = position(subject)
+                && let Some(actual) = arguments.get(at)
+            {
+                let actual = actual.trim();
+                if !actual.starts_with("||") {
+                    routed.push(actual);
+                }
+            }
+            continue;
+        }
+        let Some((binding, value)) = prefix
+            .strip_prefix("let ")
+            .and_then(|rest| rest.strip_suffix(';'))
+            .and_then(|rest| rest.split_once('='))
+        else {
+            continue;
+        };
+        if binding.trim() != subject {
+            continue;
+        }
+        let Some(callback) = value.trim().strip_suffix("()").map(str::trim) else {
+            continue;
+        };
+        let Some(at) = position(callback) else {
+            continue;
+        };
+        let Some(actual) = arguments.get(at) else {
+            continue;
+        };
+        let actual = actual.trim();
+        if actual.starts_with("||") {
+            routed.push(actual);
+        }
+    }
+    routed
 }
 
 /// Eager helper call statements in the test itself. Keep the syntax node

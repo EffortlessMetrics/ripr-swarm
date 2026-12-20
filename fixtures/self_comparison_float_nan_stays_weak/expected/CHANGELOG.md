@@ -1,5 +1,30 @@
 # Golden Output Changes
 
+## Pending — self_comparison_float_nan_stays_weak (cwd placeholders)
+
+Reason:
+Replace machine-specific absolute paths in human goldens with `<cwd>/` placeholders for hosted golden comparison.
+
+Command:
+`cargo xtask goldens bless self_comparison_float_nan_stays_weak --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — self_comparison_float_nan_stays_weak (#16227)
+
+Reason:
+#16227: non-reflexive `f64` push on `side_effect` admits the copy self-comparison through owner-side authority (`exposed`); `call_deletion` stays `weakly_exposed`.
+
+Command:
+`cargo xtask goldens bless self_comparison_float_nan_stays_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
 ## Pending — self_comparison_float_nan_stays_weak (1)
 
 Reason:
@@ -58,4 +83,16 @@ Command:
 `cargo xtask goldens bless self_comparison_float_nan_stays_weak --reason "..."`
 
 Updated:
+- `expected/human.txt`
+
+## Pending — self_comparison_float_nan_stays_weak (6)
+
+Reason:
+RIPR-SPEC-0094: normalize check.json formatting; human paths use <cwd>/ without machine-specific config line
+
+Command:
+`cargo xtask goldens bless self_comparison_float_nan_stays_weak --reason "..."`
+
+Updated:
+- `expected/check.json`
 - `expected/human.txt`

@@ -109,6 +109,8 @@ pub(super) enum PythonRelationKind {
     /// The test passes the owner, a click command, to `CliRunner.invoke`
     /// (#9226). Reach evidence only; the command's output is not credited.
     CliRunnerInvoke,
+    /// A literal stdlib runner reaches the changed entry guard or its call.
+    RunModuleAsMain,
     /// A direct owner call has an explicit sibling argument the reader cannot establish.
     UnreadCallArguments,
     ActivationLimited,
@@ -136,7 +138,7 @@ impl PythonRelationKind {
             Self::HelperOwnerCall => 2,
             Self::RouteHelperCall => 2,
             Self::CrossModuleCallerCall => 2,
-            Self::CliRunnerInvoke => 2,
+            Self::CliRunnerInvoke | Self::RunModuleAsMain => 2,
             Self::UnreadCallArguments | Self::ActivationLimited => 0,
         }
     }
@@ -183,6 +185,7 @@ impl PythonRelationKind {
             Self::RouteHelperCall => "route_helper_call",
             Self::CrossModuleCallerCall => "cross_module_caller_call",
             Self::CliRunnerInvoke => "cli_runner_invoke",
+            Self::RunModuleAsMain => "run_module_as_main",
             Self::UnreadCallArguments => "call_arguments_unestablished",
             Self::ActivationLimited => "test_activation_unestablished",
         }
@@ -727,6 +730,35 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     found
 }
 
+/// Whether a [`receiver_method_callees`] entry names `owner`. An unqualified
+/// `Class.method` callee is trusted only when `caller_file` is `owner.file`;
+/// an import-qualified `M::Class.method` must match `owner` under
+/// [`import_source_module_matches_owner`].
+fn receiver_import_method_callee_names_owner(
+    callee: &str,
+    owner: &PythonOwner,
+    caller_file: &Path,
+) -> bool {
+    use super::receiver_attribute_calls::RECEIVER_IMPORT_CALLEE_SEP;
+
+    let (qualified, source_module) = match callee.split_once(RECEIVER_IMPORT_CALLEE_SEP) {
+        Some((module_path, rest)) => (rest, Some(module_path)),
+        None => (callee, None),
+    };
+    if qualified != owner.qualified_name {
+        return false;
+    }
+    let Some(module_path) = source_module else {
+        return caller_file == owner.file;
+    };
+    let import = PythonImport {
+        alias: String::new(),
+        imported: owner.class_path.clone(),
+        source_module: module_path.to_string(),
+    };
+    import_source_module_matches_owner(&import, owner, caller_file)
+}
+
 /// The functions of the owner's module that call the method `owner` through
 /// an attribute of a typed receiver (`receiver_method_callees`, #19633), and
 /// the callers the helper walk finds above each that is a top-level function
@@ -758,13 +790,27 @@ fn receiver_attribute_caller_chain<'o>(
             .class_facts
             .receiver_method_callees
             .iter()
-            .any(|callee| callee == &owner.qualified_name)
+            .any(|callee| receiver_import_method_callee_names_owner(callee, owner, &candidate.file))
         {
             direct.push(candidate);
         }
     }
     if namesakes != 1 {
         return chain;
+    }
+    for candidate in owners.iter().filter(|other| other.file != owner.file) {
+        if !top_level_function(candidate) {
+            continue;
+        }
+        if candidate
+            .class_facts
+            .receiver_method_callees
+            .iter()
+            .any(|callee| receiver_import_method_callee_names_owner(callee, owner, &candidate.file))
+            && !direct.iter().any(|seen| std::ptr::eq(*seen, candidate))
+        {
+            direct.push(candidate);
+        }
     }
     // Only a top-level function is a direct caller here. A method that makes
     // the call is matched by tests on its bare method name, which this
@@ -782,9 +828,13 @@ fn receiver_attribute_caller_chain<'o>(
         .min();
     let mut callers: Vec<HelperCaller<'o>> = direct
         .iter()
-        .map(|caller| (*caller, false, Vec::new()))
+        .map(|caller| {
+            let crossed = caller.file != owner.file;
+            (*caller, crossed, Vec::new())
+        })
         .collect();
     for caller in direct {
+        let caller_crossed = caller.file != owner.file;
         if !helper_owner_is_unique_top_level_function(caller, owners) {
             // Which binding of the name a caller further up runs is not read.
             chain.rebound_unfollowed = true;
@@ -816,7 +866,7 @@ fn receiver_attribute_caller_chain<'o>(
                 .into_iter()
                 .chain(std::iter::once(caller.name.clone()))
                 .collect();
-            callers.push((further, crossed, through));
+            callers.push((further, caller_crossed || crossed, through));
         }
     }
     // Same-module callers first, so the cap drops a cross-module one first.
