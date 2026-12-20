@@ -355,11 +355,7 @@ fn predicate_flow_sinks(
     }
     if let Some(branch) = next_branch_value(owner_fn, probe.location.line, &operands)
         && let Some(owner_fn) = owner_fn
-        && deferred_body::predicate_return_matches_probe_enclosure(
-            probe,
-            owner_fn,
-            branch.line,
-        )
+        && deferred_body::predicate_return_matches_probe_enclosure(probe, owner_fn, branch.line)
     {
         return vec![flow_sink(
             FlowSinkKind::ReturnValue,

@@ -31,9 +31,18 @@ fn owner_body_line_start(owner: &FunctionSummary, line: usize) -> Option<usize> 
     }
 }
 
-fn line_byte_anchor(owner: &FunctionSummary, line: usize, prefer: Option<&str>) -> Option<TextSize> {
+fn line_byte_anchor(
+    owner: &FunctionSummary,
+    line: usize,
+    prefer: Option<&str>,
+) -> Option<TextSize> {
     let line_start = owner_body_line_start(owner, line)?;
-    let line_text = owner.body.get(line_start..)?.split('\n').next().unwrap_or_default();
+    let line_text = owner
+        .body
+        .get(line_start..)?
+        .split('\n')
+        .next()
+        .unwrap_or_default();
     let anchor = prefer
         .and_then(|text| line_text.find(text))
         .or_else(|| line_text.find("return"))
