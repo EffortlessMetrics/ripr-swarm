@@ -1,5 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
+use crate::app::causal_projection::{CanonicalDeltaLoad, CausalDeltaSubject};
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -150,7 +151,7 @@ fn load_refuses_fifo_and_device_link_without_blocking() -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let probe_root = root.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(CausalDeltaAuthority::load(&probe_root));
+        let _ = tx.send(CausalDeltaAuthority::load(&probe_root, None));
     });
     let loaded = rx
         .recv_timeout(std::time::Duration::from_secs(10))
@@ -164,7 +165,7 @@ fn load_refuses_fifo_and_device_link_without_blocking() -> Result<(), String> {
     let (tx, rx) = std::sync::mpsc::channel();
     let probe_root = root.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(CausalDeltaAuthority::load(&probe_root));
+        let _ = tx.send(CausalDeltaAuthority::load(&probe_root, None));
     });
     let loaded = rx
         .recv_timeout(std::time::Duration::from_secs(10))
@@ -174,13 +175,26 @@ fn load_refuses_fifo_and_device_link_without_blocking() -> Result<(), String> {
     }
 
     fs::remove_file(&path).map_err(|error| format!("remove device link: {error}"))?;
+    let subject = CausalDeltaSubject::new(
+        "2222222222222222222222222222222222222222",
+        Some("1111111111111111111111111111111111111111".to_string()),
+    );
     fs::write(
         &path,
-        r#"{"schema_version":"0.1","coverage":{"ambiguous_items":0,"unknown_items":0},"deltas":[]}"#,
+        r#"{
+              "schema_version":"0.1",
+              "base":{"commit":"1111111111111111111111111111111111111111"},
+              "head":{"commit":"2222222222222222222222222222222222222222"},
+              "coverage":{"ambiguous_items":0,"unknown_items":0},
+              "deltas":[]
+            }"#,
     )
     .map_err(|error| format!("write control delta: {error}"))?;
     assert!(
-        CausalDeltaAuthority::load(&root)?.is_some(),
+        matches!(
+            CausalDeltaAuthority::load(&root, Some(&subject))?,
+            CanonicalDeltaLoad::Loaded(_)
+        ),
         "regular file control must load"
     );
     fs::remove_dir_all(&root).map_err(|error| format!("remove fixture: {error}"))?;
