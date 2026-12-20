@@ -353,7 +353,7 @@ fn function_field_use(function: &FunctionSummary) -> Option<FieldUse> {
         }
         return Some(uses);
     }
-    let param = free_fn_mut_self_param_name(&signature)?;
+    let (_param_index, param) = free_fn_mut_self_param_name(&signature)?;
     Some(free_fn_field_use(&body, &param))
 }
 
@@ -375,13 +375,14 @@ fn name_at(tokens: &[Tok], index: usize) -> Option<&str> {
     ident(tokens, index)
 }
 
-/// The identifier of the first shared `&Self` parameter on a free `fn`.
-fn free_fn_borrow_self_param_name(signature: &[Tok], self_ty: &str) -> Option<String> {
+/// Index and identifier of the first shared `&Self`-typed parameter on a free `fn`.
+fn free_fn_borrow_self_param_name(signature: &[Tok], self_ty: &str) -> Option<(usize, String)> {
     let base = base_type_name(self_ty)?;
     let open = signature
         .iter()
         .position(|token| *token == Tok::Punct('('))?;
     let mut index = open + 1;
+    let mut param_index = 0usize;
     while index < signature.len() && !punct(signature, index, ')') {
         let start = index;
         let mut depth = 0isize;
@@ -410,8 +411,9 @@ fn free_fn_borrow_self_param_name(signature: &[Tok], self_ty: &str) -> Option<St
                 };
                 (!KEYWORDS.contains(&name.as_str())).then(|| name.clone())
             })?;
-            return Some(name);
+            return Some((param_index, name));
         }
+        param_index += 1;
         index = end + 1;
     }
     free_fn_mut_self_param_name(signature)
@@ -507,23 +509,45 @@ fn signature_return_names_receiver(signature: &[Tok], self_ty: &str) -> bool {
     tail == "Self" || base_type_name(self_ty).is_some_and(|base| tail == base)
 }
 
-fn receiver_argument_binding_tokens(args: &[Tok]) -> Option<Vec<Tok>> {
+fn top_level_argument_at(args: &[Tok], want: usize) -> Option<&[Tok]> {
+    let mut arg_index = 0usize;
+    let mut start = 0usize;
+    let mut depth = 0isize;
+    for (at, token) in args.iter().enumerate() {
+        match token {
+            Tok::Punct('(' | '[' | '<' | '{') => depth += 1,
+            Tok::Punct(')' | ']' | '>' | '}') => depth -= 1,
+            Tok::Punct(',') if depth == 0 => {
+                if arg_index == want {
+                    return Some(&args[start..at]);
+                }
+                arg_index += 1;
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    (arg_index == want).then(|| &args[start..])
+}
+
+fn receiver_argument_binding_tokens(args: &[Tok], param_index: usize) -> Option<Vec<Tok>> {
+    let arg = top_level_argument_at(args, param_index)?;
     let mut at = 0usize;
-    while at < args.len() && punct(args, at, ',') {
+    while at < arg.len() && punct(arg, at, ',') {
         at += 1;
     }
-    if punct(args, at, '&') {
+    if punct(arg, at, '&') {
         at += 1;
-        if ident(args, at) == Some("mut") {
+        if ident(arg, at) == Some("mut") {
             return None;
         }
     }
-    let name = ident(args, at)?.to_string();
+    let name = ident(arg, at)?.to_string();
     if name == "self" || name.starts_with(|c: char| c.is_uppercase()) {
         return None;
     }
     let rest = at + 1;
-    if rest < args.len() && !punct(args, rest, ',') {
+    if rest < arg.len() && !punct(arg, rest, ',') {
         return None;
     }
     Some(vec![Tok::Ident(name)])
@@ -543,12 +567,13 @@ fn substitute_param_tokens(tokens: &[Tok], param: &str, arg_root: &[Tok]) -> Vec
     out
 }
 
-/// The identifier of the first `&mut` parameter whose type names the self type.
-fn free_fn_mut_self_param_name(signature: &[Tok]) -> Option<String> {
+/// Index and identifier of the first `&mut` parameter on a free `fn`.
+fn free_fn_mut_self_param_name(signature: &[Tok]) -> Option<(usize, String)> {
     let open = signature
         .iter()
         .position(|token| *token == Tok::Punct('('))?;
     let mut index = open + 1;
+    let mut param_index = 0usize;
     while index < signature.len() && !punct(signature, index, ')') {
         let start = index;
         let mut depth = 0isize;
@@ -574,8 +599,9 @@ fn free_fn_mut_self_param_name(signature: &[Tok]) -> Option<String> {
                 };
                 (!KEYWORDS.contains(&name.as_str())).then(|| name.clone())
             })?;
-            return Some(name);
+            return Some((param_index, name));
         }
+        param_index += 1;
         index = end + 1;
     }
     None
@@ -1472,7 +1498,7 @@ impl<'a> EffectStateCarrier<'a> {
         }
         let callee = resolve_unique_free_helper(self.index, name_at(tokens, index)?)?;
         let (signature, callee_body) = split_signature(callee)?;
-        let param = free_fn_borrow_self_param_name(&signature, &self.self_ty)?;
+        let (param_index, param) = free_fn_borrow_self_param_name(&signature, &self.self_ty)?;
         let uses = free_fn_field_use(&callee_body, &param);
         if !uses.writes.is_empty()
             || uses.whole_self
@@ -1489,7 +1515,7 @@ impl<'a> EffectStateCarrier<'a> {
             return None;
         }
         let return_expr = free_fn_return_expression_tokens(callee, &self.self_ty)?;
-        let arg_root = receiver_argument_binding_tokens(args)?;
+        let arg_root = receiver_argument_binding_tokens(args, param_index)?;
         let substituted = substitute_param_tokens(&return_expr, &param, &arg_root);
         self.projection_only(&substituted, body, depth + 1, visibility_byte)
     }

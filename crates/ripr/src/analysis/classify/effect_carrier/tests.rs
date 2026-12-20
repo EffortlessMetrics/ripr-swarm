@@ -1142,7 +1142,7 @@ fn free_helper_field_use_finds_low_stock_writes() {
         super::free_fn_mut_self_param_name(&signature).is_some(),
         "mut-self param"
     );
-    let Some(param) = super::free_fn_mut_self_param_name(&signature) else {
+    let Some((_param_index, param)) = super::free_fn_mut_self_param_name(&signature) else {
         return;
     };
     assert_eq!(param, "inv");
@@ -1153,6 +1153,24 @@ fn free_helper_field_use_finds_low_stock_writes() {
         uses.writes
     );
     assert!(!uses.opaque, "free helper field scan must stay bounded");
+}
+
+#[test]
+fn free_helper_borrow_self_param_matches_call_argument_index() {
+    let signature = tokenize("fn pick(extra: &Other, s: &Store) -> Vec<Event>");
+    assert_eq!(
+        super::free_fn_borrow_self_param_name(&signature, "Store"),
+        Some((1, "s".to_owned()))
+    );
+    let args = tokenize("&other, &s");
+    assert_eq!(
+        super::receiver_argument_binding_tokens(&args, 1),
+        Some(vec![Tok::Ident("s".to_owned())])
+    );
+    assert_ne!(
+        super::receiver_argument_binding_tokens(&args, 0),
+        Some(vec![Tok::Ident("s".to_owned())])
+    );
 }
 
 #[test]
