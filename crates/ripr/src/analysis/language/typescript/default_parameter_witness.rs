@@ -60,32 +60,13 @@ fn evaluable_return_expression(
 /// A witnessing summary line when value-aware evaluation shows the asserted
 /// literal tracks the changed default on an omitting call read under
 /// `default_applied`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "structurally distinct finding inputs; bundling them would allocate"
-)]
 pub(crate) fn ts_changed_default_value_witness(
     owner: &TypeScriptOwner,
-    line: usize,
-    line_text: &str,
-    old_line_text: &str,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
     binding: &super::unused_default_guard::ChangedDefaultBinding,
 ) -> Option<String> {
-    let source = owner.source_text.as_deref()?;
-    let changed = line.checked_sub(owner.start_line)?;
-    if super::unused_default_guard::changed_default_binding(
-        &owner.file,
-        source,
-        changed,
-        line_text,
-        old_line_text,
-    ) != Some(binding.clone())
-    {
-        return None;
-    }
     let return_expression = evaluable_return_expression(owner, workspace_root)?;
     let params = &owner.params;
     if params.len() != binding.old_defaults.len() || params.len() != binding.new_defaults.len() {

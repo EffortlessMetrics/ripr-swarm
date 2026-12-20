@@ -270,15 +270,6 @@ pub(crate) fn return_expression_numbers(
     .flatten()
 }
 
-/// `Some(true)` when, for the literal `arguments` bound to `params`, the old
-/// and new `return` expressions evaluate to different values and exactly one
-/// of them is the `expected` literal, so a strict equality assertion against
-/// `expected` passes on one version and fails on the other (#16325). Two
-/// zeros of opposite sign never count: a matcher that compares with `===`
-/// accepts both. `Some(false)` when the outcome is the same on both versions;
-/// `None` when any side is outside the supported subset.
-/// Materialize call arguments for evaluation: explicit arguments first, then
-/// each missing position from `defaults`.
 fn materialize_arguments(
     params: &[String],
     call_arguments: &[String],
@@ -290,7 +281,11 @@ fn materialize_arguments(
     let mut materialized = Vec::with_capacity(params.len());
     for (index, _param) in params.iter().enumerate() {
         if index < call_arguments.len() {
-            materialized.push(call_arguments[index].clone());
+            if call_arguments[index].trim() == "undefined" {
+                materialized.push(defaults.get(index)?.clone()?);
+            } else {
+                materialized.push(call_arguments[index].clone());
+            }
         } else {
             materialized.push(defaults.get(index)?.clone()?);
         }
@@ -383,6 +378,13 @@ fn literal_argument_lists_split_expected(
     .flatten()
 }
 
+/// `Some(true)` when, for the literal `arguments` bound to `params`, the old
+/// and new `return` expressions evaluate to different values and exactly one
+/// of them is the `expected` literal, so a strict equality assertion against
+/// `expected` passes on one version and fails on the other (#16325). Two
+/// zeros of opposite sign never count: a matcher that compares with `===`
+/// accepts both. `Some(false)` when the outcome is the same on both versions;
+/// `None` when any side is outside the supported subset.
 pub(crate) fn expected_literal_splits_versions(
     file: &Path,
     old_expression: &str,

@@ -12677,9 +12677,6 @@ fn classify_resolved_owner_once(
         && ts_default_applied(&post_ladder_context)
         && let Some(witness) = super::default_parameter_witness::ts_changed_default_value_witness(
             owner,
-            line,
-            line_text,
-            old,
             related_candidates,
             alias_map,
             workspace_root,
