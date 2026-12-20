@@ -838,23 +838,6 @@ fn collection_observer_confirms(
     ) && binding_reaches(test, assertion, receiver)
 }
 
-/// #19658 / #19093: whether `assertion` is the test's last oracle row.
-/// Matched by `(line, text)` so callers may pass a clone not borrowed from
-/// `test.assertions`. On the maximum line, only the last vector entry counts;
-/// earlier same-line rows are not last.
-fn oracle_fact_is_test_last_assertion(test: &TestSummary, assertion: &OracleFact) -> bool {
-    let Some(max_line) = test.assertions.iter().map(|row| row.line).max() else {
-        return false;
-    };
-    if assertion.line < max_line {
-        return false;
-    }
-    test.assertions
-        .iter()
-        .rfind(|row| row.line == max_line)
-        .is_some_and(|tail| tail.line == assertion.line && tail.text == assertion.text)
-}
-
 /// #19097: whether a side of a whole-collection comparison may have been
 /// written by the owner out of sight, so the comparison cannot tell the
 /// changed write apart: two equivalent owner-fed histories, a side built by
@@ -976,19 +959,14 @@ fn field_collection_compared_side_owner_dependent(
                 _ => None,
             }
             .filter(|(_, other)| !binding_read(other));
-            let is_last_assertion = oracle_fact_is_test_last_assertion(test, assertion);
-            if let Some((owner_operand, other)) = owner_other
-                && !independence.compared_operand_independent(other)
+            // #19093 / #19658: a `.len()` compare whose expected side reaches
+            // the owner through a helper, block or `if` is refused wherever it
+            // sits; the count read is not a rewrite, so a later pin that tells
+            // the versions apart keeps its own credit.
+            if owner_other
+                .is_some_and(|(_, other)| !independence.compared_operand_independent(other))
             {
-                // #19093 / #19658: a `.len()` compare whose expected side
-                // reaches the owner through a helper, block or `if` is refused
-                // only on the test's last assertion; a later pin may still earn
-                // credit when it tells the versions apart.
-                let count_owner =
-                    super::propagation_witness::reads_only_count(owner_operand.trim());
-                if !count_owner || is_last_assertion {
-                    return true;
-                }
+                return true;
             }
         }
         if reads
@@ -1047,15 +1025,11 @@ fn field_collection_wrapped_side_owner_dependent(
     }) else {
         return false;
     };
-    // The wrapped operands sit between the owner call and any later
-    // assertion, where `owner_call_reaches_read_unrewritten` reads them as a
-    // possible rewrite of the binding. A later pin that does tell the
-    // versions apart then earns nothing on its own, so withholding this
-    // assertion would lower a test that notices the change. Only the test's
-    // last assertion is withheld.
-    if !oracle_fact_is_test_last_assertion(test, assertion) {
-        return false;
-    }
+    // #19658: the wrapped operands may sit between the owner call and a later
+    // assertion. `owner_call_reaches_read_unrewritten` reads them as reads
+    // (a formatting-macro argument, `.as_slice()`, a literal index), so a
+    // later pin that tells the versions apart keeps its own credit, and this
+    // assertion is withheld wherever it sits in the test.
     // A module-qualified call (`other::make_bag(20)`) may name another
     // function than the same-named helper that runs the owner; ripr cannot
     // show which, so the plain verdict stands.
@@ -3112,6 +3086,9 @@ fn only_field_reads_between(
         if rest.starts_with(ident) {
             return false;
         }
+        // #19658: a literal index (`binding.path[0]`) is judged like the
+        // bare field: what follows it decides whether it is a read.
+        let rest = literal_index_rest(rest).unwrap_or(rest);
         match rest.strip_prefix('.') {
             Some(method) => [
                 "len(",
@@ -3121,6 +3098,7 @@ fn only_field_reads_between(
                 "last(",
                 "get(",
                 "contains(",
+                "as_slice(",
             ]
             .iter()
             .any(|read| method.starts_with(read)),
@@ -3140,6 +3118,9 @@ fn only_field_reads_between(
                         name.starts_with("assert") || name.starts_with("debug_assert")
                     })
                 });
+                // #19658: a later argument of a formatting or assertion
+                // macro (`format!("{:?}", o.log)`) is taken by reference.
+                let macro_argument = pre.ends_with(',') && read_only_macro_argument(pre);
                 let compared = next.starts_with("==")
                     || next.starts_with("!=")
                     || ((next.starts_with('<') || next.starts_with('>'))
@@ -3151,11 +3132,72 @@ fn only_field_reads_between(
                     && !pre.ends_with("&mut")
                     && ((next.starts_with(';') && !pre.ends_with('='))
                         || compared
-                        || ((shared_borrow || assert_argument)
-                            && [",", ")", "}"].iter().any(|ok| next.starts_with(ok))))
+                        || ((shared_borrow || assert_argument || macro_argument)
+                            && [",", ")", "}", "]"].iter().any(|ok| next.starts_with(ok))))
             }
         }
     })
+}
+
+/// What follows a literal index `[N]` at the start of `rest`, if `rest`
+/// starts with one (`[0]`, `[ 12 ]`).
+fn literal_index_rest(rest: &str) -> Option<&str> {
+    let inner = rest.strip_prefix('[')?;
+    let close = inner.find(']')?;
+    let index = inner[..close].trim();
+    (!index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| &inner[close + 1..])
+}
+
+/// The macros whose later arguments (after the first comma) are only read:
+/// formatting macros take their arguments by reference, and so do the
+/// assertion macros. `write!`/`writeln!` take a place first, which is not a
+/// later argument.
+const READ_ONLY_ARGUMENT_MACROS: &[&str] = &[
+    "format",
+    "format_args",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "write",
+    "writeln",
+    "panic",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+];
+
+/// Whether the masked code `before`, which ends with the comma before an
+/// operand, leaves that operand as a top-level argument of a macro in
+/// [`READ_ONLY_ARGUMENT_MACROS`] (`format!("{:?}", ` before `o.log`).
+fn read_only_macro_argument(before: &str) -> bool {
+    let mut depth = 0usize;
+    for (at, ch) in before.char_indices().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' => {
+                if depth > 0 {
+                    depth -= 1;
+                    continue;
+                }
+                let Some(name) = before[..at].trim_end().strip_suffix('!') else {
+                    return false;
+                };
+                let name = name
+                    .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .next()
+                    .unwrap_or("");
+                return READ_ONLY_ARGUMENT_MACROS.contains(&name);
+            }
+            ';' if depth == 0 => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// RIPR-SPEC-0228 keyed reads: whether `assertion` reads back the entry the
