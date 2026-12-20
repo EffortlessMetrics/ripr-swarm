@@ -2185,6 +2185,12 @@ fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
     finding.class == ExposureClass::StaticUnknown
         && finding.related_tests.is_empty()
         && finding.static_limit_kind.is_none()
+        // #18829: a helper-name clash already names its reason and its
+        // definition sites, and a name-only walk cannot tell the same-named
+        // functions apart, so that finding keeps its own next step.
+        && !finding
+            .stop_reasons
+            .contains(&StopReason::HelperIdentityUnresolved)
 }
 
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
