@@ -1152,9 +1152,19 @@ fn classify_change_for_owner_inner<'a>(
     // A changed `self.<field>` store whose field no `return`/`yield` that can
     // follow it reads cannot reach the returned value, so a bound-receiver
     // assertion on the result observes nothing of it (#19409).
-    let unreturned_field_store = owner_source.is_some_and(|source| {
-        super::bound_receiver_guard::unreturned_field_store(source, owner, line, line_text)
+    let field_store_carry = owner_source.map_or_else(Default::default, |source| {
+        super::bound_receiver_guard::field_store_carry(source, owner, line, line_text)
     });
+    let unreturned_field_store = matches!(
+        field_store_carry,
+        super::bound_receiver_guard::FieldStoreCarry::Unreturned
+    );
+    // Only a returned `self` carries the stored fields: a bound-receiver
+    // assertion must read one of them (#19495 item 2).
+    let self_returned_fields: &[String] = match &field_store_carry {
+        super::bound_receiver_guard::FieldStoreCarry::SelfOnly(fields) => fields,
+        _ => &[],
+    };
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -1178,6 +1188,7 @@ fn classify_change_for_owner_inner<'a>(
             module_globals: &module_globals,
             feeds_return,
             unreturned_field_store,
+            self_returned_fields,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -2942,6 +2953,31 @@ fn classify_change_for_owner_inner<'a>(
             }],
         )
     };
+    let missing_branch = if class == ExposureClass::WeaklyExposed
+        && static_limit.is_none()
+        && let Some(old) = old_line_text
+        && (family == ProbeFamily::ErrorPath
+            || (family == ProbeFamily::ReturnValue && call_variant_downgraded))
+    {
+        owner_source.and_then(|source| {
+            guard_activation::missing_branch_input(
+                owner,
+                source,
+                line,
+                (old, line_text),
+                call_variant_gap
+                    .as_ref()
+                    .filter(|_| call_variant_downgraded),
+                &related_candidates,
+                (owners, all_tests),
+            )
+        })
+    } else {
+        None
+    };
+    if let Some(branch) = &missing_branch {
+        missing = vec![branch.reason.clone()];
+    }
     if let Some(limit) = &static_limit {
         missing.push(limit.missing.clone());
     }
@@ -2996,6 +3032,7 @@ fn classify_change_for_owner_inner<'a>(
                 module_globals: &module_globals,
                 feeds_return,
                 unreturned_field_store,
+                self_returned_fields,
             },
         );
         let reason = strength_only.alignment_reason;
@@ -3124,7 +3161,8 @@ fn classify_change_for_owner_inner<'a>(
     let infect = StageEvidence::new(
         if static_limit.is_some() || matches!(class, ExposureClass::InfectionUnknown) {
             StageState::Unknown
-        } else if boundary_downgraded
+        } else if missing_branch.is_some()
+            || boundary_downgraded
             || connective_downgraded
             || call_variant_downgraded
             || term_downgraded
@@ -3143,6 +3181,8 @@ fn classify_change_for_owner_inner<'a>(
                 "Static limit `{}` prevents a safe Python infection claim.",
                 limit.kind.as_str()
             )
+        } else if let Some(branch) = &missing_branch {
+            branch.reason.clone()
         } else if matches!(class, ExposureClass::InfectionUnknown) {
             "Static evidence cannot determine whether the loop comparison reached its changed equality boundary.".to_string()
         } else if boundary_downgraded {
@@ -3248,7 +3288,26 @@ fn classify_change_for_owner_inner<'a>(
         && !imported_literal_gap
         && uncredited_boundary_assertion.is_none()
     {
-        if let Some(reading) = module_read {
+        if let Some(branch) = &missing_branch {
+            let mut facts = vec![MissingDiscriminatorFact {
+                value: branch.input.clone(),
+                reason: branch.reason.clone(),
+                flow_sink: flow_sink.clone(),
+                shape: DiscriminatorShape::Other,
+                drafted_boundary: None,
+            }];
+            if family == ProbeFamily::ErrorPath {
+                facts.extend(python_missing_discriminators(
+                    &family,
+                    line,
+                    line_text,
+                    old_line_text,
+                    owner,
+                    flow_sink.as_ref(),
+                ));
+            }
+            facts
+        } else if let Some(reading) = module_read {
             vec![MissingDiscriminatorFact {
                 value: format!("{} == {}", reading.call, reading.new),
                 reason: format!(
@@ -3561,7 +3620,20 @@ fn classify_change_for_owner_inner<'a>(
     // Only explain the producer decision that actually capped this finding.
     let unplaced_operand = boundary_downgraded
         && boundary_gap.is_some_and(|gap| gap.activation == BoundaryActivation::UnplacedOperand);
-    let recommended = if unplaced_operand {
+    let recommended = if let Some(branch) = &missing_branch {
+        let assertion = if family == ProbeFamily::ErrorPath {
+            missing_discriminators.get(1).map_or_else(
+                || "check the raised exception".to_string(),
+                |fact| format!("check that it {}", fact.value),
+            )
+        } else {
+            "check the returned fallback value".to_string()
+        };
+        Some(format!(
+            "Add a test case that calls `{}` with {} and {assertion}.",
+            owner.name, branch.input
+        ))
+    } else if unplaced_operand {
         Some(format!(
             "Inspect the related test inputs to `{}` and run the focused test to check whether it distinguishes this boundary change.",
             owner.name
@@ -3580,7 +3652,8 @@ fn classify_change_for_owner_inner<'a>(
     // because static evidence cannot tie that test's assertion to the owner.
     let recommended = match (&class, missing_discriminators.first(), &boundary) {
         (ExposureClass::WeaklyExposed, Some(missing), Some(evidence))
-            if matches!(evidence.activation, BoundaryActivation::Observed)
+            if missing_branch.is_none()
+                && matches!(evidence.activation, BoundaryActivation::Observed)
                 && evidence.discriminator.as_deref() == Some(missing.value.as_str()) =>
         {
             Some(format!(
@@ -3595,7 +3668,7 @@ fn classify_change_for_owner_inner<'a>(
     // the family, so a finding with one keeps the analysis family: a message
     // pin never reads as an "exact return-value assertion".
     let presentation_allowed = missing_discriminators.is_empty();
-    let repair_placement = (!unproven_list_equality
+    let mut repair_placement = (!unproven_list_equality
         && !imported_literal_gap
         && uncredited_boundary_assertion.is_none())
     .then(|| {
@@ -3611,6 +3684,11 @@ fn classify_change_for_owner_inner<'a>(
         )
     })
     .flatten();
+    if missing_branch.is_some()
+        && let Some(placement) = &mut repair_placement
+    {
+        placement.location_reason = "add the missing input case to the related test";
+    }
     // #19498: the selected test already holds an assertion, but an early exit
     // it always takes stands before it. Strengthening that assertion in place
     // changes nothing; name the exit instead. Wording only: the class and the
@@ -3621,7 +3699,9 @@ fn classify_change_for_owner_inner<'a>(
             .and_then(|placement| placement.suggested_test_early_exit.as_ref()),
         missing_discriminators.first(),
     ) {
-        (Some(exit), Some(missing)) => Some(format!(
+        // A finding whose related calls never enter the changed branch keeps
+        // the missing-input step: running the assertion would still miss it.
+        (Some(exit), Some(missing)) if missing_branch.is_none() => Some(format!(
             "Python preview: the related test always leaves early at {exit}, so its assertions after that line never run; change that condition or remove the exit, or assert before it, so a check of `{}` runs.",
             missing.value
         )),
@@ -3657,6 +3737,20 @@ fn classify_change_for_owner_inner<'a>(
         *cap = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
     }
 
+    // The general preview cap reads the family-selected assertion. Here
+    // the observed inputs already establish which earlier stage is missing.
+    if missing_branch.is_some() {
+        use crate::domain::ConfidenceCap;
+        for cap in &mut confidence_basis {
+            if matches!(
+                cap,
+                ConfidenceCap::OracleBelowStrong | ConfidenceCap::ObservationNotConfirmed
+            ) {
+                *cap = ConfidenceCap::BoundaryInputNotMatched;
+            }
+        }
+    }
+
     let mut evidence = vec![
         format!("owner: {}", owner.qualified_name),
         format!("owner_kind: {}", owner.kind_label()),
@@ -3690,6 +3784,9 @@ fn classify_change_for_owner_inner<'a>(
             "boundary_activation_unresolved: {}",
             unresolved.reason
         ));
+    }
+    if let Some(branch) = &missing_branch {
+        evidence.push(format!("missing_activation_input: {}", branch.input));
     }
     if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
         evidence.push(format!(
@@ -3769,6 +3866,7 @@ fn classify_change_for_owner_inner<'a>(
             module_globals: &module_globals,
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,
+            self_returned_fields,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

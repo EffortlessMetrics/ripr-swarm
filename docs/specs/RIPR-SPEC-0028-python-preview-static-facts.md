@@ -963,7 +963,11 @@ the weak `run_module_as_main` relation on the resolved module's final
 `__name__ == "__main__"` guard and its sole direct call. The reader admits
 a direct test statement and the standard stdout-capture witness. The relation
 supplies reach only. An ordinary import, unresolved runner, dynamic module or
-other run name supplies no such relation (#17248).
+other run name supplies no such relation (#17248). Module docstrings and other
+standalone string-literal statements before the entry guard do not count as
+header effects, and the literal module name resolves through the same admitted
+import-root spellings as other Python identity (`probe.entry` under a `src/`
+layout, not only at the repository root) (#19518).
 
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it
@@ -1898,8 +1902,9 @@ implicit dunder such as `__bool__`, a construct-call `Owner()(...)`); an
 operand the owner rebinds keeps the same limitation. A constructor dunder
 (`__init__`, `__post_init__`) whose strong related tests build its class is
 not such a case: when the constructor rows cannot read what those builds
-pass (a base class other than `object` or an empty class of the module, a
-body that replaces the input, a factory, subclass or setup-side build), the
+pass (a base class other than `object` or a class of the module holding
+only undecorated, non-dunder methods with no defaults or computed
+annotations that nothing else in the module spells, a body that replaces the input, a factory, subclass or setup-side build), the
 finding fails closed the same way and says the inputs of those builds could
 not be read (#19864; before, it kept the oracle verdict, and a test whose
 inputs never reached the boundary read `exposed`). One rebinding is read
@@ -2747,8 +2752,9 @@ local name; and no top-level `def` or `class` of the caller's file may share
 it. A module-level assignment, or a second import inside a `try`/`if` block,
 that rebinds a name a top-level import already binds is not seen, so that
 top-level binding can still make an edge; that only moves `no_static_path` to
-`static_unknown`. A binding that exists only inside a function or a `try`/`if`
-block makes no edge. A star import, a parameter or
+`static_unknown`. A binding that exists only inside a module-level `try`/`if`
+block makes no edge; one inside the calling function's own body is read as
+below (#19926). A star import, a parameter or
 local rebinding, a binding passed as a value rather than called, and a
 same-named function of another module make no edge. When more than 32
 top-level functions of other modules call the helper, none of them is followed; with no
@@ -2769,6 +2775,24 @@ statement may rebind; a longer dotted receiver (`pkg.matrix.helper(`) makes
 no edge. The calls are a persisted per-file fact.
 Pinned by `python_module_qualified_helper_caller` and
 `python_module_qualified_helper_param_receiver`.
+
+An import in the calling function's own body is an edge too (#19926). When a
+top-level function of another module binds the helper with `from <helper
+module> import <name>` (aliased or not) in its own scope, including inside an
+`if`, `try`, `with`, `match` or loop block of that scope, and calls that local bare in
+its own scope or in a scope nested in it (`cached` importing `_wrapper` and
+calling it from its inner `decorator`), the first hop enters as for a
+module-level import and the finding reads the same `static_unknown`. The
+import's module must be the helper's module under the same provenance rules.
+The local must be bound exactly once in that scope, by that import; it must
+not be a parameter of the function (`*args` and `**kwargs` included), be
+declared `global`, or be bound in any nested scope (a parameter or type
+parameter of a nested `def`, `class` or `lambda`, a nested function or class
+local, a `nonlocal`, a comprehension target). An import inside a nested scope only, a
+call in the function's own decorators or parameter defaults, a routed
+handler, and a method make no edge. Module-level bindings of the same name do
+not matter, because the local shadows them. Pinned by
+`python_helper_imported_in_caller_body`.
 
 ## Bracketed String Argument Amendment (2026-11-16, #13875)
 
@@ -3548,3 +3572,16 @@ shadowing reader, a rebound table and a method reader keep their earlier
 result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
 "no related test reaches this change" though `pluralize` is called by ten
 tests and the mutant fails one.
+
+## Missing branch input guidance (#10705)
+
+When every readable related call to a Python function skips a direct parameter-to-literal
+equality guard around an edited exception message, the finding identifies the guard as the missing
+input. For a returned numeric fallback such as `value or 20`, the finding
+names a falsey input when all observed values are truthy. The explanation,
+first missing discriminator and repair recommendation agree on the missed
+input. The exception repair also retains its exception type and message check.
+
+The diagnosis requires direct, enumerable calls. A call that enters the
+branch, an unreadable argument or unresolved indirect reach withholds it.
+Assertion strength and the suggested test location keep their existing rules.

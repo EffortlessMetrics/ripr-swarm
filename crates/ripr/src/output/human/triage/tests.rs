@@ -2697,6 +2697,19 @@ fn hidden_bullets_stay_unlabeled_when_the_set_is_single_category() {
 }
 
 #[test]
+fn python_no_card_generic_reason_distinguishes_named_and_empty_missing() {
+    let named = vec!["Add an assertion on the changed owner's output.".to_string()];
+    assert_eq!(
+        python_no_card_generic_reason(&named),
+        "static evidence names the missing check but not enough to build a card from it"
+    );
+    assert_eq!(
+        python_no_card_generic_reason(&[]),
+        "static evidence names no concrete missing check"
+    );
+}
+
+#[test]
 fn multi_comparison_predicate_names_the_condition_and_boundary_rows() {
     // #13790: the Missing check names a several-comparison predicate.
     let missing = ["A strong Python oracle reaches `discount`, but static evidence does not place a related test input at the changed predicate boundary. The changed predicate `rate < 0 or rate >= 1` holds 2 relational comparisons; static evidence cannot establish which boundary a related test call pins.".to_string()];

@@ -618,7 +618,7 @@ const HOLE: char = '\u{E000}';
 /// interpolated value; `holes` names each value and how it is formatted, so
 /// two messages share their values only when `holes` is equal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Message {
+pub(super) struct Message {
     text: String,
     holes: Vec<String>,
 }
@@ -838,7 +838,7 @@ fn shown_message(text: &str) -> String {
 
 /// The exception expression text and the message of a line that is exactly
 /// `raise Exc(<message>)`.
-fn single_raise_message(line: &str) -> Option<(String, Message)> {
+pub(super) fn single_raise_message(line: &str) -> Option<(String, Message)> {
     match single_raise_argument(line)? {
         (exception, RaiseArgument::Literal(message)) => Some((exception, message)),
         _ => None,

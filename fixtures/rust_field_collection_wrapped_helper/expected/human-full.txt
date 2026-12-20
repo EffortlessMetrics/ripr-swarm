@@ -42,7 +42,7 @@ Evidence
   - related test tests/api.rs:59 compares_a_qualified_ok_around_a_helper_result uses strong exact value oracle: assert_eq!(c.items, Result::<_, ()>::Ok(make_bag(20)).unwrap().items);
   - related test tests/api.rs:4 compares_a_struct_literal_wrapping_a_helper_field uses strong whole object equality oracle: assert_eq!(c.items, Bag { items: make_bag(20).items }.items);
   - related test tests/api.rs:52 compares_an_ok_turbofish_around_a_helper_result uses strong exact value oracle: assert_eq!(c.items, Ok::<_, ()>(make_bag(20)).unwrap().items);
-  - related tests (showing 5 of 13; more in --format json)
+  - related tests (showing 5 of 16; more in --format json)
   - source function argument value x = 20 at line 6
   - source assertion argument value 20 at line 7
   - source function argument value x = 20 at line 13
@@ -51,7 +51,7 @@ Evidence
   - source function argument value x = 20 at line 20
   - source assertion argument value "{:?}" at line 21
   - source assertion argument value 20 at line 21
-  - source values (showing 8 of 33 read from related tests; --format json keeps a ranked 32)
+  - source values (showing 8 of 39 read from related tests; --format json keeps a ranked 32)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_field_collection_wrapped_helper/input --diff <cwd>/fixtures/rust_field_collection_wrapped_helper/diff.patch --mode fast probe:src_lib.rs:call_deletion:e7829156
@@ -86,7 +86,7 @@ Evidence
   - related test tests/api.rs:59 compares_a_qualified_ok_around_a_helper_result uses strong exact value oracle: assert_eq!(c.items, Result::<_, ()>::Ok(make_bag(20)).unwrap().items); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/api.rs:4 compares_a_struct_literal_wrapping_a_helper_field uses strong whole object equality oracle: assert_eq!(c.items, Bag { items: make_bag(20).items }.items); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/api.rs:52 compares_an_ok_turbofish_around_a_helper_result uses strong exact value oracle: assert_eq!(c.items, Ok::<_, ()>(make_bag(20)).unwrap().items); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  - related tests (showing 5 of 13; more in --format json)
+  - related tests (showing 5 of 16; more in --format json)
   - source function argument value x = 20 at line 6
   - source assertion argument value 20 at line 7
   - source function argument value x = 20 at line 13
@@ -95,7 +95,7 @@ Evidence
   - source function argument value x = 20 at line 20
   - source assertion argument value "{:?}" at line 21
   - source assertion argument value 20 at line 21
-  - source values (showing 8 of 33 read from related tests; --format json keeps a ranked 32)
+  - source values (showing 8 of 39 read from related tests; --format json keeps a ranked 32)
 
 Weakness
   - No strong discriminator was detected

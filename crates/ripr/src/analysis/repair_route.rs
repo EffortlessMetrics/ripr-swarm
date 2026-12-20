@@ -143,6 +143,37 @@ pub(crate) fn humanize_evidence(evidence: &str) -> String {
     }
 }
 
+/// The first entry of a route's missing evidence that [`humanize_evidence`]
+/// puts in plain words and that reads as a thing the route "still needs"
+/// (#19156). Internal codes it passes through unchanged (the safe test
+/// target, a blocked proposal) name where a test could go, not what it must
+/// check, and the opaque stage and the collection-contents check are whole
+/// sentences of their own, so none of those is returned. `None` means the
+/// readiness names no check a reader could act on.
+///
+/// A missing activation stage comes first wherever it sits: a test that calls
+/// the owner without reaching the change (every call misses a guard) needs a
+/// reaching input before any assertion about those calls can tell the change
+/// apart, and the grip-class ceiling appends the stage after the
+/// discriminator.
+pub(crate) fn first_plain_missing_check(missing_evidence: &[String]) -> Option<String> {
+    if let Some(activation) = missing_evidence
+        .iter()
+        .find(|evidence| evidence.as_str() == "incomplete evidence stage: activation")
+    {
+        return Some(humanize_evidence(activation));
+    }
+    missing_evidence.iter().find_map(|evidence| {
+        if evidence == COLLECTION_CONTENTS_CHECK_EVIDENCE
+            || evidence == "incomplete evidence stage: opaque"
+        {
+            return None;
+        }
+        let plain = humanize_evidence(evidence);
+        (plain != *evidence).then_some(plain)
+    })
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RepairRouteState {

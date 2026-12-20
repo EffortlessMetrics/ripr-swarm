@@ -356,7 +356,9 @@ fn gap_decision_ledger_json_conforms_to_the_published_schema() -> Result<(), Str
         "check_receipt_command": true,
         "check_package_root": true,
         "check_provenance": true,
-        "verify_cwd": true,
+        // Windows keeps a nested Python project's verify route at the root
+        // (no `verify_cwd`; #14230, #16425), so the field is Unix-only.
+        "verify_cwd": !cfg!(windows),
         "coverage": "repo_exposure_complete_run",
         "exposure_command_specs": true,
         "round_trip_records": true,

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A first `ripr check` in a Cargo project with `RIPR_CACHE_DIR` pointing inside the repository again names the relocated cache base in the `.gitignore` hint when that base is not covered, without repeating advice for the default `target/ripr` tree on a first run ([#12100](https://github.com/EffortlessMetrics/ripr-swarm/issues/12100)). Multi-layer relocated cache hints now emit one Git-ignorable pattern per line instead of comma-joining them.
