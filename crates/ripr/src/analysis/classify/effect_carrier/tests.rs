@@ -1026,6 +1026,14 @@ fn utf8_source_byte_offsets_align_with_token_starts() {
 }
 
 #[test]
+fn stray_closing_brace_does_not_treat_binding_in_scope() {
+    let source = "let x = 1; } assert!(x == 0);\n";
+    let body = TestBody::from_source(source);
+    let vis = Some(body.byte_offset_for_line(0, 1));
+    assert!(body.single_let_initializer_at("x", vis).is_none());
+}
+
+#[test]
 fn crlf_source_byte_offsets_align_with_token_starts() {
     let source = "let x = 1;\r\n// note\r\nlet y = 2;\r\n";
     let body = TestBody::from_source(source);

@@ -244,7 +244,10 @@ fn binding_in_scope(body: &[Tok], site: &BindingSite, vis_token: usize) -> bool 
         match token {
             Tok::Punct('{') => depth += 1,
             Tok::Punct('}') => {
-                depth -= 1;
+                match depth.checked_sub(1) {
+                    Some(next) => depth = next,
+                    None => return false,
+                }
                 if depth < let_depth {
                     return false;
                 }
