@@ -178,6 +178,15 @@ pub(in crate::analysis) fn removed_exit_guard(
     {
         return None;
     }
+    // A function named `Err` or `Ok` anywhere in the workspace may shadow the
+    // prelude constructor the pin spells, so the pin is not read.
+    if index
+        .functions()
+        .iter()
+        .any(|function| matches!(function.name.as_str(), "Err" | "Ok" | "r#Err" | "r#Ok"))
+    {
+        return None;
+    }
     if !removed_exit_variants_declared(probe, owner, old_line, index) {
         return None;
     }

@@ -1192,6 +1192,7 @@ fn issue_18663_any_other_statement_in_the_test_withholds_the_removed_pin() -> Re
         "assert_eq!(1, 2);\n    assert!(matches!(pay(0), Err(PayError::Code(_))))",
         "assert_eq!(pay(0), Err(PayError::Code(8)));\n    panic!(\"x\")",
         "pay(0).unwrap();\n    assert_eq!(pay(0), Err(PayError::Code(8)))",
+        "assert_matches!(pay(0), Err(PayError::Code(8)))",
         "assert!(matches!(pay(0), Err(PayError::Code(_))));\n    let v: Vec<u8> = Vec::new();\n    let _ = v[std::hint::black_box(7)]",
     ] {
         let (class, oracles, exposed) = swap_reading(

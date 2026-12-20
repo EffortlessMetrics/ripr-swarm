@@ -367,7 +367,7 @@ sibling pin. It now reads like a pin of the new variant when all of these hold:
 - the owner is a free or inherent function whose name
   no other indexed function shares, in a workspace the index read completely;
 - every owner call in the pinning test is a readable direct call whose integer
-  literal (or once-bound integer `let`) argument makes the guard true: with
+  literal argument makes the guard true: with
   the guard as the owner's first statement, such an input runs the changed
   line first and returns its value, so the pin that passes on the old owner
   (`Err(PayError::Other)`) fails on the new one (`Err(PayError::Code(8))`);
@@ -384,9 +384,10 @@ sibling pin. It now reads like a pin of the new variant when all of these hold:
   for a removed `Code(8)`). A different value, a name or an expression may
   fail on the old exit too and is not read, and neither is a payload that
   holds a string, a char or a comment;
-- the test's body is exactly that one assertion statement and nothing else,
-  since any other statement (a second assertion, a `panic!`, an `unwrap()`, a
-  helper call) may fail on the old owner too.
+- the test's body is exactly that one `assert!` or `assert_eq!` statement and
+  nothing else, since any other statement (a second assertion, a `panic!`, an
+  `unwrap()`, a helper call) may fail on the old owner too, and no indexed
+  function is named `Err` or `Ok`.
 
 Known limits, each needing a test that already fails on the old owner or an
 equality the diff itself rewrites: a guard bound read from a `const` that the

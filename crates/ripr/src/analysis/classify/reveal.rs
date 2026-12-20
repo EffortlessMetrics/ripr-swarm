@@ -5997,14 +5997,11 @@ fn test_holds_one_assertion(test: &TestSummary) -> bool {
     let Some(open) = rest.find('(') else {
         return false;
     };
-    let name_is_macro = rest.get(..open).is_some_and(|name| {
-        name.trim_end().ends_with('!')
-            && name
-                .trim_end()
-                .trim_end_matches('!')
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    });
+    // Only the two std macros: any other `assert..!` name (`assert_matches!`,
+    // a helper macro) may be defined by the test file or the crate.
+    let name_is_macro = rest
+        .get(..open)
+        .is_some_and(|name| matches!(name, "!" | "_eq!"));
     if !name_is_macro {
         return false;
     }
