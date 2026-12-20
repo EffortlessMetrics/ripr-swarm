@@ -48,12 +48,12 @@ use value_contradiction::{
 };
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
-    ReceiverDiscriminants, ReceiverReadings, change_is_invisible_at_receiver,
-    change_is_invisible_to_every_assertion, change_is_invisible_with_module_constants,
-    every_call_zeroes_a_factor_of_the_product, every_owner_call_separates, fold_owner_body_at,
-    owner_change_visibility, owner_change_visibility_at_receiver, range_change_visibility,
-    reached_tail_pin_operands, return_seam_tail_reached_by_call, skipped_branch_change,
-    tuple_branch_reached,
+    ReceiverDiscriminants, ReceiverReadings, asserted_operand_collapses_change,
+    change_is_invisible_at_receiver, change_is_invisible_to_every_assertion,
+    change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
+    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
+    owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
+    return_seam_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 
@@ -6154,91 +6154,7 @@ fn boundary_oracle_paired(
             &|test, oracle| syntax.helper_loan(test, oracle, index),
             None,
             index,
-        ) || (activation.unresolved_boundary.is_none()
-            && activation.activation.missing_discriminators.is_empty()
-            && test.assertions.iter().any(|oracle| {
-                // Test-local assertion transfer has already checked callback
-                // execution. Keep its credit when the call result is passed
-                // to the helper that supplied this test's exact assertion.
-                !(test.start_line..=test.end_line).contains(&oracle.line)
-                    && super::classify::assertion_is_discriminating(oracle)
-                    && admitted(test, oracle)
-                    && rust_index::find_owner_function(index, &test.file, oracle.line).is_some_and(
-                        |helper| {
-                            super::classify::test_helper_call_arguments(test, &helper.name, index)
-                                .into_iter()
-                                .any(|(call, arguments)| {
-                                    compared_helper_arguments(helper, oracle, &arguments).any(
-                                        |arg| {
-                                            super::classify::helper_argument_is_boundary_call(
-                                                &probe,
-                                                owner,
-                                                test,
-                                                arg,
-                                                &call,
-                                                &activation.activation,
-                                                index,
-                                            )
-                                        },
-                                    )
-                                })
-                        },
-                    )
-            }))
-    })
-}
-
-/// Project this exact helper assertion back to the argument it reads. The
-/// helper body is the equality alone, optionally preceded by a single
-/// binding of a callback's result. Neither a discarded argument nor an
-/// oracle comparing two copies of the same value establishes a pairing.
-fn compared_helper_arguments<'a>(
-    helper: &FunctionSummary,
-    oracle: &OracleFact,
-    arguments: &'a [String],
-) -> impl Iterator<Item = &'a str> {
-    let parameters = whole_signature_parameters(helper);
-    let operands = super::classify::assertion_comparison_operands(&oracle.text);
-    let body = helper
-        .body
-        .split_once('{')
-        .and_then(|(_, body)| body.trim_end().strip_suffix('}'));
-    let equality = oracle.text.trim().trim_end_matches(';').trim();
-    let prefix = body.and_then(|body| {
-        body.trim()
-            .trim_end_matches(';')
-            .trim_end()
-            .strip_suffix(equality)
-    });
-    let pair = operands.zip(prefix).filter(|(operands, _)| {
-        equality.starts_with("assert_eq!") && operands[0].trim() != operands[1].trim()
-    });
-    [0, 1].into_iter().filter_map(move |side| {
-        let (operands, prefix) = pair?;
-        let position = |name: &str| parameters.iter().position(|param| param == name.trim());
-        let expected = operands[1 - side].trim();
-        let expected = position(expected)
-            .and_then(|at| arguments.get(at))
-            .map_or(expected, String::as_str);
-        if !matches!(expected.trim(), "true" | "false") && !is_plain_literal_pattern(expected) {
-            return None;
-        }
-        let subject = operands[side].trim();
-        let prefix = prefix.trim();
-        if prefix.is_empty() {
-            let actual = arguments.get(position(subject)?)?.trim();
-            return (!actual.starts_with("||")).then_some(actual);
-        }
-        let (binding, value) = prefix
-            .strip_prefix("let ")?
-            .strip_suffix(';')?
-            .split_once('=')?;
-        if binding.trim() != subject {
-            return None;
-        }
-        let callback = value.trim().strip_suffix("()")?.trim();
-        let actual = arguments.get(position(callback)?)?.trim();
-        actual.starts_with("||").then_some(actual)
+        )
     })
 }
 
