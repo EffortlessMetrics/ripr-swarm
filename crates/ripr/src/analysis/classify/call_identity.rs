@@ -2236,7 +2236,7 @@ pub(super) fn has_path_attribute(source: &str) -> bool {
             match byte {
                 b'[' => depth += 1,
                 b']' => {
-                    depth -= 1;
+                    depth = depth.saturating_sub(1);
                     if depth == 0 {
                         close = Some(open + offset);
                         break;
@@ -4497,10 +4497,14 @@ fn test_name_scopes(index: &RustIndex, test: &TestSummary) -> Option<Arc<NameSco
 /// evidence only: it substitutes the alias by its import path and asks the
 /// reader that settles the spelled path ([`anchored_rest`] against
 /// [`module_path_of`]), so an alias is credited exactly when the spelling
-/// would be. It is read for an inherent associated function that takes no
-/// `self`. A test that also calls the name any other way (a bare call, a
+/// would be. It is read for a plain `pub` inherent associated function that
+/// takes no `self` (a private or restricted one may be invisible at the
+/// call, where a trait's same-named function wins) in an `impl` that names
+/// its type without a path (`impl crate::model::C` sits away from its type's
+/// module). A test that also calls the name any other way (a bare call, a
 /// method call, another path) is not read: that call may be the one an
-/// assertion pins.
+/// assertion pins, nor is one whose macro arguments hold a `use` or an item
+/// keyword, which may rebind the alias out of the scope reader's sight.
 ///
 /// The alias must be bound once in the scopes around the test and by nothing
 /// else ([`unambiguous_type_aliases`]: a second binding, a local item,
@@ -4515,19 +4519,36 @@ pub(in crate::analysis) fn renamed_type_call_names_owner(
     owner: &FunctionSummary,
     test: &TestSummary,
 ) -> bool {
-    if !matches!(owner.item.container, FunctionContainer::Inherent { .. })
-        || owner.item.has_self_param
-    {
+    let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
+        return false;
+    };
+    // An impl that names its type by a path (`impl crate::model::C` in
+    // `api`) does not sit in its type's module, so the module of the impl
+    // is not the module a spelled path settles on (#19762 review).
+    if owner.item.has_self_param || self_ty.split('<').next().is_none_or(|ty| ty.contains("::")) {
         return false;
     }
     let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
         return false;
     };
+    // A private or restricted owner may be invisible at the call, where a
+    // trait's same-named function in scope then wins (#19762 review).
+    if !super::transitive_reach::indexed_declaration(index, owner).is_some_and(|declaration| {
+        use ra_ap_syntax::{AstNode, ast::HasVisibility};
+        declaration
+            .visibility()
+            .is_some_and(|visibility| visibility.syntax().text() == "pub")
+    }) {
+        return false;
+    }
     let Some(facts) = index.files().get(&test.file) else {
         return false;
     };
     let source: &str = &facts.source;
-    if source_may_splice_items(source, true)
+    // The scopes do not see into a macro's tokens, where a block may
+    // import or declare the alias anew (#19762 review).
+    if macro_tokens_declare_items(&test.body)
+        || source_may_splice_items(source, true)
         || has_path_attribute(source)
         || package_remaps_owner_module_paths(index, owner)
     {
@@ -4611,6 +4632,60 @@ pub(in crate::analysis) fn renamed_type_call_names_owner(
         .collect();
     used.iter()
         .all(|alias| settled.iter().any(|name| name == alias))
+}
+
+/// Whether a macro invocation in `body` holds a `use` or an item keyword
+/// among its tokens: a block in a macro argument may bind a name there that
+/// no scope reader sees. Comments and strings are masked first.
+fn macro_tokens_declare_items(body: &str) -> bool {
+    const ITEM_WORDS: [&str; 11] = [
+        "use",
+        "struct",
+        "enum",
+        "union",
+        "type",
+        "trait",
+        "mod",
+        "impl",
+        "fn",
+        "extern",
+        "macro_rules",
+    ];
+    let masked = mask_comments_and_strings(body);
+    masked.match_indices('!').any(|(at, _)| {
+        if !ident_char_before(&masked, at) {
+            return false;
+        }
+        let rest = masked[at + 1..].trim_start();
+        let Some(open) = rest
+            .chars()
+            .next()
+            .filter(|ch| matches!(ch, '(' | '[' | '{'))
+        else {
+            return false;
+        };
+        let close = match open {
+            '(' => ')',
+            '[' => ']',
+            _ => '}',
+        };
+        let mut depth = 0usize;
+        let mut end = rest.len();
+        for (offset, ch) in rest.char_indices() {
+            if ch == open {
+                depth += 1;
+            } else if ch == close {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end = offset;
+                    break;
+                }
+            }
+        }
+        rest[..end]
+            .split(|ch: char| !is_ident_char(ch))
+            .any(|word| ITEM_WORDS.contains(&word))
+    })
 }
 
 /// The text of every `use` item of `source` that carries an attribute.

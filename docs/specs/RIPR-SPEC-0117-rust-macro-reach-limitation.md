@@ -336,8 +336,9 @@ seen; evidence text quotes the rewritten call
 `dt(100)`.
 
 A call `Alias::owner(..)` through a renaming import of the owner's type (#19634)
-is read the same way, positively and only for an inherent associated function
-that takes no `self`: `use demo::C as D;` in the test or in the module (or
+is read the same way, positively and only for a plain `pub` inherent
+associated function that takes no `self`, in an `impl` that names its type
+without a path: `use demo::C as D;` in the test or in the module (or
 file root) that directly holds it makes `D::check(10)` the call of the
 spelled path `demo::C::check(10)`, credited when that spelling is, so
 it keeps the credit when the test file also declares a same-named `fn check`
@@ -355,7 +356,12 @@ when a glob import, `mod`, item or import of the path's first segment is in
 scope; when a same-named twin impl of the type sits in the same module; when
 the type is reached through a `type` alias or a re-export the spelled path
 does not settle; or when the test file defines a macro, invokes an
-item-position macro or `include!`, or remaps a module with `#[path]`. A trait
+item-position macro or `include!`, or remaps a module with `#[path]`; or
+when a macro argument in the test holds a `use` or an item keyword (a block
+there may rebind the alias unseen). A private or restricted owner (invisible
+at the call, where a trait's same-named function in scope wins) and an
+`impl crate::model::C` (whose block's module is not its type's) also read
+nothing. A trait
 impl or trait default owner, a method called with method syntax, a
 method taking `self`, a test that holds a nested function (an assertion in
 one is not credited by a direct call, so settling the call would only lower

@@ -58,6 +58,12 @@ fn test_fn(inner: &str, call: &str) -> String {
 /// changed line holds `>= 10`, from `> 10`) when the integration test is
 /// `test`.
 fn predicate_class(lib: &str, test: &str) -> Result<ExposureClass, String> {
+    predicate_class_in(&[("src/lib.rs", lib), ("tests/t.rs", test)])
+}
+
+/// [`predicate_class`] over the crate `files`; the first file holding
+/// `qty >= 10` carries the changed line.
+fn predicate_class_in(files: &[(&str, &str)]) -> Result<ExposureClass, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let repo = TempRepo {
@@ -76,8 +82,13 @@ fn predicate_class(lib: &str, test: &str) -> Result<ExposureClass, String> {
         "Cargo.toml",
         "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
-    write("src/lib.rs", lib)?;
-    write("tests/t.rs", test)?;
+    for (path, text) in files {
+        write(path, text)?;
+    }
+    let (path, lib) = files
+        .iter()
+        .find(|(_, text)| text.contains("qty >= 10"))
+        .ok_or_else(|| "no file has the changed line".to_string())?;
     // A whole-file hunk: every line is context except the changed one.
     let lines = lib.lines().collect::<Vec<_>>();
     let mut hunk = String::new();
@@ -90,14 +101,11 @@ fn predicate_class(lib: &str, test: &str) -> Result<ExposureClass, String> {
             hunk.push_str(&format!(" {line}\n"));
         }
     }
-    if changed == 0 {
-        return Err("lib has no changed line".to_string());
-    }
     let count = lines.len();
     write(
         "diff.patch",
         &format!(
-            "diff --git a/src/lib.rs b/src/lib.rs\nindex 0000000..1111111 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{count} +1,{count} @@\n{hunk}"
+            "diff --git a/{path} b/{path}\nindex 0000000..1111111 100644\n--- a/{path}\n+++ b/{path}\n@@ -1,{count} +1,{count} @@\n{hunk}"
         ),
     )?;
     let output = check_workspace(CheckInput {
@@ -384,5 +392,99 @@ fn a_nested_function_or_a_turbofish_call_reads_as_before() -> Result<(), String>
         ExposureClass::ReachableUnrevealed,
         "a turbofish alias call:\n{turbofish}"
     );
+    Ok(())
+}
+
+/// The owner `model::C::check` in an `impl crate::model::C` that sits in
+/// `api`, where `api::C` re-exports `legacy::C` with its own `check`.
+const LIB_REEXPORTED_RIVAL: &str = "pub mod model {\n    pub struct C;\n}\n\npub mod legacy {\n    pub struct C;\n\n    impl C {\n        pub fn check(qty: u32) -> bool {\n            qty > 10\n        }\n    }\n}\n\npub mod api {\n    pub use crate::legacy::C;\n\n    impl crate::model::C {\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }\n}\n";
+
+#[test]
+fn an_alias_of_a_module_whose_impl_names_another_type_is_not_credited() -> Result<(), String> {
+    // `demo::api::C` is `legacy::C`: the call never runs the owner, though
+    // its `impl` block sits in `api`.
+    let test = format!(
+        "{FREE}{}",
+        test_fn("    use demo::api::C as D;\n", "D::check(10)")
+    );
+    assert_not_credited(
+        LIB_REEXPORTED_RIVAL,
+        &test,
+        "alias of the re-exported rival",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_macro_argument_that_may_rebind_the_alias_is_not_credited() -> Result<(), String> {
+    let block = "assert_eq!({ use demo::Other as D; D::check(10) }, false);";
+    let rows = [
+        (
+            "module-level alias, rebound in a macro block",
+            format!("{FREE}{USE_C_AS_D}\n\n#[test]\nfn t() {{\n    {block}\n}}\n"),
+            LIB_OTHER,
+        ),
+        (
+            "test-level alias, rebound in a macro block",
+            format!("{FREE}#[test]\nfn t() {{\n    {USE_C_AS_D}\n    {block}\n}}\n"),
+            LIB_OTHER,
+        ),
+        (
+            "alias shadowed by a struct in a macro block",
+            format!(
+                "{FREE}{USE_C_AS_D}\n\n#[test]\nfn t() {{\n    assert_eq!({{ struct D; impl D {{ fn check(_q: u32) -> bool {{ false }} }} D::check(10) }}, false);\n}}\n"
+            ),
+            LIB,
+        ),
+    ];
+    for (what, test, lib) in &rows {
+        assert_not_credited(lib, test, what)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_lib_and_bin_twin_of_the_owner_withholds_the_alias_credit() -> Result<(), String> {
+    // Lost credit, recorded: the twin scan does not tell `src/main.rs`'s
+    // `C::check` from the library's, so the alias reads as before while the
+    // spelled path is credited.
+    const MAIN: &str = "pub struct C;\n\nimpl C {\n    pub fn check(qty: u32) -> bool {\n        qty > 10\n    }\n}\n\nfn main() {}\n";
+    let aliased = format!(
+        "{FREE}{}",
+        test_fn(&format!("    {USE_C_AS_D}\n"), "D::check(10)")
+    );
+    let spelled = format!("{FREE}{}", test_fn("", "demo::C::check(10)"));
+    let class = |test: &str| {
+        predicate_class_in(&[
+            ("src/lib.rs", LIB),
+            ("src/main.rs", MAIN),
+            ("tests/t.rs", test),
+        ])
+    };
+    assert_eq!(class(&aliased)?, ExposureClass::ReachableUnrevealed);
+    assert_eq!(class(&spelled)?, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// `api::C` with a `check` of visibility `vis` beside a trait default
+/// `Check::check`, then `unit` (a unit-test module).
+fn lib_with_trait_default(vis: &str, unit: &str) -> String {
+    format!(
+        "pub mod api {{\n    pub struct C;\n\n    impl C {{\n        {vis}fn check(qty: u32) -> bool {{\n            qty >= 10\n        }}\n    }}\n\n    pub trait Check {{\n        fn check(_qty: u32) -> bool {{\n            false\n        }}\n    }}\n\n    impl Check for C {{}}\n}}\n{unit}"
+    )
+}
+
+#[test]
+fn an_alias_call_of_a_non_pub_owner_is_not_credited() -> Result<(), String> {
+    // A sibling module cannot see a private `check`, so `D::check` is the
+    // trait default; only a plain `pub` owner is read.
+    let unit = "\n#[cfg(test)]\nmod tests {\n    use crate::api::{C as D, Check};\n\n    fn check(q: u32) -> bool {\n        q > 10\n    }\n\n    #[test]\n    fn t() {\n        assert_eq!(D::check(10), false);\n    }\n}\n";
+    for vis in ["", "pub(crate) "] {
+        let class = predicate_class_in(&[("src/lib.rs", &lib_with_trait_default(vis, unit))])?;
+        assert_ne!(class, ExposureClass::Exposed, "owner visibility {vis:?}");
+    }
+    // Control: a `pub` inherent function wins over the trait default.
+    let class = predicate_class_in(&[("src/lib.rs", &lib_with_trait_default("pub ", unit))])?;
+    assert_eq!(class, ExposureClass::Exposed, "pub owner");
     Ok(())
 }
