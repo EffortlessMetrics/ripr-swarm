@@ -5,5 +5,5 @@ class View:
         ):
             out["tier"] = "hot"
         else:
-            out["tier"] = "cold"
+            out["stable"] = 2
         return out

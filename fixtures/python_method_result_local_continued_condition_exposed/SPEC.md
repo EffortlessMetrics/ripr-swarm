@@ -7,11 +7,11 @@ Additional contract: #19558.
 ## Given
 
 `View.build` wraps a status check across two lines (`if (status >= 500` /
-`):`) and stores under `out["tier"]` in each branch. The edit tightens the
-threshold from `status > 500` to `status >= 500`. The test binds
-`response = View().build(500)` and asserts `response["tier"] == "hot"`, the
-branch the changed condition now takes at 500. pytest passes on the new version
-and fails on the old one.
+`):`) and stores under `out["tier"]` only in the `if` branch (the `else`
+updates `stable` only). The edit tightens the threshold from `status > 500` to
+`status >= 500`. The test binds `response = View().build(500)` and asserts
+`response["tier"] == "hot"`, the branch the changed condition now takes at 500.
+pytest passes on the new version and fails on the old one.
 
 ## When
 

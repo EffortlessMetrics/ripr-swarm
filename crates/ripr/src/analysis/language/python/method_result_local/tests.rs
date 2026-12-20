@@ -301,6 +301,29 @@ fn a_continued_store_does_not_read_a_later_plain_name() -> Result<(), String> {
     Ok(())
 }
 
+/// #19558 review: a closed store on the same line must not absorb a later
+/// selector's continuation lines.
+#[test]
+fn a_closed_same_line_store_does_not_borrow_another_selectors_continuation() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        return {\"a\": 1, \"b\": (\n            mode\n        )}\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["b".to_string()])
+    );
+    Ok(())
+}
+
 #[test]
 fn line_selectors_read_stores_keys_and_keywords() {
     assert_eq!(line_selectors("    out[\"a\"] = 1"), vec!["a"]);

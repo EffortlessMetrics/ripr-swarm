@@ -443,6 +443,7 @@ fn after_condition_header<'a>(
     if condition_header_suite(header).is_some() {
         return after;
     }
+    let mut bracket_depth = header_line_trailing_depth(header);
     let mut index = 0usize;
     while index < after.len() {
         let (text, _) = after[index];
@@ -451,27 +452,53 @@ fn after_condition_header<'a>(
             index += 1;
             continue;
         }
-        let depth = indentation(text);
-        if depth < indent {
+        let line_indent = indentation(text);
+        if line_indent < indent {
             break;
         }
-        if depth == indent
+        if line_indent == indent
             && (code.starts_with("elif ") || code.starts_with("else:") || code.starts_with("else "))
         {
             break;
         }
         index += 1;
-        if condition_header_suite(text).is_some() {
-            break;
+        match scan_compound_header_line(text, bracket_depth) {
+            Some(CompoundHeaderLine::Suite(_)) => break,
+            Some(CompoundHeaderLine::Incomplete(new_depth)) => bracket_depth = new_depth,
+            None => {}
         }
     }
     &after[index..]
 }
 
+/// How one physical line advances a compound header continued from a prior depth.
+enum CompoundHeaderLine<'a> {
+    Suite(&'a str),
+    Incomplete(usize),
+}
+
 /// Text after a compound header's top-level `:`, or `None` when the header
 /// continues on a later line (same reading as `guard_activation::inline_suite`).
 fn condition_header_suite(line: &str) -> Option<&str> {
-    let mut depth = 0usize;
+    match scan_compound_header_line(line, 0) {
+        Some(CompoundHeaderLine::Suite(suite)) => {
+            let suite = suite.trim();
+            Some(if suite.starts_with('#') { "" } else { suite })
+        }
+        _ => None,
+    }
+}
+
+/// Bracket depth left on a header line that does not close with `:` at depth 0.
+fn header_line_trailing_depth(line: &str) -> usize {
+    match scan_compound_header_line(line, 0) {
+        Some(CompoundHeaderLine::Incomplete(depth)) => depth,
+        _ => 0,
+    }
+}
+
+/// Scan one header line starting from `depth`, or `None` when `#` ends the line.
+fn scan_compound_header_line(line: &str, mut depth: usize) -> Option<CompoundHeaderLine<'_>> {
     let mut quote: Option<char> = None;
     let mut escaped = false;
     for (at, ch) in line.char_indices() {
@@ -488,16 +515,15 @@ fn condition_header_suite(line: &str) -> Option<&str> {
         match ch {
             '\'' | '"' => quote = Some(ch),
             '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
             ':' if depth == 0 && !line[..at].contains("lambda") => {
-                let suite = line[at + 1..].trim();
-                return Some(if suite.starts_with('#') { "" } else { suite });
+                return Some(CompoundHeaderLine::Suite(&line[at + 1..]));
             }
             '#' => return None,
             _ => {}
         }
     }
-    None
+    Some(CompoundHeaderLine::Incomplete(depth))
 }
 
 /// Selectors one line writes whose stored value names `name`, including
@@ -511,6 +537,14 @@ fn selectors_whose_value_reads_name(
     let (writes, after_line) = scan_line(line, at_start);
     let mut found = Vec::new();
     for (selector, value) in writes {
+        if !stored_value_continues_on_next_line(&value) {
+            if super::module_constants::mentions_identifier(&value, name)
+                && !found.contains(&selector)
+            {
+                found.push(selector);
+            }
+            continue;
+        }
         let mut value = value;
         let mut nesting = after_line.clone();
         let mut rest = following;
@@ -533,6 +567,32 @@ fn selectors_whose_value_reads_name(
         }
     }
     found
+}
+
+/// Whether a stored value's text leaves brackets open on the same line.
+fn stored_value_continues_on_next_line(value: &str) -> bool {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in value.chars() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth > 0
 }
 
 /// The single name a plain `name = value` line binds.
