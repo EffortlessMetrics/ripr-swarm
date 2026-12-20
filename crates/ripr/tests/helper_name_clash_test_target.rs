@@ -703,7 +703,7 @@ fn production_chain_keeps_its_real_test_beside_a_member_test_helper() -> Result<
 const SPLICE_MANIFEST: &str =
     "[package]\nname = \"clash\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
 const SPLICE_LIB: &str = "pub fn leaf(x: i32) -> i32 {\n    x + 2\n}\n\nfn score(x: i32) -> i32 {\n    x + 100\n}\n\npub fn total(x: i32) -> i32 {\n    score(x)\n}\n";
-const SPLICE_TEST: &str = "use clash::{leaf, total};\n\n#[allow(dead_code)]\nfn {HELPER}(x: i32) -> i32 {\n    leaf(x)\n}\n\n#[test]\nfn total_adds_a_hundred() {\n    assert_eq!(total(11), 111);\n}\n";
+const SPLICE_TEST: &str = "use clash::{leaf, total};\n\nfn {HELPER}(x: i32) -> i32 {\n    leaf(x)\n}\n\n#[test]\nfn total_adds_a_hundred() {\n    assert_eq!(total(11), 111);\n}\n";
 const SPLICE_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn leaf(x: i32) -> i32 {\n-    x + 1\n+    x + 2\n }\n";
 
 /// The class and related test names of the finding on `leaf`'s changed body
