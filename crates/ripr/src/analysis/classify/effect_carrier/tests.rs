@@ -1025,6 +1025,17 @@ fn utf8_source_byte_offsets_align_with_token_starts() {
     );
 }
 
+#[test]
+fn crlf_source_byte_offsets_align_with_token_starts() {
+    let source = "let x = 1;\r\n// note\r\nlet y = 2;\r\n";
+    let body = TestBody::from_source(source);
+    let vis = Some(body.byte_offset_for_line(0, 3));
+    assert_eq!(
+        body.single_let_initializer_at("y", vis).map(|(_, rhs)| rhs),
+        Some(tokenize("2").as_slice())
+    );
+}
+
 /// #6579: a free `callee(self)` helper with `&mut Inventory` uses the same
 /// carrier as `self.refresh_low_stock(sku)`.
 const LEDGER_FREE_HELPER: &str = r#"use std::collections::{BTreeMap, BTreeSet};

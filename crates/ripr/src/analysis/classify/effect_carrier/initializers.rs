@@ -59,7 +59,11 @@ impl TestBody {
             return usize::MAX;
         }
         let rel = line.saturating_sub(file_start_line);
-        self.source.lines().take(rel).map(|row| row.len() + 1).sum()
+        self.source
+            .split_inclusive('\n')
+            .take(rel)
+            .map(|row| row.len())
+            .sum()
     }
 
     fn token_index_at_byte(&self, byte: usize) -> usize {
