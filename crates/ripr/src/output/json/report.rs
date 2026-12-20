@@ -9,7 +9,7 @@ use crate::output::agent_seam_packets::{
     gap_record_packet_do_not_do,
 };
 use crate::output::next_step::reconcile_next_step;
-use crate::output::perl_preview_card::perl_preview_card_json;
+use crate::output::perl_gap_record_projection::perl_preview_projection_json;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
     projected_preview_actionability_evidence, projected_preview_actionability_missing,
@@ -432,7 +432,9 @@ pub(crate) fn render_with_config(
         out.push_str(",\n  \"analysis_scope\": {\n");
         field(&mut out, 2, "scope", "diff", true);
         field(&mut out, 2, "run_status", &scope.run_status, true);
-        field(&mut out, 2, "basis", "rust_partial_diff_budget", true);
+        // #17796: the partial-selection budget is language-neutral, so the basis
+        // names no language (it once said `rust_` on Python and TypeScript runs).
+        field(&mut out, 2, "basis", "partial_diff_budget", true);
         out.push_str("    \"downstream_consumable\": false,\n");
         field(
             &mut out,
@@ -533,16 +535,55 @@ pub(crate) fn render_with_config(
     // provided and the result is empty. Absent when scope was given (real
     // analyzed-empty is honest) or when findings are non-empty.
     // See RIPR-SPEC-0083.
-    if output.no_scope_provided {
+    // #17931: a deletion-only diff analyzes nothing even when the scope was
+    // explicit (`--base`), so the deleted files are disclosed there too, under
+    // their own status so `no_scope_provided` filters keep their meaning.
+    // Same producer-backed guards as the human note: only a Git range the
+    // loader read names a base, so `--diff deletion.patch` (no analyzed
+    // revisions) is not given a range it never analyzed.
+    let deleted_only_scope = !output.no_scope_provided
+        && !output.unanalyzed_working_tree
+        && output.analyzed_revisions.is_some()
+        && output.base.is_some()
+        && output.findings.is_empty()
+        && crate::output::human::no_source_examined(output)
+        && crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref()).is_some();
+    if output.no_scope_provided || deleted_only_scope {
         out.push_str(",\n  \"scope_disclosures\": [\n");
         out.push_str("    {\n");
-        field(&mut out, 3, "scope_status", "no_scope_provided", true);
-        field(&mut out, 3, "category", "no_scope_disclosure", true);
+        if deleted_only_scope {
+            field(
+                &mut out,
+                3,
+                "scope_status",
+                "deleted_files_not_analyzed",
+                true,
+            );
+            field(&mut out, 3, "category", "deleted_files_disclosure", true);
+        } else {
+            field(&mut out, 3, "scope_status", "no_scope_provided", true);
+            field(&mut out, 3, "category", "no_scope_disclosure", true);
+        }
         // #4012: on an established-but-empty range the why names the
         // compared base instead of claiming no scope was provided.
         // RIPR-SPEC-0116: a working-tree read diffs the merge base against
         // the working tree, so its why names that range, not `...HEAD`.
         if let Some(base) = output.base.as_deref()
+            && let Some(deleted) =
+                crate::analysis::deleted_files_scope_fact(output.analysis_outcome.as_ref())
+        {
+            // #17931: a deletion is a change; name it instead of reading as
+            // an empty range.
+            field(
+                &mut out,
+                3,
+                "why",
+                &format!(
+                    "against {base}, {deleted}; nothing was analyzed, so this does not mean no behavior changed and is not an all-clear for the deleted behavior or the tests it held"
+                ),
+                false,
+            );
+        } else if let Some(base) = output.base.as_deref()
             && crate::output::analyzed_revisions::is_working_tree_read(output)
         {
             field(
@@ -700,7 +741,7 @@ pub(crate) fn render_with_config(
     } else {
         &output.findings
     };
-    let finding_alignment = finding_alignment::report_for_findings(aligned_findings);
+    let finding_alignment = finding_alignment::report_for_findings(&output.root, aligned_findings);
     if let Some(report) = finding_alignment.as_ref() {
         out.push_str(",\n");
         out.push_str("  \"finding_alignment\": ");
@@ -1150,7 +1191,7 @@ fn finding_json_with_config_and_counts(
             out.push_str(",\n");
         }
     }
-    if let Some(card) = perl_preview_card_json(finding) {
+    if let Some(card) = perl_preview_projection_json(finding) {
         json_value_field(out, indent + 1, "perl_preview_card", &card);
         out.push_str(",\n");
     }
@@ -1596,6 +1637,7 @@ struct RepairPlacement {
     suggested_test_name: String,
     suggested_test_node_id: Option<String>,
     verify_command: String,
+    project_verify: Option<crate::output::python_repair_card::ProjectPytestRoute>,
     verify_cwd: Option<String>,
     verify_command_confidence: String,
 }
@@ -1617,6 +1659,9 @@ fn repair_placement_from_evidence(finding: &Finding) -> Option<RepairPlacement> 
             "suggested_verify_command_confidence: ",
         )?
         .to_string(),
+        project_verify: crate::output::python_repair_card::ProjectPytestRoute::from_finding(
+            finding,
+        ),
         verify_cwd: evidence_value(finding, "suggested_verify_cwd: ").map(ToString::to_string),
     })
 }
@@ -1659,6 +1704,14 @@ fn repair_placement_json(out: &mut String, placement: &RepairPlacement, indent: 
         &placement.verify_command,
         true,
     );
+    if let Some(project) = placement
+        .project_verify
+        .as_ref()
+        .and_then(|route| route.json())
+    {
+        json_value_field(out, indent + 1, "project_verify", &project);
+        out.push_str(",\n");
+    }
     if let Some(cwd) = &placement.verify_cwd {
         field(out, indent + 1, "verify_cwd", cwd, true);
     }
@@ -1777,6 +1830,10 @@ fn python_repair_card_json(out: &mut String, card: &PythonRepairCard, indent: us
     out.push_str(&format!("{} }},\n", "  ".repeat(indent + 1)));
     out.push_str(&format!("{}\"verify\": {{\n", "  ".repeat(indent + 1)));
     field(out, indent + 2, "command", &card.verify_command, true);
+    if let Some(project) = card.project_verify.as_ref().and_then(|route| route.json()) {
+        json_value_field(out, indent + 2, "project", &project);
+        out.push_str(",\n");
+    }
     if let Some(cwd) = &card.verify_cwd {
         field(out, indent + 2, "cwd", cwd, true);
     }

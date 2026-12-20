@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 use super::*;
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 
@@ -77,7 +78,7 @@ fn wrongval_assertion_of_the_mutants_value_is_contradicted() -> Result<(), Strin
         verdict?,
         ExactValueVerdict::Contradicted {
             expected: "5_000".to_string(),
-            evaluated: 3_500,
+            evaluated: "3500".to_string(),
         }
     );
     Ok(())
@@ -97,7 +98,7 @@ fn wrongval_assertion_through_a_turbofish_call_is_contradicted() -> Result<(), S
         verdict?,
         ExactValueVerdict::Contradicted {
             expected: "5_000".to_string(),
-            evaluated: 3_500,
+            evaluated: "3500".to_string(),
         }
     );
     let consistent = verdict_for_owner(
@@ -235,7 +236,7 @@ fn wrong_assert_ne_is_contradicted_and_correct_ne_is_consistent() -> Result<(), 
         wrong?,
         ExactValueVerdict::Contradicted {
             expected: "3_500".to_string(),
-            evaluated: 3_500,
+            evaluated: "3500".to_string(),
         }
     );
     let correct = verdict_for_owner(
@@ -248,7 +249,7 @@ fn wrong_assert_ne_is_contradicted_and_correct_ne_is_consistent() -> Result<(), 
 
 #[test]
 fn contradiction_summary_names_both_values() {
-    let summary = contradiction_summary("5_000", 3_500);
+    let summary = contradiction_summary("5_000", "3500");
     assert!(
         summary.contains("5_000") && summary.contains("3500"),
         "{summary}"
@@ -280,7 +281,7 @@ pub fn discounted_total(amount_cents: u64, discount_threshold_cents: u64) -> u64
         contradicted?,
         ExactValueVerdict::Contradicted {
             expected: "3_000".to_string(),
-            evaluated: 2_700,
+            evaluated: "2700".to_string(),
         }
     );
     let consistent =
@@ -308,7 +309,7 @@ pub fn discounted_total(amount_cents: i64, discount_threshold_cents: i64) -> i64
         verdict?,
         ExactValueVerdict::Contradicted {
             expected: "-40".to_string(),
-            evaluated: 40,
+            evaluated: "40".to_string(),
         }
     );
     Ok(())
@@ -348,6 +349,46 @@ fn debug_equality_macros_folds_like_plain_equality() -> Result<(), String> {
     )?;
     assert!(matches!(wrong_ne, ExactValueVerdict::Contradicted { .. }));
     Ok(())
+}
+
+#[test]
+fn only_identical_literal_count_ranges_with_a_wrapped_endpoint_agree() {
+    let source = |expression| format!("fn f(x: u8) -> u64 {{ {expression} }}");
+    for (before, after, agrees) in [
+        ("(0..44u8).count()", "(0..300u8).count()", true),
+        (
+            "(0..2).count() as u64",
+            "(0..4294967298).count() as u64",
+            true,
+        ),
+        ("(0u8..44).count()", "(0u8..0x12c).count()", true),
+        ("(44u8..=45).count()", "(300u8..=45).count()", true),
+        ("(0..128i8).count()", "(0..384i8).count()", true),
+        ("(0..44u8).count()", "(0..45u8).count()", false),
+        ("(0..44u8).count()", "(0..301u8).count()", false),
+        ("(0..44u16).count()", "(0..300u8).count()", false),
+        ("(0..44u8).count()", "(0..=300u8).count()", false),
+        (
+            "(0..44u8).count() as u8",
+            "(0..300u8).count() as u16",
+            false,
+        ),
+        ("(0..44u8).count()", "(x..300u8).count()", false),
+        ("(0..44u8).count()", "(0..300u8).sum()", false),
+        (
+            "(0..44u8).count()",
+            "{ side_effect(); (0..300u8).count() }",
+            false,
+        ),
+        ("(0..44usize).count()", "(0..300usize).count()", false),
+        ("(0..44i8).count()", "(0..-212i8).count()", false),
+    ] {
+        assert_eq!(
+            same_wrapped_literal_count(&source(after), &source(before)),
+            agrees,
+            "{before} -> {after}"
+        );
+    }
 }
 
 #[test]
@@ -800,7 +841,7 @@ fn an_rstest_case_row_is_folded_with_its_own_literals() -> Result<(), String> {
         verdict("    #[case(4, 12)]\n    #[case::five(5, 14)]")?,
         ExactValueVerdict::Contradicted {
             expected: "14".to_string(),
-            evaluated: 15,
+            evaluated: "15".to_string(),
         }
     );
     // A row value the fold cannot read leaves the table not evaluable.
@@ -918,7 +959,7 @@ fn invisible_reason(
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_to_every_assertion(
-        owner, before, after, &tests,
+        owner, before, after, &tests, true,
     ))
 }
 
@@ -1046,6 +1087,78 @@ fn a_literal_beyond_the_declared_width_refuses_the_fold() {
         fold_function_value("pub fn f(x: i8) -> i8 { x % 100 }", &[120]),
         Some(Value::Int(20))
     );
+}
+
+#[test]
+fn range_tail_literals_obey_the_scrutinee_element_and_return_widths() {
+    for (body, arguments, expected) in [
+        (
+            "fn f(x:i8)->bool { (0..300).contains(&x) }",
+            vec![120],
+            None,
+        ),
+        (
+            "fn f(x:i8,y:i8)->bool { (x..300).contains(&y) }",
+            vec![100, 120],
+            None,
+        ),
+        (
+            "fn f(x:i8)->bool { (-128..=127).contains(&x) }",
+            vec![127],
+            Some(Value::Bool(true)),
+        ),
+        (
+            "fn f(x:i8)->i16 { match x { 128 => 1, _ => 0 } }",
+            vec![-128],
+            None,
+        ),
+        (
+            "fn f(x:i8)->i16 { match x { 0..300 => 1, _ => 0 } }",
+            vec![60],
+            None,
+        ),
+        (
+            "fn f(x:i8)->i16 { match x { -128..=127 => 300, _ => 0 } }",
+            vec![-128],
+            Some(Value::Int(300)),
+        ),
+        (
+            "fn f(x:i16)->i8 { match x { 300 => 128, _ => 0 } }",
+            vec![300],
+            None,
+        ),
+        (
+            "fn f(x:i16)->i8 { match x { 0 => 1, _ => 128 } }",
+            vec![0],
+            None,
+        ),
+        ("fn f()->u8 { (260..8).sum() }", vec![], None),
+        ("fn f()->u8 { (260..6).product() }", vec![], None),
+        ("fn f()->u8 { (4..8).sum() }", vec![], Some(Value::Int(22))),
+        (
+            "fn f(x:u8)->u32 { (x..257).count() as u32 }",
+            vec![254],
+            None,
+        ),
+        ("fn f()->u32 { (0..300u8).count() as u32 }", vec![], None),
+        (
+            "fn f()->u32 { (0..4294967298).count() as u32 }",
+            vec![],
+            None,
+        ),
+        (
+            "fn f()->u8 { (300..302).count() as u8 }",
+            vec![],
+            Some(Value::Int(2)),
+        ),
+        (
+            "fn f(n:u16)->u8 { (300..n).count() as u8 }",
+            vec![302],
+            Some(Value::Int(2)),
+        ),
+    ] {
+        assert_eq!(fold_function_value(body, &arguments), expected, "{body}");
+    }
 }
 
 /// #16772: the typed statement fold's range is the narrowest width the owner
@@ -1193,8 +1306,9 @@ fn an_integer_cast_folds_from_a_parameter_of_declared_width() {
     let refused = [
         // A negation that overflows the parameter's own width panics.
         ("fn f(a: i32) -> i64 { -a as i64 }", i128::from(i32::MIN)),
-        // A literal's type is inferred, and a parenthesized operand may
-        // overflow a narrower type than the fold checks.
+        // A literal's type is inferred, and a parenthesized operand that
+        // overflows its own narrower type panics (#17347 reads the ones
+        // that do not).
         ("fn f(a: u32) -> u8 { 300 as u8 }", 1),
         ("fn f(a: u8) -> u32 { (a + 200) as u32 }", 100),
         // A cast to a width narrower than the result's: arithmetic on the
@@ -1223,6 +1337,112 @@ fn an_integer_cast_folds_from_a_parameter_of_declared_width() {
             "{body} at {argument}"
         );
     }
+}
+
+/// #17347: a parenthesized cast operand folds when it holds only
+/// parameters of one declared width, integer literals and `+ - * / %`:
+/// every value inside it then has that width, and each is held to it.
+#[test]
+fn a_parenthesized_cast_operand_folds_at_its_parameters_width() {
+    let folded = [
+        ("fn f(b: u8) -> u64 { (b - 48) as u64 }", vec![51], 3),
+        ("fn f(b: u8) -> u64 { ((b - 48) % 9) as u64 }", vec![51], 3),
+        ("fn f(b: u8) -> u64 { ((b - 48) % 9) as u64 }", vec![57], 0),
+        ("fn f(b: u8) -> u64 { (b) as u64 + 1 }", vec![7], 8),
+        (
+            "fn f(b: u8) -> u64 { (b / 2 * 3) as u64 * 1000 }",
+            vec![100],
+            150_000,
+        ),
+        // Each group is read at its own parameters' width.
+        (
+            "fn f(a: u8, k: u16) -> u64 { (a + 1) as u64 + (k * 2) as u64 }",
+            vec![254, 300],
+            855,
+        ),
+        (
+            "fn f(a: u8) -> u64 { (a + 1) as u16 as u64 + 70000 }",
+            vec![1],
+            70_002,
+        ),
+        // The operand runs in `i8`; the cast then wraps into `u8`.
+        ("fn f(a: i8) -> u8 { (a - 1) as u8 }", vec![0], 255),
+        ("fn f(a: i8) -> u8 { (-a) as u8 }", vec![1], 255),
+        ("fn f(a: i8) -> i64 { (-128 + a) as i64 }", vec![5], -123),
+        (
+            "fn f(a: u32) -> u8 { (a + 1) as u16 as u8 }",
+            vec![65_835],
+            44,
+        ),
+        (
+            "fn f(a: u8, b: u8) -> u32 { (a * b) as u32 }",
+            vec![15, 17],
+            255,
+        ),
+        // A parameter of another width outside the group does not matter.
+        (
+            "fn f(a: u8, k: u32) -> u32 { (a + 1) as u32 + k }",
+            vec![1, 70_000],
+            70_002,
+        ),
+    ];
+    for (body, arguments, expected) in folded {
+        assert_eq!(
+            fold_function_value(body, &arguments),
+            Some(Value::Int(expected)),
+            "{body} at {arguments:?}"
+        );
+    }
+    let refused = [
+        // An intermediate outside the operand's own width: the real owner
+        // overflows there, whatever the wider result type could hold.
+        ("fn f(b: u8) -> u64 { (b - 48) as u64 }", vec![3]),
+        ("fn f(b: u8) -> u64 { (b + 200) as u64 }", vec![100]),
+        ("fn f(b: u8) -> u64 { (b / 2 * 3) as u64 }", vec![255]),
+        ("fn f(a: u8, b: u8) -> u32 { (a * b) as u32 }", vec![16, 16]),
+        ("fn f(a: i8) -> i64 { (-a) as i64 }", vec![-128]),
+        ("fn f(a: i8) -> i64 { (a / -1) as i64 }", vec![-128]),
+        ("fn f(a: u8) -> u64 { (a / 0) as u64 }", vec![1]),
+        // A literal the operand width cannot hold does not compile there.
+        ("fn f(a: u8) -> u64 { (a + 300) as u64 }", vec![0]),
+        // No parameter names the group's type, or two widths do.
+        ("fn f(a: u8) -> u64 { (2 + 3) as u64 }", vec![0]),
+        ("fn f(a: u8, k: u16) -> u64 { (a + k) as u64 }", vec![1, 2]),
+        // A parameter of no recognized width, a shift, a comparison, a
+        // method or a nested cast inside the group.
+        ("fn f(a: Count) -> u64 { (a + 1) as u64 }", vec![1]),
+        ("fn f(a: usize) -> u64 { (a + 1) as u64 }", vec![1]),
+        ("fn f(a: u8) -> u64 { (a << 1) as u64 }", vec![1]),
+        ("fn f(a: u8) -> u64 { (a > 1) as u64 }", vec![1]),
+        ("fn f(a: u8) -> u64 { (a.min(4) + 1) as u64 }", vec![1]),
+        ("fn f(a: u8) -> u64 { (a as u16 + 1) as u64 }", vec![1]),
+        // The cast's target is not the width later results are held to.
+        ("fn f(a: u8) -> u64 { (a + 1) as u16 + 70000 }", vec![1]),
+        ("fn f(a: u8) -> usize { (a + 1) as usize }", vec![1]),
+    ];
+    for (body, arguments) in refused {
+        assert_eq!(
+            fold_function_value(body, &arguments),
+            None,
+            "{body} at {arguments:?}"
+        );
+    }
+}
+
+/// #17347: the both-versions fold reads the parenthesized cast operand, so
+/// asserted inputs at which a change inside it leaves the value alone
+/// withhold credit, and an input at which it differs keeps it.
+#[test]
+fn a_change_inside_a_cast_operand_no_asserted_input_separates_is_invisible() -> Result<(), String> {
+    let owner = "pub fn owner(b: u8) -> u64 {\n    ((b - 48) % 9) as u64\n}";
+    let (before, after) = ("(b - 48) as u64", "((b - 48) % 9) as u64");
+    let agreeing =
+        "#[test]\nfn t() {\n    assert_eq!(owner(51), 3);\n    assert_eq!(owner(55), 7);\n}";
+    let separating =
+        "#[test]\nfn t() {\n    assert_eq!(owner(51), 3);\n    assert_eq!(owner(57), 0);\n}";
+    assert!(invisible(owner, before, after, agreeing)?);
+    assert!(!invisible(owner, before, after, separating)?);
+    Ok(())
 }
 
 /// #14840: the both-versions fold reads a cast and a record parameter's
@@ -1403,5 +1623,383 @@ fn a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees() ->
     // A different callee on each side is not one shared wrapper.
     let swapped = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn other(n: usize) -> Option<usize> {\n    Some(n + 1)\n}\n\npub fn owner(n: usize) -> Option<usize> {\n    other(n)\n}";
     assert!(!invisible(swapped, "level(n)", "other(n)", test)?);
+    Ok(())
+}
+
+// #17347: a module integer const the owner names is read as its literal, so
+// `(BASE_MS * 2u64.pow(attempt)).min(5_000)` against `BASE_MS * 2u64.pow(attempt)`
+// folds at every asserted input.
+fn invisible_with_constants(
+    prelude: &str,
+    owner: &str,
+    before: &str,
+    after: &str,
+    test: &str,
+) -> Result<Option<InvisibilityReason>, String> {
+    // The changed owner line is the line of the source that holds `after`,
+    // so a multi-line prelude does not hide a refusal behind the
+    // declaration-adjacency guard.
+    let source = format!("{prelude}\n{owner}\n");
+    let changed = source
+        .find(after)
+        .map(|offset| source[..offset].matches('\n').count() + 1)
+        .ok_or("the owner holds the changed text")?;
+    invisible_with_constants_changing(prelude, owner, before, after, test, &[changed])
+}
+
+fn invisible_with_constants_changing(
+    prelude: &str,
+    owner: &str,
+    before: &str,
+    after: &str,
+    test: &str,
+    changed_new_lines: &[usize],
+) -> Result<Option<InvisibilityReason>, String> {
+    let adapter = RaRustSyntaxAdapter;
+    let source = format!("{prelude}\n{owner}\n\n{test}\n");
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let function = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    Ok(change_is_invisible_with_module_constants(
+        function,
+        before,
+        after,
+        &tests,
+        || Some(source.as_str()),
+        changed_new_lines,
+        true,
+    ))
+}
+
+const BASE_CONST: &str = "const BASE_MS: u64 = 100;";
+const CLAMPED_BACKOFF: &str =
+    "pub fn owner(attempt: u32) -> u64 {\n    (BASE_MS * 2u64.pow(attempt)).min(5_000)\n}";
+const CLAMP_BEFORE: &str = "BASE_MS * 2u64.pow(attempt)";
+const CLAMP_AFTER: &str = "(BASE_MS * 2u64.pow(attempt)).min(5_000)";
+
+#[test]
+fn a_module_const_clamp_no_asserted_input_reaches_reads_invisible() -> Result<(), String> {
+    let test =
+        "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n    assert_eq!(owner(2), 400);\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    // Without the const read, the bare name leaves the fold unevaluable.
+    let adapter = RaRustSyntaxAdapter;
+    let source = format!("{BASE_CONST}\n{CLAMPED_BACKOFF}\n\n{test}\n");
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let function = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    assert_eq!(
+        change_is_invisible_to_every_assertion(function, CLAMP_BEFORE, CLAMP_AFTER, &tests, true),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_clamp_an_asserted_input_reaches_keeps_the_credit() -> Result<(), String> {
+    // `owner(6)` is 6400 before and 5000 after.
+    let test =
+        "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n    assert_eq!(owner(6), 5_000);\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
+    Ok(())
+}
+
+/// #19662: the owner pin's both-versions comparison for [`CLAMPED_BACKOFF`],
+/// plain and with its module const read, for a diff touching
+/// `changed_new_lines`.
+fn clamp_comparisons(
+    changed_new_lines: &[usize],
+) -> Result<(Option<PointerReturnChange>, Option<PointerReturnChange>), String> {
+    let adapter = RaRustSyntaxAdapter;
+    let source = format!(
+        "{BASE_CONST}
+{CLAMPED_BACKOFF}
+"
+    );
+    let path = std::path::PathBuf::from("src/lib.rs");
+    let facts = adapter
+        .summarize_file(path.as_path(), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let mut index = RustIndex::default();
+    index.extend_functions(facts.functions.iter().cloned());
+    index.insert_file_only(path, facts);
+    let function = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    Ok((
+        PointerReturnChange::new(function, Some(CLAMP_BEFORE), CLAMP_AFTER, true),
+        PointerReturnChange::with_module_constants(
+            function,
+            Some(CLAMP_BEFORE),
+            CLAMP_AFTER,
+            &index,
+            || Some(source.as_str()),
+            changed_new_lines,
+        ),
+    ))
+}
+
+#[test]
+fn a_module_const_clamp_folds_on_both_versions_once_the_const_is_read() -> Result<(), String> {
+    // The changed owner line is line 3; the const is declared on line 1.
+    let (plain, read) = clamp_comparisons(&[3])?;
+    // The owner text alone names `BASE_MS`, which the fold cannot evaluate.
+    assert!(!plain.ok_or("the change is recorded")?.folds_both_versions());
+    let read = read.ok_or("the module const is read")?;
+    assert!(read.folds_both_versions());
+    // 100 on both versions at 0 and 400 at 2; 6400 against 5000 at 6.
+    assert_eq!(read.versions_agree_at_call("owner(0)", None), Some(true));
+    assert_eq!(read.versions_agree_at_call("owner(2)", None), Some(true));
+    assert_eq!(read.versions_agree_at_call("owner(6)", None), Some(false));
+    Ok(())
+}
+
+#[test]
+fn a_const_reading_comparison_credits_only_a_call_it_evaluates_as_separating() -> Result<(), String>
+{
+    let (_, read) = clamp_comparisons(&[3])?;
+    let read = read.ok_or("the module const is read")?;
+    assert!(read.reads_module_constants());
+    // 6400 against 5000: evaluated on both versions and different.
+    assert!(!read.refuses_call("owner(6)"));
+    // Both versions return 100: the same refusal a plain comparison makes.
+    assert!(read.refuses_call("owner(0)"));
+    // An argument the fold does not read, and a value that overflows on
+    // both versions: nothing shows the call separates them, and the const
+    // reading is all that admits this pin, so it is refused. Neither is a
+    // proof of agreement.
+    for call in ["owner(n)", "owner(70)"] {
+        assert!(read.refuses_call(call), "{call}");
+        assert_eq!(read.versions_agree_at_call(call, None), None, "{call}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expected_integer_neither_version_returns_is_recognized() -> Result<(), String> {
+    let (_, read) = clamp_comparisons(&[3])?;
+    let read = read.ok_or("the module const is read")?;
+    // 6400 before the change and 5000 after it at attempt 6.
+    assert!(read.expected_matches_neither_version("owner(6)", "999"));
+    assert!(!read.expected_matches_neither_version("owner(6)", "5_000"));
+    assert!(!read.expected_matches_neither_version("owner(6)", "6_400"));
+    // An expected operand or a call the fold does not read says nothing.
+    assert!(!read.expected_matches_neither_version("owner(6)", "CAP"));
+    assert!(!read.expected_matches_neither_version("owner(n)", "999"));
+    Ok(())
+}
+
+#[test]
+fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
+    // The literal spelling keeps its reading: only an established agreement is
+    // refused, an unread argument is not.
+    let source =
+        "pub fn owner(attempt: u32) -> u64 {\n    (100 * 2u64.pow(attempt)).min(5_000)\n}\n";
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let plain = PointerReturnChange::new(
+        owner,
+        Some("100 * 2u64.pow(attempt)"),
+        "(100 * 2u64.pow(attempt)).min(5_000)",
+        true,
+    )
+    .ok_or("the change is recorded")?;
+    assert!(!plain.reads_module_constants());
+    assert!(plain.refuses_call("owner(0)"));
+    assert!(!plain.refuses_call("owner(6)"));
+    assert!(!plain.refuses_call("owner(n)"));
+    Ok(())
+}
+
+#[test]
+fn a_module_const_the_diff_also_changes_gives_no_both_versions_comparison() -> Result<(), String> {
+    // A diff that touches the declaration may hold another literal on the
+    // base side, so the comparison is refused and the collapse gate stands.
+    let (_, read) = clamp_comparisons(&[1, 3])?;
+    assert!(read.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_module_const_clamp_at_an_overflowing_input_stays_unread() -> Result<(), String> {
+    // `2u64.pow(70)` overflows on both versions: the fold has no value there.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(70), 5_000);\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_after_a_multi_line_prelude_reads_invisible() -> Result<(), String> {
+    // Positive control for the multi-line refusals below: the changed owner
+    // line is far from the declaration, so only their own refusal applies.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n}";
+    let prelude = "const OTHER: u64 = 1;\n\nconst BASE_MS: u64 = 100;";
+    assert_eq!(
+        invisible_with_constants(prelude, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_narrower_than_the_owner_return_stays_unread() -> Result<(), String> {
+    // `BASE.saturating_add(10)` saturates at 255 as a `u8`, so `owner(0)` is
+    // 1 before and 2 after; read at the owner's `u32` width it would be 260
+    // and both versions would return 0 there.
+    let owner = "pub fn owner(n: u32) -> u32 {\n    if BASE.saturating_add(10) == 255 || n == 1 { 2 } else { 0 }\n}";
+    let before = "if BASE.saturating_add(10) == 255 || n == 1 { 1 } else { 0 }";
+    let after = "if BASE.saturating_add(10) == 255 || n == 1 { 2 } else { 0 }";
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 2);\n}";
+    assert_eq!(
+        invisible_with_constants("const BASE: u8 = 250;", owner, before, after, test)?,
+        None
+    );
+    // Control: the same const at the owner's own width is read, so the width
+    // check is what refuses the `u8` case. At `u32`, 260 != 255 and both
+    // versions return 0 at `owner(0)`.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 0);\n}";
+    assert_eq!(
+        invisible_with_constants("const BASE: u32 = 250;", owner, before, after, test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_that_is_not_one_plain_integer_literal_stays_unread() -> Result<(), String> {
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n}";
+    for prelude in [
+        "const BASE_MS: u64 = 50 * 2;",
+        "const BASE_MS: f64 = 100.0;",
+        "#[cfg(unix)]\nconst BASE_MS: u64 = 100;",
+        "const BASE_MS: u64 = 100;\nmod inner {\n    pub const BASE_MS: u64 = 7;\n}",
+        "const BASE_MS: u64 = 100;\nconst BASE_MS: u64 = 7;",
+        "const BASE_MS: u64 = 0x64;",
+        "const BASE_MS: u64 = 100u32;",
+    ] {
+        assert_eq!(
+            invisible_with_constants(prelude, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+            None,
+            "{prelude}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_module_const_the_owner_rebinds_or_writes_as_a_field_stays_unread() -> Result<(), String> {
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n}";
+    let rebound = "pub fn owner(attempt: u32) -> u64 {\n    let BASE_MS = 7u64;\n    (BASE_MS * 2u64.pow(attempt)).min(5_000)\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, rebound, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
+    let field =
+        "pub fn owner(attempt: u32) -> u64 {\n    (cfg.BASE_MS * 2u64.pow(attempt)).min(5_000)\n}";
+    assert_eq!(
+        invisible_with_constants(
+            BASE_CONST,
+            field,
+            "cfg.BASE_MS * 2u64.pow(attempt)",
+            "(cfg.BASE_MS * 2u64.pow(attempt)).min(5_000)",
+            test
+        )?,
+        None
+    );
+    // A method of the same name is another owner's body, not the file's fn.
+    let nested = "mod inner {\n    pub fn owner(attempt: u32) -> u64 {\n        (BASE_MS * 2u64.pow(attempt)).min(5_000)\n    }\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, nested, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_the_diff_retunes_stays_unread() -> Result<(), String> {
+    // Review of #18354: base `const BASE_MS: u64 = 100;` with the clamp, head
+    // `200` without it. The head literal is not the base value, so reading
+    // `200` on both sides would call a visible change invisible.
+    let test =
+        "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n    assert_eq!(owner(2), 400);\n}";
+    let retuned = "const BASE_MS: u64 = 200;";
+    let unclamped = "pub fn owner(attempt: u32) -> u64 {\n    BASE_MS * 2u64.pow(attempt)\n}";
+    assert_eq!(
+        invisible_with_constants_changing(
+            retuned,
+            unclamped,
+            CLAMP_AFTER,
+            CLAMP_BEFORE,
+            test,
+            &[1, 3]
+        )?,
+        None
+    );
+    // A removed line just after the const's declaration also refuses.
+    assert_eq!(
+        invisible_with_constants_changing(
+            BASE_CONST,
+            CLAMPED_BACKOFF,
+            CLAMP_BEFORE,
+            CLAMP_AFTER,
+            test,
+            &[2, 3]
+        )?,
+        None
+    );
+    // The same diff without the const line still reads invisible.
+    assert_eq!(
+        invisible_with_constants_changing(
+            BASE_CONST,
+            CLAMPED_BACKOFF,
+            CLAMP_BEFORE,
+            CLAMP_AFTER,
+            test,
+            &[3]
+        )?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_const_generic_parameter_of_the_const_name_stays_unread() -> Result<(), String> {
+    // Review of #18354: the body's bare `BASE_MS` names the generic, not the
+    // module const.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner::<100>(0), 100);\n}";
+    let generic = "pub fn owner<const BASE_MS: u64>(attempt: u32) -> u64 {\n    (BASE_MS * 2u64.pow(attempt)).min(5_000)\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, generic, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
     Ok(())
 }

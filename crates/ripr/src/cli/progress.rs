@@ -106,6 +106,40 @@ pub(crate) fn quiet_env_value(value: Option<&str>) -> bool {
     env_switch_on(value)
 }
 
+/// Whether stderr is an interactive terminal for progress purposes, as a pure
+/// function of its inputs. A terminal counts unless `TERM=dumb` (a terminal
+/// that cannot move the cursor, such as Emacs `M-x shell`) or a CI system is
+/// detected: `CI` or `TF_BUILD` set to anything but empty, `0` or `false`.
+/// CI jobs that allocate a pseudo-terminal (`docker run -t`, some runners)
+/// report a terminal, but their log viewers keep every carriage-return redraw,
+/// so one progress row grows into a single line of repeated frames. Cargo
+/// makes the same exception for its own progress bar. Off an interactive
+/// terminal, progress is written as plain newline-terminated lines, and a
+/// machine format silences it unless `RIPR_PROGRESS` asks for it.
+pub(crate) fn stderr_interactive_with(
+    stderr_is_terminal: bool,
+    term: Option<&str>,
+    ci: Option<&str>,
+    tf_build: Option<&str>,
+) -> bool {
+    stderr_is_terminal
+        && term.is_none_or(|value| value.trim() != "dumb")
+        && !env_switch_on(ci)
+        && !env_switch_on(tf_build)
+}
+
+/// [`stderr_interactive_with`] for this process: the one terminal decision
+/// every progress sink and the machine-format silencing share.
+pub(crate) fn stderr_interactive() -> bool {
+    use std::io::IsTerminal;
+    stderr_interactive_with(
+        io::stderr().is_terminal(),
+        std::env::var("TERM").ok().as_deref(),
+        std::env::var("CI").ok().as_deref(),
+        std::env::var("TF_BUILD").ok().as_deref(),
+    )
+}
+
 /// The progress decision as a pure function of its inputs (#11598).
 ///
 /// Silenced when `--quiet` or `RIPR_QUIET` asks for it. Otherwise a machine
@@ -131,13 +165,12 @@ pub(crate) fn progress_silenced_with(
 /// on a non-terminal stderr without `RIPR_PROGRESS`. Stdout, exit codes and
 /// error text are unaffected.
 pub(crate) fn progress_silenced(quiet_flag: bool, machine_format: bool) -> bool {
-    use std::io::IsTerminal;
     progress_silenced_with(
         quiet_flag,
         std::env::var(QUIET_ENV).ok().as_deref(),
         std::env::var(PROGRESS_ENV).ok().as_deref(),
         machine_format,
-        io::stderr().is_terminal(),
+        stderr_interactive(),
     )
 }
 
@@ -445,15 +478,43 @@ impl CliProgressSink {
     }
 
     fn install_as_stderr_notice_owner(&self) {
+        #[cfg(test)]
+        {
+            ACTIVE_STDERR_OWNER_TEST_SERIAL_GUARD.with(|holder| {
+                let mut slot = holder.borrow_mut();
+                assert!(
+                    slot.is_none(),
+                    "stderr owner serial lock already held on this thread"
+                );
+                *slot = Some(
+                    ACTIVE_STDERR_OWNER_TEST_SERIAL
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                );
+            });
+        }
         *lock_active_stderr_sink() = Some(Arc::downgrade(&self.inner));
     }
 
     fn uninstall_as_stderr_notice_owner(&self) {
         let mut slot = lock_active_stderr_sink();
-        if let Some(current) = slot.as_ref().and_then(Weak::upgrade)
-            && Arc::ptr_eq(&current, &self.inner)
-        {
+        let was_active = slot
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|current| Arc::ptr_eq(&current, &self.inner));
+        if was_active {
             *slot = None;
+        }
+        #[cfg(test)]
+        if was_active {
+            ACTIVE_STDERR_OWNER_TEST_SERIAL_GUARD.with(|holder| {
+                let mut guard_slot = holder.borrow_mut();
+                assert!(
+                    guard_slot.is_some(),
+                    "active stderr owner dropped serial lock early"
+                );
+                *guard_slot = None;
+            });
         }
     }
 
@@ -932,6 +993,20 @@ pub(crate) fn try_emit_notice(message: &str) -> bool {
     };
     CliProgressSink::write_notice(&mut CliProgressSink::lock_state(&inner), message);
     true
+}
+
+/// Serializes stderr-owner registration in test builds. Parallel lib tests that
+/// install or drop an owner shared the process-global `ACTIVE_STDERR_SINK` slot
+/// and could steal it between another test's install and a shadowed `eprintln!`
+/// (#16463).
+#[cfg(test)]
+static ACTIVE_STDERR_OWNER_TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+thread_local! {
+    static ACTIVE_STDERR_OWNER_TEST_SERIAL_GUARD: std::cell::RefCell<
+        Option<std::sync::MutexGuard<'static, ()>>,
+    > = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

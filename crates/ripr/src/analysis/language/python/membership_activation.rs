@@ -55,11 +55,27 @@
 //! fixture or helper), or when the class or its module builds the class
 //! elsewhere (`cls(...)`, `type(self)(...)`).
 //!
+//! A computed subject (`value % 100 in (11, 12, 13)`; #18094) engages when
+//! the expression is arithmetic (`+ - * // %`, unary minus, a call) and names
+//! an owner parameter; one that reads several parameters withholds credit too.
+//! Integer arithmetic of that parameter with
+//! integer literals (`p % N`, `p // N`, `p + N`, `p - N`, `p * N`, `abs(p)`,
+//! nested) is evaluated with Python semantics (floor division and modulo, so
+//! a negative input floors); a row hits an altered member only when its
+//! literal input evaluates through the expression to that member. An integer
+//! spelling is exact; a float spelling places only an integral value of at
+//! most 2^53 whose evaluation stays within it. Any other
+//! expression of the parameter (`len(p)`, `p ** 2`, a divisor of zero, a
+//! constant name) places no input, so every altered member is missing and
+//! credit is withheld, with a reason that ripr could not evaluate the operand.
+//! The parameter must be unrebound before the
+//! comparison: a normalization or any other rebinding places no input.
+//!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
-//! a subject that is not a parameter or one of the transforms above (an
-//! alias, `self.attr`, `cfg["key"]`), a source that does not parse, and a
-//! `match` arm.
+//! a subject that is not a parameter, one of the transforms above or an
+//! arithmetic expression of no owner parameter (an alias, `self.attr`,
+//! `cfg["key"]`), a source that does not parse, and a `match` arm.
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -69,13 +85,14 @@ use super::boundary::{
 };
 use super::discriminators::python_string_literal_value;
 use super::guard_activation::{leading_whitespace, owner_binding_lines};
-use super::module_constants::{mentions_identifier, visit_exprs_in_statements};
+use super::module_constants::{mentions_identifier, visit_exprs_in_statements, walk_expr};
 use super::related_tests::PythonRelatedCandidate;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, text_for_range};
 use super::truthiness_swap::strip_trailing_comment;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged};
+use std::cell::OnceCell;
 use std::path::Path;
 
 /// A scalar literal as Python compares it inside a membership test.
@@ -113,6 +130,9 @@ impl Member {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Transform {
     Identity,
+    /// Arithmetic or a call over one parameter (`p % 100`, #18094); see
+    /// `Site::arith`.
+    Computed,
     Lower,
     Upper,
     Strip,
@@ -125,7 +145,12 @@ enum Transform {
 /// One `<subject> in|not in <literal display>` comparison in a parsed source.
 #[derive(Clone, Debug)]
 struct Site {
+    /// For a computed subject, the names it reads joined by `,` until
+    /// `resolve_computed` picks the owner parameter among them.
     parameter: String,
+    /// A computed subject's integer arithmetic; None when the expression is
+    /// not that shape (it then places no input).
+    arith: Option<Arith>,
     /// The subject as written, whitespace removed (`val.lower()`).
     subject: String,
     transform: Transform,
@@ -137,6 +162,144 @@ struct Site {
     display: (usize, usize),
     /// 1-based first and last line of the display.
     display_lines: (usize, usize),
+}
+
+/// Integer arithmetic over names and integer literals, as Python evaluates it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Arith {
+    Name(String),
+    Literal(i128),
+    Negate(Box<Arith>),
+    Abs(Box<Arith>),
+    Binary(ArithOp, Box<Arith>, Box<Arith>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArithOp {
+    Add,
+    Sub,
+    Mul,
+    FloorDiv,
+    Mod,
+}
+
+impl Arith {
+    /// The value for `parameter = input`, or None when any other name is
+    /// read, the divisor is zero, the result overflows or a step exceeds
+    /// `bound` in magnitude.
+    fn eval(&self, parameter: &str, input: i128, bound: i128) -> Option<i128> {
+        let value = match self {
+            Arith::Name(name) => (name == parameter).then_some(input),
+            Arith::Literal(value) => Some(*value),
+            Arith::Negate(inner) => inner.eval(parameter, input, bound)?.checked_neg(),
+            Arith::Abs(inner) => inner.eval(parameter, input, bound)?.checked_abs(),
+            Arith::Binary(op, left, right) => {
+                let (left, right) = (
+                    left.eval(parameter, input, bound)?,
+                    right.eval(parameter, input, bound)?,
+                );
+                match op {
+                    ArithOp::Add => left.checked_add(right),
+                    ArithOp::Sub => left.checked_sub(right),
+                    ArithOp::Mul => left.checked_mul(right),
+                    // Python floors toward negative infinity: the remainder
+                    // takes the divisor's sign.
+                    ArithOp::FloorDiv => {
+                        let quotient = left.checked_div(right)?;
+                        let remainder = left.checked_rem(right)?;
+                        if remainder != 0 && (remainder < 0) != (right < 0) {
+                            quotient.checked_sub(1)
+                        } else {
+                            Some(quotient)
+                        }
+                    }
+                    ArithOp::Mod => {
+                        let remainder = left.checked_rem(right)?;
+                        if remainder != 0 && (remainder < 0) != (right < 0) {
+                            remainder.checked_add(right)
+                        } else {
+                            Some(remainder)
+                        }
+                    }
+                }
+            }
+        };
+        // A step past `bound` is not exact in the input's own type (a float
+        // input rounds above 2^53), so it places nothing.
+        value.filter(|value| value.unsigned_abs() <= bound.unsigned_abs())
+    }
+
+    /// Whether every name this arithmetic reads is `parameter`.
+    fn reads_only(&self, parameter: &str) -> bool {
+        match self {
+            Arith::Name(name) => name == parameter,
+            Arith::Literal(_) => true,
+            Arith::Negate(inner) | Arith::Abs(inner) => inner.reads_only(parameter),
+            Arith::Binary(_, left, right) => {
+                left.reads_only(parameter) && right.reads_only(parameter)
+            }
+        }
+    }
+}
+
+fn parse_arith(expr: &Expr) -> Option<Arith> {
+    match expr {
+        Expr::Name(name) => Some(Arith::Name(name.id.to_string())),
+        Expr::Constant(constant) => match &constant.value {
+            ast::Constant::Int(number) => number.to_string().parse().ok().map(Arith::Literal),
+            _ => None,
+        },
+        Expr::UnaryOp(unary) => {
+            let inner = parse_arith(&unary.operand)?;
+            match unary.op {
+                ast::UnaryOp::USub => Some(Arith::Negate(Box::new(inner))),
+                ast::UnaryOp::UAdd => Some(inner),
+                _ => None,
+            }
+        }
+        Expr::Call(call) => match (call.func.as_ref(), call.args.as_slice(), &call.keywords[..]) {
+            (Expr::Name(function), [argument], []) if function.id.as_str() == "abs" => {
+                Some(Arith::Abs(Box::new(parse_arith(argument)?)))
+            }
+            _ => None,
+        },
+        Expr::BinOp(binary) => {
+            let op = match binary.op {
+                ast::Operator::Add => ArithOp::Add,
+                ast::Operator::Sub => ArithOp::Sub,
+                ast::Operator::Mult => ArithOp::Mul,
+                ast::Operator::FloorDiv => ArithOp::FloorDiv,
+                ast::Operator::Mod => ArithOp::Mod,
+                _ => return None,
+            };
+            Some(Arith::Binary(
+                op,
+                Box::new(parse_arith(&binary.left)?),
+                Box::new(parse_arith(&binary.right)?),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The variable names a computed subject reads (callee names excluded),
+/// sorted and deduplicated.
+fn read_names(expr: &Expr) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut callees: Vec<String> = Vec::new();
+    walk_expr(expr, &mut |inner| match inner {
+        Expr::Name(name) => names.push(name.id.to_string()),
+        Expr::Call(call) => {
+            if let Expr::Name(function) = call.func.as_ref() {
+                callees.push(function.id.to_string());
+            }
+        }
+        _ => {}
+    });
+    names.retain(|name| !callees.contains(name));
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// A case normalization the owner applies to the subject before the line.
@@ -163,6 +326,29 @@ enum Rebinding {
     Unmodelled,
 }
 
+/// Membership comparisons in one file in one run (#19109). Failures and
+/// modules without comparisons are as reusable as positive results.
+#[derive(Default)]
+pub(super) struct MembershipSites {
+    current: Revision,
+    previous: Revision,
+}
+
+#[derive(Default)]
+struct Revision(OnceCell<Option<Vec<Site>>>);
+
+impl Revision {
+    fn on_line(&self, source: &str, line: usize) -> Option<Vec<&Site>> {
+        let sites = self.0.get_or_init(|| parse_sites(source)).as_ref()?;
+        Some(
+            sites
+                .iter()
+                .filter(|site| site.lines.0 <= line && line <= site.lines.1)
+                .collect(),
+        )
+    }
+}
+
 /// Evidence that a changed literal-collection membership comparison is not
 /// discriminated by any strong related call input. The rule only withholds
 /// `exposed`; it never credits. None when the change is not that shape or
@@ -171,9 +357,10 @@ enum Rebinding {
 /// without them that shape is not engaged.
 #[allow(
     clippy::too_many_arguments,
-    reason = "the membership inputs plus the workspace tests that bound a property getter's construction evidence"
+    reason = "file sites, paired lines, owner and oracle inputs, plus the workspace tests that bound a property getter's construction evidence"
 )]
 pub(super) fn python_membership_member_gap(
+    sites: &MembershipSites,
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
@@ -188,9 +375,34 @@ pub(super) fn python_membership_member_gap(
     {
         return None;
     }
-    let new_sites = sites_on_line(owner_source, changed_line)?;
+    let new_sites = sites.current.on_line(owner_source, changed_line)?;
+    // Both pairing and the fallback need a new comparison. Most literal
+    // rows belong to ordinary data tables, so never restore those lines.
+    if new_sites.is_empty() {
+        return None;
+    }
+    if let [new] = new_sites.as_slice()
+        && element_line(line_text).is_some()
+        && let Some(old) = restored_display(new, owner_source, changed_line, old_line_text)
+    {
+        if changed_pair(&[&old], &new_sites).is_none() {
+            return element_line_fallback(owner, &new_sites, line_text, old_line_text);
+        }
+        return member_gap(
+            owner,
+            owner_source,
+            (&old, new),
+            false,
+            property_tests,
+            related_candidates,
+            focus,
+        );
+    }
+    // A restored line is its own synthetic revision, not the previous
+    // file: other edits to this comparison must stay on their new side.
     let old_source = replace_line(owner_source, changed_line, old_line_text)?;
-    let old_sites = sites_on_line(&old_source, changed_line);
+    let restored = Revision::default();
+    let old_sites = restored.on_line(&old_source, changed_line);
     let paired = old_sites
         .as_ref()
         .and_then(|old_sites| changed_pair(old_sites, &new_sites));
@@ -221,6 +433,7 @@ pub(super) fn python_membership_member_gap(
     reason = "old and new sources, both coordinates and the oracle inputs"
 )]
 pub(super) fn python_membership_deleted_gap(
+    sites: &MembershipSites,
     owner: &PythonOwner,
     old_source: &str,
     old_line: usize,
@@ -231,7 +444,7 @@ pub(super) fn python_membership_deleted_gap(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     let removed = element_line(removed_text)?;
-    let old_sites = sites_on_line(old_source, old_line)?;
+    let old_sites = sites.previous.on_line(old_source, old_line)?;
     let old = old_sites.iter().find(|site| {
         site.display_lines.0 < old_line
             && old_line < site.display_lines.1
@@ -255,12 +468,14 @@ pub(super) fn python_membership_deleted_gap(
     {
         return None;
     }
-    let mut candidates: Vec<Site> = sites_on_line(new_source, new_line)
+    let mut candidates: Vec<&Site> = sites
+        .current
+        .on_line(new_source, new_line)
         .into_iter()
         .chain(
             new_line
                 .checked_sub(1)
-                .and_then(|line| sites_on_line(new_source, line)),
+                .and_then(|line| sites.current.on_line(new_source, line)),
         )
         .flatten()
         .filter(|site| {
@@ -336,6 +551,30 @@ fn member_gap(
             related_candidates,
         );
     }
+    let (old_resolved, new_resolved);
+    let (old, new) = if new.transform == Transform::Computed {
+        let parameter = match computed_parameter(owner, new) {
+            ComputedParameter::None => return None,
+            ComputedParameter::One(parameter) => parameter,
+            // Several parameters feed the operand: the rule cannot place an
+            // input on it, so credit is withheld.
+            ComputedParameter::Several => {
+                let readable = readable_altered(&old.members, &new.members);
+                return Some(unevaluable_gap(new, readable.first()));
+            }
+        };
+        old_resolved = Site {
+            parameter: parameter.clone(),
+            ..old.clone()
+        };
+        new_resolved = Site {
+            parameter,
+            ..new.clone()
+        };
+        (&old_resolved, &new_resolved)
+    } else {
+        (old, new)
+    };
     let subject = new.parameter.as_str();
     if !owner
         .parameters
@@ -361,8 +600,25 @@ fn member_gap(
             },
         ));
     }
+    if new.transform == Transform::Computed
+        && !new
+            .arith
+            .as_ref()
+            .is_some_and(|arith| arith.reads_only(subject))
+    {
+        // An operand the rule cannot evaluate (`len(p)`, `p ** 2`, a module
+        // constant): no input is placed, so credit is withheld (#18094).
+        let readable = readable_altered(&old.members, &new.members);
+        return Some(unevaluable_gap(new, readable.first()));
+    }
     let altered = altered_members(&old.members, &new.members)?;
     let rebinding = subject_rebinding(owner, owner_source, new.lines.0 - 1, subject)?;
+    // An owner that runs again inside a test call can test an altered member
+    // no test spells (#19548): unlike an unread test call, which the reason
+    // below names, that leaves nothing to ask a test for.
+    if owner.term_facts.runs_beyond_test_calls() {
+        return None;
+    }
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
         strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
@@ -382,10 +638,15 @@ fn member_gap(
         .filter_map(|fact| fact.value.split_once(" = ").map(|(_, value)| value))
         .collect();
     let mut reason = format!(
-        "The edit changes `{} {}` for {} only, and no strong related test call passes `{subject}` such a value",
+        "The edit changes `{} {}` for {} only, and no strong related test call passes `{subject}` {}",
         subject_text(new),
         if new.negated { "not in" } else { "in" },
         shown.join(", "),
+        if new.transform == Transform::Computed {
+            "a value that evaluates to it"
+        } else {
+            "such a value"
+        },
     );
     if rebinding == Rebinding::Unmodelled {
         reason.push_str(&format!(
@@ -403,7 +664,15 @@ fn member_gap(
     if gaps {
         reason.push_str("; some strong related call is not read");
     }
-    reason.push_str(&format!(". Add a test case that passes {}", first.text));
+    if new.transform == Transform::Computed {
+        reason.push_str(&format!(
+            ". Add a test case that passes a `{subject}` for which `{}` equals {}",
+            subject_text(new),
+            first.text
+        ));
+    } else {
+        reason.push_str(&format!(". Add a test case that passes {}", first.text));
+    }
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
         observed_calls: Default::default(),
@@ -530,6 +799,7 @@ fn property_member_gap(
     reason = "the membership inputs plus the workspace tests that bound the construction evidence"
 )]
 pub(super) fn python_property_member_gap(
+    sites: &MembershipSites,
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
@@ -540,6 +810,7 @@ pub(super) fn python_property_member_gap(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     python_membership_member_gap(
+        sites,
         owner,
         owner_source,
         changed_line,
@@ -555,6 +826,56 @@ pub(super) fn python_property_member_gap(
             .as_deref()
             .is_some_and(|text| text.starts_with("self."))
     })
+}
+
+/// The owner parameters a computed subject reads.
+enum ComputedParameter {
+    None,
+    One(String),
+    Several,
+}
+
+fn computed_parameter(owner: &PythonOwner, site: &Site) -> ComputedParameter {
+    let mut readable = site.parameter.split(',').filter(|name| {
+        owner
+            .parameters
+            .iter()
+            .any(|parameter| parameter.name == *name)
+    });
+    let Some(first) = readable.next() else {
+        return ComputedParameter::None;
+    };
+    if readable.next().is_some() {
+        ComputedParameter::Several
+    } else {
+        ComputedParameter::One(first.to_string())
+    }
+}
+
+/// The gap for a computed operand the rule cannot evaluate: it names the
+/// altered member without claiming an input evaluates to it.
+fn unevaluable_gap(site: &Site, first: Option<&Member>) -> PythonBoundaryEvidence {
+    let subject = subject_text(site);
+    let operator = if site.negated { "not in" } else { "in" };
+    let reach = first.map_or_else(
+        || "any of the altered members".to_string(),
+        |member| member.text.clone(),
+    );
+    PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
+        discriminator: first.map(|member| format!("{subject} == {}", member.text)),
+        observed_values: Vec::new(),
+        reason: format!(
+            "The edit changes the members of a literal `{subject} {operator}` collection, and ripr cannot evaluate `{subject}` for the tested inputs, so it cannot tell whether any reaches {reach}{}",
+            first
+                .map(|member| format!(
+                    ". Add a test case for which `{subject}` equals {}",
+                    member.text
+                ))
+                .unwrap_or_default()
+        ),
+    }
 }
 
 /// A gap that withholds `exposed` without reading rows, naming `first` as
@@ -619,6 +940,30 @@ fn element_line(line: &str) -> Option<Vec<String>> {
     literal_elements(&format!("[{text}]")).filter(|elements| !elements.is_empty())
 }
 
+/// A change strictly inside one literal display cannot change the subject
+/// or surrounding statement. Parse just that display, with only this line
+/// restored. A delimiter change or ambiguous shape takes the full path.
+fn restored_display(new: &Site, source: &str, line: usize, old: &str) -> Option<Site> {
+    use rustpython_parser::Parse;
+
+    let (first, last) = new.display_lines;
+    if !(first < line && line < last) || element_line(old).is_none() {
+        return None;
+    }
+    let display = source.get(new.display.0..new.display.1)?;
+    let restored = replace_line(display, line - first + 1, old)?;
+    let op = if new.negated { "not in" } else { "in" };
+    let expression = format!("{} {op} {restored}", new.subject);
+    if super::parse_budget::nesting_budget_reason(&expression).is_some() {
+        return None;
+    }
+    let Expr::Compare(compare) = Expr::parse(&expression, "owner.py").ok()? else {
+        return None;
+    };
+    let old = site(&SourceText::new(&expression), &compare)?;
+    (old.display.1 == expression.len()).then_some(old)
+}
+
 fn replace_line(source: &str, line: usize, text: &str) -> Option<String> {
     let mut lines: Vec<&str> = source.split('\n').collect();
     let slot = lines.get_mut(line.checked_sub(1)?)?;
@@ -643,8 +988,15 @@ fn replace_line(source: &str, line: usize, text: &str) -> Option<String> {
     Some(joined)
 }
 
-/// The membership comparisons whose lines include `line`, in source order.
-fn sites_on_line(source: &str, line: usize) -> Option<Vec<Site>> {
+#[cfg(test)]
+thread_local! {
+    pub(super) static SITE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The membership comparisons in one revision, in source order.
+fn parse_sites(source: &str) -> Option<Vec<Site>> {
+    #[cfg(test)]
+    SITE_PARSES.with(|count| count.set(count.get() + 1));
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("owner.py"), source) else {
         return None;
     };
@@ -653,8 +1005,6 @@ fn sites_on_line(source: &str, line: usize) -> Option<Vec<Site>> {
     visit_exprs_in_statements(&module.body, &mut |expr| {
         if let Expr::Compare(compare) = expr
             && let Some(site) = site(&text, compare)
-            && site.lines.0 <= line
-            && line <= site.lines.1
         {
             sites.push(site);
         }
@@ -689,13 +1039,33 @@ fn site(text: &SourceText<'_>, compare: &ast::ExprCompare) -> Option<Site> {
             }
         })
         .collect::<Vec<_>>();
-    let (parameter, transform) = match subject(&compare.left) {
-        Some(found) => found,
+    let (parameter, transform, arith) = match subject(&compare.left) {
+        Some((parameter, transform)) => (parameter, transform, None),
         // Not a parameter name: only `property_member_gap` reads it.
-        None => (
+        None if self_attribute(&compare.left).is_some() => (
             format!("self.{}", self_attribute(&compare.left)?),
             Transform::SelfAttribute,
+            None,
         ),
+        None => {
+            // #18094: arithmetic or a call over parameters, not a transform
+            // above. The owner parameter is resolved in `member_gap`.
+            if !matches!(
+                compare.left.as_ref(),
+                Expr::BinOp(_) | Expr::UnaryOp(_) | Expr::Call(_)
+            ) {
+                return None;
+            }
+            let names = read_names(&compare.left);
+            if names.is_empty() {
+                return None;
+            }
+            (
+                names.join(","),
+                Transform::Computed,
+                parse_arith(&compare.left),
+            )
+        }
     };
     let range = compare.range();
     let subject_source: String = text_for_range(text, compare.left.range())
@@ -704,6 +1074,7 @@ fn site(text: &SourceText<'_>, compare: &ast::ExprCompare) -> Option<Site> {
         .collect();
     Some(Site {
         parameter,
+        arith,
         subject: subject_source,
         transform,
         negated,
@@ -754,18 +1125,22 @@ fn subject(expr: &Expr) -> Option<(String, Transform)> {
 
 /// The one old/new comparison pair whose members differ, with every other
 /// comparison on the line unchanged and the same subject and operator.
-fn changed_pair<'a>(old: &'a [Site], new: &'a [Site]) -> Option<(&'a Site, &'a Site)> {
+fn changed_pair<'a>(old: &[&'a Site], new: &[&'a Site]) -> Option<(&'a Site, &'a Site)> {
     if old.len() != new.len() || new.is_empty() {
         return None;
     }
-    let mut changed = old.iter().zip(new).filter(|(old, new)| {
-        old.members.len() != new.members.len()
-            || old
-                .members
-                .iter()
-                .zip(&new.members)
-                .any(|(left, right)| !left.same(right))
-    });
+    let mut changed = old
+        .iter()
+        .copied()
+        .zip(new.iter().copied())
+        .filter(|(old, new)| {
+            old.members.len() != new.members.len()
+                || old
+                    .members
+                    .iter()
+                    .zip(&new.members)
+                    .any(|(left, right)| !left.same(right))
+        });
     let (old_site, new_site) = changed.next()?;
     if changed.next().is_some()
         || old_site.parameter != new_site.parameter
@@ -801,7 +1176,7 @@ fn outside_display(source: &str, line: usize, display: (usize, usize)) -> Option
 /// whose old side could not be paired: withhold `exposed`.
 fn element_line_fallback(
     owner: &PythonOwner,
-    new_sites: &[Site],
+    new_sites: &[&Site],
     line_text: &str,
     old_line_text: &str,
 ) -> Option<PythonBoundaryEvidence> {
@@ -963,6 +1338,23 @@ fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: R
     let Some(value) = scalar(&binding.value) else {
         return false;
     };
+    let value = if new.transform == Transform::Computed {
+        // The row input must reach the comparison unchanged, and evaluate
+        // through the expression to the value that is compared.
+        let (Rebinding::Never, Scalar::Number(text), Some(arith)) = (rebinding, &value, &new.arith)
+        else {
+            return false;
+        };
+        let Some((input, bound)) = exact_input(&binding.value, text) else {
+            return false;
+        };
+        let Some(computed) = arith.eval(&new.parameter, input, bound) else {
+            return false;
+        };
+        Scalar::Number(computed.to_string())
+    } else {
+        value
+    };
     match rebinding {
         Rebinding::Never => {}
         Rebinding::Unmodelled => return false,
@@ -985,7 +1377,7 @@ fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: R
             _ => {}
         },
     }
-    if new.transform != Transform::Identity {
+    if !matches!(new.transform, Transform::Identity | Transform::Computed) {
         // The comparison transforms the parameter itself: only a string the
         // transform leaves unchanged is placed.
         let Scalar::Text(content) = &value else {
@@ -1001,6 +1393,22 @@ fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: R
             .any(|m| m.value.as_ref() == Some(&value))
     };
     member.value.as_ref() == Some(&value) && holds(old) != holds(new)
+}
+
+/// The integer a call input places and the magnitude every evaluation step
+/// must stay within. An integer spelling is exact; a float spelling counts
+/// only when integral and at most 2^53 (every integer up to there is a
+/// double), and then its arithmetic must stay within 2^53 too.
+fn exact_input(raw: &str, canonical: &str) -> Option<(i128, i128)> {
+    const FLOAT_EXACT: i128 = 1 << 53;
+    let input = canonical.parse::<i128>().ok()?;
+    let raw = raw.trim();
+    if !raw.contains('.') {
+        return Some((input, i128::MAX));
+    }
+    let float = raw.parse::<f64>().ok()?;
+    (float.is_finite() && float.fract() == 0.0 && input.abs() <= FLOAT_EXACT)
+        .then_some((input, FLOAT_EXACT))
 }
 
 /// Whether `transform` maps the ASCII string `content` to itself.
@@ -1021,6 +1429,7 @@ fn leaves_unchanged(transform: Transform, content: &str) -> bool {
             !content.starts_with(space) && !content.ends_with(space)
         }
         Transform::SelfAttribute => false,
+        Transform::Computed => false,
     }
 }
 

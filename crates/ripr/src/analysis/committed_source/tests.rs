@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::committed_source"))]
 use super::*;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
@@ -24,6 +25,33 @@ fn vendored_dependency_paths_are_not_user_sources() {
         "src/my_node_modules_helper.rs",
         "build.rs",
         "a/dist/x.rs",
+    ] {
+        assert!(!is_vendored_dependency_path(owned), "{owned}");
+    }
+}
+
+/// #17575: build-tool caches are regenerated bundles, not user sources.
+#[test]
+fn build_tool_cache_paths_are_not_user_sources() {
+    for cache in [
+        "playwright/.cache/assets/Counter-3f2a.js",
+        "web/playwright/.cache/index.html.js",
+        ".next/server/app/page.js",
+        "apps/site/.nuxt/dist/server.mjs",
+        ".svelte-kit/output/client/app.js",
+        ".turbo/cache/x.js",
+        ".parcel-cache/data.js",
+        "node_modules/.vite/deps/react.js",
+        ".angular/cache/main.js",
+    ] {
+        assert!(is_vendored_dependency_path(cache), "{cache}");
+    }
+    for owned in [
+        "playwright/index.ts",
+        "src/cache/store.ts",
+        "src/cache.ts",
+        "src/next/page.ts",
+        "src/.cachedir.ts",
     ] {
         assert!(!is_vendored_dependency_path(owned), "{owned}");
     }
@@ -963,7 +991,15 @@ fn probe_records_snapshot_inputs_without_routed_dirty_paths() -> Result<(), Stri
     )?;
     let config_overlay = probe(&repo.0, DEADLINE)?
         .ok_or("a dirty runner `package.json` alone must install an overlay")?;
-    assert!(config_overlay.dirty_paths().next().is_none());
+    assert_eq!(
+        config_overlay.dirty_paths().collect::<Vec<_>>(),
+        vec!["test/package.json"],
+        "committed config inputs load HEAD bytes into the overlay for #19515"
+    );
+    assert!(
+        config_overlay.dirty_source_paths().is_empty(),
+        "package.json is not adapter-routed"
+    );
     with_overlay(Some(Arc::new(config_overlay)), || {
         assert!(snapshot_inputs_differ_in(&repo.0, Path::new("test")));
     });
@@ -1044,7 +1080,12 @@ fn bare_repository_reports_its_work_tree_next_action() -> Result<(), String> {
 
     let bare = RepoGuard(repo.0.with_extension("bare.git"));
     let bare_arg = bare.0.to_string_lossy().to_string();
-    git(&repo.0, &["clone", "-q", "--bare", ".", &bare_arg])?;
+    // Fixture setup: the trusted fixture runner allows the local `file`
+    // transport that ripr's own git calls refuse (#17489).
+    crate::testing::fixture_git::fixture_git_ok(
+        &repo.0,
+        &["clone", "-q", "--bare", ".", &bare_arg],
+    )?;
     // Fixture check: bare, and the committed base resolves there.
     assert_eq!(
         git(&bare.0, &["rev-parse", "--is-bare-repository"])?,

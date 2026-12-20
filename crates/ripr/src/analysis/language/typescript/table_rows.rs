@@ -24,14 +24,111 @@ use super::*;
 /// Rows beyond this bound leave the table unresolved.
 const MAX_TABLE_ROWS: usize = 64;
 
-/// Lexer-independent ban on a statement list that holds dynamic-code routes
-/// (`eval`, `with`, a `\u` escape) anywhere, even in a string: such a list
-/// could rewrite a table the scanner counted as untouched. Shared by every
-/// path that decides a table is never reassigned by counting its name.
+/// Ban on a statement list that holds dynamic-code routes (`eval`, `with`, a
+/// `\u` escape) that could rewrite a table the scanner counted as untouched.
+/// Shared by every path that decides a table is never reassigned by counting
+/// its name. A slice that parses as a function body is judged on its syntax
+/// tree (#12572); unparseable text and any `\u` substring keep the whole-word
+/// backstop, which refuses `eval` and `with` anywhere.
 pub(crate) fn statement_list_has_dynamic_code(list_text: &str) -> bool {
-    super::match_object_guard::whole_word_count(list_text, "eval") > 0
-        || super::match_object_guard::whole_word_count(list_text, "with") > 0
-        || list_text.contains("\\u")
+    if list_text.contains("\\u") {
+        return true;
+    }
+    let substring = || {
+        super::match_object_guard::whole_word_count(list_text, "eval") > 0
+            || super::match_object_guard::whole_word_count(list_text, "with") > 0
+    };
+    match statement_list_dynamic_on_parse(list_text) {
+        Some(found) => found,
+        None => substring(),
+    }
+}
+
+/// Whether a wrapped parse of `list_text` names `eval` or a `with` statement.
+fn statement_list_dynamic_on_parse(list_text: &str) -> Option<bool> {
+    // `async` so the body of an async test that awaits setup still parses
+    // (#12572); a test body is never a generator.
+    let wrapped = format!("async function __ripr_stmt_list() {{\n{list_text}\n}}");
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, &wrapped, oxc_span::SourceType::ts()).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return None;
+    }
+    let oxc_ast::ast::Statement::FunctionDeclaration(function) = parsed.program.body.first()?
+    else {
+        return None;
+    };
+    let body = function.body.as_ref()?;
+    let mut finder = StatementListDynamicFinder(false, 0);
+    for stmt in &body.statements {
+        oxc_ast_visit::Visit::visit_statement(&mut finder, stmt);
+    }
+    Some(finder.0)
+}
+
+/// Sets its flag on a `with` statement and on `eval` as a reference, a
+/// binding, a property name (`globalThis.eval`) or a whole word in a
+/// computed member key (`globalThis["eval"]`), so an indirect eval is refused
+/// like a direct one. The second field is the computed-key nesting depth.
+struct StatementListDynamicFinder(bool, u32);
+
+impl<'a> oxc_ast_visit::Visit<'a> for StatementListDynamicFinder {
+    fn visit_with_statement(&mut self, _it: &oxc_ast::ast::WithStatement<'a>) {
+        self.0 = true;
+    }
+    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.0 |= it.name.as_str() == "eval";
+    }
+    fn visit_identifier_name(&mut self, it: &oxc_ast::ast::IdentifierName<'a>) {
+        self.0 |= it.name.as_str() == "eval";
+    }
+    fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
+        self.0 |= it.name.as_str() == "eval";
+    }
+    /// A quoted or computed key in a destructuring pattern reads that
+    /// property like a computed member does: `const {"eval": run} =
+    /// globalThis` binds the same function as `globalThis["eval"]`.
+    fn visit_binding_property(&mut self, it: &oxc_ast::ast::BindingProperty<'a>) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.key);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_binding_pattern(self, &it.value);
+    }
+    fn visit_assignment_target_property_property(
+        &mut self,
+        it: &oxc_ast::ast::AssignmentTargetPropertyProperty<'a>,
+    ) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.name);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_assignment_target_maybe_default(self, &it.binding);
+    }
+    fn visit_computed_member_expression(
+        &mut self,
+        it: &oxc_ast::ast::ComputedMemberExpression<'a>,
+    ) {
+        oxc_ast_visit::Visit::visit_expression(self, &it.object);
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_expression(self, &it.expression);
+        self.1 -= 1;
+    }
+    fn visit_string_literal(&mut self, it: &oxc_ast::ast::StringLiteral<'a>) {
+        self.0 |= self.1 > 0 && names_dynamic_word(it.value.as_str());
+    }
+    fn visit_template_element(&mut self, it: &oxc_ast::ast::TemplateElement<'a>) {
+        let text = it
+            .value
+            .cooked
+            .as_ref()
+            .map_or(it.value.raw.as_str(), |cooked| cooked.as_str());
+        self.0 |= self.1 > 0 && names_dynamic_word(text);
+    }
+}
+
+/// Whether a computed-key text names `eval` or `with` as a whole word.
+fn names_dynamic_word(text: &str) -> bool {
+    super::match_object_guard::whole_word_count(text, "eval") > 0
+        || super::match_object_guard::whole_word_count(text, "with") > 0
 }
 
 const HIDDEN_ROUTE_WORDS: [&str; 5] = ["eval", "with", "Function", "arguments", "this"];
@@ -85,6 +182,24 @@ impl<'a> oxc_ast_visit::Visit<'a> for HiddenRouteFinder {
     fn visit_with_statement(&mut self, _it: &oxc_ast::ast::WithStatement<'a>) {
         self.0 = true;
     }
+    /// A quoted or computed key in a destructuring pattern reads that
+    /// property like a computed member does: `const {"eval": run} =
+    /// globalThis` binds the same function as `globalThis["eval"]`.
+    fn visit_binding_property(&mut self, it: &oxc_ast::ast::BindingProperty<'a>) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.key);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_binding_pattern(self, &it.value);
+    }
+    fn visit_assignment_target_property_property(
+        &mut self,
+        it: &oxc_ast::ast::AssignmentTargetPropertyProperty<'a>,
+    ) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.name);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_assignment_target_maybe_default(self, &it.binding);
+    }
     /// `globalThis["eval"]` reaches the same route as `globalThis.eval`, and
     /// so does `globalThis["eval" + ""]`, so inside a computed member key
     /// a string or template text that holds a
@@ -117,6 +232,18 @@ fn text_names_hidden_word(text: &str) -> bool {
     HIDDEN_ROUTE_WORDS
         .iter()
         .any(|word| super::match_object_guard::whole_word_count(text, word) > 0)
+}
+
+/// Like [`row_text_is_inert`], but accepts a `{ ... }` block slice by parsing
+/// it as a function body (#12572).
+pub(crate) fn block_text_is_inert(block_text: &str) -> bool {
+    let trimmed = block_text.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        // `async` so an awaiting loop block still parses (#12572).
+        row_text_is_inert(&format!("async function __ripr_block() {trimmed}"))
+    } else {
+        row_text_is_inert(block_text)
+    }
 }
 
 /// The one guard every row-table entry path runs on its whole call text
@@ -712,10 +839,74 @@ fn literal_table_rows(
     literal_array_rows(table, source)
 }
 
+/// Expand flat string-array inputs only for the join-separator witness. The ordinary
+/// table rule still refuses positional container cells. Reuse its callback guards,
+/// including the single direct read of each container in a single expect statement.
+pub(super) fn join_tuple_assertions(test: &TypeScriptTest) -> Vec<TypeScriptAssertion> {
+    let [assertion] = test.assertions.as_slice() else {
+        return Vec::new();
+    };
+    if assertion.oracle_kind != OracleKind::ExactValue
+        || !assertion.has_dynamic_matcher_arg
+        || !matches!(
+            assertion.matcher.as_str(),
+            "toBe" | "toEqual" | "toStrictEqual"
+        )
+        || !test.body_text.contains(".each")
+    {
+        return Vec::new();
+    }
+    let matcher = assertion.matcher.clone();
+    parse_on_worker(&test.file, &test.body_text, move |file, text, allocator| {
+        if !row_text_is_inert(text) {
+            return None;
+        }
+        let expression = Parser::new(allocator, text, source_type_for(file)).parse_expression().ok()?;
+        let Expression::CallExpression(call) = expression else {
+            return None;
+        };
+        let Expression::CallExpression(each) = &call.callee else {
+            return None;
+        };
+        let Expression::StaticMemberExpression(member) = &each.callee else {
+            return None;
+        };
+        if member.property.name != "each" || each.optional || member.optional {
+            return None;
+        }
+        let [Argument::ArrayExpression(table)] = each.arguments.as_slice() else {
+            return None;
+        };
+        let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+            return None;
+        };
+        let source = SourceText::new(text);
+        let rows = array_rows_with(table, &source, |cell| {
+            is_literal_cell(cell) || matches!(cell, Expression::ArrayExpression(array)
+                if array.elements.iter().all(|item| matches!(item.as_expression(), Some(Expression::StringLiteral(_)))))
+        })?;
+        let assertions = callback_case_assertions(
+            callback, &rows, &source, &TypeScriptAssertionBindings::default(), true,
+        )?;
+        assertions.iter().all(|a| a.matcher == matcher).then_some(assertions)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or_default()
+}
+
 /// The cell texts of an inline array of arrays of one-line literals.
 pub(crate) fn literal_array_rows(
     table: &oxc_ast::ast::ArrayExpression<'_>,
     source: &SourceText<'_>,
+) -> Option<Vec<Vec<String>>> {
+    array_rows_with(table, source, is_literal_cell)
+}
+
+fn array_rows_with(
+    table: &oxc_ast::ast::ArrayExpression<'_>,
+    source: &SourceText<'_>,
+    accepts: impl Fn(&Expression<'_>) -> bool,
 ) -> Option<Vec<Vec<String>>> {
     if table.elements.is_empty() || table.elements.len() > MAX_TABLE_ROWS {
         return None;
@@ -729,7 +920,7 @@ pub(crate) fn literal_array_rows(
         let mut cells = Vec::new();
         for cell in &row.elements {
             let cell = cell.as_expression()?;
-            if !is_literal_cell(cell) {
+            if !accepts(cell) {
                 return None;
             }
             let span = cell.span();
