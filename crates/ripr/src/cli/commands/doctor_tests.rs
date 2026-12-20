@@ -2214,13 +2214,26 @@ fn first_check_ignore_verdict_covers_relocated_cache_and_cargo_silence() -> Resu
         !warning.contains("/target/ripr/"),
         "default root must not be named in the pre-emptive warning: {warning}"
     );
-    let entry_clause = warning
-        .split("Add this line to .gitignore: ")
-        .nth(1)
-        .ok_or("missing gitignore entry clause")?;
+    let advice_lines = warning
+        .split_once("Add these lines to .gitignore:\n")
+        .map(|(_, lines)| lines.to_string())
+        .or_else(|| {
+            warning
+                .split_once("Add this line to .gitignore: ")
+                .map(|(_, line)| line.to_string())
+        })
+        .ok_or("missing gitignore advice")?;
     assert!(
-        !entry_clause.contains("/target/ripr/"),
-        "entries must name only relocated roots: {entry_clause}"
+        !advice_lines.contains(", /"),
+        "comma-joined patterns are not pasteable: {advice_lines}"
+    );
+    assert!(
+        advice_lines.contains(".ripr-cache"),
+        "entries must name only relocated roots: {advice_lines}"
+    );
+    assert!(
+        !advice_lines.contains("/target/ripr/"),
+        "entries must not name the default root: {advice_lines}"
     );
 
     std::fs::write(root.join(".gitignore"), "/.ripr-cache/\n")
@@ -2405,6 +2418,10 @@ fn preemptive_artifact_ignore_needs_no_chore_for_the_self_ignoring_default_root(
             assert!(warning.contains("will write artifacts under"), "{warning}");
             assert!(warning.contains(".ripr-cache"), "{warning}");
             assert!(!warning.contains("/target/ripr/"), "{warning}");
+            assert!(
+                warning.contains("Add these lines to .gitignore:"),
+                "multiple relocated layers need line-per-pattern advice: {warning}"
+            );
         }
         other => return Err(format!("expected Unignored, got {other:?}")),
     }
@@ -2412,17 +2429,61 @@ fn preemptive_artifact_ignore_needs_no_chore_for_the_self_ignoring_default_root(
     // pre-emptive arm still warns for it, naming only that root.
     std::fs::remove_file(root.join("Cargo.toml")).map_err(|error| error.to_string())?;
     let relocated = analysis::ripr_artifact_roots(&root, &root.join(".ripr-cache"), None);
-    match preemptive_artifact_ignore(&root, &relocated) {
-        DoctorArtifactIgnore::Unignored { warning } => {
-            assert!(warning.contains("will write artifacts under"), "{warning}");
-            assert!(warning.contains("/.ripr-cache/"), "{warning}");
-            assert!(!warning.contains("/target/ripr/"), "{warning}");
-        }
+    let warned = match preemptive_artifact_ignore(&root, &relocated) {
+        DoctorArtifactIgnore::Unignored { warning } => warning,
         other => return Err(format!("expected Unignored, got {other:?}")),
+    };
+    assert!(warned.contains("will write artifacts under"), "{warned}");
+    assert!(warned.contains("/.ripr-cache/"), "{warned}");
+    assert!(!warned.contains("/target/ripr/"), "{warned}");
+    assert!(
+        warned.contains("Add these lines to .gitignore:"),
+        "{warned}"
+    );
+    let paste = warned
+        .split_once("Add these lines to .gitignore:\n")
+        .ok_or("missing multi-line advice")?
+        .1;
+    assert!(
+        !paste.contains(", /"),
+        "comma-joined patterns are not pasteable: {paste}"
+    );
+    let lines: Vec<String> = paste
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    assert!(
+        lines.len() > 1,
+        "relocated cache layers must each get a line: {paste}"
+    );
+    let mut gitignore = String::new();
+    for line in &lines {
+        gitignore.push_str(line);
+        gitignore.push('\n');
+    }
+    std::fs::write(root.join(".gitignore"), gitignore).map_err(|error| error.to_string())?;
+    for line in &lines {
+        let relative = line.trim_start_matches('/').trim_end_matches('/');
+        let probe_path = root.join(relative).join(".gitkeep");
+        std::fs::create_dir_all(probe_path.parent().ok_or("missing parent")?)
+            .map_err(|error| error.to_string())?;
+        std::fs::write(&probe_path, "").map_err(|error| error.to_string())?;
+        let probe = format!("{relative}/.gitkeep");
+        let check = crate::git::run_git_output_with_deadline(
+            &root,
+            &["check-ignore", "--no-index", "-q", "--", probe.as_str()],
+            Some(std::time::Duration::from_secs(5)),
+        )
+        .map_err(|error| error.to_string())?;
+        assert_eq!(
+            check.status.code(),
+            Some(0),
+            "advised line {line} must ignore {relative}: {check:?}"
+        );
     }
     // A covering entry silences it.
-    std::fs::write(root.join(".gitignore"), "/.ripr-cache/\n")
-        .map_err(|error| error.to_string())?;
+    // (already written from the pasteable advice above)
     assert_eq!(
         preemptive_artifact_ignore(&root, &relocated),
         DoctorArtifactIgnore::Ignored

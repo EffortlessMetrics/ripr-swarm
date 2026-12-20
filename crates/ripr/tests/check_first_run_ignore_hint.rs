@@ -377,8 +377,12 @@ fn relocated_cache_base_is_probed_and_named() -> Result<(), String> {
     };
     let stderr = run(&scratch)?;
     assert!(
-        stderr.contains("Add this line to .gitignore: /.ripr-cache/"),
+        stderr.contains("Add these lines to .gitignore:") && stderr.contains(".ripr-cache"),
         "{stderr}"
+    );
+    assert!(
+        !stderr.contains(", /"),
+        "ignore advice must be one pattern per line: {stderr}"
     );
     assert!(!stderr.contains("/target/ripr/"), "{stderr}");
     std::fs::write(
@@ -388,7 +392,8 @@ fn relocated_cache_base_is_probed_and_named() -> Result<(), String> {
     .map_err(|error| error.to_string())?;
     let covered = run(&scratch)?;
     assert!(
-        !covered.contains("Add this line to .gitignore"),
+        !covered.contains("Add this line to .gitignore")
+            && !covered.contains("Add these lines to .gitignore"),
         "{covered}"
     );
     Ok(())
@@ -443,8 +448,14 @@ fn cargo_project_warns_on_relocated_cache_but_not_default_target() -> Result<(),
         .map_err(|error| format!("spawn ripr check: {error}"))?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("Add this line to .gitignore:") && stderr.contains(".ripr-cache"),
+        (stderr.contains("Add these lines to .gitignore:")
+            || stderr.contains("Add this line to .gitignore:"))
+            && stderr.contains(".ripr-cache"),
         "{stderr}"
+    );
+    assert!(
+        !stderr.contains(", /"),
+        "ignore advice must be one pattern per line: {stderr}"
     );
     assert!(
         !stderr.contains("/target/ripr/"),
