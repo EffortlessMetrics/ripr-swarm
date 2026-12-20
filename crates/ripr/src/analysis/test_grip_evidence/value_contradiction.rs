@@ -1176,13 +1176,14 @@ pub(in crate::analysis) fn range_change_visibility(
     after: &str,
     tests: &[&TestSummary],
     owner_has_other_callers: bool,
+    index: Option<&RustIndex>,
 ) -> RangeChangeVisibility {
     let current = owner.body.as_str();
     if before == after || current.matches(after).count() != 1 {
         return RangeChangeVisibility::NotEstablished;
     }
     let baseline = current.replacen(after, before, 1);
-    owner_change_visibility(owner, &baseline, tests, owner_has_other_callers)
+    owner_change_visibility(owner, &baseline, tests, owner_has_other_callers, index)
 }
 
 /// [`range_change_visibility`] for an owner whose whole base-side text is
@@ -1195,8 +1196,16 @@ pub(in crate::analysis) fn owner_change_visibility(
     baseline: &str,
     tests: &[&TestSummary],
     owner_has_other_callers: bool,
+    index: Option<&RustIndex>,
 ) -> RangeChangeVisibility {
-    owner_change_visibility_at_receiver(owner, baseline, tests, owner_has_other_callers, None)
+    owner_change_visibility_at_receiver(
+        owner,
+        baseline,
+        tests,
+        owner_has_other_callers,
+        None,
+        index,
+    )
 }
 
 /// [`owner_change_visibility`], also reading a method call on a receiver one
@@ -1209,6 +1218,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
     tests: &[&TestSummary],
     owner_has_other_callers: bool,
     constructors: Option<&ReceiverConstructors>,
+    index: Option<&RustIndex>,
 ) -> RangeChangeVisibility {
     let current = owner.body.as_str();
     if current == baseline {
@@ -1281,12 +1291,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
         if case_row_bindings(test).is_some()
             || crate::analysis::classify::is_ignored(test)
             || super::is_should_panic(test)
-            || test
-                .let_bindings
-                .iter()
-                .any(|binding| binding.name == owner.name)
-            || body_declares_same_name_fn(test, &owner.name)
-            || body_imports_same_name(test, &owner.name)
+            || owner_name_rebinds_in_test(test, owner, index)
         {
             every_mention_agrees = false;
             continue;
@@ -1435,6 +1440,7 @@ pub(in crate::analysis) fn every_owner_call_separates(
     baseline: &str,
     tests: &[&TestSummary],
     owner_has_other_callers: bool,
+    index: Option<&RustIndex>,
 ) -> Option<String> {
     let current = owner.body.as_str();
     if owner_has_other_callers || current == baseline || owner.name.is_empty() {
@@ -1453,14 +1459,7 @@ pub(in crate::analysis) fn every_owner_call_separates(
         if crate::analysis::classify::is_ignored(test) || super::is_should_panic(test) {
             continue;
         }
-        if case_row_bindings(test).is_some()
-            || test
-                .let_bindings
-                .iter()
-                .any(|binding| binding.name == owner.name)
-            || body_declares_same_name_fn(test, &owner.name)
-            || body_imports_same_name(test, &owner.name)
-        {
+        if case_row_bindings(test).is_some() || owner_name_rebinds_in_test(test, owner, index) {
             return None;
         }
         let masked = crate::analysis::extract::mask_comments_and_strings(body);
@@ -2192,6 +2191,7 @@ pub(super) fn bare_owner_call_is_shadowed(
         .let_bindings
         .iter()
         .any(|binding| binding.name == owner.name)
+        || file_shadow::test_file_shadows_owner_name(test, owner, index)
     {
         return true;
     }
@@ -2440,6 +2440,19 @@ fn macro_input_may_skip(text: &str) -> bool {
 /// Whether the test body itself declares a same-name `fn` item: by definition
 /// another item, wherever its block sits. Read through the shared parser this
 /// crate already trusts for item scope (#10162).
+fn owner_name_rebinds_in_test(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    index: Option<&RustIndex>,
+) -> bool {
+    test.let_bindings
+        .iter()
+        .any(|binding| binding.name == owner.name)
+        || body_declares_same_name_fn(test, &owner.name)
+        || body_imports_same_name(test, &owner.name)
+        || index.is_some_and(|index| file_shadow::test_file_shadows_owner_name(test, owner, index))
+}
+
 fn body_declares_same_name_fn(test: &TestSummary, owner_name: &str) -> bool {
     use ra_ap_syntax::{ast, ast::HasName};
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(test.body.as_str())
@@ -2831,6 +2844,9 @@ mod branch_line;
 mod call_wrapper_peel;
 mod constructor_receiver;
 mod enum_cast_receiver;
+mod file_shadow;
+#[cfg(test)]
+mod file_shadow_tests;
 pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 mod let_bound_argument;

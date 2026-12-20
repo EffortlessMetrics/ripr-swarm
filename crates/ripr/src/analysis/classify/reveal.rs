@@ -7567,7 +7567,7 @@ fn assertion_matches_probe_detail(
 /// its terminating `;` — the callee-independent half of
 /// `use_statements_import_foreign_callee_name`, so one scan of a file serves every
 /// callee and every probe (see `FileUseStatements`).
-pub(in crate::analysis::classify) fn file_use_statements(source: &str) -> Vec<String> {
+pub(in crate::analysis) fn file_use_statements(source: &str) -> Vec<String> {
     let masked = crate::analysis::extract::mask_comments_and_strings(source);
     all_use_statements(&masked)
         .iter()
@@ -7873,10 +7873,7 @@ pub(in crate::analysis::classify) fn use_statement_first_segment(statement: &str
 /// terminal `::` segment of a brace-less path, or any brace-list item
 /// (nested brace lists recurse). `as` renames bind the alias; `*` and
 /// `self` bind nothing nameable here.
-pub(in crate::analysis::classify) fn use_statement_binds_name(
-    statement: &str,
-    callee: &str,
-) -> bool {
+pub(in crate::analysis) fn use_statement_binds_name(statement: &str, callee: &str) -> bool {
     let Some(rest) = statement.trim_start().strip_prefix("use") else {
         return false;
     };

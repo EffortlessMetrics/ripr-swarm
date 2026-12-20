@@ -135,12 +135,12 @@ pub(in crate::analysis) use builder_override::{
     setter_plainly_writes,
 };
 pub(in crate::analysis) use call_identity::{
-    CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities,
-    bare_owner_call_settles_on_owner, bound_free_owner_calls, prime_call_identity_shapes,
-    qualified_owner_calls_resolve, shared_owner_call_identity, test_call_settles_on_owner,
-    test_calls_only_a_local_binding, test_calls_only_a_local_value_item,
-    test_calls_only_a_renamed_other_function, test_calls_only_through_local_rival_module,
-    text_calls_owner,
+    CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
+    bare_owner_call_settles_on_owner, bound_free_owner_calls, owner_or_solo_call_identity,
+    prime_call_identity_shapes, qualified_owner_calls_resolve, shared_owner_call_identity,
+    test_call_settles_on_owner, test_calls_only_a_local_binding,
+    test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
+    test_calls_only_through_local_rival_module, text_calls_owner,
 };
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
@@ -149,7 +149,7 @@ pub(in crate::analysis) use const_flow::{
     shares_module_scope,
 };
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
-pub(in crate::analysis) use context::ProbeContext;
+pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
 pub(in crate::analysis) use decision::{
     WRAPPER_ERROR_BINDING_NEXT_STEP, bool_owner_exact_result_next_step,
     carry_enclosing_unsafe_obligation, classify, confidence_score, ensure_unknown_stop_reason,
@@ -302,6 +302,7 @@ pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
+pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
 pub(crate) use reveal::compares_value_with_its_own_copy;
 pub(in crate::analysis) use reveal::is_inline_expect_snapshot;
 pub(in crate::analysis) use reveal::unconditional_owner_insert_field;
@@ -319,8 +320,8 @@ pub(in crate::analysis) use reveal::{
     predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    assertion_shares_only_constant_names, only_proximity_oracles, reveal_outcome,
-    test_body_shadows_owner,
+    assertion_shares_only_constant_names, file_imports_foreign_callee_name, file_use_statements,
+    only_proximity_oracles, reveal_outcome, test_body_shadows_owner, use_statement_binds_name,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
