@@ -3226,6 +3226,9 @@ The evidence-first fields are additive in schema `0.2`:
   `strong_oracle_observes_owner_result_field`. A strong literal comparison
   of a direct read of a plain builtin `@property` owner surfaces `direct`
   with `strong_oracle_observes_property_read` (RIPR-SPEC-0238 Decision 10).
+  A strong literal comparison of an attribute read off a built instance,
+  whose outcome a changed `__init__` store or default flips, surfaces
+  `direct` with `strong_oracle_observes_constructor_store` (RIPR-SPEC-0028).
   A strong exception assertion whose body builds the owner's class surfaces
   `direct` with `strong_oracle_observes_constructor_call` for an `__init__`
   or dataclass `__post_init__` owner that construction runs (#17856).
