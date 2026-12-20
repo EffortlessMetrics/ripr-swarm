@@ -14,12 +14,13 @@ use std::path::Path;
 
 use oxc_ast::ast::{
     AssignmentTargetPropertyProperty, BindingIdentifier, BindingProperty, Class,
-    ComputedMemberExpression, ExportAllDeclaration, ExportNamedDeclaration, Expression, Function,
-    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, ImportExpression,
-    MetaProperty, ObjectProperty, Super, TSClassImplements, TSEnumDeclaration,
-    TSImportEqualsDeclaration, TSInterfaceDeclaration, TSModuleDeclaration, TSType,
-    TSTypeAliasDeclaration, TSTypeAnnotation, TSTypeParameterDeclaration,
-    TSTypeParameterInstantiation, ThisExpression, VariableDeclaration, WithStatement,
+    ComputedMemberExpression, ExportAllDeclaration, ExportNamedDeclaration, Expression,
+    FormalParameters, Function, FunctionBody, IdentifierReference, ImportDeclaration,
+    ImportDeclarationSpecifier, ImportExpression, MetaProperty, ObjectProperty, Super,
+    TSClassImplements, TSEnumDeclaration, TSImportEqualsDeclaration, TSInterfaceDeclaration,
+    TSModuleDeclaration, TSType, TSTypeAliasDeclaration, TSTypeAnnotation,
+    TSTypeParameterDeclaration, TSTypeParameterInstantiation, ThisExpression, VariableDeclaration,
+    WithStatement,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
@@ -71,7 +72,8 @@ const KNOWN_PACKAGES: &[&str] = &[
 /// `true` when every name `source` reads is bound in the file or is a known
 /// global, every module it loads is relative or a known framework, and it
 /// holds no `this`, `super`, `with`, dynamic import, `import.meta`, ambient
-/// declaration, namespace, or member access with a run-time key. A file that
+/// declaration, overload signature, namespace, parameter default that reads
+/// a name or holds a function, or member access with a run-time key. A file that
 /// does not parse is not known.
 pub(super) fn test_file_names_are_known(source: &str, file: &Path) -> bool {
     let allocator = oxc_allocator::Allocator::default();
@@ -99,6 +101,7 @@ struct Scope {
 struct Names {
     scopes: Vec<Scope>,
     free: BTreeSet<String>,
+    in_parameters: usize,
     refused: bool,
 }
 
@@ -149,6 +152,9 @@ impl<'a> Visit<'a> for Names {
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        if self.in_parameters > 0 {
+            self.refused = true;
+        }
         match self.scopes.last_mut() {
             Some(scope) => scope.read.push(it.name.to_string()),
             None => self.refused = true,
@@ -156,7 +162,9 @@ impl<'a> Visit<'a> for Names {
     }
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
-        if it.declare {
+        // An overload signature binds no value: its name would still read a
+        // global at run time.
+        if it.declare || it.body.is_none() {
             self.refused = true;
         }
         // The walk binds the name inside the function's own scope; a
@@ -167,6 +175,25 @@ impl<'a> Visit<'a> for Names {
             self.bind(id.name.as_str());
         }
         walk::walk_function(self, it, flags);
+    }
+
+    fn visit_formal_parameters(&mut self, it: &FormalParameters<'a>) {
+        // Parameter defaults run before the body's declarations exist, but
+        // the walk keeps both in one scope: a default that reads any name
+        // is not resolved here.
+        self.in_parameters += 1;
+        walk::walk_formal_parameters(self, it);
+        self.in_parameters -= 1;
+    }
+
+    fn visit_function_body(&mut self, it: &FunctionBody<'a>) {
+        // An arrow or function written inside a default starts afresh.
+        let outer = std::mem::take(&mut self.in_parameters);
+        walk::walk_function_body(self, it);
+        self.in_parameters = outer;
+        if outer > 0 {
+            self.refused = true;
+        }
     }
 
     fn visit_class(&mut self, it: &Class<'a>) {

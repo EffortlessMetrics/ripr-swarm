@@ -2235,8 +2235,9 @@ StaticUnknown families always pass it.
   `JSON`, `Number`, `String`, `Boolean`, `Array`, `Error`, `Promise`); every
   module it loads is a relative path or `vitest`, `@jest/globals`, `sinon`,
   `chai`, `node:test` or an assert module; and it holds no `this`, `super`,
-  `with`, ambient `declare`, namespace, re-export, `import =`, computed
-  property key, or member access whose key is not a number literal. A name
+  `with`, ambient `declare`, overload signature, namespace, re-export,
+  `import =`, computed property key, parameter default that reads a name or
+  holds a function, or member access whose key is not a number literal. A name
   the file does not bind could be the global object under another name. So
   does an observed local that leaves the assertions: each of its mentions in
   the file must be its one `const` declaration or a read inside an `expect`

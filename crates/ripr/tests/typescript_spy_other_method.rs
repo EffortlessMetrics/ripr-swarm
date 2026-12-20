@@ -485,6 +485,10 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "gg.log = fwd;",
         "{ const gg = 1; } gg.log = fwd;",
         "Object.keys(target);",
+        // A name the scan would take for bound while it reads a global.
+        "function gg(): any; gg.log = fwd;",
+        "const pick = (p: any = gg) => { var gg: any; return p; }; pick().log = fwd;",
+        "const pick = (p = () => gg) => { let gg = 1; return p; }; keep(pick);",
         "target['lo' + 'g'] = fwd;",
         "const { ['log']: picked } = target;",
         "import('node:vm').then(keep);",
@@ -523,6 +527,7 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "vi.spyOn(console, 'log').mockRestore();",
         "vi.spyOn(console, 'log').mockReturnValue(undefined);",
         "keep(target.log); fwd();",
+        "const twice = (n = 2, label = 'x') => n * 2; keep(twice());",
         "const first = [1, 2][0]; keep(first);",
     ] {
         assert_eq!(
