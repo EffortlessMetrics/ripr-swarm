@@ -103,7 +103,6 @@ const MATCH_ARM_RETURNS: &str = "    fn halt(x: u32) {\n        match x {\n     
 const CLOSURE_RETURN_BEFORE_EXIT: &str = "    fn halt() {\n        let g = |y: u32| {\n            if y > 5 {\n                return;\n            }\n        };\n        g(1);\n        std::process::exit(0)\n    }\n";
 const LOOP_EXIT_AFTER_INNER_BREAK: &str = "    fn halt() {\n        loop {\n            for i in 0..3 {\n                if i > 1 {\n                    break;\n                }\n            }\n            std::process::exit(0)\n        }\n    }\n";
 
-/// A body that uses `?` runs in a `Result` test.
 fn result_shape(body: &str) -> (&'static str, &'static str) {
     if body.contains("?;") {
         (" -> Result<(), &'static str>", "\n        Ok(())")
@@ -176,8 +175,6 @@ impl TempRepo {
         Ok(Self { root })
     }
 
-    /// The predicate and return-value classes of the changed line 2; a
-    /// family the owner has no probe for reads `None`.
     fn classes(&self) -> Result<(Option<ExposureClass>, Option<ExposureClass>), String> {
         let output = check_workspace(CheckInput {
             root: self.root.clone(),
@@ -210,7 +207,6 @@ impl Drop for TempRepo {
     }
 }
 
-/// Whether the compiled tests of `lib` pass; the source must compile.
 fn tests_pass(lib: &str, test_file: Option<&str>, label: &str) -> Result<bool, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
