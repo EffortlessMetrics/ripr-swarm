@@ -6,25 +6,33 @@ pub(in crate::analysis) fn resolve_owner_function<'index>(
     probe: &Probe,
     index: &'index RustIndex,
 ) -> Option<&'index FunctionSummary> {
-    probe
-        .owner
-        .as_ref()
-        .and_then(|owner| {
-            index
-                .functions()
-                .iter()
-                .find(|function| same_symbol_id(&function.id.0, &owner.0))
+    let owner = probe.owner.as_ref()?;
+    index
+        .functions()
+        .iter()
+        .find(|function| same_symbol_id(&function.id.0, &owner.0))
+}
+
+/// Resolve the indexed function whose body contains the probe line when the
+/// probe carries no owner symbol. Used only on the owner-return pin path
+/// (`evidence.rs`); main classification keeps `probe.owner == None` as an
+/// unresolved owner so proximity-only and macro-template probes do not read
+/// `no_static_path` merely from a same-file function span (#19602 / #3296).
+pub(in crate::analysis) fn resolve_owner_function_by_enclosing_line<'index>(
+    probe: &Probe,
+    index: &'index RustIndex,
+) -> Option<&'index FunctionSummary> {
+    if probe.owner.is_some() {
+        return resolve_owner_function(probe, index);
+    }
+    index
+        .functions()
+        .iter()
+        .filter(|function| {
+            same_source_file(&probe.location.file, &function.file)
+                && (function.start_line..=function.end_line).contains(&probe.location.line)
         })
-        .or_else(|| {
-            index
-                .functions()
-                .iter()
-                .filter(|function| {
-                    same_source_file(&probe.location.file, &function.file)
-                        && (function.start_line..=function.end_line).contains(&probe.location.line)
-                })
-                .max_by_key(|function| function.start_line)
-        })
+        .max_by_key(|function| function.start_line)
 }
 
 /// Whether `probe_file` and `owner_file` name the same source file when paths

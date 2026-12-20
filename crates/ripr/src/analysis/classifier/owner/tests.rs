@@ -198,9 +198,11 @@ fn resolves_owner_by_line_when_probe_path_is_absolute() {
         required_oracles: Vec::new(),
     };
     assert_eq!(
-        resolve_owner_function(&probe, &index).map(|function| function.name.as_str()),
+        resolve_owner_function_by_enclosing_line(&probe, &index)
+            .map(|function| function.name.as_str()),
         Some("plus")
     );
+    assert!(resolve_owner_function(&probe, &index).is_none());
 }
 
 #[test]

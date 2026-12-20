@@ -1290,9 +1290,9 @@ impl ClassifiedProbeEvidence {
         let sibling_exclusion_admitted = |test: &TestSummary, assertion: &OracleFact| {
             pin_syntax.admits_assertion_context(test, assertion, context.index)
         };
-        let resolved_owner = context
-            .owner_fn
-            .or_else(|| super::owner::resolve_owner_function(context.probe, context.index));
+        let resolved_owner = context.owner_fn.or_else(|| {
+            super::owner::resolve_owner_function_by_enclosing_line(context.probe, context.index)
+        });
         let tuple_rule6_withhold_pin = resolved_owner.and_then(|owner| {
             OwnerReturnPin::establish_tuple_rule6_token_withhold(
                 context.probe,
