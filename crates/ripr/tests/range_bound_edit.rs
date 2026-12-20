@@ -1004,6 +1004,276 @@ fn another_caller_keeps_agreeing_inputs_unknown() -> Result<(), String> {
 }
 
 #[test]
+fn a_module_level_rival_import_does_not_supply_a_separating_input() -> Result<(), String> {
+    let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\npub mod rival {\n    pub fn sum_to(_n: u32) -> u32 {\n        6\n    }\n}\n";
+    let test = "use ranges::*;\nuse ranges::rival::sum_to;\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(3), 6);\n}\n";
+    let findings = findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", test)?;
+    assert!(
+        classes(&findings)
+            .iter()
+            .all(|class| *class != ExposureClass::Exposed),
+        "{findings:?}"
+    );
+    assert_ne!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn a_module_level_local_fn_of_the_owner_name_does_not_supply_a_separating_input()
+-> Result<(), String> {
+    let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\npub mod rival {\n    pub fn sum_to(_n: u32) -> u32 {\n        6\n    }\n}\n";
+    let test = "use ranges::*;\n\nfn sum_to(_n: u32) -> u32 { 6 }\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(3), 6);\n}\n";
+    let findings = findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", test)?;
+    assert_ne!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn a_root_rival_import_after_the_first_test_does_not_supply_a_separating_input()
+-> Result<(), String> {
+    let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\npub mod rival {\n    pub fn sum_to(_n: u32) -> u32 {\n        6\n    }\n}\n";
+    let test = "use ranges::*;\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(3), 6);\n}\n\nuse ranges::rival::sum_to;\n";
+    let findings = findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", test)?;
+    assert_ne!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn a_root_rival_import_behind_cfg_test_mod_does_not_supply_a_separating_input() -> Result<(), String>
+{
+    let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\npub mod rival {\n    pub fn sum_to(_n: u32) -> u32 {\n        6\n    }\n}\n";
+    let test = "use ranges::*;\nuse ranges::rival::sum_to;\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(sum_to(3), 6);\n    }\n}\n";
+    let findings = findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", test)?;
+    assert_ne!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn an_inline_lib_test_still_credits_a_separating_input() -> Result<(), String> {
+    let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(4), 10);\n}\n";
+    let findings = findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", "")?;
+    assert_eq!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn a_nested_module_fn_of_the_owner_name_does_not_count_as_module_level_shadow() -> Result<(), String>
+{
+    let lib = &sum_to("(0..=n).sum()");
+    let test = "use ranges::*;\n\nmod rival {\n    pub fn sum_to(_n: u32) -> u32 { 6 }\n}\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(4), 10);\n}\n";
+    let findings = findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", test)?;
+    assert_eq!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn an_explicit_import_of_the_owner_still_credits_a_separating_input() -> Result<(), String> {
+    // The owner imported by name is not a shadow, in a plain path or a brace
+    // list, with or without a same-named rival elsewhere in the crate.
+    let alone = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\npub fn other() -> u32 {\n    1\n}\n";
+    let with_rival = format!(
+        "{alone}\npub mod rival {{\n    pub fn sum_to(_n: u32) -> u32 {{\n        6\n    }}\n}}\n"
+    );
+    for lib in [alone, with_rival.as_str()] {
+        for import in [
+            "use ranges::sum_to;",
+            "use ranges::{sum_to};",
+            "use ranges::{other, sum_to};",
+            "use ranges::{self, sum_to};",
+            "use ranges::{\n    sum_to,\n};",
+        ] {
+            let test =
+                format!("{import}\n\n#[test]\nfn pins() {{\n    assert_eq!(sum_to(4), 10);\n}}\n");
+            let findings =
+                findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", &test)?;
+            assert_eq!(
+                infection_states(&findings),
+                vec!["Yes".to_string()],
+                "{import}"
+            );
+            assert_eq!(classes(&findings), vec![ExposureClass::Exposed], "{import}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_brace_list_rival_import_does_not_supply_a_separating_input() -> Result<(), String> {
+    let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\npub mod rival {\n    pub fn sum_to(_n: u32) -> u32 {\n        6\n    }\n}\n";
+    for import in ["use ranges::rival::sum_to;", "use ranges::rival::{sum_to};"] {
+        let test =
+            format!("{import}\n\n#[test]\nfn pins() {{\n    assert_eq!(sum_to(3), 6);\n}}\n");
+        let findings =
+            findings_on_changed_line(lib, "    (0..=n).sum()", "    (0..n).sum()", &test)?;
+        assert_ne!(
+            infection_states(&findings),
+            vec!["Yes".to_string()],
+            "{import}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_import_from_an_inline_test_file_module_does_not_supply_a_separating_input()
+-> Result<(), String> {
+    // `sum_to` here is the test crate's own `common::sum_to`, never the owner.
+    let test = "mod common {\n    pub fn sum_to(n: u32) -> u32 {\n        n + 6\n    }\n}\n\nuse common::sum_to;\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(4), 10);\n}\n";
+    let findings = findings_on_changed_line(
+        &sum_to("(0..=n).sum()"),
+        "    (0..=n).sum()",
+        "    (0..n).sum()",
+        test,
+    )?;
+    assert_ne!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn a_crate_root_reexport_of_the_owner_still_credits_an_inline_test() -> Result<(), String> {
+    // `pub use real::sum_to;` beside `mod real;` names the owner through a
+    // module of the crate, not an outside crate; the inline test module
+    // reaches it through `use super::*;`.
+    let real = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n";
+    let lib = "mod real;\npub use real::sum_to;\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn pins() {\n        assert_eq!(sum_to(4), 10);\n    }\n}\n";
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-range-bound-reexport-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let repo = TempRepo { root };
+    std::fs::create_dir_all(repo.root.join("src"))
+        .map_err(|error| format!("create source directory failed: {error}"))?;
+    let write = |path: &str, text: &str| {
+        std::fs::write(repo.root.join(path), text)
+            .map_err(|error| format!("write {path} failed: {error}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"ranges\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )?;
+    write("src/lib.rs", lib)?;
+    write("src/real.rs", real)?;
+    write(
+        "diff.patch",
+        "diff --git a/src/real.rs b/src/real.rs\nindex 0000000..1111111 100644\n--- a/src/real.rs\n+++ b/src/real.rs\n@@ -2,3 +2,3 @@\n pub fn sum_to(n: u32) -> u32 {\n-    (0..n).sum()\n+    (0..=n).sum()\n }\n",
+    )?;
+    let findings: Vec<Finding> = repo
+        .check()?
+        .findings
+        .into_iter()
+        .filter(|finding| finding.probe.location.line == 3)
+        .collect();
+    if findings.is_empty() {
+        return Err("no finding on line 3".to_string());
+    }
+    assert_eq!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+/// Infection states on the changed `sum_to` line of member `ranges` in a
+/// virtual workspace whose other member `rivals` defines `rival_lib`, with
+/// `test` as `ranges/tests/it.rs`.
+fn member_infection_states(rival_lib: &str, test: &str) -> Result<Vec<String>, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-range-bound-member-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let repo = TempRepo { root };
+    let write = |path: &str, text: &str| {
+        let file = repo.root.join(path);
+        let parent = file
+            .parent()
+            .ok_or_else(|| format!("{path} has no parent"))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("create {path} failed: {error}"))?;
+        std::fs::write(&file, text).map_err(|error| format!("write {path} failed: {error}"))
+    };
+    write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"ranges\", \"rivals\"]\nresolver = \"2\"\n",
+    )?;
+    write(
+        "ranges/Cargo.toml",
+        "[package]\nname = \"ranges\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dev-dependencies]\nrivals = { path = \"../rivals\" }\n",
+    )?;
+    write(
+        "rivals/Cargo.toml",
+        "[package]\nname = \"rivals\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+    )?;
+    write("ranges/src/lib.rs", &sum_to("(0..=n).sum()"))?;
+    write("rivals/src/lib.rs", rival_lib)?;
+    write("ranges/tests/it.rs", test)?;
+    write(
+        "diff.patch",
+        "diff --git a/ranges/src/lib.rs b/ranges/src/lib.rs\nindex 0000000..1111111 100644\n--- a/ranges/src/lib.rs\n+++ b/ranges/src/lib.rs\n@@ -2,3 +2,3 @@\n pub fn sum_to(n: u32) -> u32 {\n-    (0..n).sum()\n+    (0..=n).sum()\n }\n",
+    )?;
+    let findings: Vec<Finding> = repo
+        .check()?
+        .findings
+        .into_iter()
+        .filter(|finding| finding.probe.location.line == 3)
+        .collect();
+    if findings.is_empty() {
+        return Err("no finding on line 3".to_string());
+    }
+    Ok(infection_states(&findings))
+}
+
+#[test]
+fn a_workspace_member_import_of_the_owner_still_credits_a_separating_input() -> Result<(), String> {
+    // The root manifest of a virtual workspace names no package, so the
+    // member's own crate name must not read as a foreign import.
+    let unrelated = "pub fn unrelated(n: u32) -> u32 {\n    n + 6\n}\n";
+    for import in [
+        "use ranges::sum_to;",
+        "use ranges::{sum_to};",
+        "use ranges::*;",
+    ] {
+        let test =
+            format!("{import}\n\n#[test]\nfn pins() {{\n    assert_eq!(sum_to(4), 10);\n}}\n");
+        assert_eq!(
+            member_infection_states(unrelated, &test)?,
+            vec!["Yes".to_string()],
+            "{import}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_workspace_member_rival_import_does_not_supply_a_separating_input() -> Result<(), String> {
+    let rival = "pub fn sum_to(n: u32) -> u32 {\n    n + 6\n}\n";
+    for import in ["use rivals::sum_to;", "use rivals::{sum_to};"] {
+        let test =
+            format!("{import}\n\n#[test]\nfn pins() {{\n    assert_eq!(sum_to(4), 10);\n}}\n");
+        assert_ne!(
+            member_infection_states(rival, &test)?,
+            vec!["Yes".to_string()],
+            "{import}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_module_level_own_crate_glob_still_credits_a_separating_input() -> Result<(), String> {
+    // Control: `test_calling` already puts `use ranges::*` at module scope; the
+    // fold must still read `sum_to(4)` as the owner when no rival rebind exists.
+    let findings = findings_on_changed_line(
+        &sum_to("(0..=n).sum()"),
+        "    (0..=n).sum()",
+        "    (0..n).sum()",
+        &test_calling("assert_eq!(sum_to(4), 10);"),
+    )?;
+    assert_eq!(infection_states(&findings), vec!["Yes".to_string()]);
+    Ok(())
+}
+
+#[test]
 fn a_scoped_import_of_the_owner_name_does_not_supply_a_separating_input() -> Result<(), String> {
     let lib = "/// Sum below the bound.\npub fn sum_to(n: u32) -> u32 {\n    (0..=n).sum()\n}\n\npub mod rival {\n    pub fn sum_to(_n: u32) -> u32 {\n        6\n    }\n}\n";
     let test = "use ranges::*;\n\n#[test]\nfn pins() {\n    assert_eq!(sum_to(0), 0);\n    {\n        use ranges::rival::sum_to;\n        assert_eq!(sum_to(3), 6);\n    }\n}\n";
