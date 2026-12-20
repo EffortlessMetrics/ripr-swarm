@@ -658,6 +658,79 @@ fn refusal_without_a_calling_test_keeps_the_layout_reason() -> Result<(), String
     Ok(())
 }
 
+const GUARDED_SHIPPING_LIB: &str = "pub const FREE_OVER_CENTS: u32 = 5_000;\n\npub fn shipping_cost(weight_g: u32, order_cents: u32, express: bool) -> u32 {\n    if order_cents >= FREE_OVER_CENTS && !express {\n        return 0;\n    }\n    if express { weight_g * 2 } else { weight_g }\n}\n";
+
+const GUARDED_SHIPPING_TEST: &str = "use proposal_fixture::shipping_cost;\n\n#[test]\nfn express_orders() {\n    assert_eq!(shipping_cost(100, 5000, true), 200);\n    assert_eq!(shipping_cost(100, 4999, true), 200);\n}\n";
+
+/// #19167 review: the calling test passes `express = true` at 5000 and 4999,
+/// so it never reaches the free-shipping comparison. The refusal asks for an
+/// input that reaches the change, not for an assertion on those calls.
+#[test]
+fn refusal_beside_a_test_that_misses_the_guard_asks_for_a_reaching_input() -> Result<(), String> {
+    let fixture = fixture_with("guard-missed-refusal", GUARDED_SHIPPING_LIB, false)?;
+    write(&fixture.root, "tests/shipping.rs", GUARDED_SHIPPING_TEST)?;
+    commit_all(&fixture.root, "calling test")?;
+    let root_arg = fixture.root.display().to_string();
+    let output = run_ripr(
+        &fixture.root,
+        &[
+            "check",
+            "--root",
+            &root_arg,
+            "--mode",
+            "draft",
+            "--format",
+            "repo-exposure-json",
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(format!("repo-exposure failed: {}", combined(&output)));
+    }
+    let report = stdout_json(&output)?;
+    let seam = report
+        .pointer("/seams")
+        .and_then(Value::as_array)
+        .and_then(|seams| {
+            seams.iter().find(|seam| {
+                seam.get("kind").and_then(Value::as_str) == Some("predicate_boundary")
+                    && seam.get("expression").and_then(Value::as_str)
+                        == Some("order_cents >= FREE_OVER_CENTS")
+            })
+        })
+        .ok_or_else(|| format!("no comparison seam: {report}"))?;
+    assert_eq!(
+        seam.get("grip_class").and_then(Value::as_str),
+        Some("activation_unknown"),
+        "premise: the calls miss the guard: {seam}"
+    );
+    let seam_id = seam
+        .get("seam_id")
+        .and_then(Value::as_str)
+        .ok_or("seam has no id")?;
+    let output = run_ripr(
+        &fixture.root,
+        &[
+            "agent",
+            "repair",
+            "--root",
+            &root_arg,
+            "--seam-id",
+            seam_id,
+            "--phase",
+            "before",
+        ],
+    )?;
+    let text = combined(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains(NO_TEST_ROUTE_CODE), "{text}");
+    assert!(
+        text.contains("it still needs a test input that reaches the changed code."),
+        "{text}"
+    );
+    assert!(!text.contains("it still needs a test assertion"), "{text}");
+    Ok(())
+}
+
 /// An exact boundary whose two operators return the same value cannot be
 /// offered as a fallback after admission refused the missing test target.
 #[test]

@@ -150,7 +150,19 @@ pub(crate) fn humanize_evidence(evidence: &str) -> String {
 /// check, and the opaque stage and the collection-contents check are whole
 /// sentences of their own, so none of those is returned. `None` means the
 /// readiness names no check a reader could act on.
+///
+/// A missing activation stage comes first wherever it sits: a test that calls
+/// the owner without reaching the change (every call misses a guard) needs a
+/// reaching input before any assertion about those calls can tell the change
+/// apart, and the grip-class ceiling appends the stage after the
+/// discriminator.
 pub(crate) fn first_plain_missing_check(missing_evidence: &[String]) -> Option<String> {
+    if let Some(activation) = missing_evidence
+        .iter()
+        .find(|evidence| evidence.as_str() == "incomplete evidence stage: activation")
+    {
+        return Some(humanize_evidence(activation));
+    }
     missing_evidence.iter().find_map(|evidence| {
         if evidence == COLLECTION_CONTENTS_CHECK_EVIDENCE
             || evidence == "incomplete evidence stage: opaque"

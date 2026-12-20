@@ -447,6 +447,22 @@ fn first_plain_missing_check_skips_codes_that_name_no_check() {
     assert_eq!(first_plain_missing_check(&[]), None);
 }
 
+/// A missing activation stage is named before an earlier discriminator: the
+/// calls ripr saw do not reach the change, so an assertion on them cannot
+/// tell it apart (#19167 review).
+#[test]
+fn first_plain_missing_check_names_missing_activation_before_an_assertion() {
+    let missing = [
+        "producer-owned missing discriminator fact: boundary_value",
+        "incomplete evidence stage: activation",
+    ]
+    .map(str::to_string);
+    assert_eq!(
+        first_plain_missing_check(&missing),
+        Some("a test input that reaches the changed code".to_string())
+    );
+}
+
 #[test]
 fn humanize_evidence_falls_back_and_passes_non_fact_strings_through() -> Result<(), String> {
     let unknown = humanize_evidence("producer-owned missing discriminator fact: future_kind");
