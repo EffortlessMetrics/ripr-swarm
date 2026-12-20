@@ -13,8 +13,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use oxc_ast::ast::{
-    AssignmentTargetPropertyProperty, BindingIdentifier, BindingProperty, CallExpression, Class,
-    ComputedMemberExpression, ExportAllDeclaration, ExportNamedDeclaration, Expression,
+    Argument, AssignmentTargetPropertyProperty, BindingIdentifier, BindingProperty, CallExpression,
+    Class, ComputedMemberExpression, ExportAllDeclaration, ExportNamedDeclaration, Expression,
     FormalParameters, Function, FunctionBody, IdentifierReference, ImportDeclaration,
     ImportDeclarationSpecifier, ImportExpression, MetaProperty, NewExpression, ObjectProperty,
     StaticMemberExpression, Super, TSClassImplements, TSEnumDeclaration, TSImportEqualsDeclaration,
@@ -101,6 +101,36 @@ const KNOWN_IMPORTS: &[&str] = &[
     "after",
 ];
 
+/// Runner functions that call back into the file. A callback that takes a
+/// parameter receives a runner context (a task with its captured console
+/// output, a per-test mock tracker), which is a handle the scan cannot
+/// follow.
+const RUNNER_CALLS: &[&str] = &[
+    "describe",
+    "it",
+    "test",
+    "suite",
+    "beforeEach",
+    "afterEach",
+    "beforeAll",
+    "afterAll",
+    "before",
+    "after",
+];
+
+/// The identifier a callee chain starts from: `test`, `test.only`,
+/// `test.each(rows)` and ``test.each`rows` `` all start from `test`.
+fn callee_root<'e>(callee: &'e Expression<'_>) -> Option<&'e str> {
+    match callee {
+        Expression::Identifier(id) => Some(id.name.as_str()),
+        Expression::StaticMemberExpression(member) => callee_root(&member.object),
+        Expression::CallExpression(call) => callee_root(&call.callee),
+        Expression::TaggedTemplateExpression(tagged) => callee_root(&tagged.tag),
+        Expression::ParenthesizedExpression(inner) => callee_root(&inner.expression),
+        _ => None,
+    }
+}
+
 /// Packages a test file may load besides relative paths.
 const KNOWN_PACKAGES: &[&str] = &[
     "vitest",
@@ -119,7 +149,8 @@ const KNOWN_PACKAGES: &[&str] = &[
 /// declaration, overload signature, namespace, parameter default that reads
 /// a name or holds a function, or member access with a run-time key. A
 /// framework object is used only as `name.member` with a known member, and a
-/// value imported from a relative module is only called. A file that
+/// value imported from a relative module is only called, and a callback
+/// handed to a runner function takes no parameter. A file that
 /// does not parse is not known.
 pub(super) fn test_file_names_are_known(source: &str, file: &Path) -> bool {
     let allocator = oxc_allocator::Allocator::default();
@@ -376,6 +407,18 @@ impl<'a> Visit<'a> for Names {
     }
 
     fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        if callee_root(&it.callee).is_some_and(|root| RUNNER_CALLS.contains(&root))
+            && it.arguments.iter().any(|argument| {
+                let params = match argument {
+                    Argument::ArrowFunctionExpression(arrow) => &arrow.params,
+                    Argument::FunctionExpression(function) => &function.params,
+                    _ => return false,
+                };
+                !params.items.is_empty() || params.rest.is_some()
+            })
+        {
+            self.refused = true;
+        }
         // A value imported from a relative module (the owner under test)
         // may only be called: `String(run)` reads its source text.
         if let Expression::Identifier(callee) = &it.callee

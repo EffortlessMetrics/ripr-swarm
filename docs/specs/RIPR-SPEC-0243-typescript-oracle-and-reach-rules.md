@@ -2246,7 +2246,10 @@ StaticUnknown families always pass it.
   and a package import keeps a known name: a spy registry or a fake clock
   can observe a sibling call. A value imported from a relative module is only
   called (`run(2)`, `new Cart()`), never stored, passed or turned into text,
-  and no relative module is imported as a namespace. So
+  and no relative module is imported as a namespace. A callback handed to a
+  runner function (`test`, `it`, `describe`, `suite`, a hook, or a chain from
+  one such as `test.each(rows)`) takes no parameter: a runner context can
+  carry the captured console output. So
   does an observed local that leaves the assertions: each of its mentions in
   the file must be its one `const` declaration or a read inside an `expect`
   or `assert` call. The same holds for a test file

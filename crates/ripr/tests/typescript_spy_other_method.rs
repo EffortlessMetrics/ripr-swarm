@@ -491,6 +491,9 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "keep(sinon.getFakes());",
         "const v = vi; keep(v);",
         // The imported owner read as a value: its source text is visible.
+        // A runner callback that takes the runner's context.
+        "}); afterEach((context) => { keep(context);",
+        "}); test.each([1])('row', (n) => { keep(n);",
         "keep(String(process));",
         "const again = process; keep(again);",
         // A name the scan would take for bound while it reads a global.
