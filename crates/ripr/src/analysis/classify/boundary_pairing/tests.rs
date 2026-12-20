@@ -2857,6 +2857,99 @@ fn multiline_owner_call_arguments_parse_for_pairing() {
 }
 
 #[test]
+fn rust_hex_decode_to_slice_wrapped_odd_length_pairs() {
+    let mut probe = predicate_probe("data.len() % 2 == 1");
+    probe.before = Some("data.len() % 2 != 0".to_string());
+    let mut owner = gate_owner();
+    owner.name = "decode_to_slice".to_string();
+    owner.id = SymbolId("src/lib.rs::decode_to_slice".to_string());
+    owner.body = concat!(
+        "pub fn decode_to_slice<T: AsRef<[u8]>>(data: T, out: &mut [u8]) -> Result<(), ()> {\n",
+        "    let data = data.as_ref();\n",
+        "    if data.len() % 2 == 1 { return Err(()); }\n",
+        "    Ok(())\n",
+        "}\n"
+    )
+    .into();
+    let wrapped = "assert_eq!(\n            decode_to_slice(b\"6\", &mut output_3),\n            Err(FromHexError::OddLength)\n        );";
+    let body = concat!(
+        "        let mut output_1 = [0; 4];\n",
+        "        decode_to_slice(b\"6b697769\", &mut output_1).unwrap();\n",
+        "        assert_eq!(&output_1, b\"kiwi\");\n",
+        "\n",
+        "        let mut output_2 = [0; 5];\n",
+        "        decode_to_slice(b\"6b69776973\", &mut output_2).unwrap();\n",
+        "        assert_eq!(&output_2, b\"kiwis\");\n",
+        "\n",
+        "        let mut output_3 = [0; 4];\n",
+        "\n",
+        "{wrapped}\n"
+    );
+    let mut odd_call = call("decode_to_slice", "decode_to_slice(b\"6\", &mut output_3),");
+    odd_call.line = 496;
+    let wrapped_oracle = OracleFact {
+        line: 495,
+        text: wrapped.to_string(),
+        kind: OracleKind::ExactErrorVariant,
+        strength: OracleStrength::Strong,
+        observed_tokens: extract_identifier_tokens(wrapped),
+        ok_value_observed: None,
+    };
+    let mut test = test_summary(
+        "test_decode_to_slice",
+        body,
+        vec![
+            CallFact {
+                line: 486,
+                ..call(
+                    "decode_to_slice",
+                    "decode_to_slice(b\"6b697769\", &mut output_1).unwrap();",
+                )
+            },
+            CallFact {
+                line: 490,
+                ..call(
+                    "decode_to_slice",
+                    "decode_to_slice(b\"6b69776973\", &mut output_2).unwrap();",
+                )
+            },
+            odd_call,
+        ],
+        vec![
+            exact("assert_eq!(&output_1, b\"kiwi\");"),
+            exact("assert_eq!(&output_2, b\"kiwis\");"),
+            wrapped_oracle,
+        ],
+        &["6"],
+    );
+    test.file = PathBuf::from("src/lib.rs");
+    test.start_line = 484;
+    test.end_line = 499;
+    test.assertions[0].line = 487;
+    test.assertions[1].line = 491;
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: Some(PathBuf::from("src/lib.rs")),
+            line: 496,
+            text: String::new(),
+            value: "data.len() % 2 == 1".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        pairing_in_owner_file(
+            &probe,
+            Some(&owner),
+            &[&test],
+            &activation,
+            owner.body.as_ref(),
+        ),
+        "materialized rust-hex row must pair"
+    );
+}
+
+#[test]
 fn wrapped_owner_call_assertions_pair_with_boundary_facts_on_continuation_lines() {
     let probe = predicate_probe("data.len() % 2 != 0");
     let mut owner = gate_owner();

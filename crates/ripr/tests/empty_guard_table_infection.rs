@@ -1000,6 +1000,38 @@ fn inline_cfg_test_module_wrapped_assertion_pairs() -> Result<(), String> {
 }
 
 #[test]
+fn materialized_rust_hex_decode_to_slice_odd_credits() -> Result<(), String> {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/ripr/verdict-corpus/rust/hex-decode-slice-odd");
+    let diff = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/rust-verdict-corpus/cases/hex-decode-slice-odd.diff");
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let output = check_workspace(CheckInput {
+        root,
+        diff_file: Some(diff),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let predicate = output
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding.probe.family.as_str() == "predicate" && finding.probe.location.line == 324
+        })
+        .ok_or_else(|| "missing changed predicate on decode_to_slice guard".to_string())?;
+    assert_eq!(
+        predicate.ripr.reveal.discriminate.state,
+        StageState::Yes,
+        "{predicate:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn smoke_rows_beside_wrapped_byte_assertion_still_pair() -> Result<(), String> {
     let test = "use empty_guard::decode;\n\n#[test]\nfn halves() {\n    decode(b\"6b6b6b6b\").unwrap();\n    assert_eq!(decode(b\"6b\"), Ok(1));\n    assert_eq!(\n        decode(b\"6\"),\n        Err(1)\n    );\n}\n";
     let findings = byte_findings(AS_REF, SHADOW, test)?;

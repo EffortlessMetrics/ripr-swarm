@@ -468,12 +468,8 @@ fn test_pairs_boundary_input_with_oracle(
                 );
         }
         let operands = pairing_assertion_subject_text(assertion, &owner.name);
-        let boundary_call = CallFact {
-            line: site_line,
-            name: owner.name.clone(),
-            text: assertion.text.clone().into(),
-        };
-        let activation_pairs_boundary = single_owner_call_in_assertion(assertion, owner)
+        let boundary_call = boundary_owner_call_at_assertion(assertion, test, owner);
+        let activation_pairs_boundary = single_owner_call_in_assertion(assertion, owner, test)
             && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
             && line_owner_call_count(test, site_line, owner) <= 1
             && assertion_activation_marks_boundary_call(
@@ -482,8 +478,9 @@ fn test_pairs_boundary_input_with_oracle(
                 assertion,
                 &boundary_call,
             );
+        let resolve_text = boundary_call.text.as_str();
         activation_pairs_boundary
-            || (calls_resolve(&operands, site_line)
+            || (calls_resolve(resolve_text, boundary_call.line)
                 && assertion_observes_boundary_owner_call(
                     probe, owner, test, assertion, &operands, activation, index,
                 ))
@@ -1035,15 +1032,25 @@ pub(in crate::analysis) fn strong_assertion_covers_line(
     false
 }
 
+fn test_body_line_to_file(test: &TestSummary, body_line_index: usize) -> usize {
+    test.start_line
+        .saturating_add(1)
+        .saturating_add(body_line_index)
+}
+
+fn file_line_to_test_body_index(test: &TestSummary, file_line: usize) -> usize {
+    file_line.saturating_sub(test.start_line).saturating_sub(1)
+}
+
 fn assertion_physical_span(
     test: &TestSummary,
     assertion: &OracleFact,
 ) -> std::ops::RangeInclusive<usize> {
     let start = assertion.line;
     let mut end = start;
-    let body_start = assertion.line.saturating_sub(test.start_line);
+    let body_start = file_line_to_test_body_index(test, assertion.line);
     for (offset, line) in test.body.lines().enumerate().skip(body_start).take(40) {
-        end = test.start_line + offset;
+        end = test_body_line_to_file(test, offset);
         let trimmed = line.trim();
         if trimmed.ends_with(");") || trimmed == ");" {
             break;
@@ -1074,16 +1081,34 @@ fn owner_call_line_in_assertion(assertion: &OracleFact, test: &TestSummary, owne
     }
     // A rustfmt-wrapped macro can be stored with only its opening line; the
     // owner call may live on a continuation line of the test body (#19887).
-    let start = assertion
-        .line
-        .saturating_sub(test.start_line)
-        .min(test.body.lines().count());
+    let start = file_line_to_test_body_index(test, assertion.line);
     for (offset, line) in test.body.lines().enumerate().skip(start).take(24) {
         if line.contains(&owner_call) {
-            return test.start_line + offset;
+            return test_body_line_to_file(test, offset);
         }
     }
     assertion.line
+}
+
+/// The owner call this assertion pairs on: physical line and captured call
+/// text from the test body, not the whole assertion macro (#19887).
+fn boundary_owner_call_at_assertion(
+    assertion: &OracleFact,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+) -> CallFact {
+    let site_line = owner_call_line_in_assertion(assertion, test, &owner.name);
+    let text = test
+        .calls
+        .iter()
+        .find(|call| call.line == site_line && call.name == owner.name)
+        .map(|call| call.text.clone())
+        .unwrap_or_else(|| pairing_assertion_subject_text(assertion, &owner.name).into());
+    CallFact {
+        line: site_line,
+        name: owner.name.clone(),
+        text,
+    }
 }
 
 /// Operand text for pairing and call identity on one assertion. When the
@@ -1098,10 +1123,21 @@ fn pairing_assertion_subject_text(assertion: &OracleFact, owner: &str) -> String
         .unwrap_or_else(|| assertion.text.clone())
 }
 
-fn single_owner_call_in_assertion(assertion: &OracleFact, owner: &FunctionSummary) -> bool {
+fn single_owner_call_in_assertion(
+    assertion: &OracleFact,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
     let pairing_text = pairing_assertion_subject_text(assertion, &owner.name);
-    owner_call_sites(&pairing_text, owner).len() == 1
-        && free_owner_calls_in_text(&pairing_text, owner) == 1
+    let sole_owner = |text: &str| {
+        owner_call_sites(text, owner).len() == 1 && free_owner_calls_in_text(text, owner) == 1
+    };
+    sole_owner(&pairing_text)
+        || sole_owner(
+            boundary_owner_call_at_assertion(assertion, test, owner)
+                .text
+                .as_str(),
+        )
 }
 
 fn activation_fact_line_pairs_call(fact_line: usize, call: &CallFact) -> bool {
@@ -1181,13 +1217,9 @@ fn assertion_observes_boundary_owner_call(
     // argument to read; its boundary arrives in the receiver. Only a row the
     // receiver-constructor reader produced for this assertion's own line
     // pairs, and only for the one owner call the assertion names.
-    let site_line = owner_call_line_in_assertion(assertion, test, &owner.name);
-    let boundary_call = CallFact {
-        line: site_line,
-        name: owner.name.clone(),
-        text: assertion.text.clone().into(),
-    };
-    let line_activation_fallback = single_owner_call_in_assertion(assertion, owner)
+    let boundary_call = boundary_owner_call_at_assertion(assertion, test, owner);
+    let site_line = boundary_call.line;
+    let line_activation_fallback = single_owner_call_in_assertion(assertion, owner, test)
         && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
         && line_owner_call_count(test, site_line, owner) <= 1
         && assertion_activation_marks_boundary_call(activation, test, assertion, &boundary_call);
