@@ -10192,14 +10192,17 @@ fn library_child_module(
     if let Some(items) = module.item_list() {
         return Some((file.to_path_buf(), items.syntax().clone()));
     }
-    // `mod name;` is read only at a file's top level, where the module file
-    // sits beside a root or `mod.rs`, or under the file's own stem.
+    // `mod name;` is read only at a file's top level. Its module file sits
+    // beside the crate root or a `mod.rs`; any other file, including a nested
+    // module itself named `lib` or `main`, has its children under its stem.
     if !ast::SourceFile::can_cast(container.kind()) {
         return None;
     }
     let parent = file.parent()?;
     let stem = file.file_stem()?.to_str()?;
-    let directory = if matches!(stem, "lib" | "main" | "mod") {
+    let crate_root = matches!(stem, "lib" | "main")
+        && (file.ends_with("src/lib.rs") || file.ends_with("src/main.rs"));
+    let directory = if crate_root || stem == "mod" {
         parent.to_path_buf()
     } else {
         parent.join(stem)

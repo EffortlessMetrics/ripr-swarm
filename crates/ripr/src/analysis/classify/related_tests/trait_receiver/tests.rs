@@ -1938,6 +1938,62 @@ fn an_integration_test_imports_the_factory_trait_through_its_own_crate() -> Resu
     Ok(())
 }
 
+/// A module file named `main.rs` or `lib.rs` is a crate root only at the
+/// crate root. As a nested module its out-of-line children live beneath its
+/// stem, exactly as for any other `name.rs` module file.
+#[test]
+fn nested_main_and_lib_module_files_use_their_stem_directories() -> Result<(), String> {
+    let lib = concrete_store_all_fixture();
+    let trait_decl = "pub trait BufMut {\nfn advance_mut(&mut self, cnt: usize);\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n}\n";
+    let bufmut_impl = "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n";
+    let moved = lib.replacen(trait_decl, "", 1).replacen(bufmut_impl, "", 1);
+    assert_eq!(
+        moved.len() + trait_decl.len() + bufmut_impl.len(),
+        lib.len()
+    );
+    let module = format!("use crate::{{BytesMut, Writer}};\n{trait_decl}{bufmut_impl}");
+    for module_name in ["main", "lib"] {
+        let trait_path = format!("outer::{module_name}::buf::BufMut");
+        let by_path = moved.replace("BufMut", &trait_path);
+        let root = format!("pub mod outer;\n{by_path}");
+        let outer = format!("pub mod {module_name};\n");
+        let nested_mod = format!("src/outer/{module_name}.rs");
+        let correct_child = format!("src/outer/{module_name}/buf.rs");
+        let test = integration_test(&format!(
+            "use bytes::{trait_path};\nuse bytes::{{BytesMut, StoreAll}};"
+        ));
+        let files = [
+            ("src/lib.rs", root.as_str()),
+            ("src/outer.rs", outer.as_str()),
+            (nested_mod.as_str(), "pub mod buf;\n"),
+            (correct_child.as_str(), module.as_str()),
+            ("tests/test_writer.rs", test.as_str()),
+        ];
+        assert!(
+            direct_in(&parsed_package(&files, "bytes")?, CONCRETE_STORE_OWNER)?,
+            "{module_name}"
+        );
+
+        // The same child beside the nested module file is not the file Rust
+        // reads, so it cannot establish the import.
+        let wrong_files = [
+            ("src/lib.rs", root.as_str()),
+            ("src/outer.rs", outer.as_str()),
+            (nested_mod.as_str(), "pub mod buf;\n"),
+            ("src/outer/buf.rs", module.as_str()),
+            ("tests/test_writer.rs", test.as_str()),
+        ];
+        assert!(
+            !direct_in(
+                &parsed_package(&wrong_files, "bytes")?,
+                CONCRETE_STORE_OWNER
+            )?,
+            "{module_name}"
+        );
+    }
+    Ok(())
+}
+
 /// Repair-required review on #19557: the real factory is
 /// `#[cfg(feature = "std")] fn writer` and its test file is
 /// `#![cfg(feature = "std")]`. A test that states the same single feature
