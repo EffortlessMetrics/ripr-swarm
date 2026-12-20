@@ -516,8 +516,8 @@ wrong credits.
    an inner block) refuses every invocation it encloses when it declares an
    item able to rebind the invoked callee: a glob `use`, or a `use`, `fn`,
    `mod`, `const`, `static`, `struct`, `extern crate` or macro item binding the
-   callee's identifier (after `r#` normalization) or aliasing it, or a
-   macro-expanded item. An unrelated item refuses nothing, nor does `use
+   callee's identifier or its path's first segment (after `r#` normalization)
+   or aliasing it, or a macro-expanded item. An unrelated item refuses nothing, nor does `use
    super::over;` in a tests module whose parent declares `fn over` and which
    binds the name no other way. A root statement that always leaves the test
    (`panic!`, `unreachable!`, `todo!`, `unimplemented!`, `Err(..)?`, a process
@@ -4236,26 +4236,25 @@ assertions. This repair shares the existing callback without that larger migrati
     `[(0, 0)]` stays below `exposed` and `[(2, 6)]` reads `exposed`; given
     `fn over2(a: u32, b: u32) -> bool { a >= 10 && b > 10 }` changed from
     `a > 10`, `assert_eq!(over2(10, 10), false)` stays below `exposed`
-    because `b > 10` is false. Unrelated items in a nested block (`const K`
-    in a `for` body, `use std::collections::HashMap;`, `use super::over;`),
-    a helper whose only exit is on an error branch
-    or follows a statement that can leave it (`if x > 5 { return; }`,
-    `Err::<(), u32>(x)?;`, a `break` out of its loop), a helper with a path
-    that does not exit, and a local variable named like an exiting helper do
-    not withhold
-    `exposed`, while a helper in the parent module reached by `use super::*`
-    that exits at its top level does. A `10u8 as u32` argument is read as
-    `10`, but since #16114 it pairs with no assertion and stays below `exposed`.
-    Residual limits, tracked in #19595, are missed refusals unless noted:
-    after an early exit the return-value family still credits the boundary
-    literal of a pin that never runs; a `?` on a bound always-`Err` value, a
-    zero spelled `* ZERO` or `* -0.0`, a float `% 1.0` of an integer-derived
-    value, a qualified owner call or three `let` hops in a folded oracle, an
-    exit inside a compound operand of a helper, and exiting helpers reached
-    as values, aliases, associated functions, nested or re-exported modules or
-    through another scope are not read. A local closure named like an exiting
-    helper, and a `?` or `return` inside a macro argument of a helper,
-    over-refuse.
+    because `b > 10` is false. Unrelated items in a nested block (`const K` in
+    a `for` body, `use std::collections::HashMap;`, `use super::over;`), a
+    helper whose only exit is on an error branch or follows a statement that
+    can leave it (`if x > 5 { return; }`, `Err::<(), u32>(x)?;`, a `break` out
+    of its loop), a helper with a path that does not exit, and a local
+    variable named like an exiting helper do not withhold `exposed`, while a
+    helper in the parent module reached by `use super::*` that exits at its
+    top level does. A `10u8 as u32` row is read as `10` but, since #16114,
+    pairs with no assertion. Residual limits, tracked in #19595, are missed
+    refusals unless noted: after an early exit the return-value family still
+    credits the boundary literal of a pin that never runs; a `?` on a bound
+    always-`Err` value, a zero spelled `* ZERO` or `* -0.0`, a float `% 1.0`
+    of an integer-derived value, a qualified owner call or three `let` hops in
+    a folded oracle, an exit inside a compound operand of a helper, and
+    exiting helpers reached as values, aliases, associated functions, nested
+    or re-exported modules or through another scope are not read. A local
+    closure named like an exiting helper, a `?` or `return` inside a macro
+    argument of a helper, and an inner block's `use super::over;` under an
+    outer block's rebinding item over-refuse.
 
 ## Test Mapping
 

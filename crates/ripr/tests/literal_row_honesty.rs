@@ -1,11 +1,7 @@
-//! Public-API controls for #19523: a literal-row table or a plain literal
-//! pin must not read `exposed` when the test cannot tell the changed owner
-//! from the original (RIPR-SPEC-0197 rule 8; RIPR-SPEC-0108).
-//!
-//! Each refusal case is checked against a compiled test run: the tests give
-//! the same outcome on the changed and the original owner, so no `exposed`
-//! claim can be honest. Each control is credited only when the tests really
-//! tell the two versions apart.
+//! Public-API controls for #19523 (RIPR-SPEC-0197 rule 8; RIPR-SPEC-0108):
+//! a literal-row table or plain literal pin must not read `exposed` when the
+//! tests give the same outcome on the changed and the original owner, which
+//! each refusal checks with a compiled run; each control must tell them apart.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -99,7 +95,6 @@ const LOOP_EXIT: &str =
 const BRANCH_EXIT: &str = "    fn halt(x: u32) {\n        if x > 5 {\n            std::process::exit(0)\n        } else {\n            std::process::exit(0)\n        }\n    }\n";
 const ELSE_IF_EXIT: &str = "    fn halt(x: u32) {\n        if x > 5 {\n            std::process::exit(0)\n        } else if x > 2 {\n            std::process::exit(0)\n        } else {\n            std::process::exit(0)\n        }\n    }\n";
 const MATCH_EXIT: &str = "    fn halt(x: u32) {\n        match x {\n            0 => std::process::exit(0),\n            1 | 2 => {\n                std::process::exit(0)\n            }\n            _ => std::process::exit(0),\n        }\n    }\n";
-/// A helper that ran a leaving statement before the exit.
 const RETURN_BEFORE_EXIT: &str = "    fn halt(x: u32) {\n        if x > 5 {\n            return;\n        }\n        std::process::exit(0)\n    }\n";
 const TRY_BEFORE_EXIT: &str = "    fn halt(x: u32) -> Result<(), u32> {\n        Err::<(), u32>(x)?;\n        std::process::exit(0)\n    }\n";
 const BREAK_BEFORE_EXIT: &str = "    fn halt(x: u32) {\n        loop {\n            if x > 5 {\n                break;\n            }\n            std::process::exit(0)\n        }\n    }\n";
@@ -192,21 +187,6 @@ impl TempRepo {
             include_unchanged_tests: true,
             ..CheckInput::default()
         })?;
-        if std::env::var("RIPR_DEBUG_CASE").is_ok() {
-            for finding in output
-                .findings
-                .iter()
-                .filter(|f| f.probe.location.line == 2)
-            {
-                eprintln!(
-                    "DEBUG {:?} {:?} infect={:?} disc={:?}",
-                    finding.probe.family,
-                    finding.class,
-                    finding.ripr.infect.summary,
-                    finding.ripr.reveal.discriminate.summary
-                );
-            }
-        }
         let class_of = |family: ProbeFamily| {
             let mut found = output.findings.iter().filter(|finding| {
                 finding.probe.location.line == 2 && finding.probe.family == family
@@ -310,9 +290,7 @@ struct Case {
     top: &'static str,
     /// The tests live in `tests/t.rs`, importing the owner by glob.
     integration: bool,
-    /// Only the predicate family is asserted: the return-value family still
-    /// credits a boundary literal from a pin that never runs (#19523, the
-    /// write-up in the handback).
+    /// Assert the predicate family only (return-value credit is a #19595 limit).
     predicate_only: bool,
     /// Controls: the families that must read `exposed`.
     expect: &'static [&'static str],
@@ -331,7 +309,6 @@ fn case(name: &'static str, owner: &'static Owner, items: &str, body: &str) -> C
     }
 }
 
-/// A control that must read `exposed` on exactly the `expect` families.
 fn control(
     name: &'static str,
     owner: &'static Owner,
@@ -345,7 +322,6 @@ fn control(
     }
 }
 
-/// `case` asserted on the predicate family alone.
 fn predicate_case(name: &'static str, owner: &'static Owner, items: &str, body: &str) -> Case {
     Case {
         predicate_only: true,
@@ -353,7 +329,6 @@ fn predicate_case(name: &'static str, owner: &'static Owner, items: &str, body: 
     }
 }
 
-/// `case` whose tests live in an integration test file of the crate.
 fn integration_case(name: &'static str, owner: &'static Owner, items: &str, body: &str) -> Case {
     Case {
         integration: true,
@@ -361,7 +336,6 @@ fn integration_case(name: &'static str, owner: &'static Owner, items: &str, body
     }
 }
 
-/// `case` with module-level items between the owner and the tests.
 fn case_with_top(
     name: &'static str,
     owner: &'static Owner,
@@ -698,8 +672,6 @@ fn controls() -> Vec<Case> {
             "",
             "        assert_eq!(over2(10, 5), true);\n        assert_eq!(over2(9, 5), false);",
         ),
-        // The cast is read as `10`, but neither family pairs a cast input
-        // with its assertion since #16114, so nothing reads `exposed`.
         control(
             "resolvable literal cast",
             &OVER,

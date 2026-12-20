@@ -9075,10 +9075,28 @@ fn invoked_names(start: &SyntaxNode, function: &ast::Fn) -> BTreeSet<String> {
             .filter(|token| !token.kind().is_trivia())
             .collect()
     };
+    let mut tokens: Vec<(SyntaxKind, String)> = Vec::new();
+    for token in tokens_of(start) {
+        // A macro's token tree may split `::` in two.
+        if token.text() == ":" && tokens.last().is_some_and(|(_, text)| text == ":") {
+            tokens.pop();
+            tokens.push((SyntaxKind::COLON2, "::".to_string()));
+        } else {
+            tokens.push((token.kind(), token.text().to_string()));
+        }
+    }
     let mut names = BTreeSet::new();
-    for pair in tokens_of(start).windows(2) {
-        if pair[0].kind() == SyntaxKind::IDENT && matches!(pair[1].text(), "(" | "::" | "!") {
-            names.insert(unraw(pair[0].text()).to_string());
+    for (at, pair) in tokens.windows(2).enumerate() {
+        // Only a path's first segment can be rebound (`super::name(..)`).
+        let qualified = at
+            .checked_sub(1)
+            .and_then(|before| tokens.get(before))
+            .is_some_and(|(_, text)| text == "::");
+        if pair[0].0 == SyntaxKind::IDENT
+            && !qualified
+            && matches!(pair[1].1.as_str(), "(" | "::" | "!")
+        {
+            names.insert(unraw(&pair[0].1).to_string());
         }
     }
     if let Some(body) = function.body() {
