@@ -157,9 +157,19 @@ pub(super) fn changed_result_selectors(
                 {
                     push_unique(&mut selectors, branch_selectors(text, &later[offset + 1..]));
                 }
-                for selector in
+                for (selector, wrapped) in
                     selectors_whose_value_reads_name(text, at_start, &later[offset + 1..], name)
                 {
+                    // A wrapped store that a later plain store into the same
+                    // key replaces before any exit never reaches the result
+                    // (#19881 review), by the same scan that drops a replaced
+                    // key of the changed line itself.
+                    if wrapped
+                        && replaced_later(source, owner, line + offset + 1, text, None, at_start)
+                            .contains(&selector)
+                    {
+                        continue;
+                    }
                     if !selectors.contains(&selector) {
                         selectors.push(selector);
                     }
@@ -486,7 +496,7 @@ enum CompoundHeaderLine<'a> {
 
 /// Text after a compound header's top-level `:`, or `None` when the header
 /// continues on a later line (same reading as `guard_activation::inline_suite`).
-fn condition_header_suite(line: &str) -> Option<&str> {
+pub(super) fn condition_header_suite(line: &str) -> Option<&str> {
     match scan_compound_header_line(line, 0) {
         Some(CompoundHeaderLine::Suite(suite)) => {
             let suite = suite.trim();
@@ -505,9 +515,15 @@ fn header_line_trailing_depth(line: &str) -> usize {
 }
 
 /// Scan one header line starting from `depth`, or `None` when `#` ends the line.
+///
+/// A `:` outside brackets ends the header unless a `lambda` keyword outside
+/// brackets is still waiting for its own colon. Only the keyword counts: a
+/// name such as `lambda_count` or the letters inside a string literal are
+/// not a lambda (#19881 review).
 fn scan_compound_header_line(line: &str, mut depth: usize) -> Option<CompoundHeaderLine<'_>> {
     let mut quote: Option<char> = None;
     let mut escaped = false;
+    let mut open_lambdas = 0usize;
     for (at, ch) in line.char_indices() {
         if let Some(open) = quote {
             if escaped {
@@ -523,7 +539,9 @@ fn scan_compound_header_line(line: &str, mut depth: usize) -> Option<CompoundHea
             '\'' | '"' => quote = Some(ch),
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ':' if depth == 0 && !line_has_standalone_lambda_before(line, at) => {
+            'l' if depth == 0 && is_lambda_keyword_at(line, at) => open_lambdas += 1,
+            ':' if depth == 0 && open_lambdas > 0 => open_lambdas -= 1,
+            ':' if depth == 0 => {
                 return Some(CompoundHeaderLine::Suite(&line[at + 1..]));
             }
             '#' => return None,
@@ -533,121 +551,147 @@ fn scan_compound_header_line(line: &str, mut depth: usize) -> Option<CompoundHea
     Some(CompoundHeaderLine::Incomplete(depth))
 }
 
+/// Whether the whole word `lambda` starts at byte `at` of `line`.
+fn is_lambda_keyword_at(line: &str, at: usize) -> bool {
+    let Some(rest) = line[at..].strip_prefix("lambda") else {
+        return false;
+    };
+    !line[..at]
+        .chars()
+        .next_back()
+        .is_some_and(is_python_identifier_char)
+        && !rest.chars().next().is_some_and(is_python_identifier_char)
+}
+
 /// Selectors one line writes whose stored value names `name`, including
-/// continuation lines of a wrapped right-hand side (#19558).
+/// continuation lines of a wrapped right-hand side (#19558). The flag says
+/// the value was wrapped over later lines.
+///
+/// A wrapped value is read to its own end and no further (#19881 review):
+/// the bracket that closes it, the `,` that ends a display entry, or the
+/// end of its statement. A later entry of the same display is another
+/// selector's value. Its text is the string-masked copy, and the name must
+/// be a load of the local: a string literal that spells it, an attribute
+/// (`self.mode`) and a keyword of a call (`dict(mode=1)`) read nothing.
 fn selectors_whose_value_reads_name(
     line: &str,
     at_start: &Nesting,
     following: &[(&str, Nesting)],
     name: &str,
-) -> Vec<String> {
-    let (writes, after_line) = scan_line(line, at_start);
-    let mut found = Vec::new();
+) -> Vec<(String, bool)> {
+    let writes = scan_line(line, at_start).0;
+    let mut found: Vec<(String, bool)> = Vec::new();
     for (selector, value) in writes {
-        if !stored_value_continues_on_next_line(&value) {
-            if value_text_mentions_identifier(&value, name) && !found.contains(&selector) {
-                found.push(selector);
-            }
-            continue;
-        }
-        let mut value = value;
-        let mut nesting = after_line.clone();
-        let mut rest = following;
-        let mut value_depth = value_bracket_depth(&value);
-        while value_depth > 0 {
-            let Some((next, next_at)) = rest.first() else {
-                break;
-            };
-            if next_at != &nesting {
-                break;
-            }
-            let (_, blank) = code_and_blank(next);
-            value.push(' ');
-            value.push_str(blank.trim());
-            nesting = scan_line(next, &nesting).1;
-            rest = &rest[1..];
-            value_depth = value_bracket_depth(&value);
-        }
-        if value_text_mentions_identifier(&value, name) && !found.contains(&selector) {
-            found.push(selector);
+        let open = open_bracket_depth(&value);
+        let (reads, wrapped) = if open == 0 {
+            (
+                super::module_constants::mentions_identifier(&value, name),
+                false,
+            )
+        } else {
+            (
+                loads_name(&wrapped_value_text(&value, open, following), name),
+                true,
+            )
+        };
+        if reads && !found.iter().any(|(known, _)| *known == selector) {
+            found.push((selector, wrapped));
         }
     }
     found
 }
 
-/// Whether a stored value's text leaves brackets open on the same line.
-fn stored_value_continues_on_next_line(value: &str) -> bool {
-    value_bracket_depth(value) > 0
+/// The string-masked text of a value that leaves `depth` brackets open on
+/// its first line, read through the continuation lines up to its own end.
+fn wrapped_value_text(first: &str, mut depth: usize, following: &[(&str, Nesting)]) -> String {
+    let mut text = load_text(first, &blank_quoted_strings(first));
+    for (next, next_at) in following {
+        let (code, blank) = code_and_blank(next);
+        let masked = load_text(code, &blank);
+        let mut stop = None;
+        for (index, byte) in blank.bytes().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' | b',' if depth == 0 => {
+                    stop = Some(index);
+                    break;
+                }
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+        }
+        text.push(' ');
+        text.push_str(
+            masked
+                .get(..stop.unwrap_or(masked.len()))
+                .unwrap_or_default(),
+        );
+        // With every bracket of the value closed, the value ends where its
+        // statement does.
+        if stop.is_some() || (depth == 0 && scan_line(next, next_at).1.is_empty()) {
+            break;
+        }
+    }
+    text
 }
 
-/// Open bracket depth at the end of a stored value's text (quotes honored).
-fn value_bracket_depth(value: &str) -> usize {
-    let mut depth = 0usize;
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for ch in value.chars() {
-        if let Some(open) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == open {
-                quote = None;
-            }
-            continue;
+/// `blank` with the text of each f-string that interpolates restored from
+/// `code`: an interpolation (`f"{mode}"`) reads names inside quotes, any
+/// other string literal reads nothing. Byte offsets agree with both inputs.
+fn load_text(code: &str, blank: &str) -> String {
+    let mut out = blank.to_string();
+    let mut search = 0usize;
+    while let Some(open) = blank[search..].find(['"', '\'']).map(|at| at + search) {
+        let quote = blank.as_bytes()[open];
+        let Some(close) = blank[open + 1..]
+            .bytes()
+            .position(|byte| byte == quote)
+            .map(|at| at + open + 1)
+        else {
+            break;
+        };
+        let prefix = &code[string_prefix_start(code, open)..open];
+        if prefix.contains(['f', 'F'])
+            && let Some(literal) = code.get(open..=close)
+            && literal.contains('{')
+        {
+            out.replace_range(open..=close, literal);
         }
-        match ch {
-            '\'' | '"' => quote = Some(ch),
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+        search = close + 1;
+    }
+    out
+}
+
+/// Whether string-masked `text` loads the local `name`: a whole-word use
+/// that is neither an attribute (`self.name`) nor a keyword (`name=1`).
+fn loads_name(text: &str, name: &str) -> bool {
+    text.match_indices(name).any(|(at, _)| {
+        let before = &text[..at];
+        let after = &text[at + name.len()..];
+        if before
+            .chars()
+            .next_back()
+            .is_some_and(is_python_identifier_char)
+            || after.chars().next().is_some_and(is_python_identifier_char)
+        {
+            return false;
+        }
+        let after = after.trim_start();
+        !before.trim_end().ends_with('.') && (!after.starts_with('=') || after.starts_with("=="))
+    })
+}
+
+/// How many brackets a stored value's text leaves open on its line.
+fn open_bracket_depth(value: &str) -> usize {
+    let mut depth = 0usize;
+    for byte in blank_quoted_strings(value).bytes() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
     depth
-}
-
-/// Whether `value` names `identifier` outside quoted string literals.
-fn value_text_mentions_identifier(value: &str, identifier: &str) -> bool {
-    let blank = blank_quoted_strings(value);
-    super::module_constants::mentions_identifier(&blank, identifier)
-}
-
-/// Whether `line[..end]` contains the `lambda` keyword outside string literals.
-fn line_has_standalone_lambda_before(line: &str, end: usize) -> bool {
-    let end = end.min(line.len());
-    let prefix = &line[..end];
-    let mut quote: Option<char> = None;
-    let mut escaped = false;
-    for (at, ch) in prefix.char_indices() {
-        if let Some(open) = quote {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == open {
-                quote = None;
-            }
-            continue;
-        }
-        if ch == '\'' || ch == '"' {
-            quote = Some(ch);
-            continue;
-        }
-        if ch == 'l'
-            && prefix[at..].starts_with("lambda")
-            && !prefix[..at]
-                .chars()
-                .last()
-                .is_some_and(is_python_identifier_char)
-            && prefix
-                .get(at + "lambda".len()..)
-                .and_then(|rest| rest.chars().next())
-                .is_none_or(|next| !is_python_identifier_char(next))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 /// The single name a plain `name = value` line binds.
