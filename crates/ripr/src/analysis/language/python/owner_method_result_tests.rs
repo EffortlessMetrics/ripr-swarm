@@ -88,7 +88,7 @@ fn assert_unread(case: &str, body: &str) -> Result<(), String> {
 
 const TARGET_REBOUND_FACTORY: &str = "class Rival:\n    def total(self, k):\n        return k * 2\n\n\nclass Target:\n    @classmethod\n    def make(cls, n):\n        return cls(n)\n\n    make = Rival\n\n    def total(self, k):\n        return k + 1\n";
 const TARGET_SINGLE_FACTORY: &str = "class Rival:\n    def total(self, k):\n        return k * 2\n\n\nclass Target:\n    @classmethod\n    def make(cls, n):\n        return cls(n)\n\n    def total(self, k):\n        return k + 1\n";
-const TARGET_RETURN_LINE: usize = 13;
+const TARGET_RETURN_LINE: usize = 14;
 const TARGET_RETURN_NEW: &str = "        return k + 2";
 const TARGET_RETURN_OLD: &str = "        return k + 1";
 
