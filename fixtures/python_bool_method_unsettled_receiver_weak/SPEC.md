@@ -43,5 +43,5 @@ smoke oracle. The `Workspace` test calls `is_dir` on a pytest fixture receiver
 (`tmp_path`), which is not an instance of the changed class, so that finding has
 no runnable repair target (RIPR-SPEC-0238, #11058). The other four findings keep
 their `no_strong_oracle` Python repair card, each pointing at the test that calls
-its own class: the fixture carries four cards (inventory row in
-`gap_decision_ledger/tests/python_repair_card_inventory.rs`).
+its own class: the fixture carries four cards (pinned in this fixture's
+`repair_cards.toml`).

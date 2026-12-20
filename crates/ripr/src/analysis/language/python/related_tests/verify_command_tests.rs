@@ -639,8 +639,8 @@ fn error_path_selection_composes_with_the_bound_receiver_filter() -> Result<(), 
         )?,
         None
     );
-    // (c) An unbound exception test that cannot catch the raise is dropped
-    // before selection, so it does not veto the bound plain test.
+    // (c) An unbound exception test is dropped by the receiver filter before
+    // selection, so its exception assertion does not veto the bound plain test.
     assert_eq!(
         method_error_placement(
             &["test_unbound_index_error", "test_bound_plain"],
