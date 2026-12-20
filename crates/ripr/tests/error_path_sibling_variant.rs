@@ -902,7 +902,7 @@ const SWAP_TO_UNIT_OLD_LINE: &str = "        return Err(PayError::Code(8));";
 
 fn swap_test(assertion: &str) -> String {
     format!(
-        "use error_path_sibling_variant::{{PayError, pay}};\n\n#[test]\nfn pay_zero_is_pinned() {{\n    {assertion};\n}}\n"
+        "use error_path_sibling_variant::{{PayError, pay}};\n\n#[test]\nfn assert_pay_zero_is_pinned() {{\n    {assertion};\n}}\n"
     )
 }
 
@@ -1171,15 +1171,17 @@ pub fn pay(amount: u64) -> Result<u64, PayError> {
         assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
         assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
     }
-    // A wildcard pin of the removed string payload still discriminates.
-    let (class, oracles, _) = swap_reading(
+    // A wildcard pin of a removed payload that is not integer literals is not
+    // read either: an expression there may panic before the exit returns.
+    let (class, oracles, exposed) = swap_reading(
         source,
         10,
         "        return Err(PayError::Name(\"a\"));",
         "PayError::Other",
         "assert!(matches!(pay(0), Err(PayError::Name(_))))",
     )?;
-    assert_eq!(class, ExposureClass::Exposed, "wildcard: {oracles:?}");
+    assert_ne!(class, ExposureClass::Exposed, "wildcard: {oracles:?}");
+    assert!(exposed.is_empty(), "wildcard: {exposed:?}");
     Ok(())
 }
 
@@ -1205,6 +1207,36 @@ fn issue_18663_any_other_statement_in_the_test_withholds_the_removed_pin() -> Re
         assert_ne!(class, ExposureClass::Exposed, "{assertion}: {oracles:?}");
         assert!(exposed.is_empty(), "{assertion}: {exposed:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn issue_18663_an_adapter_on_the_expected_variant_or_a_panicking_old_payload_is_not_read()
+-> Result<(), String> {
+    // `Err(Code(8)).or(Ok(1))` evaluates to `Ok(1)`: the test fails on both.
+    let (class, oracles, exposed) = swap_reading(
+        SWAP_TO_UNIT_SOURCE,
+        SWAP_CHANGED_LINE,
+        SWAP_TO_UNIT_OLD_LINE,
+        "PayError::Other",
+        "assert_eq!(pay(0), Err(PayError::Code(8)).or(Ok(1)))",
+    )?;
+    assert_ne!(class, ExposureClass::Exposed, "adapter: {oracles:?}");
+    assert!(exposed.is_empty(), "adapter: {exposed:?}");
+    // The old exit divides by the input (zero) before it returns.
+    let (class, oracles, exposed) = swap_reading(
+        SWAP_TO_UNIT_SOURCE,
+        SWAP_CHANGED_LINE,
+        "        return Err(PayError::Code((8 / amount) as u8));",
+        "PayError::Other",
+        "assert!(matches!(pay(0), Err(PayError::Code(_))))",
+    )?;
+    assert_ne!(
+        class,
+        ExposureClass::Exposed,
+        "panicking payload: {oracles:?}"
+    );
+    assert!(exposed.is_empty(), "panicking payload: {exposed:?}");
     Ok(())
 }
 

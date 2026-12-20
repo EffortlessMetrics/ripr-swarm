@@ -5882,13 +5882,40 @@ fn removed_variant_exit_pinned(
     let Some(raw_expected) = raw_expected else {
         return false;
     };
+    let pinned = variant_payload(raw_expected, qualifier, variant);
     !expected.contains('|')
         && !contains_as_whole_word(expected, "if")
         && spells_variant_path(expected, qualifier, variant)
-        && pinned_payload_matches(
-            variant_payload(raw_expected, qualifier, variant),
-            context.removed_variant_exit_payload,
-        )
+        && expected_is_the_bare_variant(expected, qualifier, variant, pinned.as_ref())
+        && pinned_payload_matches(pinned, context.removed_variant_exit_payload)
+}
+
+/// #18663: whether the expected operand is the variant and nothing else:
+/// `Err(<path>::Enum::Variant<payload>)` or `<path>::Enum::Variant<payload>`.
+/// An adapter on it (`Err(E::Code(8)).or(Ok(1))`) evaluates to another value,
+/// so the variant's text alone does not show what the assertion compares.
+fn expected_is_the_bare_variant(
+    expected: &str,
+    qualifier: &str,
+    variant: &str,
+    pinned: Option<&Option<String>>,
+) -> bool {
+    let Some(payload) = pinned else {
+        return false;
+    };
+    let text: String = expected.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let inner = text
+        .strip_prefix("Err(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or(text.as_str());
+    let tail = format!("{qualifier}::{variant}{}", payload.as_deref().unwrap_or(""));
+    inner.strip_suffix(tail.as_str()).is_some_and(|path| {
+        path.is_empty()
+            || (path.ends_with("::")
+                && path
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':')))
+    })
 }
 
 /// The payload text that follows the first `<qualifier>::<variant>` in
@@ -5964,7 +5991,10 @@ fn pinned_payload_matches(pinned: Option<Option<String>>, removed: Option<&str>)
                             && part.chars().all(|ch| ch.is_ascii_digit() || ch == '_'))
                 })
             };
-            wildcard || (pinned == removed && literal(removed))
+            // The removed payload must be integer literals in either case:
+            // an expression there (`Code(8 / amount)`) may panic before the
+            // old exit returns, and then even a wildcard pin fails on both.
+            literal(removed) && (wildcard || pinned == removed)
         }
         _ => false,
     }
@@ -5978,10 +6008,26 @@ fn pinned_payload_matches(pinned: Option<Option<String>>, removed: Option<&str>)
 /// follow it; everything else is no credit.
 fn test_holds_one_assertion(test: &TestSummary) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
-    if masked.matches("assert").count() != 1 {
+    // The body text may start at the `fn` token; a test named
+    // `assert_zero_is_rejected` is not a second assertion.
+    let body_start = masked
+        .find('{')
+        .filter(|at| {
+            masked
+                .get(..*at)
+                .is_some_and(|header| header.contains("fn "))
+        })
+        .map_or(0, |at| at + 1);
+    let Some(body) = masked.get(body_start..) else {
+        return false;
+    };
+    if body.matches("assert").count() != 1 {
         return false;
     }
-    let Some((head, rest)) = masked.split_once("assert") else {
+    let Some(at) = body.find("assert").map(|at| at + body_start) else {
+        return false;
+    };
+    let (Some(head), Some(rest)) = (masked.get(..at), masked.get(at + "assert".len()..)) else {
         return false;
     };
     let head = head.trim();

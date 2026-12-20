@@ -378,10 +378,12 @@ sibling pin. It now reads like a pin of the new variant when all of these hold:
   other of which spells the removed variant as `Enum::Variant` without an
   or-pattern or guard, with no foreign import, same-named function in the
   test's package or local shadow;
+- the expected operand is the variant and nothing else (`Err(E::Code(8))`,
+  not `Err(E::Code(8)).or(Ok(1))`);
 - the pin's payload cannot disagree with the removed exit's: a unit pin of a
-  unit exit, a wildcard-only payload (`Code(_)`, `Code(..)`), or the removed
-  payload itself when it is spelled from integer literals only (`Code(8)`
-  for a removed `Code(8)`). A different value, a name or an expression may
+  unit exit, or, when the removed payload is spelled from integer literals
+  only, a wildcard-only payload (`Code(_)`, `Code(..)`) or that payload itself
+  (`Code(8)` for a removed `Code(8)`). A different value, a name or an expression may
   fail on the old exit too and is not read, and neither is a payload that
   holds a string, a char or a comment;
 - the test's body is exactly that one `assert!` or `assert_eq!` statement and
