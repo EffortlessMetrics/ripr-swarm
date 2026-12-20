@@ -446,7 +446,6 @@ fn a_glob_bound_rival_call_is_still_dropped_without_an_outer_import() -> Result<
     Ok(())
 }
 
-#[test]
 /// #19605 follow-up: a `macro_rules!` body rival withholds returned-binding credit.
 #[test]
 fn raw_owner_plain_call_and_macro_body_rival_match_plain_controls() -> Result<(), String> {
