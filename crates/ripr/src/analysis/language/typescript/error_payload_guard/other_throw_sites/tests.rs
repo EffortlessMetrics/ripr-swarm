@@ -94,12 +94,13 @@ fn else_if_condition_calls_are_not_misclassified_as_arm_calls() {
 #[test]
 fn utf8_before_a_helper_call_keeps_the_site_on_owner_source_bytes() {
     let owner = "function parse (header) {\n  // note 🎬\n  const label = '🎬'\n  if (header.length === 0) {\n    fail('invalid media type')\n  }\n  throw new TypeError('invalid media-type')\n}";
-    let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')")
-        .expect("mask length matches owner source");
+    let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')");
     assert!(
-        sites
-            .iter()
-            .any(|site| site == "fail('invalid media type')"),
+        sites.as_ref().is_some_and(|sites| {
+            sites
+                .iter()
+                .any(|site| site == "fail('invalid media type')")
+        }),
         "sites: {sites:?}"
     );
 }
