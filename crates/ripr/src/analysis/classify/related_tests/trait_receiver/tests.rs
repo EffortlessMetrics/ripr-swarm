@@ -1413,6 +1413,26 @@ impl<T> Alt for T {
         &with_alt,
         "impl std::io::Write for Writer::write_all"
     )?);
+
+    // In a unit-test module, `Alt` may be declared beside the production
+    // items without being in the test module's scope. Its declaration text is
+    // not an import, so the control still credits the `BufMut` factory until
+    // the test explicitly imports `Alt`.
+    let unit = |imports: &str| {
+        format!(
+            "{production}\n#[cfg(test)]\nmod tests {{\n    use std::io::Write;\n    use super::{{{imports}}};\n\n    #[test]\n    fn write_all() {{\n        let mut buf = BytesMut::new();\n        let mut w = buf.writer();\n        w.write_all(b\"hi\").unwrap();\n    }}\n}}\n"
+        )
+    };
+    let unit_without_alt = parsed_source(&unit("BufMut, BytesMut"))?;
+    assert!(direct_in(
+        &unit_without_alt,
+        "impl std::io::Write for Writer::write_all"
+    )?);
+    let unit_with_alt = parsed_source(&unit("Alt, BufMut, BytesMut"))?;
+    assert!(!direct_in(
+        &unit_with_alt,
+        "impl std::io::Write for Writer::write_all"
+    )?);
     Ok(())
 }
 

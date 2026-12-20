@@ -9693,33 +9693,29 @@ fn text_mentions_identifier(text: &str, ident: &str) -> bool {
     })
 }
 
-/// Whether the bounded scope read can rule out `trait_leaf` in the test file.
-/// Rust modules do not inherit a parent module's items, so a trait that is
-/// never named in the test file can only enter scope through a wildcard
-/// import. Comments and strings are masked for the name scan; any wildcard
-/// use keeps the answer unknown rather than positive evidence of absence.
+/// Whether the bounded scope read can rule out `trait_leaf` at the test's
+/// call. Only the test's innermost item scope is read: Rust modules do not
+/// inherit their parent module's items, so production declarations outside
+/// that scope are not evidence that the trait is in scope. A mention of the
+/// trait, or any wildcard use inside that scope, keeps the answer unknown.
 fn factory_trait_definitely_not_in_scope(
     index: &RustIndex,
     test: &TestSummary,
     trait_leaf: &str,
 ) -> bool {
-    let Some(facts) = index.files().get(&test.file) else {
+    let Ok(Some(function)) = parent_tuple_import::test_function_node(index, test) else {
         return false;
     };
-    let leaf = trait_leaf.trim_start_matches("r#");
-    let masked = mask_comments_and_strings(&facts.data().source);
-    if text_mentions_identifier(&masked, leaf) {
+    let Some(home) = enclosing_item_container(function.syntax()) else {
+        return false;
+    };
+    if text_mentions_identifier(
+        &home.text().to_string(),
+        trait_leaf.trim_start_matches("r#"),
+    ) {
         return false;
     }
-    let Some(tree) = index
-        .source_syntax
-        .get(index, &test.file)
-        .and_then(|s| s.tree())
-    else {
-        return false;
-    };
-    !tree
-        .syntax()
+    !home
         .descendants()
         .filter_map(ast::UseTree::cast)
         .any(|tree| tree.star_token().is_some())
