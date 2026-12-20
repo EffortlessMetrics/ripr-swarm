@@ -353,7 +353,7 @@ fn replacement_entry(target: Option<&str>, member: Option<&str>) -> String {
 /// parentheses, an `as` cast and a non-null `!` are removed: `d` for `d`,
 /// `(d as any)` and `d!`, `a` for `a.b`. `None` for a call result, an index
 /// or any other expression.
-fn root_identifier(argument: &str) -> Option<&str> {
+pub(crate) fn root_identifier(argument: &str) -> Option<&str> {
     let mut text = argument.trim();
     while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
         text = inner.trim();
@@ -420,7 +420,7 @@ fn assignment_follows(after: &str) -> bool {
 
 /// The top-level arguments of a call's argument text, string-aware. A
 /// trailing comma adds no argument.
-fn top_level_arguments(arguments: &str) -> Vec<&str> {
+pub(crate) fn top_level_arguments(arguments: &str) -> Vec<&str> {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;

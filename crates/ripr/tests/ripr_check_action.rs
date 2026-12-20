@@ -1663,7 +1663,8 @@ fn a_first_push_to_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
 fn a_run_with_no_push_on_another_ref_compares_with_the_fetched_default_branch() -> TestResult {
     // #17884: a manual run on a feature branch and a merge queue group have
     // no pull request base and no push; with the default shallow checkout
-    // ripr found no base branch and the step failed with exit 2.
+    // ripr found no base branch and the step failed with exit 2. The merge
+    // queue case here is an event that carries no base commit.
     for (label, event, git_ref) in [
         ("manual-branch", "workflow_dispatch", "refs/heads/feature"),
         (
@@ -1704,6 +1705,129 @@ fn a_run_with_no_push_on_another_ref_compares_with_the_fetched_default_branch() 
             "{label}"
         );
     }
+    Ok(())
+}
+
+/// A `--depth 1` clone of a merge queue branch that targets `release/1.x`,
+/// a branch with three backport commits `main` does not have. Returns the
+/// checkout and the release tip the queued commit was built on.
+fn shallow_release_queue_clone(root: &Path, queue: &str) -> TestResult<(PathBuf, String)> {
+    let origin = root.join("origin");
+    fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "-b", "main"])?;
+    fs::write(origin.join("a.txt"), "main")?;
+    git(&origin, &["add", "."])?;
+    git(&origin, &["commit", "-qm", "main"])?;
+    git(&origin, &["checkout", "-qb", "release/1.x"])?;
+    for n in 0..3 {
+        fs::write(origin.join("r.txt"), format!("backport {n}"))?;
+        git(&origin, &["add", "."])?;
+        git(&origin, &["commit", "-qm", "backport"])?;
+    }
+    git(&origin, &["checkout", "-qb", queue])?;
+    fs::write(origin.join("q.txt"), "queued")?;
+    git(&origin, &["add", "."])?;
+    git(&origin, &["commit", "-qm", "queued"])?;
+    git(&origin, &["checkout", "-q", "main"])?;
+    fs::write(origin.join("a.txt"), "main moved")?;
+    git(&origin, &["commit", "-qam", "main moved"])?;
+    let work = root.join("work");
+    let url = format!("file://{}", origin.display());
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--single-branch",
+            "--branch",
+            queue,
+            &url,
+            work.to_str().ok_or("path")?,
+        ],
+    )?;
+    let built_on = origin_rev(root, "release/1.x")?;
+    Ok((work, built_on))
+}
+
+#[test]
+fn a_merge_queue_group_compares_with_the_commit_it_was_built_on() -> TestResult {
+    // A queue that targets a release branch: comparing with the default
+    // branch would report the release branch's backports on every queued
+    // pull request, although the target already had them.
+    let queue = "gh-readonly-queue/release/1.x/pr-7-0123abc";
+    let root = scratch("merge-group-release")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let (work, built_on) = shallow_release_queue_clone(&root, queue)?;
+    assert!(
+        !git_succeeds(
+            &work,
+            &["cat-file", "-e", &format!("{built_on}^{{commit}}")]
+        )?,
+        "fixture must start without the commit the group was built on"
+    );
+    let git_ref = format!("refs/heads/{queue}");
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "merge_group"),
+            ("GITHUB_REF", &git_ref),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", ""),
+            ("RIPR_MERGE_GROUP_BASE", &built_on),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert_eq!(
+        recorded_argv(&work)?,
+        format!("check --root . --mode draft --format human --base {built_on}")
+    );
+    // The compared range is the queued commit alone: its parent is the base.
+    for (older, newer) in [(built_on.as_str(), "HEAD~1"), ("HEAD~1", built_on.as_str())] {
+        assert!(
+            git_succeeds(&work, &["merge-base", "--is-ancestor", older, newer])?,
+            "{older} is not an ancestor of {newer}: {}",
+            run.text()
+        );
+    }
+    assert!(
+        !git_succeeds(&work, &["rev-parse", "--verify", "origin/main^{commit}"])?,
+        "the default branch is not the base, so it is not fetched"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_merge_group_base_is_ignored_outside_a_merge_queue_run() -> TestResult {
+    // The value is read only for a merge queue event; a stray one on a
+    // manual run must not replace the default branch as the base.
+    let queue = "gh-readonly-queue/release/1.x/pr-7-0123abc";
+    let root = scratch("merge-group-stray")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let (work, built_on) = shallow_release_queue_clone(&root, queue)?;
+    let git_ref = format!("refs/heads/{queue}");
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_REF", &git_ref),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", ""),
+            ("RIPR_MERGE_GROUP_BASE", &built_on),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert_eq!(
+        recorded_argv(&work)?,
+        "check --root . --mode draft --format human --base origin/main"
+    );
     Ok(())
 }
 

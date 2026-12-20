@@ -35,3 +35,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_slice_comparison_no_witness (4)
+
+Reason:
+RIPR-SPEC-0122: a patch-only (--diff, no --base) check names the missing base as the reason no gap-bound repair start is offered, instead of the Rust-only seam inventory or an incomplete packet (#17363)
+
+Command:
+`cargo xtask goldens bless python_slice_comparison_no_witness --reason "..."`
+
+Updated:
+- `expected/human.txt`

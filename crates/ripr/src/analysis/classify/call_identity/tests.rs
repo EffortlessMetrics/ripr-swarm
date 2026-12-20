@@ -75,17 +75,38 @@ fn a_name_inside_a_longer_non_ascii_identifier_is_not_a_call_of_it() {
 }
 
 #[test]
-fn decomposed_and_raw_identifiers_never_read_as_a_bare_call() {
+fn decomposed_identifiers_never_read_as_a_bare_call() {
     assert!(call_qualifiers("fn t() { assert_eq!(mo\u{301}dulo(), 2); }", "dulo").is_empty());
     assert!(call_qualifiers("fn t() { assert_eq!(x\u{203F}dulo(), 2); }", "dulo").is_empty());
+}
+
+/// A raw identifier names the plain one (#14087): `r#render(..)` is a bare
+/// call of `render`, and raw path segments read as their plain names.
+#[test]
+fn raw_identifier_calls_read_as_their_plain_names() {
+    let crate_b = || Some(vec!["crate".to_string(), "b".to_string()]);
     assert_eq!(
         call_qualifiers("fn t() { assert_eq!(crate::b::r#render(2), 4); }", "render"),
-        vec![None]
+        vec![crate_b()]
     );
     assert_eq!(
         call_qualifiers("fn t() { assert_eq!(crate::r#b::render(2), 4); }", "render"),
-        vec![None]
+        vec![crate_b()]
     );
+    assert_eq!(
+        call_qualifiers("fn t() { assert_eq!(r#render(2), 4); }", "render"),
+        vec![Some(Vec::new())]
+    );
+    // A raw owner name matches the plain spelling too.
+    assert_eq!(
+        call_qualifiers("fn t() { assert_eq!(render(2), 4); }", "r#render"),
+        vec![Some(Vec::new())]
+    );
+    // The definition and a method call are still no calls.
+    assert!(call_qualifiers("fn r#render(x: i32) -> i32 { x }", "render").is_empty());
+    assert!(call_qualifiers("fn t() { x.r#render(2); }", "render").is_empty());
+    // A raw identifier that only ends in the name is another identifier.
+    assert!(call_qualifiers("fn t() { r#prerender(2); }", "render").is_empty());
 }
 
 #[test]
@@ -3170,6 +3191,24 @@ fn a_bare_call_bound_by_a_local_value_item_never_names_the_owner() {
             "    use super::*;",
             format!("const render: fn(i32) -> i32 = other; {BARE}"),
         ),
+        (
+            "const in a nested block that holds every call (#14087)",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; {BARE} }}"),
+        ),
+        (
+            "static in a block nested twice around the call",
+            "    use super::*;",
+            format!("{{ static render: fn(i32) -> i32 = other; {{ {BARE} }} }}"),
+        ),
+        (
+            "a const in each block that calls the name",
+            "    use super::*;",
+            format!(
+                "{{ const render: fn(i32) -> i32 = other; {BARE} }} \
+                 {{ const render: fn(i32) -> i32 = other; {BARE} }}"
+            ),
+        ),
     ];
     for (label, items, body) in cases {
         let source = value_item_lib(items, &body);
@@ -3211,6 +3250,50 @@ fn a_local_value_item_withholds_only_the_bare_calls_it_binds() {
             "a const inside a nested block binds only there",
             "    use super::*;",
             format!("{{ const render: fn(i32) -> i32 = other; let _ = render; }} {BARE}"),
+        ),
+        (
+            "an inner block's import of the owner beats the outer block's const",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; {{ use super::render; {BARE} }} }}"),
+        ),
+        (
+            "a macro in the const's block may emit the name",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; mk!(render); {BARE} }}"),
+        ),
+        (
+            "a call in a struct field initializer outside the block",
+            "    use super::*;\n    struct S { f: i32 }",
+            "{ const render: fn(i32) -> i32 = other; let _ = render(1); } \
+             let s = S { f: render(2) }; assert_eq!(s.f, 3);"
+                .to_string(),
+        ),
+        (
+            "an associated const of the name is not in lexical scope",
+            "    use super::*;\n    struct S;",
+            format!("{{ impl S {{ const render: i32 = 1; }} {BARE} }}"),
+        ),
+        (
+            "a trait's associated const of the name is not in lexical scope",
+            "    use super::*;",
+            format!("{{ trait T {{ const render: i32; }} {BARE} }}"),
+        ),
+        (
+            "an inner block's glob may supply the owner",
+            "    use super::*;",
+            format!("{{ const render: fn(i32) -> i32 = other; {{ use super::*; {BARE} }} }}"),
+        ),
+        (
+            "a cfg-gated const may be compiled out",
+            "    use super::*;",
+            format!("{{ #[cfg(feature = \"x\")] const render: fn(i32) -> i32 = other; {BARE} }}"),
+        ),
+        (
+            "a local binding of the name is not read",
+            "    use super::*;",
+            format!(
+                "{{ const render: fn(i32) -> i32 = other; let render = super::render; {BARE} }}"
+            ),
         ),
     ];
     for (label, items, body) in cases {
@@ -3725,6 +3808,18 @@ fn call_identity_shapes_agree_fanned_out_and_in_line() -> Result<(), Box<dyn std
         project(scan_call_identity_shapes(&index))
     });
     assert_eq!(fanned_out, in_line);
+    // Priming on a pool worker may fan out, only inside its own scope, and
+    // stores exactly what the lazy first read computes.
+    assert!(index.call_identity_memos.shapes.get().is_none());
+    pool.install(|| {
+        crate::analysis::classify::owner_pin::with_primed_scan_fan_out(|| {
+            assert!(crate::analysis::classify::owner_pin::scan_fans_out());
+        });
+        assert!(!crate::analysis::classify::owner_pin::scan_fans_out());
+        prime_call_identity_shapes(&index);
+    });
+    let primed = index.call_identity_memos.shapes.get().cloned().map(project);
+    assert_eq!(primed.as_ref(), Some(&fanned_out));
     // Fixture controls: one package includes a file, the other mounts one
     // outside its directory and remaps a test module.
     let flags: Vec<_> = fanned_out
@@ -3734,5 +3829,85 @@ fn call_identity_shapes_agree_fanned_out_and_in_line() -> Result<(), Box<dyn std
     assert!(flags.iter().any(|flags| flags.2), "{fanned_out:?}");
     assert!(flags.iter().any(|flags| flags.3), "{fanned_out:?}");
     assert!(flags.iter().any(|flags| flags.1), "{fanned_out:?}");
+    Ok(())
+}
+
+/// #19525: a fanned-out reading runs on pool workers, and the committed-source
+/// overlay is per thread. Each worker must install the caller's overlay, or a
+/// committed-history check reads the working-tree manifest for a file's
+/// package: here the committed manifest moves the library root and the
+/// working tree does not.
+#[test]
+fn fanned_out_call_identity_readings_see_the_callers_overlay()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    const WORKTREE: &str = "[package]\nname = \"orders\"\nversion = \"0.1.0\"\n";
+    const COMMITTED: &str =
+        "[package]\nname = \"orders\"\nversion = \"0.1.0\"\n[lib]\npath = \"custom/lib.rs\"\n";
+    let files: &[(&str, &str)] = &[
+        ("Cargo.toml", "[workspace]\nmembers = [\"orders\"]\n"),
+        ("orders/Cargo.toml", WORKTREE),
+        ("orders/custom/lib.rs", "pub mod price;\n"),
+        ("orders/custom/price.rs", "pub fn price() -> u32 { 1 }\n"),
+    ];
+    let keys = |overlaid: bool,
+                fan_out: bool|
+     -> Result<Vec<Option<String>>, Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "ripr-call-identity-overlay-{}-{overlaid}-{fan_out}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        // Removes the fixture on every exit, including a failed `?` or assert.
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = RemoveOnDrop(root.clone());
+        for (path, text) in files {
+            let path = root.join(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, text)?;
+        }
+        let sources: Vec<PathBuf> = files
+            .iter()
+            .filter(|(path, _)| path.ends_with(".rs"))
+            .map(|(path, _)| PathBuf::from(path))
+            .collect();
+        let overlay = overlaid.then(|| {
+            std::sync::Arc::new(CommittedSourceOverlay::from_entries(
+                &root,
+                [("orders/Cargo.toml", Some(COMMITTED.as_bytes()))],
+            ))
+        });
+        // A fresh index per reading: the member-crate authority caches roots.
+        let scan = || -> Result<Vec<Option<String>>, String> {
+            let index = crate::analysis::facts::build_index(&root, &sources)?;
+            Ok(scan_call_identity_shapes(&index).into_keys().collect())
+        };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build()?;
+        let read = if fan_out {
+            // Off the pool: every reading runs on a global-pool worker.
+            assert!(crate::analysis::classify::owner_pin::scan_fans_out());
+            with_overlay(overlay, scan)
+        } else {
+            pool.install(|| {
+                assert!(!crate::analysis::classify::owner_pin::scan_fans_out());
+                with_overlay(overlay, scan)
+            })
+        };
+        Ok(read?)
+    };
+    let committed_in_line = keys(true, false)?;
+    let worktree_in_line = keys(false, false)?;
+    // Fixture control: the two manifests place the files differently.
+    assert_ne!(committed_in_line, worktree_in_line);
+    assert_eq!(keys(true, true)?, committed_in_line);
+    assert_eq!(keys(false, true)?, worktree_in_line);
     Ok(())
 }

@@ -228,6 +228,12 @@ fn a_tagged_template_is_not_a_read() -> Result<(), String> {
     Ok(())
 }
 
+/// An importer can mutate an exported object, and an exported `let` is a live
+/// binding, so the value at the read is not statically known: it is never
+/// followed as a string read and never credits.
+/// Since #18431 a called exported reader of an exported value relates as a
+/// closure entry, so the finding reads `static_unknown`: the reach is real
+/// but the value at the read is not statically known.
 #[test]
 fn an_exported_value_another_module_could_mutate_is_not_followed() -> Result<(), String> {
     for (label, declaration, old) in [
@@ -244,7 +250,7 @@ fn an_exported_value_another_module_could_mutate_is_not_followed() -> Result<(),
     ] {
         let lib = template(declaration);
         let class = classification(label, old, &lib, WEAK)?;
-        assert_eq!(class, "no_static_path", "{label}");
+        assert_eq!(class, "static_unknown", "{label}");
     }
     Ok(())
 }

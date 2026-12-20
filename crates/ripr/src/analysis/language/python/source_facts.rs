@@ -602,7 +602,7 @@ fn is_top_level_module_import_line(line: &str, module: &str) -> bool {
 
 /// Whether an INI-style file exists and contains the given section header.
 fn ini_section_present(path: &Path, section: &str) -> bool {
-    std::fs::read_to_string(path)
+    crate::bounded_input::read_repository_artifact(path)
         .map(|text| text.lines().any(|line| line.trim() == section))
         .unwrap_or(false)
 }
@@ -776,11 +776,67 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
     );
     let module_objects = module_object_bindings(source, &module.body);
     let module_rebound_names = super::module_constants::module_rebound_names(source, &module.body);
+    let import_time_called =
+        super::related_tests::import_time_calls::import_time_called_functions(&module.body);
     for owner in snapshot.owners.iter_mut().filter(|owner| {
         owner.class_path.is_empty() && matches!(owner.owner_kind, Some(OwnerKind::Function))
     }) {
         owner.class_facts.module_objects = module_objects.clone();
         owner.class_facts.module_rebound_names = module_rebound_names.clone();
+        owner.class_facts.import_time_called =
+            owner.qualified_name == owner.name && import_time_called.contains(&owner.name);
+    }
+    let value_tables: std::collections::HashMap<String, Vec<String>> =
+        super::module_callees::module_value_tables(&module.body)
+            .into_iter()
+            .collect();
+    for owner in snapshot
+        .owners
+        .iter_mut()
+        .filter(|owner| !owner.value_refs.is_empty())
+    {
+        let held: Vec<String> = owner
+            .value_refs
+            .iter()
+            .filter_map(|name| value_tables.get(name))
+            .flatten()
+            .cloned()
+            .collect();
+        owner.value_refs.extend(held);
+        owner.value_refs.sort();
+        owner.value_refs.dedup();
+    }
+    // Calls through an attribute of a typed receiver (#19633), for the owners
+    // whose qualified name is theirs alone in this file.
+    let receiver_callees = super::receiver_attribute_calls::receiver_method_callees(
+        &module.body,
+        &module_rebound_names,
+        &imports,
+    );
+    if !receiver_callees.is_empty() {
+        let mut names: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for owner in &snapshot.owners {
+            *names.entry(owner.qualified_name.as_str()).or_default() += 1;
+        }
+        let unique: Vec<bool> = snapshot
+            .owners
+            .iter()
+            .map(|owner| names.get(owner.qualified_name.as_str()) == Some(&1))
+            .collect();
+        for (owner, unique) in snapshot.owners.iter_mut().zip(unique) {
+            let expected = if owner.class_path.is_empty() {
+                owner.name.clone()
+            } else {
+                format!("{}.{}", owner.class_path, owner.name)
+            };
+            if unique
+                && owner.owner_kind.is_some()
+                && owner.qualified_name == expected
+                && let Some(callees) = receiver_callees.get(&owner.qualified_name)
+            {
+                owner.class_facts.receiver_method_callees = callees.clone();
+            }
+        }
     }
     super::blueprint_prefix::apply_blueprint_prefixes(
         &module.body,
@@ -890,14 +946,26 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         &mut snapshot.tests,
     );
     super::test_activation::withhold_shadowed_skips(&module.body, &mut snapshot.tests);
-    let implicit_reach = super::admission::module_implicit_reach(source, &module.body, &imports);
-    let header_reach = super::admission::module_header_effects(source, &module.body, &imports);
-    let outside_test_names = super::constant_arithmetic::names_outside_tests(source, &module.body)
-        .map(std::sync::Arc::new);
-    for test in &mut snapshot.tests {
-        test.constant_rebinding.implicit_reach |= implicit_reach;
-        test.constant_rebinding.header_reach |= header_reach;
-        test.constant_rebinding.outside_test_names = outside_test_names.clone();
+    // Module-wide reach facts are read only through the tests, so a file
+    // without tests skips the whole-module passes (#19567 review).
+    if !snapshot.tests.is_empty() {
+        let setup_reach = super::admission::module_setup_reach(source, &module.body, &imports);
+        let implicit_reach =
+            setup_reach || super::admission::module_helper_heuristics(&module.body);
+        let header_reach = super::admission::module_header_effects(source, &module.body, &imports);
+        let outside_test_names =
+            super::constant_arithmetic::names_outside_tests(source, &module.body)
+                .map(std::sync::Arc::new);
+        let helper_names = std::sync::Arc::new(super::admission::module_helper_names(&module.body));
+        let helpers_wired = super::admission::module_helpers_wired(source, &module.body);
+        for test in &mut snapshot.tests {
+            test.constant_rebinding.helper_names = helper_names.clone();
+            test.constant_rebinding.helpers_wired |= helpers_wired;
+            test.constant_rebinding.implicit_reach |= implicit_reach;
+            test.constant_rebinding.setup_reach |= setup_reach;
+            test.constant_rebinding.header_reach |= header_reach;
+            test.constant_rebinding.outside_test_names = outside_test_names.clone();
+        }
     }
     super::oracles::unittest_list::withhold_modified_oracles(&mut snapshot.tests);
     super::value_helpers::attach_value_helpers(

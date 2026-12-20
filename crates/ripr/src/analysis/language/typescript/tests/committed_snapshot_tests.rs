@@ -3060,3 +3060,148 @@ fn snapshot_preset_follows_exports_destructured_from_module() -> Result<(), Stri
     }
     Ok(())
 }
+
+#[test]
+fn commonjs_jest_presets_follow_the_wrapper_receiver() -> Result<(), String> {
+    use OracleStrength::{Medium, Strong};
+    let snap = jest_snap(&[("price 1", "140")]);
+    for (file, text, expected) in [
+        ("jest.config.cjs", "this.preset = 'custom-project';", Medium),
+        (
+            "jest.config.cjs",
+            "this['preset'] = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.js",
+            "const c = this; c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "Object.assign(this, { preset: 'custom-project' });",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(() => { this.preset = 'custom-project'; })();",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const c = this; function f() { c.preset = 'custom-project'; } f();",
+            Medium,
+        ),
+        ("jest.config.cjs", "this.preset = 'ts-jest';", Strong),
+        ("jest.config.cjs", "function f() {}", Strong),
+        (
+            "jest.config.cjs",
+            "function f() { this.preset = 'custom-project'; }",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "function f() { this.preset = 'custom-project'; } f.call(this);",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "function f() { return {preset: 'custom-project'}; } module.exports = f;",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "class C { static [this.preset = 'custom-project']() {} }",
+            Medium,
+        ),
+        // Checked against Jest 29.7: the heritage clause, a destructuring
+        // default and a later assignment run with the wrapper receiver; a
+        // static field initializer runs with the class as receiver.
+        (
+            "jest.config.cjs",
+            "class C extends (this.preset = 'custom-project', Object) {}",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "const {preset = (this.preset = 'custom-project')} = {};",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "var c; c = this; c.preset = 'custom-project';",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "eval(\"this.preset = 'custom-project'\");",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "eval(\"exports.preset = 'custom-project'\");",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(eval)(\"this.preset = 'custom-project'\");",
+            Medium,
+        ),
+        (
+            "jest.config.cjs",
+            "(0, eval)(\"this.preset = 'custom-project'\");",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "class C { static x = (this.preset = 'custom-project'); }",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const x = { f() { this.preset = 'custom-project'; } };",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "class C { static { this.preset = 'custom-project'; } }",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const x = { f() { const c = this; c.preset = 'custom-project'; } };",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "const x = { f() { Object.assign(this, {preset: 'custom-project'}); } };",
+            Strong,
+        ),
+        (
+            "jest.config.cjs",
+            "this.globals = {}; this.globals.preset = 'custom-project';",
+            Strong,
+        ),
+        (
+            "jest.config.mjs",
+            "configure(this); export default {};",
+            Strong,
+        ),
+        (
+            "jest.config.js",
+            "configure(this); export default {};",
+            Strong,
+        ),
+    ] {
+        assert_eq!(
+            strengths(
+                "snap-wrapper-this",
+                PRICE_TEST,
+                &[(SNAP_PATH, &snap), (file, text)]
+            )?,
+            vec![expected],
+            "{file}: {text}"
+        );
+    }
+    Ok(())
+}

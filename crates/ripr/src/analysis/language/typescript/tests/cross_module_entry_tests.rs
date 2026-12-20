@@ -13,6 +13,12 @@ use super::*;
 use crate::analysis::language::typescript::related_tests::ReExportIndex;
 use std::collections::HashMap;
 
+#[path = "namespace_function_entries.rs"]
+mod namespace_function_entries;
+
+#[path = "static_class_imported_helpers.rs"]
+mod static_class_imported_helpers;
+
 const A: &str = "export function decodeThing(text: string): string {\n  return decodeURIComponent(text.replace(/%252F/g, \"%2F\"));\n}\n";
 const A_LINE: &str = "  return decodeURIComponent(text.replace(/%252F/g, \"%2F\"));";
 const B: &str = "import { decodeThing } from \"./a\";\nexport function normalize(p: string): string {\n  return \"/\" + decodeThing(p);\n}\n";
@@ -1114,5 +1120,89 @@ fn cross_module_reach_wording_names_the_other_module() -> Result<(), String> {
         !text.contains("only through a same-module caller"),
         "{text}"
     );
+    Ok(())
+}
+
+/// The caller `normalize` with `body` in place of its single statement.
+fn normalize_with(body: &str) -> Files<'static> {
+    with(
+        base(),
+        "src/b.ts",
+        format!(
+            "import {{ decodeThing }} from \"./a\";\nexport function normalize(p: string): string {{\n{body}\n}}\n"
+        ),
+    )
+}
+
+#[test]
+fn a_comment_or_literal_mention_beside_a_bare_call_keeps_the_edge() -> Result<(), String> {
+    // #18983 (unjs/radix3 `findRoute`: `(see \`getMatchParams\`)`): a word in
+    // a comment or literal body is no binding use, so the bare call still
+    // reads exactly like the comment-free twin.
+    assert_related("comment-free-twin", &base())?;
+    for (label, body) in [
+        (
+            "line-comment",
+            "  // the decoding comes from a helper (see `decodeThing`)\n  return \"/\" + decodeThing(p);",
+        ),
+        (
+            "trailing-line-comment",
+            "  return \"/\" + decodeThing(p); // decodeThing = identity in tests",
+        ),
+        (
+            "block-comment",
+            "  /* decodeThing, not decodeURI */\n  return \"/\" + decodeThing(p);",
+        ),
+        (
+            "jsdoc-block-comment",
+            "  /**\n   * @see decodeThing\n   */\n  return \"/\" + decodeThing(p);",
+        ),
+        (
+            "string-literal",
+            "  const why = \"decodeThing\";\n  return \"/\" + decodeThing(p) + why.slice(0, 0);",
+        ),
+        (
+            "template-literal",
+            "  const why = `via decodeThing for ${p.length}`;\n  return \"/\" + decodeThing(p) + why.slice(0, 0);",
+        ),
+        (
+            // A synchronous array-method reference beside a bare call already
+            // keeps the edge without the comment; the comment changes nothing.
+            "array-method-reference-after-comment",
+            "  // see `decodeThing`\n  return [p].map(decodeThing).join(\"\") + decodeThing(p);",
+        ),
+    ] {
+        assert_related(label, &normalize_with(body))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_real_non_call_use_beside_a_comment_mention_is_still_refused() -> Result<(), String> {
+    // Masking removes only comment and literal bodies: a value use in code,
+    // including inside a template interpolation, still drops the edge.
+    for (label, body) in [
+        (
+            "deferred-value-after-comment",
+            "  // see `decodeThing`\n  void Promise.resolve(p).then(decodeThing);\n  return \"/\" + decodeThing(p);",
+        ),
+        (
+            "assigned-after-comment",
+            "  /* decodeThing */\n  const fn = decodeThing;\n  return \"/\" + fn(p) + decodeThing(p);",
+        ),
+        (
+            "template-interpolation-value",
+            "  const tag = `${String(decodeThing)}`;\n  return tag + decodeThing(p);",
+        ),
+        (
+            // The division-only mask reads `/"/` as a string start and would
+            // hide the rest of the line; the regex-aware mask still sees the
+            // alias, and both masks must agree.
+            "alias-after-a-quote-in-a-regex",
+            "  const q = /\"/; const fn = decodeThing;\n  return \"/\" + fn(p).replace(q, \"\") + decodeThing(p);",
+        ),
+    ] {
+        assert_refused(label, &normalize_with(body))?;
+    }
     Ok(())
 }
