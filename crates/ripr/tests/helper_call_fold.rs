@@ -292,7 +292,7 @@ fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), Strin
             zero_lib("fn id<T>(v: T) -> T { v }", "", "", "api(0)", 0),
         ),
         (
-            "a return width other than the owner's",
+            "a helper result under a cast in the owner",
             zero_lib("fn id(v: u32) -> u64 { v as u64 }", "", "", "api(0)", 0)
                 .replace("id(w) * 11", "(id(w) as u32) * 11"),
         ),
@@ -324,6 +324,26 @@ fn a_helper_ripr_cannot_prove_it_read_keeps_todays_reading() -> Result<(), Strin
 }
 
 const INV: &str = "fn inv(x: u32) -> u32 { 100 - x }";
+
+/// CodeRabbit on #18364: the width rule on its own. Neither helper has a
+/// cast, so nothing but the return type separates the two rows: the `u32`
+/// helper folds to 20 and leaves the guard false, and the `u64` one is not
+/// folded under the owner's `u32` results.
+#[test]
+fn a_helper_whose_return_width_differs_from_the_owners_is_not_folded() -> Result<(), String> {
+    let same_width =
+        guard_lib(true, "api(80)", 0, "0").replace(INV, "fn inv(x: u32) -> u32 { x - 60 }");
+    assert!(same_width.contains("x - 60"));
+    check_reading(
+        "same return width",
+        &same_width,
+        ExposureClass::WeaklyExposed,
+        "Weak",
+    )?;
+    let wider = same_width.replace("-> u32 { x - 60 }", "-> u64 { 20 }");
+    assert!(wider.contains("-> u64 { 20 }"));
+    check_reading("wider return", &wider, ExposureClass::Exposed, "Yes")
+}
 
 /// A cfg-gated helper may be one arm of a pair whose other arm imports a
 /// different function under the same name. The index holds one `fn inv`,
