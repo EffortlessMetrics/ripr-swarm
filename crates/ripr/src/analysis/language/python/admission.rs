@@ -2103,6 +2103,16 @@ fn is_flat_decorator(spelled: &str) -> bool {
         })
 }
 
+fn is_standalone_string_literal(statement: &Stmt) -> bool {
+    matches!(
+        statement,
+        Stmt::Expr(expr) if matches!(
+            expr.value.as_ref(),
+            Expr::Constant(node) if matches!(node.value, ast::Constant::Str(_))
+        )
+    )
+}
+
 fn header_effects(source: &str, statements: &[Stmt], names: &[String]) -> bool {
     use rustpython_parser::text_size::TextRange;
     let text = |range: TextRange| -> &str {
@@ -2156,6 +2166,7 @@ fn header_effects(source: &str, statements: &[Stmt], names: &[String]) -> bool {
     }
     statements.iter().any(|statement| match statement {
         Stmt::Import(_) | Stmt::ImportFrom(_) | Stmt::Pass(_) => false,
+        statement if is_standalone_string_literal(statement) => false,
         Stmt::FunctionDef(function) => {
             function.decorator_list.iter().any(bad_decorator)
                 || arguments_hold_call(&function.args, &has_call)
