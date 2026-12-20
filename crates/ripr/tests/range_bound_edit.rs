@@ -1115,6 +1115,37 @@ fn a_brace_list_rival_import_does_not_supply_a_separating_input() -> Result<(), 
 }
 
 #[test]
+fn a_root_namesake_keeps_a_nested_owner_import_unknown() -> Result<(), String> {
+    // Known cautious reading (#19892): the root-fn rule is file-wide, so a
+    // root `fn sum_to` withholds the separating input even from a nested
+    // module that imports the owner by path. Rust binds that nested call to
+    // the owner; ripr reads the module scope only for `use` bindings at the
+    // file root, and an unknown here is never a wrong credit. The second row
+    // is the case the rule exists for.
+    let root_fn = "fn sum_to(_n: u32) -> u32 {\n    6\n}\n";
+    for (module, pin) in [
+        ("use ranges::sum_to;", "assert_eq!(sum_to(4), 10);"),
+        ("use super::*;", "assert_eq!(sum_to(3), 6);"),
+    ] {
+        let test = format!(
+            "{root_fn}\nmod tests {{\n    {module}\n\n    #[test]\n    fn pins() {{\n        {pin}\n    }}\n}}\n"
+        );
+        let findings = findings_on_changed_line(
+            &sum_to("(0..=n).sum()"),
+            "    (0..=n).sum()",
+            "    (0..n).sum()",
+            &test,
+        )?;
+        assert_ne!(
+            infection_states(&findings),
+            vec!["Yes".to_string()],
+            "{module}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_import_from_an_inline_test_file_module_does_not_supply_a_separating_input()
 -> Result<(), String> {
     // `sum_to` here is the test crate's own `common::sum_to`, never the owner.
