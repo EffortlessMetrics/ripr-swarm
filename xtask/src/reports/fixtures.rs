@@ -2084,12 +2084,14 @@ fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bo
             projected.push_str(line);
             continue;
         };
+        let mut retired_suffix = false;
         let selector = if retired_suffix_active {
             if let Some((selector, confidence)) = selector.rsplit_once(") (") {
                 if !matches!(confidence, "high" | "medium" | "low") {
                     projected.push_str(line);
                     continue;
                 }
+                retired_suffix = true;
                 selector
             } else {
                 selector
@@ -2106,12 +2108,21 @@ fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bo
             projected.push_str(line);
             continue;
         }
+        if retired_suffix
+            && lines
+                .peek()
+                .is_some_and(|next| next.starts_with(confidence_prefix))
+        {
+            projected.push_str(line);
+            continue;
+        }
         projected.push_str(&format!(
             "{replacement}python -m pytest {selector}{newline}"
         ));
-        if lines
-            .peek()
-            .is_some_and(|next| next.starts_with(confidence_prefix))
+        if !retired_suffix
+            && lines
+                .peek()
+                .is_some_and(|next| next.starts_with(confidence_prefix))
         {
             lines.next();
         }
@@ -4084,6 +4095,11 @@ mod tests {
         assert_eq!(
             super::project_windows_python_verify_expected("py", &wrong_confidence, true),
             wrong_confidence
+        );
+        let hybrid = format!("{bash}  Verify confidence: high\n");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &hybrid, true),
+            hybrid
         );
     }
 
