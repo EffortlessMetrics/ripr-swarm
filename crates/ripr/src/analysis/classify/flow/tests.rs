@@ -907,6 +907,47 @@ fn predicate_in_a_returned_tuple_tail_reaches_the_tuple_return() {
 }
 
 #[test]
+fn dead_let_tuple_with_mutating_operand_does_not_suppress_the_later_return() {
+    let body = "pub fn drain(values: &mut Vec<i32>, expected: i32, tag: bool) -> (Vec<i32>, bool) {\n    let _ = (values.pop() == expected, tag);\n    (values.clone(), tag)\n}";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::Predicate, "values.pop() == expected", 2);
+    probe.before = Some("values.last().copied() == expected".to_string());
+    probe.owner = Some(owner.id.clone());
+    probe.location.file = owner.file.clone();
+    let sinks = local_flow_sinks(&probe, Some(&owner));
+    assert!(
+        sinks.iter().any(|sink| {
+            sink.kind == FlowSinkKind::ReturnValue && sink.line == 2 && sink.text.contains("pop")
+        }),
+        "mutating operand must not be classified as a dead let tuple sink: {sinks:?}"
+    );
+}
+
+#[test]
+fn predicate_tuple_component_index_identifies_the_changed_field() {
+    let body = "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    probe.before = Some("a > 0".to_string());
+    probe.owner = Some(owner.id.clone());
+    probe.location.file = owner.file.clone();
+    assert_eq!(
+        super::super::predicate_returned_tuple_component_index(&probe, Some(&owner)),
+        Some(1)
+    );
+}
+
+#[test]
+fn reachable_return_before_tuple_tail_is_detected() {
+    let body = "pub fn pair(a: i32) -> (i32, bool) {\n    if a < 0 { return (a, false); }\n    (a, a >= 0)\n}";
+    let owner = tail_owner(body);
+    assert!(super::super::owner_has_reachable_return_before_line(
+        Some(&owner),
+        3
+    ));
+}
+
+#[test]
 fn predicate_tuple_tail_negative_controls_refuse_unreturned_or_mismatched_shapes() {
     for (body, expression, line) in [
         (

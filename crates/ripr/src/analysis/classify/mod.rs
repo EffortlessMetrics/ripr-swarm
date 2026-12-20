@@ -169,9 +169,10 @@ pub(in crate::analysis) use field_reach::{
     FieldTable, mentions_in, owner_name_mentions, test_can_name_field,
 };
 pub(in crate::analysis) use flow::{
-    diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
-    predicate_line_arms_all_agree, propagation_evidence_with_witness, returns_bare_name_tail,
-    same_line_arm_result_in,
+    diff_flow_sinks, owner_has_reachable_return_before_line, owner_returned_error_variant,
+    predicate_branch_side_effect_only_in_body, predicate_line_arms_all_agree,
+    predicate_returned_tuple_component_index, propagation_evidence_with_witness,
+    returns_bare_name_tail, same_line_arm_result_in,
 };
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
@@ -243,7 +244,8 @@ pub(in crate::analysis) use owner_pin::{
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
     OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument, owner_field_value_flow,
-    owner_record_read_masked_anywhere, same_file_super_glob, use_may_rebind_owner,
+    owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
+    same_file_super_glob, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,

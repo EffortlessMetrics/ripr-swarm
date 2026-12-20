@@ -410,16 +410,18 @@ fn dead_let_bound_comparison(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
     }
     if let ast::Expr::TupleExpr(tuple) = &initializer {
         let line = owner.body.lines().nth(offset)?;
-        if !tuple.fields().any(|field| {
+        let matching_field = tuple.fields().find(|field| {
             predicate_comparison_matches_probe(
                 probe,
-                &field,
+                field,
                 owner,
                 probe.location.line,
                 &expression,
                 &code,
             )
-        }) || code(line).matches(expression.as_str()).count() != 1
+        })?;
+        if !comparison_expression_effect_free(&matching_field)
+            || code(line).matches(expression.as_str()).count() != 1
         {
             return None;
         }
@@ -1210,7 +1212,8 @@ fn predicate_in_returned_tuple_tail(
         return None;
     };
     let declared_fields: Vec<ast::Type> = declared.fields().collect();
-    let (tuple, line) = returned_tuple_on_probe_line(&function, owner, probe.location.line)?;
+    let (tuple, line, component_index) =
+        returned_tuple_component_on_probe_line(&function, owner, probe, &expression, &code)?;
     if tuple.fields().count() < 2 || tuple.fields().count() != declared_fields.len() {
         return None;
     }
@@ -1218,15 +1221,134 @@ fn predicate_in_returned_tuple_tail(
     if tuple_text.contains('\n') {
         return None;
     }
-    if !tuple.fields().any(|field| {
-        predicate_comparison_matches_probe(probe, &field, owner, line, &expression, &code)
-    }) {
-        return None;
-    }
+    let _ = component_index;
     Some(LocalTextFact {
         line,
         text: tuple_text,
     })
+}
+
+/// Tuple component index (0-based) of the changed comparison in a returned
+/// tuple tail, when [`predicate_in_returned_tuple_tail`] would establish a sink.
+pub(in crate::analysis) fn predicate_returned_tuple_component_index(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+) -> Option<usize> {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasName},
+    };
+
+    let owner = owner_fn?;
+    if probe.owner.as_ref() != Some(&owner.id) || !probe.location.file.ends_with(&owner.file) {
+        return None;
+    }
+    let code = |text: &str| {
+        crate::analysis::language::mask_rust_comments_and_strings(text)
+            .trim()
+            .to_string()
+    };
+    let expression = code(&probe.expression);
+    if expression.is_empty()
+        || probe.after.as_deref().map(code).as_deref() != Some(expression.as_str())
+    {
+        return None;
+    }
+    let parse = parse_clean_source_file(&owner.body)?;
+    let tree = parse.tree();
+    let mut items = tree.syntax().children().filter_map(ast::Item::cast);
+    let Some(ast::Item::Fn(function)) = items.next() else {
+        return None;
+    };
+    let ret_type = function.ret_type()?.ty()?;
+    if items.next().is_some()
+        || function.name()?.text() != owner.name
+        || code(&ret_type.syntax().text().to_string()) == "()"
+    {
+        return None;
+    }
+    let ast::Type::TupleType(_) = ret_type else {
+        return None;
+    };
+    let (_, _, component_index) =
+        returned_tuple_component_on_probe_line(&function, owner, probe, &expression, &code)?;
+    Some(component_index)
+}
+
+/// `Some(true)` when the owner body may `return` on a line strictly before
+/// `line` from the owner's own body (not a nested closure or async block).
+pub(in crate::analysis) fn owner_has_reachable_return_before_line(
+    owner_fn: Option<&FunctionSummary>,
+    line: usize,
+) -> bool {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{AstNode, ast};
+
+    let Some(owner) = owner_fn else {
+        return false;
+    };
+    let Some(parse) = parse_clean_source_file(&owner.body) else {
+        return false;
+    };
+    let Some(function) = parse.tree().syntax().children().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    let Some(body) = function.body() else {
+        return false;
+    };
+    body.syntax()
+        .descendants()
+        .filter_map(ast::ReturnExpr::cast)
+        .any(|return_expr| {
+            return_expr_reaches_owner_body(&return_expr, &body)
+                && returned_tuple_line(owner, return_expr.syntax())
+                    .is_some_and(|return_line| return_line < line)
+        })
+}
+
+fn returned_tuple_component_on_probe_line(
+    function: &ra_ap_syntax::ast::Fn,
+    owner: &FunctionSummary,
+    probe: &Probe,
+    expression: &str,
+    code: &dyn Fn(&str) -> String,
+) -> Option<(ra_ap_syntax::ast::TupleExpr, usize, usize)> {
+    let (tuple, line) = returned_tuple_on_probe_line(function, owner, probe.location.line)?;
+    let component_index = tuple.fields().enumerate().find_map(|(index, field)| {
+        predicate_comparison_matches_probe(probe, &field, owner, line, expression, code)
+            .then_some(index)
+    })?;
+    Some((tuple, line, component_index))
+}
+
+/// Whether evaluating `expr` for its value is statically effect-free: no call,
+/// assignment, index assignment, `await`, or control-flow expression.
+fn comparison_expression_effect_free(expr: &ra_ap_syntax::ast::Expr) -> bool {
+    use ra_ap_syntax::ast;
+
+    let mut expr = expr.clone();
+    while let ast::Expr::ParenExpr(parenthesized) = expr.clone() {
+        expr = match parenthesized.expr() {
+            Some(inner) => inner,
+            None => return false,
+        };
+    }
+    match expr {
+        ast::Expr::PathExpr(_) | ast::Expr::Literal(_) => true,
+        ast::Expr::FieldExpr(field) => field
+            .expr()
+            .is_some_and(|base| comparison_expression_effect_free(&base)),
+        ast::Expr::BinExpr(binary) if matches!(binary.op_kind(), Some(ast::BinaryOp::CmpOp(_))) => {
+            binary
+                .lhs()
+                .is_some_and(|lhs| comparison_expression_effect_free(&lhs))
+                && binary
+                    .rhs()
+                    .is_some_and(|rhs| comparison_expression_effect_free(&rhs))
+        }
+        _ => false,
+    }
 }
 
 fn returned_tuple_line(owner: &FunctionSummary, node: &ra_ap_syntax::SyntaxNode) -> Option<usize> {

@@ -239,6 +239,7 @@ pub(in crate::analysis) fn owner_field_value_flow(
         test,
         owner,
         kept_field,
+        kept_tuple_index: None,
         credit: false,
         strict: false,
         test_index,
@@ -265,6 +266,53 @@ pub(in crate::analysis) fn owner_field_value_flow(
 /// mentions the boundary binding, yet the field it reads there is another
 /// one. Fail-closed: text the reader cannot parse masks when it names the
 /// owner.
+/// #16006: whether `assertion_text` reads the owner's returned tuple through
+/// any component other than `kept_index`, as [`owner_record_read_masked_anywhere`]
+/// does for record fields (#14726).
+pub(in crate::analysis) fn owner_tuple_component_read_masked_anywhere(
+    test: &TestSummary,
+    assertion_text: &str,
+    owner: &str,
+    kept_index: usize,
+) -> bool {
+    if owner.is_empty() {
+        return false;
+    }
+    let Some(operands) = assertion_oracle_text(assertion_text) else {
+        return true;
+    };
+    let Some(ast::Expr::MacroExpr(invocation)) = parse_expression(&operands) else {
+        return true;
+    };
+    let Some(operands) = invocation
+        .macro_call()
+        .and_then(|call| macro_arguments(&call))
+    else {
+        return true;
+    };
+    let reader = Reader {
+        test,
+        owner,
+        kept_field: None,
+        kept_tuple_index: Some(kept_index),
+        credit: false,
+        strict: true,
+        test_index: None,
+        helper_ignores_argument: &|_| false,
+        owner_aliases: OnceCell::new(),
+    };
+    operands
+        .iter()
+        .any(|operand| match parse_expression(operand) {
+            Some(parsed) => parsed
+                .syntax()
+                .descendants()
+                .filter_map(ast::Expr::cast)
+                .any(|expr| reader.sink(&expr, 0) == Sink::Masked),
+            None => reader.mentions(operand),
+        })
+}
+
 pub(in crate::analysis) fn owner_record_read_masked_anywhere(
     test: &TestSummary,
     assertion_text: &str,
@@ -290,6 +338,7 @@ pub(in crate::analysis) fn owner_record_read_masked_anywhere(
         test,
         owner,
         kept_field: Some(kept_field),
+        kept_tuple_index: None,
         credit: false,
         strict: true,
         test_index: None,
@@ -384,6 +433,7 @@ pub(in crate::analysis) fn bool_field_assertion(
         test,
         owner,
         kept_field: Some(field),
+        kept_tuple_index: None,
         credit: true,
         strict: false,
         test_index: None,
@@ -776,6 +826,8 @@ struct Reader<'a> {
     owner: &'a str,
     /// #14562: the one field of the owner's returned record the change sets.
     kept_field: Option<&'a str>,
+    /// #16006: the tuple component the changed predicate occupies.
+    kept_tuple_index: Option<usize>,
     /// #14701: the reading grants credit, not only a masking downgrade, so
     /// the owner call must be the unqualified free call `owner(..)` (not
     /// `rival::owner(..)` or `x.owner(..)`, which may name another
@@ -1319,6 +1371,18 @@ impl Reader<'_> {
         if base == Sink::Record {
             let name = field.name_ref().map(|name| name.text().to_string());
             return if name.as_deref() == self.kept_field {
+                Sink::Value
+            } else {
+                Sink::Masked
+            };
+        }
+        if base == Sink::Value
+            && let Some(kept) = self.kept_tuple_index
+        {
+            let index = field
+                .name_ref()
+                .and_then(|name| name.text().to_string().parse::<usize>().ok());
+            return if index == Some(kept) {
                 Sink::Value
             } else {
                 Sink::Masked

@@ -257,6 +257,45 @@ fn a_use_that_may_bind_the_owner_name_elsewhere_refuses_the_pin() {
     }
 }
 
+/// #16006: with tuple component `1` kept, only a whole-tuple or `.1` read
+/// on the owner call reaches; a projection to another component masks.
+#[test]
+fn a_kept_tuple_component_refuses_other_field_reads() {
+    let (_, let_bindings) = shadow_facts_for_body_text("");
+    let test = TestSummary {
+        name: "t".to_string(),
+        body: String::new().into(),
+        assertions: Vec::new(),
+        file: "src/lib.rs".into(),
+        start_line: 1,
+        end_line: 1,
+        calls: crate::analysis::facts::SharedFactSlice::empty(),
+        literals: crate::analysis::facts::SharedFactSlice::empty(),
+        attrs: crate::analysis::facts::SharedFactSlice::empty(),
+        nested_fn_names: crate::analysis::facts::SharedFactSlice::empty(),
+        let_bindings: crate::analysis::facts::SharedFactSlice::from_vec(let_bindings),
+        generated: None,
+    };
+    assert!(owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(pair(0).0, 0);",
+        "pair",
+        1
+    ));
+    assert!(!owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(pair(0), (0, true));",
+        "pair",
+        1
+    ));
+    assert!(!owner_tuple_component_read_masked_anywhere(
+        &test,
+        "assert_eq!(pair(0).1, true);",
+        "pair",
+        1
+    ));
+}
+
 /// #14562: with the changed field `big` kept, the owner's record reaches
 /// the compared operand whole or through `big` only.
 #[test]
