@@ -2207,13 +2207,23 @@ StaticUnknown families always pass it.
   `sinon.stub(receiver, 'method')` (a plain receiver path, a literal method
   name, exactly two arguments, the factory call first in the initializer),
   and the test body names the receiver's root identifier nowhere else. The
-  rest of the test file (hooks, helpers, module statements, other tests) may
-  name that root only as the receiver of another in-place spy that is left
-  bare, silenced (`.mockImplementation(() => {})`,
-  `.mockReturnValue(undefined)`) or restored, cleared or reset; an assignment
-  to one of its methods, a spy given any other implementation, or the receiver
-  handed to other code can forward a sibling call to the spied method and
-  keeps the reading, as does a test file that cannot be read. The
+  rest of the test file (hooks, helpers, module statements, other tests) is
+  read as an allow-list: outside comments and literal text, every mention of
+  that root is the receiver of a dotted in-place spy call (`vi.spyOn(`,
+  `jest.spyOn(`, `sinon.spy(`, `sinon.stub(`, `mock.method(`) with one more
+  plain argument; exactly one of them is the observed local's own initializer,
+  and every other one is a whole expression statement left bare, silenced
+  (`.mockImplementation(() => {})`, `.mockReturnValue(undefined)`) or
+  restored, cleared or reset. A sibling spy bound to a name or wrapped in
+  another expression, a spy given any other implementation, an assignment to
+  one of the root's methods, the root handed to other code, the root's name
+  as quoted text, an indirect route (`eval`, `Function`, `Reflect`, `Proxy`,
+  `globalThis`, `window`, `global`, `self`, `stubGlobal`), a local
+  declaration named like a spy framework (`vi`, `jest`, `sinon`, `mock`,
+  `spyOn`), or non-ASCII literal text keeps the reading, as does a test file
+  that cannot be read. Files other than the owner's and the test's are not
+  read; a setup file that forwards one receiver method to another is a
+  declared limit. The
   call record then confirms the changed side effect only when the changed
   statement may move it. It cannot when the changed line is one whole call
   statement (`callee.path(..)` and nothing else) that does not spell the

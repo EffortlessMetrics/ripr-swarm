@@ -1898,11 +1898,7 @@ fn ts_effect_observed_may_reach_changed_statement(
         let test_file_is_quiet = workspace_root
             .and_then(|root| std::fs::read_to_string(root.join(&test.file)).ok())
             .is_some_and(|text| {
-                effect_target::receiver_is_only_spied_in_test_file(
-                    &text,
-                    receiver_root,
-                    TS_METHOD_SPY_FACTORIES,
-                )
+                effect_target::receiver_is_only_spied_in_test_file(&text, receiver_root, &root)
             });
         if test_file_is_quiet
             && !effect_target::changed_statement_may_call_spied_method(

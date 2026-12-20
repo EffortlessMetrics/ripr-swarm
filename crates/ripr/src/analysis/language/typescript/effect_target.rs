@@ -1327,8 +1327,8 @@ pub(super) fn changed_statement_may_call_spied_method(
     })
 }
 
-/// Tails allowed after a spy factory call on another line of the test file:
-/// they leave the wrapped method silent or restore it, and call nothing.
+/// Tails allowed after another in-place spy of the test file: they leave
+/// the wrapped method silent or restore it, and call nothing.
 const SILENT_SPY_TAILS: &[&str] = &[
     ".mockImplementation(()=>{})",
     ".mockImplementation(()=>undefined)",
@@ -1339,20 +1339,85 @@ const SILENT_SPY_TAILS: &[&str] = &[
     ".mockReset()",
 ];
 
-/// `true` when every mention of `root` in the test file is the receiver
-/// argument of an in-place method spy (`spyOn(root, 'm')`), and every such
-/// spy other than the `own` one (the spy the assertion reads) is left bare
-/// or silenced (#18782). A hook, helper or module statement of the test
-/// file that assigns one of the receiver's methods, hands the receiver to
-/// other code, or gives a spied sibling an implementation can forward a
-/// call to the spied method, so anything else keeps the reading.
+/// Dotted spellings of an in-place method spy in a test file.
+const DOTTED_SPY_FACTORIES: &[&str] = &[
+    "vi.spyOn(",
+    "jest.spyOn(",
+    "sinon.spy(",
+    "sinon.stub(",
+    "mock.method(",
+];
+
+/// Words that can reach a global without naming it, or rebuild code from
+/// text: a test file that spells one is not read.
+const INDIRECT_ACCESS_WORDS: &[&str] = &[
+    "eval",
+    "Function",
+    "Reflect",
+    "globalThis",
+    "window",
+    "global",
+    "self",
+    "stubGlobal",
+    "Proxy",
+];
+
+/// Framework names a test file must not declare for itself.
+const FRAMEWORK_WORDS: &[&str] = &["vi", "jest", "sinon", "mock", "spyOn"];
+
+/// `true` when the test file can only spy the receiver `root` in place
+/// (#18782), so nothing in it can forward a sibling method to the spied one.
+///
+/// Every code mention of `root` must be the receiver argument of a dotted
+/// spy factory call with one more plain argument. One of them is the
+/// assertion's own spy, `<own_local> = factory(root, ..`; every other one
+/// must be a whole expression statement, bare or with one silent tail, so
+/// its result is neither kept nor given an implementation later. The file
+/// must be ASCII outside identifiers, quote `root` nowhere, spell no
+/// indirect-access word and declare no framework name. Anything else keeps
+/// the reading.
 pub(super) fn receiver_is_only_spied_in_test_file(
     test_file_source: &str,
     root: &str,
-    factories: &[&str],
+    own_local: &str,
 ) -> bool {
     let masked = ts_mask_literals_and_comments(test_file_source);
-    if masked.len() != test_file_source.len() || root.is_empty() {
+    if masked.len() != test_file_source.len() || root.is_empty() || own_local.is_empty() {
+        return false;
+    }
+    if [
+        format!("'{root}'"),
+        format!("\"{root}\""),
+        format!("`{root}`"),
+    ]
+    .iter()
+    .any(|quoted| test_file_source.contains(quoted.as_str()))
+    {
+        return false;
+    }
+    let words = identifiers(&masked);
+    if INDIRECT_ACCESS_WORDS
+        .iter()
+        .any(|word| words.contains(word))
+    {
+        return false;
+    }
+    let declares = |name: &str| {
+        ["function", "const", "let", "var", "class"]
+            .iter()
+            .any(|keyword| {
+                masked.match_indices(keyword).any(|(at, _)| {
+                    masked.get(at + keyword.len()..).is_some_and(|rest| {
+                        rest.starts_with(char::is_whitespace)
+                            && rest
+                                .trim_start()
+                                .strip_prefix(name)
+                                .is_some_and(|tail| !tail.starts_with(ident_char))
+                    })
+                })
+            })
+    };
+    if FRAMEWORK_WORDS.iter().any(|name| declares(name)) {
         return false;
     }
     let mut own_seen = false;
@@ -1367,7 +1432,13 @@ pub(super) fn receiver_is_only_spied_in_test_file(
             continue;
         }
         let head = head.trim_end();
-        if !factories.iter().any(|factory| head.ends_with(factory)) {
+        let Some(before_factory) = DOTTED_SPY_FACTORIES
+            .iter()
+            .find_map(|factory| head.strip_suffix(factory))
+        else {
+            return false;
+        };
+        if before_factory.ends_with(|ch: char| ident_char(ch) || ch == '.') {
             return false;
         }
         // The rest of the factory call: `, 'method')`.
@@ -1378,30 +1449,49 @@ pub(super) fn receiver_is_only_spied_in_test_file(
         if arguments.matches(',').count() != 1 || arguments.contains(['(', '[', '{', '.']) {
             return false;
         }
-        let tail: String = after
-            .get(close + 1..)
-            .unwrap_or_default()
-            .chars()
-            .take_while(|ch| *ch != ';')
-            .filter(|ch| !ch.is_whitespace())
-            .take(48)
-            .collect();
-        if !tail.starts_with('.') {
+        // The assertion's own spy: `const <own_local> = factory(root, ..`.
+        let before_factory = before_factory.trim_end();
+        let binds_own = before_factory
+            .strip_suffix('=')
+            .map(str::trim_end)
+            .and_then(|rest| rest.strip_suffix(own_local))
+            .is_some_and(|rest| !rest.ends_with(|ch: char| ident_char(ch) || ch == '.'));
+        if binds_own {
+            if own_seen {
+                return false;
+            }
+            own_seen = true;
             continue;
         }
-        let silent = SILENT_SPY_TAILS.iter().any(|allowed| {
-            tail.strip_prefix(allowed)
-                .is_some_and(|rest| !rest.starts_with('.'))
-        });
-        if silent {
-            continue;
-        }
-        // One spy may carry any chain: the one the assertion reads, whose
-        // own body-level conditions the caller has checked.
-        if own_seen {
+        // Any other spy is a whole expression statement.
+        if !(before_factory.is_empty()
+            || before_factory.ends_with([';', '{', '}'])
+            || before_factory.ends_with("=>"))
+        {
             return false;
         }
-        own_seen = true;
+        let tail = after.get(close + 1..).unwrap_or_default();
+        let compact: String = tail
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .take(64)
+            .collect();
+        let silenced = SILENT_SPY_TAILS
+            .iter()
+            .find_map(|allowed| compact.strip_prefix(allowed));
+        let rest = silenced.unwrap_or(compact.as_str());
+        let ends_statement = rest.is_empty() || rest.starts_with([';', '}', ')']);
+        // No semicolon: only a bare spy may end at a line break, and the
+        // next code must start a new statement.
+        let ends_line = silenced.is_none()
+            && tail
+                .chars()
+                .take_while(|ch| ch.is_whitespace())
+                .any(|ch| ch == '\n')
+            && rest.starts_with(ident_char);
+        if !(ends_statement || ends_line) {
+            return false;
+        }
     }
-    true
+    own_seen
 }

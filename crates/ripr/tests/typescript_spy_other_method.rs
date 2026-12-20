@@ -462,6 +462,16 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "Object.defineProperty(console, 'log', { value: console.warn });",
         "globalThis.console.log = console.warn;",
         "rewire(console);",
+        // A sibling spy that is bound or wrapped can be given a forwarding
+        // implementation later.
+        "const log = vi.spyOn(console, 'log'); log.mockImplementation((...a) => console.warn(...a));",
+        "keep(vi.spyOn(console, 'log'));",
+        "vi.spyOn(console, 'log')?.mockImplementation(forward);",
+        // Routes the mention scan cannot follow.
+        "eval(\"console.log = console.warn\");",
+        "(globalThis as any)['con' + 'sole'].log = fwd;",
+        "Reflect.set(target, 'log', fwd);",
+        "function spyOn(o: any, k: string) { o[k] = o.warn; }",
     ] {
         assert_eq!(
             class("", "console.log('x');", "", &with_hook(hook))?,
@@ -474,6 +484,8 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "vi.spyOn(console, 'log').mockImplementation(() => {});",
         "vi.spyOn(console, 'error');",
         "vi.spyOn(console, 'log').mockRestore();",
+        "vi.spyOn(console, 'log').mockReturnValue(undefined);",
+        "// console.log = console.warn",
     ] {
         assert_eq!(
             class("", "console.log('x');", "", &with_hook(hook))?,
