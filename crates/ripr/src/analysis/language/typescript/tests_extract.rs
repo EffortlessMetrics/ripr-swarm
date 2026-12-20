@@ -2,7 +2,7 @@
 
 use super::registration_tables::{
     Enumeration, TableUses, TableValue, Truthiness, bind_pattern, condition_name, iterated,
-    may_exit_early, may_leave_loop, object_enumeration, table_value, truthiness,
+    may_exit_early, may_leave_loop, object_enumeration, pattern_fits, table_value, truthiness,
 };
 use super::*;
 
@@ -5503,7 +5503,17 @@ fn loop_body_from_statement<'a>(
 ) -> Option<(Vec<String>, &'a [Statement<'a>])> {
     let (bindings, body) = match stmt {
         Statement::ForOfStatement(for_of) => {
-            if !iterates_nonempty(&for_of.right, scope) && !scope.iterates_table_rows(&for_of.right)
+            let pattern = match &for_of.left {
+                oxc_ast::ast::ForStatementLeft::VariableDeclaration(declaration) => {
+                    match declaration.declarations.as_slice() {
+                        [declarator] => Some(&declarator.id),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if !iterates_nonempty(&for_of.right, scope)
+                && !scope.iterates_table_rows(&for_of.right, pattern)
             {
                 return None;
             }
@@ -5535,7 +5545,10 @@ fn loop_body_from_statement<'a>(
             };
             if member.property.name.as_str() != "forEach"
                 || !(iterates_nonempty(&member.object, scope)
-                    || scope.iterates_table_rows(&member.object))
+                    || scope.iterates_table_rows(
+                        &member.object,
+                        call.arguments.first().and_then(first_callback_parameter),
+                    ))
             {
                 return None;
             }
@@ -5844,10 +5857,16 @@ impl TestScope {
         Some(outer)
     }
 
-    /// A loop over literal table rows that has at least one row.
-    fn iterates_table_rows(&self, iterable: &Expression<'_>) -> bool {
-        self.iteration_values(iterable)
-            .is_some_and(|items| !items.is_empty())
+    /// A loop over literal table rows that has at least one row, each of
+    /// which the header `pattern` can take apart.
+    fn iterates_table_rows(
+        &self,
+        iterable: &Expression<'_>,
+        pattern: Option<&BindingPattern<'_>>,
+    ) -> bool {
+        self.iteration_values(iterable).is_some_and(|items| {
+            !items.is_empty() && pattern.is_none_or(|pattern| pattern_fits(pattern, &items))
+        })
     }
 
     /// The table values the header of loop `stmt` binds its names to; empty

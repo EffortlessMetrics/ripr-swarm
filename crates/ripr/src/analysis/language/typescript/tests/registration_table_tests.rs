@@ -408,7 +408,22 @@ fn a_registration_before_the_exit_keeps_its_credit() -> Result<(), String> {
 /// Shapes whose loop never runs its callback or whose table is emptied
 /// before it: no registration is credited and the owner is not `exposed`
 /// (review of #19085).
-const NEVER_CREDITED: [(&str, &str); 9] = [
+const NEVER_CREDITED: [(&str, &str); 12] = [
+    // A numeric key and its string spelling are one property.
+    (
+        "pattern-numeric-key-reads-the-same-property",
+        "const rows = [{ '1': [['a', '/a']] }];\nfor (const { '1': cases, 1: other } of rows) {\n  other.pop();\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\n",
+    ),
+    // `import r = t.x` is a second name for the case list.
+    (
+        "import-equals-alias-of-a-table-member",
+        "const t = { x: [['a', '/a']] };\nimport r = t.x;\nr.pop();\nfor (const cases of Object.values(t)) {\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\n",
+    ),
+    // A row the inner pattern cannot take apart throws during collection.
+    (
+        "inner-row-is-not-iterable",
+        "const rows = [{ cases: [5, ['a', '/a']] }];\nfor (const { cases } of rows) {\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\n",
+    ),
     // A computed key can read the same property as a plain one.
     (
         "pattern-computed-key-reads-the-same-property",

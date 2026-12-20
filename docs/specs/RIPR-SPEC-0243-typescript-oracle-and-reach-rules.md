@@ -386,10 +386,15 @@ name, over `Object.entries`/`keys`/`values` of it or over an inline literal, or
 a `.forEach` over that name or an inline literal, binds each name of its header
 pattern to the values it takes across the rows; a name with a default, a rest
 element, or a key the pattern reads twice (`{ cases, cases: alias }`) stays
-unknown, as does every name of an object pattern holding a computed key
-(`{ cases, [k]: other }`), and a `.forEach` callback that
+unknown, as does every name of an object pattern holding a computed or
+numeric key (`{ cases, [k]: other }`, `{ '1': cases, 1: other }`), and a `.forEach` callback that
 declares more than the row and its index, or a rest, binds nothing, since
-the further parameter is the array itself. Two readings follow, and both
+the further parameter is the array itself. A loop over such a binding is
+read only when every row fits its header pattern (an array for an array
+pattern, anything but a falsy or unknown value for an object pattern), since
+a row that does not throws while the file is collected; and an
+`import r = t.x` alias anywhere in the file withholds every table. Two
+readings follow, and both
 need the values to be known:
 
 - a loop over such a binding (`for (const [a, b, todo] of cases)`, where

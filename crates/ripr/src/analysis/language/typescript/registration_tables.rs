@@ -199,7 +199,7 @@ const PROTOTYPE_NAMES: [&str; 8] = [
 /// Bind each name of a loop-header `pattern` to the values it takes over the
 /// iterations in `values`. A name with a default, a rest element or a key
 /// the pattern reads twice, and every name of an object pattern that holds
-/// a computed key, is left unbound, which reads as unknown.
+/// a computed or numeric key, is left unbound, which reads as unknown.
 pub(crate) fn bind_pattern(
     pattern: &BindingPattern<'_>,
     values: &[TableValue],
@@ -237,10 +237,11 @@ pub(crate) fn bind_pattern(
             };
             // A computed key can spell any of the pattern's other keys
             // (`{ cases, [k]: other }`), so beside one no name is read.
-            if object.properties.iter().any(|property| property.computed) {
+            let keys: Vec<Option<String>> = object.properties.iter().map(key_of).collect();
+            // The same holds for a numeric key (`{ '1': cases, 1: alias }`).
+            if keys.iter().any(Option::is_none) {
                 return;
             }
-            let keys: Vec<Option<String>> = object.properties.iter().map(key_of).collect();
             for (property, key) in object.properties.iter().zip(&keys) {
                 let Some(key) = key.as_deref() else {
                     continue;
@@ -277,6 +278,68 @@ pub(crate) fn bind_pattern(
             }
         }
         BindingPattern::AssignmentPattern(_) => {}
+    }
+}
+
+/// Whether destructuring each of `values` with `pattern` is known not to
+/// throw: an array pattern needs an array, an object pattern anything but
+/// `null`/`undefined`. A row the pattern cannot take apart throws while the
+/// file is collected, and nothing it registers runs (review of #19085).
+pub(crate) fn pattern_fits(pattern: &BindingPattern<'_>, values: &[TableValue]) -> bool {
+    match pattern {
+        BindingPattern::BindingIdentifier(_) => true,
+        BindingPattern::ArrayPattern(array) => {
+            values
+                .iter()
+                .all(|value| matches!(value, TableValue::Array(_)))
+                && array.elements.iter().enumerate().all(|(index, element)| {
+                    let Some(element) = element else {
+                        return true;
+                    };
+                    let at: Vec<TableValue> = values
+                        .iter()
+                        .map(|value| match value {
+                            TableValue::Array(elements) => {
+                                elements.get(index).cloned().unwrap_or(TableValue::Falsy)
+                            }
+                            _ => TableValue::Unknown,
+                        })
+                        .collect();
+                    pattern_fits(element, &at)
+                })
+        }
+        BindingPattern::ObjectPattern(object) => {
+            values
+                .iter()
+                .all(|value| !matches!(value, TableValue::Falsy | TableValue::Unknown))
+                && object.properties.iter().all(|property| {
+                    if matches!(property.value, BindingPattern::BindingIdentifier(_)) {
+                        return true;
+                    }
+                    let key = match &property.key {
+                        _ if property.computed => return false,
+                        PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
+                        PropertyKey::StringLiteral(literal) => literal.value.as_str(),
+                        _ => return false,
+                    };
+                    let at: Vec<TableValue> = values
+                        .iter()
+                        .map(|value| match value {
+                            TableValue::Object(entries) => entries
+                                .iter()
+                                .find(|(name, _)| name == key)
+                                .map_or(TableValue::Unknown, |(_, value)| value.clone()),
+                            _ => TableValue::Unknown,
+                        })
+                        .collect();
+                    pattern_fits(&property.value, &at)
+                })
+        }
+        // A default applies only to `undefined`; what it destructures
+        // otherwise is the value, which only a plain name always takes.
+        BindingPattern::AssignmentPattern(assignment) => {
+            matches!(assignment.left, BindingPattern::BindingIdentifier(_))
+        }
     }
 }
 
@@ -755,6 +818,21 @@ impl<'a> Visit<'a> for UseVisitor {
     fn visit_with_statement(&mut self, it: &WithStatement<'a>) {
         self.uses.dynamic_code = true;
         walk::walk_with_statement(self, it);
+    }
+
+    /// `import r = t.x` binds `r` to the value at that path, and the type
+    /// name visit below skips the path, so `r.pop()` would go unseen.
+    fn visit_ts_import_equals_declaration(
+        &mut self,
+        it: &oxc_ast::ast::TSImportEqualsDeclaration<'a>,
+    ) {
+        if !matches!(
+            it.module_reference,
+            oxc_ast::ast::TSModuleReference::ExternalModuleReference(_)
+        ) {
+            self.uses.dynamic_code = true;
+        }
+        walk::walk_ts_import_equals_declaration(self, it);
     }
 
     /// `typeof rows` in a type position runs nothing.
