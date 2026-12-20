@@ -5731,14 +5731,15 @@ struct WholeValueField {
     /// from it (not the mixed or sole-change reading), so an old version that
     /// cannot run the call is a real fact about the old code.
     closed_exact_old: Option<String>,
-    /// #19190: main's mixed reading (the old field line through the new
-    /// owner's `let`s), kept when the exact one replaces it. Its refusal is
-    /// kept too: the exact reading only adds refusals. Crediting a pin the
-    /// mixed reading refuses would need a proof that the whole old version
-    /// passes the test, which twelve review rounds could not make sound
-    /// (sibling fields, statements and `let`s the reader does not model), so
-    /// such an honest old-value pin stays refused: a missed credit.
+    /// #19190 / #19572: main's mixed reading, kept when the exact one replaces
+    /// it. Where the mixed reading refuses a pin and the exact one does not,
+    /// credit is only given when the whole old owner provably passes the test
+    /// (sibling shorthand fields pinned to call arguments, every old `let`
+    /// provably running, prefix lines equal outside `let`s, suffix unchanged).
     closed_mixed: Option<Box<super::owner_value::ClosedChange>>,
+    /// No line of the owner after the field line changed, so the rebuilt old
+    /// owner's later lines (kept in their new text) are the old ones too.
+    suffix_unchanged: bool,
 }
 
 /// The inputs of the field's closed readings: main's mixed
@@ -6173,6 +6174,7 @@ impl OwnerReturnPin {
         mut self,
         sole_change: bool,
         old_owner: Option<&str>,
+        suffix_unchanged: bool,
     ) -> Self {
         if sole_change {
             return self;
@@ -6180,6 +6182,7 @@ impl OwnerReturnPin {
         if let ReturnPathGate::WholeValueField(gate) = &mut self.path {
             let had_reading = gate.closed.is_some();
             gate.closed_mixed = gate.closed.take();
+            gate.suffix_unchanged = suffix_unchanged;
             gate.closed = old_owner
                 .zip(gate.closed_input.as_ref())
                 .and_then(|(old, input)| input.read_old_owner(old));
@@ -6897,6 +6900,7 @@ impl OwnerReturnPin {
                 old_owner_unknown: false,
                 closed_exact_old: None,
                 closed_mixed: None,
+                suffix_unchanged: false,
             }),
             walked_positions: Vec::new(),
             returns_bool: false,
@@ -8335,10 +8339,13 @@ impl OwnerReturnPin {
                             &pinned,
                         )
                     })
-                // Main's own refusal stands (see `closed_mixed`).
-                || gate.closed_mixed.as_deref().is_some_and(|mixed| {
-                    mixed.provably_unpinned(&self.name, self.polled_call_text(&call), &pinned)
-                }))
+                || gate.overturns_main_unverified(
+                    closed,
+                    &self.name,
+                    self.polled_call_text(&call),
+                    &pinned,
+                    expected,
+                ))
         {
             return false;
         }
@@ -12218,6 +12225,79 @@ fn returns_other_variant(exit: &ast::ReturnExpr, wrapper: &str) -> bool {
 }
 
 impl WholeValueField {
+    /// #19572: whether the exact old reading lets through a pin that main's
+    /// mixed reading refused, without proof that the whole old version passes
+    /// the test. Such a credit needs every other old field to be a shorthand
+    /// parameter pinned to the call's argument, every old `let` provably
+    /// running, prefix lines equal outside `let`s, and no change after the
+    /// field line.
+    fn overturns_main_unverified(
+        &self,
+        closed: &super::owner_value::ClosedChange,
+        name: &str,
+        call: &str,
+        pinned: &str,
+        expected: &str,
+    ) -> bool {
+        let (Some(mixed), Some(old_owner), Some(input)) = (
+            self.closed_mixed.as_deref(),
+            self.closed_exact_old.as_deref(),
+            self.closed_input.as_ref(),
+        ) else {
+            return false;
+        };
+        if !mixed.provably_unpinned(name, call, pinned) {
+            return false;
+        }
+        !(self.suffix_unchanged
+            && self.pinned_sibling_texts(expected).is_some_and(|siblings| {
+                closed.old_siblings_are_call_arguments(
+                    &input.definition,
+                    old_owner,
+                    name,
+                    input.changed_line,
+                    &input.field_ty,
+                    call,
+                    &siblings,
+                )
+            }))
+    }
+
+    /// Every field of `expected`'s literal other than this gate's field, as
+    /// (name, pinned text). `None` when the literal cannot be read.
+    fn pinned_sibling_texts(&self, expected: &str) -> Option<Vec<(String, String)>> {
+        let parse = parse_clean_source_file(&format!("fn ripr_expected() {{ ({expected}); }}"))?;
+        let mut value = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::ParenExpr::cast)?
+            .expr()?;
+        if self.wrapper.is_some() {
+            let ast::Expr::CallExpr(call) = value else {
+                return None;
+            };
+            value = call.arg_list()?.args().next()?;
+        }
+        let ast::Expr::RecordExpr(literal) = value else {
+            return None;
+        };
+        let list = literal.record_expr_field_list()?;
+        if list.spread().is_some() {
+            return None;
+        }
+        let mut siblings = Vec::new();
+        for candidate in list.fields() {
+            let field = candidate.field_name()?;
+            let field = field.text().trim_start_matches("r#").to_string();
+            if field == self.field {
+                continue;
+            }
+            siblings.push((field, candidate.expr()?.syntax().text().to_string()));
+        }
+        Some(siblings)
+    }
+
     /// The source text a literal `expected` gives the field (`3` for
     /// `Ok(Config { retries: 3 })`), when [`Self::admits`] reads it.
     fn pinned_field_text(&self, expected: &str) -> Option<String> {
@@ -13338,6 +13418,21 @@ fn projected_standard_roots_shadowed(index: &RustIndex) -> bool {
 
 fn projected_constructor_shadowed(constructor: &str, test_file: &Path, index: &RustIndex) -> bool {
     let names_constructor = |name: String| name.strip_prefix("r#").unwrap_or(&name) == constructor;
+    // A local glob carries its target module's imports, so a prelude derive
+    // is admitted under one only when no indexed file can rebind a derive
+    // name. Computed once, and only when such a derive is met.
+    let workspace_rebinds_derive = std::cell::OnceCell::new();
+    let derive_rebound_somewhere = || {
+        *workspace_rebinds_derive.get_or_init(|| {
+            index.files().iter().any(|(_, facts)| {
+                parse_clean_source_file(&facts.source).is_none_or(|parsed| {
+                    crate::analysis::facts::inert_attribute::source_rebinds_builtin_derive(
+                        &parsed.tree(),
+                    )
+                })
+            })
+        })
+    };
     index.files().iter().any(|(file, facts)| {
         #[cfg(test)]
         PROJECTED_WORKSPACE_FILE_VISITS.with(|count| count.set(count.get() + 1));
@@ -13374,12 +13469,12 @@ fn projected_constructor_shadowed(constructor: &str, test_file: &Path, index: &R
         };
         parsed.tree().syntax().descendants().any(|node| {
             // Attribute/derive expansion can also manufacture a binding.
-            // This bounded construction admits only the ordinary test
-            // harness attributes; expansion is not type-identity evidence.
+            // This bounded construction admits the ordinary test harness
+            // attributes, `cfg`, built-ins that expand to nothing and prelude
+            // derives the file cannot rebind (#18073); expansion is not
+            // type-identity evidence.
             ast::Attr::cast(node.clone()).is_some_and(|attr| {
-                let text = attr.syntax().text().to_string();
-                collapse_whitespace(&text) != "#[test]"
-                    && !crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(&text)
+                !attribute_cannot_bind(&attr, &parsed.tree(), &derive_rebound_somewhere)
             }) ||
             // Arbitrary expansion can introduce a constructor binding that
             // the parsed item index never saw. The two observation macros
@@ -13410,6 +13505,30 @@ fn projected_constructor_shadowed(constructor: &str, test_file: &Path, index: &R
                     .is_some_and(|name| names_constructor(name.text().to_string()))
         })
     })
+}
+
+/// Whether an attribute is known to introduce no binding: `#[test]`, a
+/// plain `cfg`, an inert built-in or a prelude derive the file cannot rebind.
+fn attribute_cannot_bind(
+    attr: &ast::Attr,
+    file: &ast::SourceFile,
+    derive_rebound_somewhere: &dyn Fn() -> bool,
+) -> bool {
+    use crate::analysis::facts::inert_attribute::{
+        attribute_is_inert_builtin, builtin_derive_only, source_has_local_module_glob,
+        source_rebinds_builtin_derive,
+    };
+    let text = attr.syntax().text().to_string();
+    collapse_whitespace(&text) == "#[test]"
+        || crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(&text)
+        || attr
+            .meta()
+            .and_then(|meta| meta.simple_name())
+            .is_some_and(|name| name == "cfg")
+        || attribute_is_inert_builtin(attr)
+        || (builtin_derive_only(attr)
+            && !source_rebinds_builtin_derive(file)
+            && !(source_has_local_module_glob(file) && derive_rebound_somewhere()))
 }
 
 /// RIPR-SPEC-0225 rule 4: whether a field type compares by value: a

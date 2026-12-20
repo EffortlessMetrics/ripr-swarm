@@ -1355,6 +1355,40 @@ fn classify_change_for_owner_inner<'a>(
         },
         None => alignment,
     };
+    // A constructor store, or the constructor default it reads, whose value
+    // a strong literal comparison of the built instance's attribute pins on
+    // exactly one side of the edit (#17857).
+    let constructor_store = (module_value.is_empty() && !alignment.observes())
+        .then(|| {
+            owner_source.and_then(|source| {
+                super::constructor_store::constructor_store_credit(
+                    owner,
+                    source,
+                    line,
+                    line_text,
+                    old_line_text,
+                    &focus,
+                    &related_candidates,
+                )
+            })
+        })
+        .flatten();
+    let alignment = match constructor_store {
+        Some(credit) => SinkAlignment {
+            changed_sink: alignment.changed_sink,
+            observed_sink: Some(credit.assertion.text.clone()),
+            oracle_alignment: "direct".to_string(),
+            alignment_reason: "strong_oracle_observes_constructor_store".to_string(),
+            superseded_alignment_reason: None,
+            credited: Some(CreditedAssertion {
+                test_name: credit.test.name.clone(),
+                test_file: credit.test.file.clone(),
+                text: credit.assertion.text.clone(),
+                kind: OracleKind::ExactValue,
+            }),
+        },
+        None => alignment,
+    };
     let log_evidence = python_log_evidence(
         old_line_text,
         line_text,
@@ -1461,6 +1495,32 @@ fn classify_change_for_owner_inner<'a>(
             })
     })
     .or_else(&fallback_limits);
+    // #15490: a plain `@property` getter that membership-tests `self.<attr>`
+    // is an indirection only until the membership rule names an altered
+    // member no constructed instance carries; that gap is the finding.
+    let property_member_gap = static_limit
+        .as_ref()
+        .filter(|limit| limit.evidence == "static_limit decorator_indirection: `property`")
+        .and_then(|_| {
+            owner_source.zip(old_line_text).and_then(|(source, old)| {
+                super::membership_activation::python_property_member_gap(
+                    &membership_sites,
+                    owner,
+                    source,
+                    line,
+                    line_text,
+                    old,
+                    all_tests,
+                    &related_candidates,
+                    &focus,
+                )
+            })
+        });
+    let static_limit = if property_member_gap.is_some() {
+        None
+    } else {
+        static_limit
+    };
     let has_oracle_eligible_relation = related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle());
@@ -1679,6 +1739,7 @@ fn classify_change_for_owner_inner<'a>(
                         line,
                         line_text,
                         old,
+                        Some(all_tests),
                         &related_candidates,
                         &focus,
                     )
@@ -1704,7 +1765,8 @@ fn classify_change_for_owner_inner<'a>(
     let connective_swap_only = old_line_text
         .and_then(|old| super::connective_swap::swapped_connective(old, line_text))
         .is_some();
-    let boundary = membership_gap.or_else(|| {
+    let property_gap_note = property_member_gap.clone();
+    let boundary = membership_gap.or(property_member_gap).or_else(|| {
         (static_limit.is_none()
             && !connective_swap_only
             && matches!(family, ProbeFamily::Predicate))
@@ -3214,6 +3276,20 @@ fn classify_change_for_owner_inner<'a>(
                             shape: DiscriminatorShape::Boundary,
                             drafted_boundary: None,
                         })
+                })
+                .into_iter()
+                .collect()
+        } else if let Some(gap) = property_gap_note.as_ref() {
+            // #15490: a weak oracle reads the property of instances no test
+            // constructs with the altered member; the finding still names it.
+            gap.discriminator
+                .as_ref()
+                .map(|value| MissingDiscriminatorFact {
+                    value: value.clone(),
+                    reason: gap.reason.clone(),
+                    flow_sink: flow_sink.clone(),
+                    shape: DiscriminatorShape::Boundary,
+                    drafted_boundary: None,
                 })
                 .into_iter()
                 .collect()

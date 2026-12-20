@@ -1,24 +1,18 @@
 {
-  "id": "rust_whole_value_earlier_let_old_pin_keeps_mains_refusal",
+  "id": "rust_whole_value_earlier_let_old_pin_exposed",
   "language": "rust",
   "tier": "pure",
   "source_fixture": "fixtures/whole_value_earlier_let_old_pin",
-  "vector": "old_value_pin_main_refused_stays_refused_as_a_missed_credit",
+  "vector": "honest_old_value_pin_credited_with_whole_old_owner_proof",
   "probe_family": "field_construction",
   "assertions": [
-    {
-      "type": "must_not_report_clean"
-    },
     {
       "type": "expected_finding_count",
       "count": 1
     },
     {
-      "type": "must_not_promote"
-    },
-    {
       "type": "expected_class",
-      "class": "weakly_exposed"
+      "class": "exposed"
     }
   ]
 }
