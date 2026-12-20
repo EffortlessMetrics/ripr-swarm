@@ -13,12 +13,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use oxc_ast::ast::{
-    AssignmentTargetPropertyProperty, BindingIdentifier, BindingProperty, Class,
+    AssignmentTargetPropertyProperty, BindingIdentifier, BindingProperty, CallExpression, Class,
     ComputedMemberExpression, ExportAllDeclaration, ExportNamedDeclaration, Expression,
     FormalParameters, Function, FunctionBody, IdentifierReference, ImportDeclaration,
-    ImportDeclarationSpecifier, ImportExpression, MetaProperty, ObjectProperty, Super,
-    TSClassImplements, TSEnumDeclaration, TSImportEqualsDeclaration, TSInterfaceDeclaration,
-    TSModuleDeclaration, TSType, TSTypeAliasDeclaration, TSTypeAnnotation,
+    ImportDeclarationSpecifier, ImportExpression, MetaProperty, NewExpression, ObjectProperty,
+    StaticMemberExpression, Super, TSClassImplements, TSEnumDeclaration, TSImportEqualsDeclaration,
+    TSInterfaceDeclaration, TSModuleDeclaration, TSType, TSTypeAliasDeclaration, TSTypeAnnotation,
     TSTypeParameterDeclaration, TSTypeParameterInstantiation, ThisExpression, VariableDeclaration,
     WithStatement,
 };
@@ -57,6 +57,50 @@ const KNOWN_GLOBALS: &[&str] = &[
     "Promise",
 ];
 
+/// Test-framework objects. A file may use one only as `name.member` with a
+/// member from [`FRAMEWORK_MEMBERS`]: other members hand back handles the
+/// scan cannot follow (a registry of every spy, a fake clock that counts the
+/// ticks a console write schedules).
+const FRAMEWORK_ROOTS: &[&str] = &["vi", "jest", "sinon", "mock", "chai"];
+
+/// The members of a framework object a file may use.
+const FRAMEWORK_MEMBERS: &[&str] = &[
+    "spyOn",
+    "fn",
+    "spy",
+    "stub",
+    "method",
+    "restore",
+    "restoreAll",
+    "reset",
+    "restoreAllMocks",
+    "clearAllMocks",
+    "resetAllMocks",
+    "expect",
+    "assert",
+];
+
+/// Names a file may import from a known package, under the same local name.
+const KNOWN_IMPORTS: &[&str] = &[
+    "describe",
+    "it",
+    "test",
+    "suite",
+    "expect",
+    "assert",
+    "vi",
+    "jest",
+    "sinon",
+    "mock",
+    "chai",
+    "beforeEach",
+    "afterEach",
+    "beforeAll",
+    "afterAll",
+    "before",
+    "after",
+];
+
 /// Packages a test file may load besides relative paths.
 const KNOWN_PACKAGES: &[&str] = &[
     "vitest",
@@ -73,7 +117,9 @@ const KNOWN_PACKAGES: &[&str] = &[
 /// global, every module it loads is relative or a known framework, and it
 /// holds no `this`, `super`, `with`, dynamic import, `import.meta`, ambient
 /// declaration, overload signature, namespace, parameter default that reads
-/// a name or holds a function, or member access with a run-time key. A file that
+/// a name or holds a function, or member access with a run-time key. A
+/// framework object is used only as `name.member` with a known member, and a
+/// value imported from a relative module is only called. A file that
 /// does not parse is not known.
 pub(super) fn test_file_names_are_known(source: &str, file: &Path) -> bool {
     let allocator = oxc_allocator::Allocator::default();
@@ -102,6 +148,7 @@ struct Names {
     scopes: Vec<Scope>,
     free: BTreeSet<String>,
     in_parameters: usize,
+    relative_imports: BTreeSet<String>,
     refused: bool,
 }
 
@@ -130,11 +177,29 @@ impl Names {
         }
     }
 
-    fn check_module(&mut self, source: &str) {
-        let relative = source.starts_with("./") || source.starts_with("../");
-        if !(relative || KNOWN_PACKAGES.contains(&source)) {
+    fn read(&mut self, name: &str) {
+        match self.scopes.last_mut() {
+            Some(scope) => scope.read.push(name.to_string()),
+            None => self.refused = true,
+        }
+    }
+
+    /// Binds one import. A relative module's value is recorded so its uses
+    /// can be held to direct calls; a package's value must be a known name
+    /// kept under that name.
+    fn bind_import(&mut self, relative: bool, imported: Option<&str>, local: &str) {
+        if relative {
+            if imported.is_none() {
+                // A namespace object is not a callee.
+                self.refused = true;
+            }
+            self.relative_imports.insert(local.to_string());
+        } else if imported.is_none_or(|name| name != local && name != "default")
+            || !KNOWN_IMPORTS.contains(&local)
+        {
             self.refused = true;
         }
+        self.bind(local);
     }
 }
 
@@ -152,13 +217,16 @@ impl<'a> Visit<'a> for Names {
     }
 
     fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
-        if self.in_parameters > 0 {
+        // A framework object or a relatively imported value reaches here
+        // only when it is not `framework.member` or a direct callee: it is
+        // being stored, passed along or turned into text.
+        if self.in_parameters > 0
+            || FRAMEWORK_ROOTS.contains(&it.name.as_str())
+            || self.relative_imports.contains(it.name.as_str())
+        {
             self.refused = true;
         }
-        match self.scopes.last_mut() {
-            Some(scope) => scope.read.push(it.name.to_string()),
-            None => self.refused = true,
-        }
+        self.read(it.name.as_str());
     }
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
@@ -226,8 +294,9 @@ impl<'a> Visit<'a> for Names {
     }
 
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
-        self.check_module(it.source.value.as_str());
-        if it.phase.is_some() {
+        let source = it.source.value.as_str();
+        let relative = source.starts_with("./") || source.starts_with("../");
+        if !(relative || KNOWN_PACKAGES.contains(&source)) || it.phase.is_some() {
             self.refused = true;
         }
         // A type-only import binds no value: the name would still read a
@@ -240,13 +309,14 @@ impl<'a> Visit<'a> for Names {
                 ImportDeclarationSpecifier::ImportSpecifier(named)
                     if named.import_kind.is_type() => {}
                 ImportDeclarationSpecifier::ImportSpecifier(named) => {
-                    self.bind(named.local.name.as_str());
+                    let imported = named.imported.name();
+                    self.bind_import(relative, Some(imported.as_str()), named.local.name.as_str());
                 }
                 ImportDeclarationSpecifier::ImportDefaultSpecifier(default) => {
-                    self.bind(default.local.name.as_str());
+                    self.bind_import(relative, Some("default"), default.local.name.as_str());
                 }
                 ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace) => {
-                    self.bind(namespace.local.name.as_str());
+                    self.bind_import(relative, None, namespace.local.name.as_str());
                 }
             }
         }
@@ -290,6 +360,43 @@ impl<'a> Visit<'a> for Names {
 
     fn visit_with_statement(&mut self, _it: &WithStatement<'a>) {
         self.refused = true;
+    }
+
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        if let Expression::Identifier(object) = &it.object
+            && FRAMEWORK_ROOTS.contains(&object.name.as_str())
+        {
+            if !FRAMEWORK_MEMBERS.contains(&it.property.name.as_str()) {
+                self.refused = true;
+            }
+            self.read(object.name.as_str());
+            return;
+        }
+        walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_call_expression(&mut self, it: &CallExpression<'a>) {
+        // A value imported from a relative module (the owner under test)
+        // may only be called: `String(run)` reads its source text.
+        if let Expression::Identifier(callee) = &it.callee
+            && self.relative_imports.contains(callee.name.as_str())
+        {
+            self.read(callee.name.as_str());
+            self.visit_arguments(&it.arguments);
+            return;
+        }
+        walk::walk_call_expression(self, it);
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        if let Expression::Identifier(callee) = &it.callee
+            && self.relative_imports.contains(callee.name.as_str())
+        {
+            self.read(callee.name.as_str());
+            self.visit_arguments(&it.arguments);
+            return;
+        }
+        walk::walk_new_expression(self, it);
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {

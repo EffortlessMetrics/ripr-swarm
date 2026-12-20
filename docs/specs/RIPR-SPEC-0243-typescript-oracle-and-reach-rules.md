@@ -2238,7 +2238,15 @@ StaticUnknown families always pass it.
   `with`, ambient `declare`, overload signature, namespace, re-export,
   `import =`, computed property key, parameter default that reads a name or
   holds a function, or member access whose key is not a number literal. A name
-  the file does not bind could be the global object under another name. So
+  the file does not bind could be the global object under another name. A
+  framework object (`vi`, `jest`, `sinon`, `mock`, `chai`) appears only as
+  `name.member` with a member that makes, restores or resets spies (`spyOn`,
+  `fn`, `spy`, `stub`, `method`, `restore`, `restoreAll`, `reset`,
+  `restoreAllMocks`, `clearAllMocks`, `resetAllMocks`) or `expect`/`assert`,
+  and a package import keeps a known name: a spy registry or a fake clock
+  can observe a sibling call. A value imported from a relative module is only
+  called (`run(2)`, `new Cart()`), never stored, passed or turned into text,
+  and no relative module is imported as a namespace. So
   does an observed local that leaves the assertions: each of its mentions in
   the file must be its one `const` declaration or a read inside an `expect`
   or `assert` call. The same holds for a test file

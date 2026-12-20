@@ -485,6 +485,14 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "gg.log = fwd;",
         "{ const gg = 1; } gg.log = fwd;",
         "Object.keys(target);",
+        // Framework members that hand back handles, and a framework
+        // object stored under another name.
+        "vi.useFakeTimers();",
+        "keep(sinon.getFakes());",
+        "const v = vi; keep(v);",
+        // The imported owner read as a value: its source text is visible.
+        "keep(String(process));",
+        "const again = process; keep(again);",
         // A name the scan would take for bound while it reads a global.
         "function gg(): any; gg.log = fwd;",
         "const pick = (p: any = gg) => { var gg: any; return p; }; pick().log = fwd;",
@@ -527,6 +535,7 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "vi.spyOn(console, 'log').mockRestore();",
         "vi.spyOn(console, 'log').mockReturnValue(undefined);",
         "keep(target.log); fwd();",
+        "vi.restoreAllMocks(); keep(process(1));",
         "const twice = (n = 2, label = 'x') => n * 2; keep(twice());",
         "const first = [1, 2][0]; keep(first);",
     ] {
