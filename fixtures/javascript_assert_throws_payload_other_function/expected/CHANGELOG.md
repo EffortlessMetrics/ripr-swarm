@@ -50,3 +50,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+## Pending — javascript_assert_throws_payload_other_function (5)
+
+Reason:
+RIPR-SPEC-0243 rule 4 (#19535): restore exact_error_variant related-test row; callback-mismatch missing unchanged
+
+Command:
+`cargo xtask goldens bless javascript_assert_throws_payload_other_function --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

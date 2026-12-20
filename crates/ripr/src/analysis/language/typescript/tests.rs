@@ -4347,7 +4347,10 @@ fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Re
     .ok_or_else(|| "expected TypeScript preview finding".to_string())?;
 
     assert!(matches!(finding.class, ExposureClass::WeaklyExposed));
-    assert_eq!(finding.related_tests[0].oracle_kind, OracleKind::BroadError);
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant
+    );
     assert!(
         finding
             .missing
@@ -4455,10 +4458,13 @@ fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advic
     )
     .ok_or_else(|| "expected TypeScript preview finding".to_string())?;
 
-    assert_eq!(finding.related_tests[0].oracle_kind, OracleKind::BroadError);
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant
+    );
     assert_eq!(
         finding.related_tests[0].oracle_strength,
-        OracleStrength::Weak
+        OracleStrength::Strong
     );
     assert!(
         finding
