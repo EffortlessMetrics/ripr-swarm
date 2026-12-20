@@ -420,6 +420,7 @@ pub(super) fn review_recommendation_json(
                 && test
                     .relation_reason
                     .establishes_reach(test.assertion_targets_non_function != Some(true))
+                && crate::analysis::test_grip_evidence::related_test_is_example_to_follow(test)
         });
     let nearest =
         agent_seam_packets::first_strong_test_to_imitate(seam.kind(), oracle_candidates.clone());

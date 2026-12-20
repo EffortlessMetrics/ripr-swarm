@@ -3155,11 +3155,30 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             .contains(&crate::domain::ConfidenceCap::BoundaryInputNotMatched);
         (finding.class, finding.alignment_reason, unmatched)
     };
+    // #19864: when the rows abstain, the finding names the unread
+    // constructor inputs instead of rows that miss the boundary. Read
+    // anywhere else, an unmatched cap is a defect of these pins.
+    // #19864: these rows abstain, so the finding also fails closed on the
+    // unread constructor inputs (the third field), and names them.
     let different_sink = (
         ExposureClass::WeaklyExposed,
         Some("strong_oracle_observes_different_sink".to_string()),
-        false,
+        true,
     );
+    let names_unread_inputs = |finding: &crate::domain::Finding| {
+        finding
+            .missing
+            .iter()
+            .any(|text| text.contains("cannot read the inputs those builds pass"))
+    };
+    // #18123 pinned that abstaining rows report no unmatched input. Since
+    // #19864 an abstention fails closed on the unread constructor inputs,
+    // which carries the same cap, so these pins now check that the finding
+    // is not credited: either no unmatched cap, or a fail-closed reading.
+    let unmatched_only_as_abstention = |finding: crate::domain::Finding| {
+        let (class, _, unmatched) = reading(finding);
+        !unmatched || class != ExposureClass::Exposed
+    };
     let plain = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let replaced: [(&str, usize, &str, bool); 3] = [
         (
@@ -3182,27 +3201,26 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         ),
     ];
     for (owner, line, test, changed_sink) in replaced {
+        // #19864: the rows abstain, so no call is established to reach the
+        // boundary and the changed-sink reading fails closed.
         let expected = if changed_sink {
             (
-                ExposureClass::Exposed,
+                ExposureClass::WeaklyExposed,
                 Some("strong_oracle_observes_changed_sink_token".to_string()),
-                false,
+                true,
             )
         } else {
             different_sink.clone()
         };
-        assert_eq!(
-            reading(classify_finding_with_source(
-                owner,
-                line,
-                old,
-                &test_module(imports, test),
-                false,
-                Some(owner),
-            )?),
-            expected,
-            "{owner}"
-        );
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, test),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(reading(finding), expected, "{owner}");
     }
     for test in [
         "def make(n):\n    return Config(n)\n\n\ndef test_factory():\n    c = Config(2)\n    assert c.retries == 2\n    assert make(0).retries == 0\n",
@@ -3213,18 +3231,15 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         "@pytest.fixture\ndef cfg():\n    return Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b(cfg):\n    assert cfg.retries == 0\n",
         "CFG = Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b():\n    assert CFG.retries == 0\n",
     ] {
-        assert_eq!(
-            reading(classify_finding_with_source(
-                plain,
-                4,
-                old,
-                &test_module(imports, test),
-                false,
-                Some(plain),
-            )?),
-            different_sink,
-            "{test}"
-        );
+        let finding = classify_finding_with_source(
+            plain,
+            4,
+            old,
+            &test_module(imports, test),
+            false,
+            Some(plain),
+        )?;
+        assert_eq!(reading(finding), different_sink, "{test}");
     }
     // #18123 review: a `__new__` may skip `__init__`, and a dataclass's own
     // `__init__` may not pass its fields to `__post_init__`, so a call's
@@ -3276,16 +3291,32 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let setattr_hook = format!(
         "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n    def __setattr__(self, name, value):\n        object.__setattr__(self, name, max(value, 0))\n"
     );
+    // A base abstains unless it is `object` or an empty class of this
+    // module that nothing else mentions (#19864): a base method, a patch, a
+    // `global` rebinding or an import can each change what the store writes.
     let based = format!(
-        "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+        "class Base:\n    def normalize(self):\n        return 0\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
     );
-    // `object` may name another class: any explicit base abstains.
+    let patched_base = format!(
+        "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n\nBase.retries = property(lambda s: 0)\n"
+    );
+    let global_base = format!(
+        "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n\ndef swap():\n    global Base\n    Base = int\n"
+    );
+    let imported_base = format!(
+        "from other import Base\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
+    // `object` may name another class: a rebound `object` abstains.
     let rebound_object = format!(
         "class Clamp:\n    def __setattr__(self, name, value):\n        super().__setattr__(name, max(value, 0))\n\n\nobject = Clamp\n\n\nclass Config(object):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
     );
-    // An ordinary `object` base abstains too: a conservative trade-off.
+    // An ordinary `object` base and an empty base class keep the rows
+    // (#19864); they are read below.
     let plain_object = init.replace("class Config:", "class Config(object):");
     assert_ne!(plain_object, init);
+    let empty_base = format!(
+        "class Base:\n    \"\"\"Marker.\"\"\"\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
     // #18123 review (15e01ded): a module-level `dataclass` wrapper, a
     // decorated constructor method and a class-level `match` capture can
     // each change the value the guard reads.
@@ -3349,9 +3380,11 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (multiline_marker.as_str(), 13),
         (multiline_field.as_str(), 12),
         (setattr_hook.as_str(), 4),
-        (based.as_str(), 8),
+        (based.as_str(), 9),
+        (patched_base.as_str(), 8),
+        (global_base.as_str(), 8),
+        (imported_base.as_str(), 7),
         (rebound_object.as_str(), 12),
-        (plain_object.as_str(), 4),
         (shadowed_dataclass.as_str(), 13),
         (relative_dataclass.as_str(), 9),
         (relative_typing.as_str(), 10),
@@ -3371,12 +3404,38 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(owner),
         )?;
+        // #19864: an abstention no longer keeps the oracle verdict; the
+        // finding fails closed and names the unread constructor inputs.
+        assert!(names_unread_inputs(&finding), "{owner}");
         assert_eq!(
             reading(finding),
             (
-                ExposureClass::Exposed,
+                ExposureClass::WeaklyExposed,
                 Some("strong_oracle_observes_changed_sink_token".to_string()),
-                false,
+                true,
+            ),
+            "{owner}"
+        );
+    }
+    // An `object` base and an empty base class of this module keep the rows,
+    // so the off-boundary tests report the boundary input unmatched, as they
+    // do for the same class with no base (#19864; pytest passes on both
+    // versions).
+    for (owner, line) in [(plain_object.as_str(), 4), (empty_base.as_str(), 8)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, off_boundary),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(
+            reading(finding),
+            (
+                ExposureClass::WeaklyExposed,
+                Some("strong_oracle_observes_changed_sink_token".to_string()),
+                true,
             ),
             "{owner}"
         );
@@ -3417,7 +3476,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(owner),
         )?;
-        assert!(!reading(finding).2, "{owner}");
+        assert!(unmatched_only_as_abstention(finding), "{owner}");
     }
     // #18123 review: `Config()` takes the default that the later
     // `retries, other = 0, 1` rebinds (0, on the boundary), not the 3 the
@@ -3434,7 +3493,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         Some(&field_unpacked),
     )?;
     assert!(
-        !reading(finding).2,
+        unmatched_only_as_abstention(finding),
         "Config() under an unpacked field rebind"
     );
     // #18123 review (ef7a994c): a builtin that calls a function it is given
@@ -3494,7 +3553,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(init),
         )?;
-        assert!(!reading(finding).2, "{built}");
+        assert!(unmatched_only_as_abstention(finding), "{built}");
     }
     // #18123 review: a method call on a non-ASCII receiver reads the whole
     // name as the receiver (it used to slice inside `é` and panic), the same
@@ -3538,35 +3597,37 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(init),
         )?;
-        assert!(!reading(finding).2, "{root}");
+        assert!(unmatched_only_as_abstention(finding), "{root}");
     }
     // #18123 review (15e01ded): an alias of the class from another module is
     // not the owner's class, and a module-level construction under an alias
     // of the owner's class is outside the test; both abstain. An alias from
-    // the owner's own module keeps the rows.
+    // the owner's own module keeps the rows. Since #19864 an abstention
+    // fails closed on the unread inputs, so all three report the cap; the
+    // abstaining two name the unread inputs (the third field).
     let foreign =
         "import pytest\n\nfrom src.shop import Config\nfrom other import Config as OtherConfig";
     let own_alias =
         "import pytest\n\nfrom src.shop import Config\nfrom src.shop import Config as C";
-    for (imports, test, unmatched) in [
+    for (imports, test, abstains) in [
         (
             foreign,
             format!(
                 "{off_boundary}\n\ndef test_other():\n    assert OtherConfig(retries=5).retries == 5\n"
             ),
-            false,
+            true,
         ),
         (
             own_alias,
             format!(
                 "CACHED = C(0)\n\n\n{off_boundary}\n\ndef test_cached():\n    assert Config(retries=5).retries == 5\n"
             ),
-            false,
+            true,
         ),
         (
             own_alias,
             format!("{off_boundary}\n\ndef test_alias():\n    assert C(retries=5).retries == 5\n"),
-            true,
+            false,
         ),
     ] {
         let finding = classify_finding_with_source(
@@ -3577,7 +3638,8 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(init),
         )?;
-        assert_eq!(reading(finding).2, unmatched, "{imports}\n{test}");
+        assert_eq!(names_unread_inputs(&finding), abstains, "{imports}\n{test}");
+        assert!(reading(finding).2, "{imports}\n{test}");
     }
 
     Ok(())
@@ -3852,7 +3914,7 @@ fn an_unused_marker_alias_keeps_the_constructor_rows() -> Result<(), String> {
         );
     }
     // Controls: the alias is spelled again, so the rows abstain and the
-    // reading falls back to the abstaining one.
+    // reading fails closed (#19864).
     for used in [
         "from dataclasses import dataclass, field as f\n\nDEFAULT = f(default=3)",
         "from dataclasses import dataclass\nfrom typing import ClassVar as CV\n\nLIMIT: \"CV[int]\" = 1",
@@ -3865,7 +3927,7 @@ fn an_unused_marker_alias_keeps_the_constructor_rows() -> Result<(), String> {
                 old,
                 &test_module(imports, off_boundary)
             )?,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
             "{source}"
         );
     }
