@@ -327,6 +327,37 @@ fn field_collection_read_refuses_rewrites_and_should_panic() {
     // Reads of the collection between the call and the assertion are fine.
     let peek = format!("{setup}\n    let n = o.entries().len();\n    let m = o.log.len();");
     assert!(confirms(Vec::new(), &peek, read));
+    // #19658: a formatting or assertion macro argument, `.as_slice()` and a
+    // literal index are reads too.
+    for peek in [
+        "let s = format!(\"{:?}\", o.log);",
+        "println!(\"{} {:?}\", 1, o.log);",
+        "let s = format!(\"{:?}\", o.log[0]);",
+        "let v = o.log.as_slice();",
+        "let f = o.log[0];",
+        "assert_eq!(format!(\"{:?}\", o.log), format!(\"{:?}\", vec![4]));",
+        "assert_eq!(o.log[0], 4);",
+        "assert!(o.log[0] == 4);",
+        "let s = format!(\"{:?}\", o);",
+        "assert_eq!(format!(\"{:?}\", o), format!(\"{:?}\", Ob::new()));",
+    ] {
+        let lines = format!("{setup}\n    {peek}");
+        assert!(confirms(Vec::new(), &lines, read), "{peek}");
+    }
+    for rewrite in [
+        "let s = format!(\"{:?}\", consume(1, o.log));",
+        "let v = vec![1, o.log];",
+        "let r = &mut o.log[0]; *r = 4;",
+        "o.log[0] -= 1;",
+        "o.log[i] = 4;",
+        "let ref mut first = o.log[0]; *first = 4;",
+        "let (ref mut first) = o.log[0]; *first = 4;",
+        "let s = format!(\"{:?}\", consume(1, o));",
+        "let s = format!(\"{:?}\", o.reset_to(&[4]));",
+    ] {
+        let lines = format!("{setup}\n    {rewrite}");
+        assert!(!confirms(Vec::new(), &lines, read), "{rewrite}");
+    }
     for rewrite in [
         "o.reset_to(&[4]);",
         "o.log = vec![4];",
@@ -9299,10 +9330,10 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
     Ok(())
 }
 
-/// #19093 / #19658: a helper-fed `.len()` comparison is withheld only on the
-/// test's last assertion.
+/// #19093 / #19658: a helper-fed `.len()` comparison is withheld wherever it
+/// sits in the test; a later assertion keeps its own verdict.
 #[test]
-fn a_len_helper_compare_before_a_later_assertion_is_not_withheld() -> Result<(), String> {
+fn a_len_helper_compare_before_a_later_assertion_is_withheld() -> Result<(), String> {
     let bodies = |name: &str| {
         TWIN_LIB
             .iter()
@@ -9344,8 +9375,12 @@ fn a_len_helper_compare_before_a_later_assertion_is_not_withheld() -> Result<(),
     };
     let body = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\nassert_eq!(c.items.len(), make_bag(20).items.len());\nassert_eq!(c.items.len(), 1);\n}";
     assert!(
-        !judge(body, vec![early.clone(), later], &early),
-        "a later assertion may still earn credit"
+        judge(body, vec![early.clone(), later.clone()], &early),
+        "a later assertion does not lift the helper-fed compare"
+    );
+    assert!(
+        !judge(body, vec![early, later.clone()], &later),
+        "the later literal pin keeps its own verdict"
     );
     let block = OracleFact {
         line: 5,
@@ -9361,75 +9396,6 @@ fn a_len_helper_compare_before_a_later_assertion_is_not_withheld() -> Result<(),
         "the last assertion withholds a block-wrapped helper length"
     );
     Ok(())
-}
-
-/// #19093: last-assertion detection matches `(line, text)`, not pointer identity.
-#[test]
-fn test_last_assertion_uses_line_and_text_not_pointer_identity() {
-    let first = OracleFact {
-        line: 10,
-        ..oracle(
-            "assert_eq!(a, 1);",
-            OracleKind::ExactValue,
-            OracleStrength::Strong,
-        )
-    };
-    let second = OracleFact {
-        line: 10,
-        ..oracle(
-            "assert_eq!(a, 2);",
-            OracleKind::ExactValue,
-            OracleStrength::Strong,
-        )
-    };
-    let later_line = OracleFact {
-        line: 11,
-        ..oracle(
-            "assert_eq!(a, 3);",
-            OracleKind::ExactValue,
-            OracleStrength::Strong,
-        )
-    };
-    let body = "fn t() {}";
-    let same_line = TestSummary {
-        start_line: 1,
-        ..test_with_body_assertions("t", body, vec![first.clone(), second.clone()])
-    };
-    assert!(!oracle_fact_is_test_last_assertion(&same_line, &first));
-    assert!(oracle_fact_is_test_last_assertion(&same_line, &second));
-    assert!(oracle_fact_is_test_last_assertion(
-        &same_line,
-        &OracleFact {
-            text: second.text.clone(),
-            ..second.clone()
-        }
-    ));
-    let two_lines = TestSummary {
-        start_line: 1,
-        ..test_with_body_assertions("t", body, vec![first, later_line.clone()])
-    };
-    assert!(!oracle_fact_is_test_last_assertion(
-        &two_lines,
-        &OracleFact {
-            text: "assert_eq!(a, 1);".to_string(),
-            line: 10,
-            kind: OracleKind::ExactValue,
-            strength: OracleStrength::Strong,
-            observed_tokens: Vec::new(),
-            ok_value_observed: None,
-        }
-    ));
-    assert!(oracle_fact_is_test_last_assertion(
-        &two_lines,
-        &OracleFact {
-            text: later_line.text.clone(),
-            line: later_line.line,
-            kind: OracleKind::ExactValue,
-            strength: OracleStrength::Strong,
-            observed_tokens: Vec::new(),
-            ok_value_observed: None,
-        }
-    ));
 }
 
 /// #19582: a `format!("{:?}", ..)` or `.as_slice()` wrapper carried alike by
@@ -9601,6 +9567,103 @@ fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// #19658 item 1: an identically wrapped helper comparison is withheld
+/// wherever it sits; a later assertion does not lift it.
+#[test]
+fn a_wrapped_comparison_before_a_later_assertion_is_withheld() -> Result<(), String> {
+    for (assertion, later) in [
+        (
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", make_bag(20).items));"#,
+            "assert!(!c.items.is_empty());",
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", make_bag(20).items));"#,
+            "assert!(true);",
+        ),
+        (
+            "assert_eq!(c.items.as_slice(), make_bag(20).items.as_slice());",
+            "assert_eq!(c.items, vec![21]);",
+        ),
+        (
+            "assert_eq!(c.items[0], make_bag(20).items[0]);",
+            "assert_eq!(c.items, vec![21]);",
+        ),
+    ] {
+        let body =
+            format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{assertion}\n{later}\n}}");
+        let test = TestSummary {
+            start_line: 1,
+            ..test_with_body_assertions(
+                "t",
+                &body,
+                vec![
+                    OracleFact {
+                        line: 4,
+                        ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                    },
+                    OracleFact {
+                        line: 5,
+                        ..oracle(later, OracleKind::ExactValue, OracleStrength::Strong)
+                    },
+                ],
+            )
+        };
+        let bodies = |name: &str| {
+            TWIN_LIB
+                .iter()
+                .filter(|(known, _)| *known == name)
+                .map(|(_, body)| (*body).to_owned())
+                .collect()
+        };
+        let owner =
+            OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+        assert!(
+            field_collection_wrapped_side_owner_dependent(
+                "items",
+                FieldReadMode {
+                    count_reads: true,
+                    append_write: true,
+                },
+                owner,
+                &test,
+                &test.assertions[0],
+                &|_, _, _| false,
+                &bodies,
+            ),
+            "{assertion} then {later}"
+        );
+    }
+    Ok(())
+}
+
+/// #19658: the macro-argument and literal-index readers behind the rewrite
+/// window.
+#[test]
+fn macro_arguments_and_literal_indexes_are_read_in_place() {
+    for (before, expected) in [
+        ("let s = format!(\"    \",", true),
+        ("println!(\"  \", 1,", true),
+        ("assert_eq!(x,", true),
+        ("write!(buf, \"  \",", true),
+        ("let s = format!{\"  \",", true),
+        ("let s = format!(\"  \", f(1,", false),
+        ("let v = vec![1,", false),
+        ("let v = consume(1,", false),
+        ("format!(\"  \", 1); g(1,", false),
+        ("let s = my_format!(\"  \",", false),
+    ] {
+        assert_eq!(read_only_macro_argument(before), expected, "{before}");
+    }
+    assert!(binds_by_reference("x; let ref mut first ="));
+    assert!(!binds_by_reference("let first ="));
+    assert!(!binds_by_reference("let prefix ="));
+    assert_eq!(literal_index_rest("[0])"), Some(")"));
+    assert_eq!(literal_index_rest("[ 12 ] = 4"), Some(" = 4"));
+    assert_eq!(literal_index_rest("[i]"), None);
+    assert_eq!(literal_index_rest("[]"), None);
+    assert_eq!(literal_index_rest(".len()"), None);
 }
 
 /// #19582: only an `assert_eq!` whose operands carry the same admitted wrapper
@@ -10378,15 +10441,13 @@ fn a_bound_wrapped_expected_value_is_read_in_place() -> Result<(), String> {
             true,
         ),
         // Both sides bound to locals first (#19795 review). Both are read in
-        // place, but the `let act = format!(.., c.items)` statement between
-        // the owner call and the assertion reads as a possible rewrite of
-        // `c`, so this refusal does not fire. The check is not credited
-        // either: `assert_eq!(act, exp)` reads no field of `c`, and the
-        // fixture shape reads `weakly_exposed` with and without this change.
+        // place, and since #19658 item 1 the `let act = format!(.., c.items)`
+        // statement between the owner call and the assertion is a read of
+        // `c`, not a possible rewrite, so the refusal fires.
         (
             r#"let act = format!("{:?}", c.items); let exp = format!("{:?}", make_bag(20).items);"#,
             "assert_eq!(act, exp);",
-            false,
+            true,
         ),
         (
             r#"let act = format!("{:?}", c.items); let exp = format!("{:?}", vec![21]);"#,
