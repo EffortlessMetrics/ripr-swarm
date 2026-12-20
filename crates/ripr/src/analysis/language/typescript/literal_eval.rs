@@ -277,6 +277,112 @@ pub(crate) fn return_expression_numbers(
 /// zeros of opposite sign never count: a matcher that compares with `===`
 /// accepts both. `Some(false)` when the outcome is the same on both versions;
 /// `None` when any side is outside the supported subset.
+/// Materialize call arguments for evaluation: explicit arguments first, then
+/// each missing position from `defaults`.
+fn materialize_arguments(
+    params: &[String],
+    call_arguments: &[String],
+    defaults: &[Option<String>],
+) -> Option<Vec<String>> {
+    if params.len() != defaults.len() {
+        return None;
+    }
+    let mut materialized = Vec::with_capacity(params.len());
+    for (index, _param) in params.iter().enumerate() {
+        if index < call_arguments.len() {
+            materialized.push(call_arguments[index].clone());
+        } else {
+            materialized.push(defaults.get(index)?.clone()?);
+        }
+    }
+    Some(materialized)
+}
+
+/// `Some(true)` when materializing omitted parameters with the old vs new
+/// default initializers makes the unchanged `return_expression` evaluate to
+/// different values and exactly one equals `expected` (#17065). `None` when
+/// any position lacks a known default or evaluation is unsupported.
+pub(crate) fn expected_literal_splits_default_versions(
+    file: &Path,
+    return_expression: &str,
+    params: &[String],
+    call_arguments: &[String],
+    old_defaults: &[Option<String>],
+    new_defaults: &[Option<String>],
+    expected: &str,
+) -> Option<bool> {
+    let arguments_old = materialize_arguments(params, call_arguments, old_defaults)?;
+    let arguments_new = materialize_arguments(params, call_arguments, new_defaults)?;
+    literal_argument_lists_split_expected(
+        file,
+        return_expression,
+        params,
+        &arguments_old,
+        &arguments_new,
+        expected,
+    )
+}
+
+/// Whether `expression` evaluates to different values on two literal argument
+/// lists and exactly one result equals `expected`.
+fn literal_argument_lists_split_expected(
+    file: &Path,
+    expression: &str,
+    params: &[String],
+    arguments_old: &[String],
+    arguments_new: &[String],
+    expected: &str,
+) -> Option<bool> {
+    if params.is_empty()
+        || params.len() != arguments_old.len()
+        || params.len() != arguments_new.len()
+    {
+        return None;
+    }
+    let expression = expression.to_string();
+    let expected = expected.to_string();
+    let params = params.to_vec();
+    let arguments_old = arguments_old.to_vec();
+    let arguments_new = arguments_new.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let arrays = false;
+        let expression = parse_expression(file, allocator, &expression)?;
+        let expected = parse_expression(file, allocator, &expected)?;
+        let expected = evaluate(&expected.expression, &Vec::new(), 0)?;
+        let mut values_old = Vec::new();
+        let mut values_new = Vec::new();
+        for argument in &arguments_old {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values_old.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values_old.iter().any(is_array) {
+                return None;
+            }
+        }
+        for argument in &arguments_new {
+            let parsed = parse_expression(file, allocator, argument)?;
+            values_new.push(evaluate(&parsed.expression, &Vec::new(), 0)?);
+            if !arrays && values_new.iter().any(is_array) {
+                return None;
+            }
+        }
+        let env_old: Env = params.iter().cloned().zip(values_old).collect();
+        let env_new: Env = params.iter().cloned().zip(values_new).collect();
+        let old = evaluate(&expression.expression, &env_old, 0)?;
+        let new = evaluate(&expression.expression, &env_new, 0)?;
+        if let (Val::Num(a), Val::Num(b)) = (&old, &new)
+            && a.abs().to_bits() == 0
+            && b.abs().to_bits() == 0
+        {
+            return Some(false);
+        }
+        Some(
+            !same_value(&old, &new) && (same_value(&old, &expected) != same_value(&new, &expected)),
+        )
+    })
+    .ok()
+    .flatten()
+}
+
 pub(crate) fn expected_literal_splits_versions(
     file: &Path,
     old_expression: &str,
