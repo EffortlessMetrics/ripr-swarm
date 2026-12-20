@@ -479,6 +479,7 @@ pub(super) fn own_scope_import_callees(
                 && own_scope_binding_count(body, local) == 1
                 && !declares_global(body, local)
                 && !nested_scope_binds(body, local)
+                && !any_walrus_binds(body, local)
         })
         .collect();
     callees.sort_by(|left, right| left.alias.cmp(&right.alias));
@@ -488,21 +489,60 @@ pub(super) fn own_scope_import_callees(
 }
 
 /// The bare `name(...)` calls of the scope that holds `statements` and of
-/// every scope nested in it.
+/// every scope nested in it, lambda defaults included.
 fn bare_calls_in_every_scope(statements: &[Stmt], out: &mut Vec<String>) {
-    own_scope_expressions(statements, &mut |expr| {
+    every_scope_expression(statements, &mut |expr| {
         if let Expr::Call(call) = expr
             && let Expr::Name(name) = &*call.func
         {
             out.push(name.id.to_string());
         }
     });
+}
+
+/// Every expression of the scope that holds `statements` and of every scope
+/// nested in it, by [`own_scope_expressions_and_lambda_defaults`].
+fn every_scope_expression(statements: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
+    own_scope_expressions_and_lambda_defaults(statements, visit);
     own_scope_statements(statements, &mut |stmt| match stmt {
-        Stmt::FunctionDef(function) => bare_calls_in_every_scope(&function.body, out),
-        Stmt::AsyncFunctionDef(function) => bare_calls_in_every_scope(&function.body, out),
-        Stmt::ClassDef(class) => bare_calls_in_every_scope(&class.body, out),
+        Stmt::FunctionDef(function) => every_scope_expression(&function.body, visit),
+        Stmt::AsyncFunctionDef(function) => every_scope_expression(&function.body, visit),
+        Stmt::ClassDef(class) => every_scope_expression(&class.body, visit),
         _ => {}
     });
+}
+
+/// [`own_scope_expressions`] plus the parameter defaults of every `lambda`
+/// it reaches, at any depth: Python evaluates a lambda's defaults in the
+/// scope that creates the lambda, and `walk_expr` does not visit them
+/// (#19926 review).
+fn own_scope_expressions_and_lambda_defaults(statements: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
+    own_scope_expressions(statements, &mut |expr| {
+        visit_with_lambda_defaults(expr, visit);
+    });
+}
+
+fn visit_with_lambda_defaults(expr: &Expr, visit: &mut dyn FnMut(&Expr)) {
+    visit(expr);
+    if let Expr::Lambda(lambda) = expr {
+        walk_arguments(&lambda.args, &mut |inner| {
+            visit_with_lambda_defaults(inner, visit);
+        });
+    }
+}
+
+/// Whether an assignment expression anywhere in the function, in any scope
+/// or lambda default, targets `name`. Read fail-closed: a walrus in a lambda
+/// default binds in the scope that creates the lambda, which
+/// [`own_scope_bindings`] does not see.
+fn any_walrus_binds(statements: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    every_scope_expression(statements, &mut |expr| {
+        if let Expr::NamedExpr(named) = expr {
+            bind_target(&named.target, &mut |bound| found |= bound == name);
+        }
+    });
+    found
 }
 
 /// How many bindings of `name` the scope that holds `statements` makes, by
@@ -533,52 +573,51 @@ fn declares_global(statements: &[Stmt], name: &str) -> bool {
 /// class or function local, a `nonlocal`, a comprehension target.
 fn nested_scope_binds(statements: &[Stmt], name: &str) -> bool {
     let mut found = false;
-    own_scope_statements(statements, &mut |stmt| match stmt {
-        Stmt::FunctionDef(function) => {
-            found |= arguments_bind(&function.args, name)
-                || type_params_bind(&function.type_params, name)
-                || own_scope_binding_count(&function.body, name) > 0
-                || declares_global(&function.body, name)
-                || nested_scope_binds(&function.body, name);
+    own_scope_statements(statements, &mut |stmt| {
+        if found {
+            return;
         }
-        Stmt::AsyncFunctionDef(function) => {
-            found |= arguments_bind(&function.args, name)
-                || type_params_bind(&function.type_params, name)
-                || own_scope_binding_count(&function.body, name) > 0
-                || declares_global(&function.body, name)
-                || nested_scope_binds(&function.body, name);
+        match stmt {
+            Stmt::FunctionDef(function) => {
+                found = arguments_bind(&function.args, name)
+                    || type_params_bind(&function.type_params, name)
+                    || own_scope_binding_count(&function.body, name) > 0
+                    || declares_global(&function.body, name)
+                    || nested_scope_binds(&function.body, name);
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                found = arguments_bind(&function.args, name)
+                    || type_params_bind(&function.type_params, name)
+                    || own_scope_binding_count(&function.body, name) > 0
+                    || declares_global(&function.body, name)
+                    || nested_scope_binds(&function.body, name);
+            }
+            Stmt::ClassDef(class) => {
+                found = type_params_bind(&class.type_params, name)
+                    || own_scope_binding_count(&class.body, name) > 0
+                    || declares_global(&class.body, name)
+                    || nested_scope_binds(&class.body, name);
+            }
+            _ => {}
         }
-        Stmt::ClassDef(class) => {
-            found |= type_params_bind(&class.type_params, name)
-                || own_scope_binding_count(&class.body, name) > 0
-                || declares_global(&class.body, name)
-                || nested_scope_binds(&class.body, name);
-        }
-        _ => {}
     });
-    own_scope_expressions(statements, &mut |expr| match expr {
-        Expr::Lambda(lambda) => found |= arguments_bind(&lambda.args, name),
-        Expr::ListComp(node) => {
-            found |= comprehension_names(&node.generators)
-                .iter()
-                .any(|bound| bound == name)
-        }
-        Expr::SetComp(node) => {
-            found |= comprehension_names(&node.generators)
-                .iter()
-                .any(|bound| bound == name)
-        }
-        Expr::DictComp(node) => {
-            found |= comprehension_names(&node.generators)
-                .iter()
-                .any(|bound| bound == name)
-        }
-        Expr::GeneratorExp(node) => {
-            found |= comprehension_names(&node.generators)
-                .iter()
-                .any(|bound| bound == name);
-        }
-        _ => {}
+    if found {
+        return true;
+    }
+    let generators_bind = |generators: &[Comprehension]| {
+        comprehension_names(generators)
+            .iter()
+            .any(|bound| bound == name)
+    };
+    own_scope_expressions_and_lambda_defaults(statements, &mut |expr| {
+        found |= match expr {
+            Expr::Lambda(lambda) => arguments_bind(&lambda.args, name),
+            Expr::ListComp(node) => generators_bind(&node.generators),
+            Expr::SetComp(node) => generators_bind(&node.generators),
+            Expr::DictComp(node) => generators_bind(&node.generators),
+            Expr::GeneratorExp(node) => generators_bind(&node.generators),
+            _ => false,
+        };
     });
     found
 }

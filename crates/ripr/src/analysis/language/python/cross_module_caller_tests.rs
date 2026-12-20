@@ -451,6 +451,8 @@ fn given_an_import_in_the_callers_body_then_the_call_is_the_edge() -> Result<(),
         "def checkout(price):\n    from wscore.core import discount\n\n    def apply(value):\n        return discount(value)\n\n    return apply(price)\n",
         // The import sits in a branch of the caller's own scope.
         "def checkout(price):\n    if price:\n        from wscore.core import discount\n    return discount(price)\n",
+        // The call sits in a lambda default, which runs in the caller's scope.
+        "def checkout(price):\n    from wscore.core import discount\n    return (lambda value=discount(price): value)()\n",
         // A module-level binding of the same name is shadowed by the local.
         "discount = None\n\n\ndef checkout(price):\n    from wscore.core import discount\n    return discount(price)\n",
     ] {
@@ -566,6 +568,16 @@ fn given_an_in_body_import_that_may_not_be_the_owner_then_no_edge_is_made() -> R
         // A nested class body binds the name.
         (
             "def checkout(price):\n    from wscore.core import discount\n\n    class Box:\n        discount = len\n        value = discount(price)\n\n    return Box.value\n",
+            vec![],
+        ),
+        // A walrus in a lambda default rebinds the name in the caller's scope.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    probe = lambda value=(discount := len): value\n    return discount(price)\n",
+            vec![],
+        ),
+        // A lambda parameter inside a lambda default shadows the import there.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n    return (lambda value=(lambda discount: discount(price))(len): value)()\n",
             vec![],
         ),
         // A parameter of the caller has the same name.
