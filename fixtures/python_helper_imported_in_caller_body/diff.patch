@@ -1,0 +1,11 @@
+--- a/pkg/_impl.py
++++ b/pkg/_impl.py
+@@ -1,7 +1,7 @@
+ def _wrapper(func, cache):
+     def wrapper(*args):
+         key = args
+-        if key in cache:
++        if key not in cache:
+             return cache[key]
+         value = func(*args)
+         cache[key] = value

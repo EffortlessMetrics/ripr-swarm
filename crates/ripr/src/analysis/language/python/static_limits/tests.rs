@@ -55,6 +55,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
         alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),

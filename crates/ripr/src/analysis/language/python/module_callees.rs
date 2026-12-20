@@ -22,9 +22,11 @@
 use rustpython_parser::ast::{Comprehension, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
 
-use super::PythonParameter;
+use std::path::Path;
+
 use super::module_constants::{walk_arguments, walk_expr};
 use super::related_tests::{is_bare_call_site, is_python_identifier_char, text_binds_name};
+use super::{PythonImport, PythonParameter};
 
 /// Most distinct callee names kept per owner, so a generated body cannot make
 /// the fact unbounded.
@@ -420,6 +422,176 @@ pub(super) fn own_scope_alias_calls(body: &[Stmt], parameters: &[PythonParameter
     names.dedup();
     names.truncate(MAX_CALLEES);
     names
+}
+
+/// The `from M import name [as local]` statements of a function's own scope
+/// whose `local` the function's body calls as a bare `local(...)`, in its own
+/// scope or in a nested `def`, `lambda` or class, and that nothing else binds
+/// anywhere in the function (#19926): `cached` in `def cached(cache):
+/// from ._impl import _pick; return _pick(cache)`. Such a call can only run
+/// what the import bound, as a call under a module-level import of the name
+/// can, so the cross-module caller relation (#12955) reads it the same way.
+///
+/// No entry for a name that is a parameter, that the own scope binds a second
+/// time (another import, an assignment, a loop target, a `def`), that a
+/// `global` declaration hands to the module, or that any nested scope binds
+/// itself (a parameter, a local, a `nonlocal`, a comprehension target): a
+/// call of that name may run something else. An import inside a nested scope
+/// is not read, and a call in the function's own decorators or parameter
+/// defaults, which runs at module scope, is not a call of the import. Read
+/// only by the caller walk to make a reach edge; never an oracle.
+pub(super) fn own_scope_import_callees(
+    file: &Path,
+    body: &[Stmt],
+    parameters: &[PythonParameter],
+) -> Vec<PythonImport> {
+    let mut imports: Vec<PythonImport> = Vec::new();
+    own_scope_statements(body, &mut |stmt| {
+        if let Stmt::ImportFrom(import) = stmt {
+            let source_module = super::owners_tests::import_source_module(file, import);
+            for alias in &import.names {
+                let imported = alias.name.to_string();
+                if imported == "*" {
+                    continue;
+                }
+                imports.push(PythonImport {
+                    alias: alias
+                        .asname
+                        .as_ref()
+                        .map_or_else(|| imported.clone(), |name| name.to_string()),
+                    imported,
+                    source_module: source_module.clone(),
+                });
+            }
+        }
+    });
+    if imports.is_empty() {
+        return Vec::new();
+    }
+    let mut called: Vec<String> = Vec::new();
+    bare_calls_in_every_scope(body, &mut called);
+    let mut callees: Vec<PythonImport> = imports
+        .into_iter()
+        .filter(|import| {
+            let local = import.alias.as_str();
+            called.iter().any(|name| name == local)
+                && !parameters.iter().any(|parameter| parameter.name == local)
+                && own_scope_binding_count(body, local) == 1
+                && !declares_global(body, local)
+                && !nested_scope_binds(body, local)
+        })
+        .collect();
+    callees.sort_by(|left, right| left.alias.cmp(&right.alias));
+    callees.dedup_by(|left, right| left.alias == right.alias);
+    callees.truncate(MAX_CALLEES);
+    callees
+}
+
+/// The bare `name(...)` calls of the scope that holds `statements` and of
+/// every scope nested in it.
+fn bare_calls_in_every_scope(statements: &[Stmt], out: &mut Vec<String>) {
+    own_scope_expressions(statements, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && let Expr::Name(name) = &*call.func
+        {
+            out.push(name.id.to_string());
+        }
+    });
+    own_scope_statements(statements, &mut |stmt| match stmt {
+        Stmt::FunctionDef(function) => bare_calls_in_every_scope(&function.body, out),
+        Stmt::AsyncFunctionDef(function) => bare_calls_in_every_scope(&function.body, out),
+        Stmt::ClassDef(class) => bare_calls_in_every_scope(&class.body, out),
+        _ => {}
+    });
+}
+
+/// How many bindings of `name` the scope that holds `statements` makes, by
+/// [`own_scope_bindings`].
+fn own_scope_binding_count(statements: &[Stmt], name: &str) -> usize {
+    let mut count = 0usize;
+    own_scope_bindings(statements, &mut |bound| {
+        if bound == name {
+            count += 1;
+        }
+    });
+    count
+}
+
+/// Whether the scope that holds `statements` declares `name` `global`.
+fn declares_global(statements: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    own_scope_statements(statements, &mut |stmt| {
+        if let Stmt::Global(global) = stmt {
+            found |= global.names.iter().any(|global| global.as_str() == name);
+        }
+    });
+    found
+}
+
+/// Whether a scope nested in the one that holds `statements`, at any depth,
+/// binds `name` or declares it `global`: a `def`'s or `lambda`'s parameter, a
+/// class or function local, a `nonlocal`, a comprehension target.
+fn nested_scope_binds(statements: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    own_scope_statements(statements, &mut |stmt| match stmt {
+        Stmt::FunctionDef(function) => {
+            found |= arguments_bind(&function.args, name)
+                || own_scope_binding_count(&function.body, name) > 0
+                || declares_global(&function.body, name)
+                || nested_scope_binds(&function.body, name);
+        }
+        Stmt::AsyncFunctionDef(function) => {
+            found |= arguments_bind(&function.args, name)
+                || own_scope_binding_count(&function.body, name) > 0
+                || declares_global(&function.body, name)
+                || nested_scope_binds(&function.body, name);
+        }
+        Stmt::ClassDef(class) => {
+            found |= own_scope_binding_count(&class.body, name) > 0
+                || declares_global(&class.body, name)
+                || nested_scope_binds(&class.body, name);
+        }
+        _ => {}
+    });
+    own_scope_expressions(statements, &mut |expr| match expr {
+        Expr::Lambda(lambda) => found |= arguments_bind(&lambda.args, name),
+        Expr::ListComp(node) => {
+            found |= comprehension_names(&node.generators)
+                .iter()
+                .any(|bound| bound == name)
+        }
+        Expr::SetComp(node) => {
+            found |= comprehension_names(&node.generators)
+                .iter()
+                .any(|bound| bound == name)
+        }
+        Expr::DictComp(node) => {
+            found |= comprehension_names(&node.generators)
+                .iter()
+                .any(|bound| bound == name)
+        }
+        Expr::GeneratorExp(node) => {
+            found |= comprehension_names(&node.generators)
+                .iter()
+                .any(|bound| bound == name);
+        }
+        _ => {}
+    });
+    found
+}
+
+/// Whether a `def` or `lambda` parameter list names `name`.
+fn arguments_bind(args: &rustpython_parser::ast::Arguments, name: &str) -> bool {
+    args.posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .any(|arg| arg.def.arg.as_str() == name)
+        || args
+            .vararg
+            .iter()
+            .chain(args.kwarg.iter())
+            .any(|arg| arg.arg.as_str() == name)
 }
 
 /// The escaping-position reading shared by a function scope and a module
