@@ -3291,12 +3291,48 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let setattr_hook = format!(
         "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n    def __setattr__(self, name, value):\n        object.__setattr__(self, name, max(value, 0))\n"
     );
-    // A base abstains unless it is `object` or an empty class of this
-    // module that nothing else mentions (#19864): a base method, a patch, a
-    // `global` rebinding or an import can each change what the store writes.
+    // A base abstains unless it is `object` or a class of this module that
+    // holds only plain methods and that nothing else mentions (#19864): a
+    // hook or `__init_subclass__`, a decorated or mentioned method, a class
+    // attribute, a patch, a `global` rebinding or an import can each change
+    // what the store writes.
     let based = format!(
         "class Base:\n    def normalize(self):\n        return 0\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
     );
+    let base_hook = based.replace(
+        "def normalize(self):\n        return 0",
+        "def __setattr__(self, name, value):\n        super().__setattr__(name, max(value, 0))",
+    );
+    let base_subclass_hook = based.replace(
+        "def normalize(self):\n        return 0",
+        "def __init_subclass__(cls):\n        cls.retries = property(lambda s: 0)",
+    );
+    let base_decorated = based.replace(
+        "    def normalize(self):",
+        "    @staticmethod\n    def normalize(self):",
+    );
+    let base_attribute = based.replace(
+        "    def normalize(self):",
+        "    retries = property(lambda s: 0)\n\n    def normalize(self):",
+    );
+    // The receiver check reads `self.normalize()` calls and the class's own
+    // bindings, so a base method run through a local is stopped only by the
+    // mention check.
+    let base_mentioned = based
+        .replace("        return 0", "        self.retries = 0")
+        .replace(
+            "        self.retries = retries\n",
+            "        self.retries = retries\n        fixer = self.normalize\n        fixer()\n",
+        );
+    for case in [
+        &base_hook,
+        &base_subclass_hook,
+        &base_decorated,
+        &base_attribute,
+        &base_mentioned,
+    ] {
+        assert_ne!(case, &based);
+    }
     let patched_base = format!(
         "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n\nBase.retries = property(lambda s: 0)\n"
     );
@@ -3380,7 +3416,11 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (multiline_marker.as_str(), 13),
         (multiline_field.as_str(), 12),
         (setattr_hook.as_str(), 4),
-        (based.as_str(), 9),
+        (base_hook.as_str(), 9),
+        (base_subclass_hook.as_str(), 9),
+        (base_decorated.as_str(), 10),
+        (base_attribute.as_str(), 11),
+        (base_mentioned.as_str(), 11),
         (patched_base.as_str(), 8),
         (global_base.as_str(), 8),
         (imported_base.as_str(), 7),
@@ -3417,11 +3457,16 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             "{owner}"
         );
     }
-    // An `object` base and an empty base class of this module keep the rows,
-    // so the off-boundary tests report the boundary input unmatched, as they
-    // do for the same class with no base (#19864; pytest passes on both
-    // versions).
-    for (owner, line) in [(plain_object.as_str(), 4), (empty_base.as_str(), 8)] {
+    // An `object` base, an empty base class and a base of plain methods of
+    // this module keep the rows, so the off-boundary tests report the
+    // boundary input unmatched, as they do for the same class with no base,
+    // and a test on the boundary keeps its credit (#19864; pytest passes on
+    // both versions off the boundary and fails on the old one on it).
+    for (owner, line) in [
+        (plain_object.as_str(), 4),
+        (empty_base.as_str(), 8),
+        (based.as_str(), 9),
+    ] {
         let finding = classify_finding_with_source(
             owner,
             line,
@@ -3430,6 +3475,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(owner),
         )?;
+        assert!(!names_unread_inputs(&finding), "{owner}");
         assert_eq!(
             reading(finding),
             (
@@ -3437,6 +3483,11 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
                 Some("strong_oracle_observes_changed_sink_token".to_string()),
                 true,
             ),
+            "{owner}"
+        );
+        assert_eq!(
+            classify_with_owner_source(owner, line, old, &test_module(imports, &on_boundary))?,
+            ExposureClass::Exposed,
             "{owner}"
         );
     }
