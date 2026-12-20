@@ -1,2 +1,0 @@
-<!-- section: Docs -->
-- RIPR-SPEC-0214 now says an ineligible `ripr_prepare_repair` result carries `isError: true` (as the server has since #11620), still with `repair_packet_ready: false`, the typed ineligibility reason and `attempt: null`. Its evidence section describes the SDK and recovery controls at their actual strength, and the seven-tool, four-template count is labelled as the slice's historical baseline (#13368).
