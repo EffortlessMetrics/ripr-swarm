@@ -181,6 +181,7 @@ pub(crate) fn try_extract_tests_with_expansion(
             source: hoisted,
             call_lines: Vec::new(),
             covered: Vec::new(),
+            reach_only_starts: Vec::new(),
         });
     }
     Ok(extraction)
@@ -229,7 +230,8 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
     match prepass {
         Some(Err(reason)) if super::parse::is_worker_failure(&reason) => return Err(reason),
         Some(Ok(Some(expanded))) if expanded != source => {
-            let mut extraction = extract_tests_expanding_suite_factories(file, &expanded, true)?;
+            let mut extraction =
+                extract_tests_expanding_suite_factories(file, &expanded, true, Vec::new())?;
             if !extraction.0.is_empty() {
                 // Offsets come from the rewritten text; only those inside the
                 // prefix it shares with the file are original call sites.
@@ -239,7 +241,7 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
         }
         _ => {}
     }
-    extract_tests_expanding_suite_factories(file, source, true)
+    extract_tests_expanding_suite_factories(file, source, true, Vec::new())
 }
 
 pub(crate) type Extraction = (
@@ -279,6 +281,7 @@ fn extract_tests_expanding_suite_factories(
     file: &Path,
     source: &str,
     expand: bool,
+    covered: Vec<std::ops::Range<usize>>,
 ) -> Result<Extraction, String> {
     // Same guard as owner extraction (#4101): a file under the nesting
     // budget can still overflow the caller stack, so the parse must
@@ -288,25 +291,31 @@ fn extract_tests_expanding_suite_factories(
         if !ret.errors.is_empty() {
             return (Vec::new(), None, None);
         }
-        if expand
-            && let Some(expansion) =
-                super::suite_factory::expand_suite_factories(&ret.program.body, source)
-        {
-            return (Vec::new(), None, Some(expansion));
-        }
-        // A top-level test's call to a same-file assertion helper reads as
-        // the helper's assertions (#9636); rerun on the rewritten source.
-        if expand
-            && let Some(inlined) =
+        if expand {
+            let source_type = source_type_for(file);
+            if let Some(inlined) =
                 super::helper_inline::inline_test_helpers(&ret.program.body, source)
-            // Defence in depth: a rewrite that fails to parse degrades to the
-            // original source (unknown), never to a file with no tests.
-            && Parser::new(allocator, &inlined.source, source_type_for(file))
-                .parse()
-                .errors
-                .is_empty()
-        {
-            return (Vec::new(), None, Some(inlined));
+            {
+                let ret = Parser::new(allocator, &inlined.source, source_type).parse();
+                if ret.errors.is_empty() {
+                    let expansion = super::suite_factory::expand_suite_factories(
+                        &ret.program.body,
+                        &inlined.source,
+                    )
+                    .filter(|expanded| {
+                        Parser::new(allocator, &expanded.source, source_type)
+                            .parse()
+                            .errors
+                            .is_empty()
+                    });
+                    return (Vec::new(), None, Some(expansion.unwrap_or(inlined)));
+                }
+            }
+            if let Some(expansion) =
+                super::suite_factory::expand_suite_factories(&ret.program.body, source)
+            {
+                return (Vec::new(), None, Some(expansion));
+            }
         }
         let imports = extract_imports_for_test_file(&ret.program.body);
         let mocks = extract_mocks_from_statements(&ret.program.body, &imports);
@@ -558,6 +567,7 @@ fn extract_tests_expanding_suite_factories(
             let source_text = SourceText::new(source);
             let mut sample = CreditSites {
                 bindings: Some(&scope.assertion_bindings),
+                covered: &covered,
                 ..CreditSites::default()
             };
             find_conditional_assertion_credit(&ret.program.body, &source_text, source, &mut sample);
@@ -578,13 +588,17 @@ fn extract_tests_expanding_suite_factories(
     };
     // Rerun on the source with the factory calls expanded; a test found in
     // an appended expansion reports its call's line.
-    let (mut tests, mut gap, _) =
-        extract_tests_expanding_suite_factories(file, &expansion.source, false)?;
+    let (mut tests, mut gap, _) = extract_tests_expanding_suite_factories(
+        file,
+        &expansion.source,
+        false,
+        expansion.covered.clone(),
+    )?;
     // A substitution that lands inside a string can leave the expanded source
     // unparsable, which would drop every test the file yielded before
     // expansion; fall back to the unexpanded extraction then.
     if tests.is_empty() {
-        return extract_tests_expanding_suite_factories(file, source, false);
+        return extract_tests_expanding_suite_factories(file, source, false, Vec::new());
     }
     // Factory expansion may append source and helper inlining may shift it.
     // Only offsets within the identical original prefix are call-site evidence.
@@ -594,6 +608,10 @@ fn extract_tests_expanding_suite_factories(
         // indexes `body_text` by `assertion.line - test.line`. A rendered
         // pointer reads the call line instead (`evidence_line`).
         let expanded_start = test.line;
+        if expansion.is_reach_only(expanded_start) {
+            test.assertions.clear();
+            test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
+        }
         let reported_start = expansion.reported_line(expanded_start);
         test.factory_call_line = expansion.call_line_of(expanded_start);
         test.line = reported_start;
@@ -603,8 +621,14 @@ fn extract_tests_expanding_suite_factories(
     }
     // The disclosure was found on an appended line the file does not have.
     if let Some(gap) = &mut gap {
+        gap.sites.retain(|site| !expansion.is_reach_only(site.line));
+        if let Some(site) = gap.sites.first() {
+            gap.sample_line = site.line;
+            gap.condition.clone_from(&site.condition);
+        }
         gap.sample_line = expansion.reported_line(gap.sample_line);
     }
+    let gap = gap.filter(|gap| !gap.sites.is_empty());
     Ok((tests, gap, Some(expansion)))
 }
 
@@ -6499,6 +6523,50 @@ impl UnextractedTestFinder<'_> {
             && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
     }
 
+    fn relative_callback_suite(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        use oxc_ast::ast::BindingPattern;
+
+        let Expression::Identifier(callee) = &call.callee else {
+            return false;
+        };
+        let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+            return false;
+        };
+        let (params, body) = match callback {
+            Argument::ArrowFunctionExpression(arrow) => (&arrow.params, &arrow.body),
+            Argument::FunctionExpression(function) => {
+                let Some(body) = &function.body else {
+                    return false;
+                };
+                (&function.params, body)
+            }
+            _ => return false,
+        };
+        self.admission.name_bound_only_by_relative_import(callee.name.as_str())
+            && params.items.iter().any(|param| {
+                let is_runner = |name: &str| matches!(name, "it" | "test");
+                let calls_parameter = |name: &str| {
+                    body.statements.iter().filter_map(statement_call).any(|test| {
+                        matches!(&test.callee, Expression::Identifier(callee) if callee.name == name)
+                            && matches!(test.arguments.first(), Some(Argument::StringLiteral(_)))
+                            && matches!(test.arguments.get(1), Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)))
+                    })
+                };
+                match &param.pattern {
+                    BindingPattern::BindingIdentifier(id) => {
+                        is_runner(id.name.as_str()) && calls_parameter(id.name.as_str())
+                    }
+                    BindingPattern::ObjectPattern(pattern) => pattern.properties.iter().any(|property| {
+                        !property.computed
+                            && property.key.static_name().is_some_and(|key| is_runner(&key))
+                            && super::owners::binding_identifier_name(&property.value)
+                                .is_some_and(calls_parameter)
+                    }),
+                    _ => false,
+                }
+            })
+    }
+
     fn call_is_active_each_declaration(
         &self,
         call: &oxc_ast::ast::CallExpression<'_>,
@@ -6522,6 +6590,11 @@ impl UnextractedTestFinder<'_> {
     }
 
     fn visit_statement(&mut self, stmt: &Statement<'_>) {
+        let span = stmt.span();
+        let span = span.start as usize..span.end as usize;
+        if self.covered.contains(&span) {
+            return;
+        }
         match stmt {
             Statement::BlockStatement(block) => self.visit_statements(&block.body),
             Statement::ExpressionStatement(expr_stmt) => {
@@ -6611,8 +6684,7 @@ impl UnextractedTestFinder<'_> {
                 }
             }
             Statement::FunctionDeclaration(func) => {
-                let span = func.span.start as usize..func.span.end as usize;
-                if !self.evaluated_only && !self.covered.contains(&span) {
+                if !self.evaluated_only {
                     self.visit_function(func);
                 }
             }
@@ -6854,6 +6926,18 @@ impl UnextractedTestFinder<'_> {
             return;
         }
         if statement_position && self.gap.is_none() && !self.callee_is_parameter(&call.callee) {
+            if !evaluated_arguments && self.relative_callback_suite(call) {
+                self.gap = Some((
+                    self.source.line_for_offset(call.span.start as usize),
+                    "possible test registration through a cross-file suite callback",
+                    snippet_for_span(
+                        self.source,
+                        call.span.start as usize,
+                        call.span.end as usize,
+                    ),
+                ));
+                return;
+            }
             // Tagged-template `.each`: `` test.each`table`('name', fn) `` — the
             // tagged template sits in CALLEE position, so the call's callee is
             // not an identifier/member the extractor recognizes at all; the
@@ -7262,6 +7346,7 @@ struct CreditSites<'b> {
     /// `node:assert` or chai assertion is seen (#17987). `None` probes with
     /// the runner-global bindings only.
     bindings: Option<&'b TypeScriptAssertionBindings>,
+    covered: &'b [std::ops::Range<usize>],
 }
 
 impl CreditSites<'_> {
@@ -7314,6 +7399,13 @@ fn find_conditional_assertion_credit(
         .map_or(statements.len(), |index| index + 1);
     let statements = &statements[..live_len];
     for (index, stmt) in statements.iter().enumerate() {
+        let span = stmt.span();
+        if sample
+            .covered
+            .contains(&(span.start as usize..span.end as usize))
+        {
+            continue;
+        }
         // An early `return` followed by an assertion (#17987): the assertion
         // runs only when the guard does not fire. An environment guard, at
         // any statement depth inside `stmt` (#18640), withholds what follows;

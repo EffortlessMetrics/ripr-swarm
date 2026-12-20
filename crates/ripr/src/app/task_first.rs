@@ -3564,7 +3564,7 @@ pub(crate) fn repair_start_withheld_note(
 /// shared agent-packet validator accepts. This is the single admission both
 /// `ripr check` (the printed start line) and `ripr agent status` (the routed
 /// warning, #10001) consult; it forks no validator and fails closed.
-fn gap_bound_route(
+pub(crate) fn gap_bound_route(
     output: &super::CheckOutput,
     check_config: &crate::config::RiprConfig,
     finding: &crate::domain::Finding,
