@@ -437,3 +437,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — currentness_matrix_tail (35)
+
+Reason:
+RIPR-SPEC-0156 / #19602: base-deleted retired tail probes report no_static_path instead of static_unknown after tuple rule 6 owner-pin withhold tightening; golden summary and human text follow
+
+Command:
+`cargo xtask goldens bless currentness_matrix_tail --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
