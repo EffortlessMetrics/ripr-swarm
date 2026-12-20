@@ -23,3 +23,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_jsx_untaken_ternary_arm (3)
+
+Reason:
+RIPR-SPEC-0027: a TypeScript branch skipped by every related test input names the missing input in the safe next action and suggested assertion shape (#10705); github.txt titles follow #17913
+
+Command:
+`cargo xtask goldens bless typescript_jsx_untaken_ternary_arm --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
