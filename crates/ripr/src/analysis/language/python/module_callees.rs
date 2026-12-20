@@ -614,6 +614,8 @@ fn nested_scope_binds(statements: &[Stmt], name: &str) -> bool {
                     || declares_global(&function.body, name)
                     || nested_scope_binds(&function.body, name);
             }
+            // `type X[T] = ...` reads its value in the type parameters' scope.
+            Stmt::TypeAlias(alias) => found = type_params_bind(&alias.type_params, name),
             Stmt::ClassDef(class) => {
                 found = type_params_bind(&class.type_params, name)
                     || own_scope_binding_count(&class.body, name) > 0
