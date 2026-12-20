@@ -27,17 +27,31 @@ pub(in crate::analysis) fn resolve_owner_function<'index>(
         })
 }
 
+/// Whether `probe_file` and `owner_file` name the same source file when paths
+/// are rebased or spelled differently (`./src/lib.rs` vs `src/lib.rs`, or an
+/// absolute checkout path whose suffix matches). Parent/file suffix pairs alone
+/// do not match (different `crates/*/src/lib.rs` files stay distinct).
 pub(in crate::analysis) fn same_source_file(probe_file: &Path, owner_file: &Path) -> bool {
-    probe_file == owner_file
-        || probe_file.ends_with(owner_file)
-        || owner_file.ends_with(probe_file)
-        || source_path_suffix(probe_file) == source_path_suffix(owner_file)
+    let probe = source_file_path_components(probe_file);
+    let owner = source_file_path_components(owner_file);
+    if probe.as_os_str().is_empty() || owner.as_os_str().is_empty() {
+        return false;
+    }
+    probe == owner || probe.ends_with(&owner) || owner.ends_with(&probe)
 }
 
-fn source_path_suffix(path: &Path) -> Option<(String, String)> {
-    let file = path.file_name()?.to_string_lossy().into_owned();
-    let parent = path.parent()?.file_name()?.to_string_lossy().into_owned();
-    Some((parent, file))
+fn source_file_path_components(path: &Path) -> std::path::PathBuf {
+    use std::path::{Component, PathBuf};
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir | Component::RootDir => {}
+            Component::Normal(part) => normalized.push(part),
+            Component::ParentDir => normalized.push(".."),
+            Component::Prefix(prefix) => normalized.push(prefix.as_os_str()),
+        }
+    }
+    normalized
 }
 
 /// Symbol IDs begin with a source path. Include rebasing can produce the

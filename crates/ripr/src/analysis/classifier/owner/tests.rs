@@ -116,6 +116,33 @@ fn symbol_identity_preserves_full_paths_suffixes_and_unicode() {
 }
 
 #[test]
+fn same_source_file_compares_normalized_paths_without_parent_file_collisions() {
+    use std::path::Path;
+    for (left, right, expected) in [
+        ("crates/a/src/lib.rs", "crates/b/src/lib.rs", false),
+        ("lib.rs", "main.rs", false),
+        ("./src/lib.rs", "src/lib.rs", true),
+        ("/tmp/repo/src/lib.rs", "src/lib.rs", true),
+        (
+            "workspace/src/parser_fragment.rs",
+            "src/parser_fragment.rs",
+            true,
+        ),
+    ] {
+        assert_eq!(
+            same_source_file(Path::new(left), Path::new(right)),
+            expected,
+            "{left:?} vs {right:?}"
+        );
+        assert_eq!(
+            same_source_file(Path::new(right), Path::new(left)),
+            expected,
+            "reverse: {right:?} vs {left:?}"
+        );
+    }
+}
+
+#[test]
 fn normalized_lookup_preserves_first_match_before_later_exact_match() {
     let (mut index, probe) = include_owner_fixture();
     let mut later = index.functions().iter().cloned().collect::<Vec<_>>();

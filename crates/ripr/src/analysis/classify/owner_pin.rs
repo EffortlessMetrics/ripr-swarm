@@ -118,19 +118,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::OnceLock;
 
-fn owner_pin_same_source_file(probe_file: &std::path::Path, owner_file: &std::path::Path) -> bool {
-    probe_file == owner_file
-        || probe_file.ends_with(owner_file)
-        || owner_file.ends_with(probe_file)
-        || owner_pin_source_path_suffix(probe_file) == owner_pin_source_path_suffix(owner_file)
-}
-
-fn owner_pin_source_path_suffix(path: &std::path::Path) -> Option<(String, String)> {
-    let file = path.file_name()?.to_string_lossy().into_owned();
-    let parent = path.parent()?.file_name()?.to_string_lossy().into_owned();
-    Some((parent, file))
-}
-
 /// The owner-side half of the pin, established once per probe.
 pub(in crate::analysis) struct OwnerReturnPin {
     name: String,
@@ -6404,7 +6391,8 @@ impl OwnerReturnPin {
             .get(&owner.file)
             .is_some_and(|facts| !facts.used_lexical_fallback)
             || index.files().iter().any(|(path, facts)| {
-                owner_pin_same_source_file(path, &owner.file) && !facts.used_lexical_fallback
+                crate::analysis::classifier::same_source_file(path, &owner.file)
+                    && !facts.used_lexical_fallback
             });
         if !parser_backed {
             return None;
@@ -7225,7 +7213,7 @@ impl OwnerReturnPin {
             return false;
         };
         let Some(owner) = index.functions().iter().find(|function| {
-            owner_pin_same_source_file(&self.owner_file, &function.file)
+            crate::analysis::classifier::same_source_file(&self.owner_file, &function.file)
                 && function.name == self.name
                 && function.start_line == self.owner_start_line
         }) else {
@@ -12964,7 +12952,8 @@ fn lexical_tuple_one_field_builtin_integer(
         .map(|facts| facts.source.clone())
         .or_else(|| {
             index.files().iter().find_map(|(path, facts)| {
-                owner_pin_same_source_file(path, owner_file).then_some(facts.source.clone())
+                crate::analysis::classifier::same_source_file(path, owner_file)
+                    .then_some(facts.source.clone())
             })
         })?;
     let masked = mask_comments_and_strings(&source);

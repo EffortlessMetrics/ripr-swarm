@@ -367,9 +367,8 @@ fn operands_the_subset_cannot_read_keep_the_pin() -> Result<(), String> {
 #[test]
 fn plus_agreeing_matches_not_admitted() -> Result<(), String> {
     let lib = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\npub fn plus(a: Money, b: Money) -> Money {\n    Money(a.0 * b.0)\n}\n";
-    let tests = format!(
-        "use demo::Money;\n\n#[test]\nfn agreeing() {{\n    assert!(matches!(plus(Money(2), Money(2)), Money(4)));\n}}\n"
-    );
+    let tests = "use demo::Money;\n\n#[test]\nfn agreeing() {\n    assert!(matches!(plus(Money(2), Money(2)), Money(4)));\n}\n"
+        .to_string();
     let admitted =
         admitted_with_before(lib, "plus", "Money(a.0 + b.0)", "Money(a.0 * b.0)", &tests)?;
     assert_eq!(admitted, 0);

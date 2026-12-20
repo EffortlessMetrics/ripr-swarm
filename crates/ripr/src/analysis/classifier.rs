@@ -24,6 +24,7 @@ use super::classify::{
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{RustIndex, TestSummary, find_file_facts};
 use crate::domain::*;
+pub(in crate::analysis) use owner::same_source_file;
 
 #[cfg(test)]
 pub fn classify_probe(
