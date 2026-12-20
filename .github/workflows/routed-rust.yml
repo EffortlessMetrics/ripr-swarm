@@ -700,6 +700,80 @@ jobs:
           git diff --quiet HEAD --
           printf 'receipt=rustfmt-v1:%s:%s:%s:%s:1.100.0\n' "$GITHUB_REPOSITORY" "$EXPECTED_FORMATTING_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
+  # A refused merge-ready request must not keep the label: while it stays
+  # applied, every later label event or re-apply re-requests qualification and
+  # burns another admission slot on the same refusal (PR #19868 re-requested
+  # every few minutes, each refused for a mis-formatted review marker). This
+  # hygiene job runs only when Admit PR Candidate failed on a same-repository
+  # merge-ready request. It removes only that label and posts at most one
+  # comment per distinct refusal (same head, same first refusal line); it
+  # never adds a label, closes, drafts or enqueues anything, and it is not in
+  # the Result's needs, so it cannot change the required result.
+  admission-refusal-hygiene:
+    name: Remove merge-ready after an admission refusal
+    needs: [admission]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      github.event.label.name == 'merge-ready' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      needs.admission.result == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      checks: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Strip merge-ready and report the first refusal line
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ADMISSION_STATUS: ${{ needs.admission.outputs.status }}
+          ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
+          ADMISSION_DETAIL: ${{ needs.admission.outputs.detail }}
+          CUT_STATUS: ${{ needs.admission.outputs.cut_status }}
+          CUT_REASON: ${{ needs.admission.outputs.cut_reason }}
+          CUT_DETAIL: ${{ needs.admission.outputs.cut_detail }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          refusal=""
+          if [ "$ADMISSION_STATUS" = refused ] && [ -n "$ADMISSION_REASON" ]; then
+            refusal="candidate admission refused ($ADMISSION_REASON): ${ADMISSION_DETAIL:-refresh the exact PR/head evidence and retry}"
+          elif [ "$CUT_STATUS" = refused ] && [ -n "$CUT_REASON" ]; then
+            refusal="hard-cut admission refused ($CUT_REASON): ${CUT_DETAIL:-the active cut is frozen; refresh the exact PR/head evidence and retry}"
+          fi
+          if [ -z "$refusal" ]; then
+            job_id="$(gh api "repos/$REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" --jq '[.jobs[] | select(.name == "Admit PR Candidate")][0].id // empty' || true)"
+            if [ -n "$job_id" ]; then
+              refusal="$(gh api "repos/$REPOSITORY/check-runs/$job_id/annotations?per_page=100" --jq '[.[] | select(.annotation_level == "failure")][0].message // empty' || true)"
+            fi
+          fi
+          refusal="$(printf '%s' "$refusal" | head -n 1 | tr -d '\r' | cut -c1-600)"
+          refusal="$(printf '%s' "$refusal" | sed -e 's/^::error[^:]*:://' -e 's/`/'"'"'/g')"
+          [ -n "$refusal" ] || refusal="Admit PR Candidate failed without a recorded refusal line; see that job in $RUN_URL"
+          live="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER")"
+          jq -e --arg repo "$REPOSITORY" '.state == "open" and .head.repo.full_name == $repo' <<<"$live" >/dev/null
+          has_label="$(jq -r '[.labels[].name] | any(. == "merge-ready")' <<<"$live")"
+          digest="$(printf '%s' "$refusal" | sha256sum | cut -c1-16)"
+          marker="<!-- admission-refusal:$PR_HEAD:$digest -->"
+          existing="$(gh api --paginate "repos/$REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" | jq -s --arg marker "$marker" '[add[] | select((.body // "") | contains($marker))] | length')"
+          if [ "$has_label" = true ]; then
+            gh api --method DELETE "repos/$REPOSITORY/issues/$PR_NUMBER/labels/merge-ready" >/dev/null
+            echo "Removed merge-ready from PR #$PR_NUMBER after the admission refusal." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$existing" = 0 ]; then
+            body="$(printf '%s\n\n`merge-ready` was removed because `Admit PR Candidate` refused this merge-ready request, so the refused request cannot keep re-requesting qualification.\n\nFirst refusal line: %s\n\nFix that refusal, then re-apply `merge-ready` to request qualification again; re-applying the label does not enqueue this PR. Run: %s\n' "$marker" "$refusal" "$RUN_URL")"
+            gh api "repos/$REPOSITORY/issues/$PR_NUMBER/comments" -f body="$body" >/dev/null
+            echo "Posted the admission refusal comment on PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   # #17438: the H request also runs the gates' repository policy preflight on
   # the admitted PR preview. Policy failures are PR-local and deterministic, yet
   # they reached the queue: from 2026-12-07 22:00Z to 2026-12-08 22:00Z, 17 of 66
