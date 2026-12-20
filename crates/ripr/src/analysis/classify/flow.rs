@@ -266,14 +266,6 @@ fn predicate_flow_sinks(
             owner,
         )];
     }
-    if deferred_body::comparison_in_nested_enclosure(probe, owner_fn) {
-        return vec![flow_sink(
-            FlowSinkKind::Unknown,
-            "comparison is in a closure, async block, or nested item; propagation unknown",
-            probe.location.line,
-            owner,
-        )];
-    }
     if let Some(error) = first_error_return(owner_fn, probe.location.line) {
         return vec![flow_sink(
             FlowSinkKind::ErrorVariant,
@@ -337,7 +329,14 @@ fn predicate_flow_sinks(
     if predicate_branch_side_effect_only(owner_fn, probe.location.line) {
         return Vec::new();
     }
-    if let Some(return_fact) = nearest_return(owner_fn, probe.location.line) {
+    if let Some(return_fact) = nearest_return(owner_fn, probe.location.line)
+        && let Some(owner_fn) = owner_fn
+        && deferred_body::predicate_return_matches_probe_enclosure(
+            probe,
+            owner_fn,
+            return_fact.line,
+        )
+    {
         return vec![flow_sink(
             FlowSinkKind::ReturnValue,
             return_sink_text(&return_fact.text),
@@ -354,7 +353,14 @@ fn predicate_flow_sinks(
             owner,
         )];
     }
-    if let Some(branch) = next_branch_value(owner_fn, probe.location.line, &operands) {
+    if let Some(branch) = next_branch_value(owner_fn, probe.location.line, &operands)
+        && let Some(owner_fn) = owner_fn
+        && deferred_body::predicate_return_matches_probe_enclosure(
+            probe,
+            owner_fn,
+            branch.line,
+        )
+    {
         return vec![flow_sink(
             FlowSinkKind::ReturnValue,
             branch.text,
@@ -1190,6 +1196,9 @@ fn predicate_in_returned_tuple_tail(
 
     let owner = owner_fn?;
     if probe.owner.as_ref() != Some(&owner.id) || !probe.location.file.ends_with(&owner.file) {
+        return None;
+    }
+    if deferred_body::comparison_in_nested_enclosure(probe, owner_fn) {
         return None;
     }
     let code = |text: &str| {

@@ -18,6 +18,71 @@ use crate::analysis::syntax::parse_clean_source_file;
 use crate::domain::Probe;
 use ra_ap_syntax::{AstNode, TextSize, ast};
 
+fn owner_body_line_start(owner: &FunctionSummary, line: usize) -> Option<usize> {
+    let offset = line.checked_sub(owner.start_line)?;
+    if offset == 0 {
+        Some(0)
+    } else {
+        owner
+            .body
+            .match_indices('\n')
+            .nth(offset - 1)
+            .map(|(position, _)| position + 1)
+    }
+}
+
+fn line_byte_anchor(owner: &FunctionSummary, line: usize, prefer: Option<&str>) -> Option<TextSize> {
+    let line_start = owner_body_line_start(owner, line)?;
+    let line_text = owner.body.get(line_start..)?.split('\n').next().unwrap_or_default();
+    let anchor = prefer
+        .and_then(|text| line_text.find(text))
+        .or_else(|| line_text.find("return"))
+        .or_else(|| line_text.find(|ch: char| !ch.is_whitespace()))?;
+    let byte = line_start.checked_add(anchor)?;
+    u32::try_from(byte).ok().map(TextSize::from)
+}
+
+fn predicate_flow_scope_at(
+    owner: &FunctionSummary,
+    anchor: TextSize,
+) -> Option<Option<ra_ap_syntax::SyntaxNode>> {
+    let parse = parse_clean_source_file(&owner.body)?;
+    let tree = parse.tree();
+    let root = tree.syntax();
+    let owner_fn_node = root.children().find_map(ast::Fn::cast)?;
+    let scope = innermost_enclosing_scope(root, anchor)?;
+    if deferred_closure_or_async_scope(&scope) {
+        return Some(Some(scope));
+    }
+    if ast::Fn::can_cast(scope.kind()) && scope != *owner_fn_node.syntax() {
+        return Some(Some(scope));
+    }
+    Some(None)
+}
+
+/// `nearest_return` may credit only a return in the same flow scope as the probe:
+/// owner-body probes need owner-body returns; nested probes need returns in that
+/// same closure, `async` block, or nested `fn`.
+pub(super) fn predicate_return_matches_probe_enclosure(
+    probe: &Probe,
+    owner_fn: &FunctionSummary,
+    return_line: usize,
+) -> bool {
+    let Some(probe_anchor) = probe_line_byte_anchor(owner_fn, probe) else {
+        return false;
+    };
+    let Some(return_anchor) = line_byte_anchor(owner_fn, return_line, None) else {
+        return false;
+    };
+    let Some(probe_scope) = predicate_flow_scope_at(owner_fn, probe_anchor) else {
+        return false;
+    };
+    let Some(return_scope) = predicate_flow_scope_at(owner_fn, return_anchor) else {
+        return false;
+    };
+    probe_scope == return_scope
+}
+
 fn probe_line_byte_anchor(owner: &FunctionSummary, probe: &Probe) -> Option<TextSize> {
     let offset = probe.location.line.checked_sub(owner.start_line)?;
     let line_start = if offset == 0 {
