@@ -1421,6 +1421,25 @@ fn a_disabled_override_keeps_the_impls_default_factory() -> Result<(), String> {
     Ok(())
 }
 
+/// An unrelated implementor behind an unresolved feature gate is simply not
+/// positive coverage. It cannot block credit already established for the
+/// receiver's own unconditional impl.
+#[test]
+fn an_unknown_gate_on_another_implementor_does_not_block_the_receiver() -> Result<(), String> {
+    let gated_limit = WRITER.replacen(
+        "impl BufMut for Limit {",
+        "#[cfg(feature = \"latent\")]\nimpl BufMut for Limit {",
+        1,
+    );
+    assert_ne!(gated_limit, WRITER);
+    assert!(direct(
+        &gated_limit,
+        WRITER_WRITE_ALL,
+        "let mut w = BytesMut::new().writer(); w.write_all(b\"hi\");"
+    )?);
+    Ok(())
+}
+
 /// Configuration-gated rows never supply evidence the bounded resolver has
 /// not established: a row removed in every build cannot compete, while an
 /// unresolved feature gate withholds the factory reading.

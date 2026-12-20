@@ -9123,15 +9123,15 @@ fn indexed_method_receiver_types(
                     && let Some(ty) = concrete_method_receiver_type(self_ty)
                 {
                     // The impl supplies the default to its type only in a
-                    // build that compiles it: one removed in every build is
-                    // no implementor, and a conditional one is not read.
+                    // build that compiles it. A conditional or unavailable
+                    // impl is not positive coverage for its type; it does not
+                    // erase coverage already established on another type.
                     let stated = test_stated_features(index, test, &other.file);
                     match indexed_impl_factory_availability(other, index, &stated) {
                         FactoryAvailability::Available => {
                             types.insert(ty);
                         }
-                        FactoryAvailability::Unavailable => {}
-                        FactoryAvailability::Unknown => return None,
+                        FactoryAvailability::Unavailable | FactoryAvailability::Unknown => {}
                     }
                 }
             }
