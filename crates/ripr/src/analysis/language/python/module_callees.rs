@@ -513,12 +513,34 @@ fn every_scope_expression(statements: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
 }
 
 /// [`own_scope_expressions`] plus the parameter defaults of every `lambda`
-/// it reaches, at any depth: Python evaluates a lambda's defaults in the
-/// scope that creates the lambda, and `walk_expr` does not visit them
-/// (#19926 review).
+/// it reaches, at any depth, and the parameter annotations of nested `def`s.
+/// Python evaluates both in the scope that creates the lambda or runs the
+/// `def`, and `walk_expr` and `walk_arguments` do not visit them (#19926
+/// review).
 fn own_scope_expressions_and_lambda_defaults(statements: &[Stmt], visit: &mut dyn FnMut(&Expr)) {
     own_scope_expressions(statements, &mut |expr| {
         visit_with_lambda_defaults(expr, visit);
+    });
+    // A nested `def`'s parameter annotations also run in this scope when the
+    // `def` runs, and `walk_arguments` reads only the star parameters' ones
+    // (#19926 review).
+    own_scope_statements(statements, &mut |stmt| {
+        let args = match stmt {
+            Stmt::FunctionDef(function) => &function.args,
+            Stmt::AsyncFunctionDef(function) => &function.args,
+            _ => return,
+        };
+        for annotation in args
+            .posonlyargs
+            .iter()
+            .chain(&args.args)
+            .chain(&args.kwonlyargs)
+            .filter_map(|arg| arg.def.annotation.as_deref())
+        {
+            walk_expr(annotation, &mut |inner| {
+                visit_with_lambda_defaults(inner, visit)
+            });
+        }
     });
 }
 

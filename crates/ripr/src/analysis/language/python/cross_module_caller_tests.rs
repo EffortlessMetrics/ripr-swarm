@@ -580,6 +580,11 @@ fn given_an_in_body_import_that_may_not_be_the_owner_then_no_edge_is_made() -> R
             "def checkout(price):\n    from wscore.core import discount\n    return (lambda value=(lambda discount: discount(price))(len): value)()\n",
             vec![],
         ),
+        // A walrus in a nested def's parameter annotation rebinds the name.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def apply(value: (discount := len)):\n        return value\n\n    return discount(price)\n",
+            vec![],
+        ),
         // A parameter of the caller has the same name.
         (
             "def checkout(price, discount=None):\n    from wscore.core import discount\n    return discount(price)\n",
