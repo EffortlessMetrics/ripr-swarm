@@ -5,6 +5,10 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/predicate_activation_tests.rs::numeric_kind_gates_only_strict_equality_boundary_witnesses",
   "crates/ripr/src/analysis/language/typescript/predicate_activation_tests.rs::constant_mediated_numeric_kind_gates_strict_boundary_witnesses",
   "crates/ripr/src/analysis/language/typescript/predicate_activation_tests.rs::equality_witness_literals_reach_both_ends_without_a_discriminator",
+  "crates/ripr/src/analysis/language/typescript/predicate_activation_tests.rs::unsafe_mixed_kind_constant_pair_does_not_witness_an_ordering_boundary",
+  "crates/ripr/src/analysis/language/typescript/tests/rounding_mode_tests.rs::unsafe_mixed_numeric_spellings_compare_their_javascript_values",
+  "crates/ripr/src/analysis/language/typescript/tests/comparison_edit_tests.rs::an_unsafe_mixed_bigint_input_does_not_witness_an_ordering_constant_edit",
+  "crates/ripr/src/analysis/language/typescript/tests/comparison_edit_tests.rs::signed_zero_spellings_name_no_equality_boundary_input",
 ]
 fixtures = [
   "fixtures/typescript_bigint_strict_boundary",
