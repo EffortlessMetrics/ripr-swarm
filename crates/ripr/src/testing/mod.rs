@@ -15,6 +15,7 @@ pub(crate) mod fixture_git;
 pub(crate) mod fixture_workspace;
 pub(crate) mod rebless;
 pub(crate) mod scale;
+pub(crate) mod stage_trace;
 pub(crate) mod temp_suffix;
 pub(crate) use temp_suffix::unique_temp_suffix;
 pub(crate) mod unwritable_output;

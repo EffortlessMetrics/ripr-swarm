@@ -1,0 +1,12 @@
+diff --git a/index.js b/index.js
+index 5e109e1..64f0f76 100644
+--- a/index.js
++++ b/index.js
+@@ -1,6 +1,6 @@
+ export function requireMapper(mapper) {
+ 	if (typeof mapper !== 'function') {
+-		throw new TypeError('Mapper function is required');
++		throw new TypeError('Mapper function required');
+ 	}
+ 
+ 	return mapper;

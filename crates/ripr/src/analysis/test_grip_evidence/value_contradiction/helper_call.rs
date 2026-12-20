@@ -67,13 +67,11 @@ impl FoldHelpers {
         let Some(tokens) = block_tokens(owner.body.as_str()) else {
             return Self { bodies };
         };
-        let Some(source) = index
-            .files()
-            .get(&owner.file)
-            .map(|file| file.source.clone())
-        else {
-            return Self { bodies };
-        };
+        // The owner's file is read only once a call names a helper that the
+        // function index alone leaves standing: most owners call none, and an
+        // eager read per probe is counted against the classifier's indexed
+        // read budget (`check_work_budget`).
+        let mut source = None;
         for name in called_names(&tokens) {
             if name == owner.name
                 || bodies.contains_key(&name)
@@ -95,9 +93,21 @@ impl FoldHelpers {
                 || helper.source_role != FunctionSourceRole::Production
                 || helper.file != owner.file
                 || !plain_header(helper.body.as_str(), &name)
-                || !same_module(&source, owner.start_line, helper.start_line)
-                || !unconditional(&source, helper.start_line, &name)
                 || mentions_owner_or_itself(helper.body.as_str(), &name, &owner.name)
+            {
+                continue;
+            }
+            if source.is_none() {
+                source = index
+                    .files()
+                    .get(&owner.file)
+                    .map(|file| file.source.clone());
+            }
+            let Some(source) = source.as_ref() else {
+                return Self { bodies };
+            };
+            if !same_module(source, owner.start_line, helper.start_line)
+                || !unconditional(source, helper.start_line, &name)
             {
                 continue;
             }

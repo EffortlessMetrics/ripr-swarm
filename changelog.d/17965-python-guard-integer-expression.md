@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit in an arm no test input reaches no longer reads `exposed` because a guard bound or a test input is written as integer arithmetic. `elif size < 1024**3:` now reads as `elif size < 1073741824:` does, and a parametrize row or call argument `1024 * 1024` binds `1048576`, so with sizes `1`, `1024` and `1024 * 1024` an edit in the final `else` reads `weakly_exposed`. Only integer literals combined with `+`, `-`, `*`, `**` and parentheses are read; a name, a division, a shift or any other operator keeps the previous reading (#17965).

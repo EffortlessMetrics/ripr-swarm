@@ -25,7 +25,7 @@ use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
     CallRow, canonical_decimal, literals_equal, resolve_operand, simple_comparison_operands,
-    strong_owner_call_rows_with_gaps, unrebound_constants,
+    strong_owner_call_rows_expanding_loops, unrebound_constants,
 };
 use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
@@ -46,6 +46,9 @@ pub(super) struct GuardedArmGap {
     /// The gap is not an untaken arm: every strong assertion reads the owner
     /// only through a further method call (`arm_activation.rs`, #9429).
     pub(super) chained_receiver: bool,
+    /// The changed line sits in a clause no input can run (an `else` behind
+    /// a `try` body that always returns), so no test input is missing.
+    pub(super) no_input_runs: bool,
 }
 
 /// Evidence that a changed line sits inside guarding arm(s) no strong
@@ -169,11 +172,28 @@ fn guarded_arm_gap(
             .cloned()
             .collect()
     };
-    let readable_exits = readable_whole(&early_exits);
-    let readable_chains = readable_whole(&else_chains);
+    // `p in COLORS` on a module tuple constant reads as the display it
+    // names (`membership_constant.rs`); any other condition is unchanged.
+    let spelled = |list: Vec<(usize, String)>| -> Vec<(usize, String)> {
+        list.into_iter()
+            .map(|(line, condition)| {
+                let condition = super::membership_constant::spell_module_tuples(
+                    &condition,
+                    line,
+                    owner,
+                    owner_source,
+                    related_candidates,
+                );
+                (line, condition)
+            })
+            .collect()
+    };
+    let readable_guards = spelled(readable_guards);
+    let readable_exits = spelled(readable_whole(&early_exits));
+    let readable_chains = spelled(readable_whole(&else_chains));
     let constants = unrebound_constants(owner, related_candidates);
     let (rows, gaps) =
-        strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
+        strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
     if rows.is_empty() {
         // No strong related test binds a readable literal input, so static
         // evidence cannot see reachability either way; the existing oracle
@@ -334,6 +354,7 @@ fn guarded_arm_gap(
         observed_values,
         reason,
         chained_receiver: false,
+        no_input_runs: false,
     })
 }
 
@@ -360,8 +381,14 @@ pub(super) fn python_guard_entered_by_every_call(
         return false;
     }
     let constants = unrebound_constants(owner, related_candidates);
-    let (rows, gaps) =
-        strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
+    // A credit on rows that enter the guard: a second run of the owner
+    // takes none of those rows away (#19548).
+    let (rows, gaps) = super::boundary::strong_owner_call_rows_as_written(
+        owner,
+        &constants,
+        related_candidates,
+        focus,
+    );
     if rows.is_empty() || gaps {
         return false;
     }
@@ -567,30 +594,27 @@ pub(super) fn guarding_conditions(
 /// `if`/`elif` chain such as `for`/`while`/`try` `else`, or an unrecognized
 /// dedented line).
 fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> Option<GuardWalk> {
-    let lines: Vec<&str> = owner_source.lines().collect();
+    let lines = super::line_index::line_index(owner_source);
     let changed_index = changed_line.checked_sub(1)?;
     if owner.start_line == 0 || changed_index >= lines.len() {
         return None;
     }
-    let changed = lines.get(changed_index)?;
+    let changed = lines.line(changed_index)?;
     if changed.trim().is_empty() {
         return None;
     }
-    let mut threshold = leading_whitespace(changed);
+    let mut threshold = lines.indent(changed_index)?;
     let mut conditions = Vec::new();
     let mut else_chains = Vec::new();
     // Docstring text that reads like `else:` / `if X:` is not a branch.
-    let scan = scan_triple_quotes(&lines);
     let body_start = owner_body_start(owner_source, owner);
     for index in (body_start..changed_index).rev() {
-        let (masked, starts_in_code) = scan[index];
-        let raw = lines[index];
-        let trimmed = raw.trim();
+        let (masked, starts_in_code) = lines.triple(index)?;
+        let trimmed = lines.line(index)?.trim();
+        let indent = lines.indent(index)?;
         // A header that opens a multi-line string cannot be read or skipped:
         // stepping over it would attach an earlier sibling's guard.
-        if masked_header_opens_string(trimmed, masked, starts_in_code)
-            && leading_whitespace(raw) < threshold
-        {
+        if masked_header_opens_string(trimmed, masked, starts_in_code) && indent < threshold {
             return None;
         }
         if masked {
@@ -599,7 +623,6 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = leading_whitespace(raw);
         if indent >= threshold {
             // A body line (or this guard's own continuation): the nesting
             // question lives further up.
@@ -667,31 +690,27 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
 /// else (`for`/`while`/`try` `else`, or a source shape this reader does not
 /// expect), which fails open.
 fn else_chain_conditions(
-    lines: &[&str],
+    lines: &super::line_index::LineIndex,
     else_index: usize,
     body_start: usize,
 ) -> Option<Vec<(usize, String)>> {
-    let scan = scan_triple_quotes(lines);
-    let in_string: Vec<bool> = scan.iter().map(|(inside, _)| *inside).collect();
-    let else_indent = leading_whitespace(lines.get(else_index)?);
+    let else_indent = lines.indent(else_index)?;
     let mut chain = Vec::new();
     for index in (body_start..else_index).rev() {
-        let raw = lines[index];
-        let trimmed = raw.trim();
+        let trimmed = lines.line(index)?.trim();
+        let (masked, starts_in_code) = lines.triple(index)?;
+        let indent = lines.indent(index)?;
         // A sibling header that opens a multi-line string (a `for`/`while`
         // whose `else` this is) is unreadable and must not be stepped over.
-        if masked_header_opens_string(trimmed, scan[index].0, scan[index].1)
-            && leading_whitespace(raw) <= else_indent
-        {
+        if masked_header_opens_string(trimmed, masked, starts_in_code) && indent <= else_indent {
             return None;
         }
-        if in_string[index] {
+        if masked {
             continue;
         }
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = leading_whitespace(raw);
         if indent > else_indent {
             continue;
         }
@@ -708,7 +727,7 @@ fn else_chain_conditions(
         // A real arm header opens an indented block. A same-indent line that
         // merely looks like a header (a bracket continuation, a header whose
         // body is missing) cannot join the chain, so it is never bridged.
-        if !header_opens_deeper_block(lines, &in_string, index, else_indent, else_index) {
+        if !header_opens_deeper_block(lines, index, else_indent, else_index) {
             return None;
         }
         chain.push((index, condition.to_string()));
@@ -722,28 +741,20 @@ fn else_chain_conditions(
 /// Whether the first code line after the header at `header_index` (skipping
 /// blank lines, comments and string text) is indented deeper than the chain.
 fn header_opens_deeper_block(
-    lines: &[&str],
-    in_string: &[bool],
+    lines: &super::line_index::LineIndex,
     header_index: usize,
     chain_indent: usize,
     limit: usize,
 ) -> bool {
     (header_index + 1..=limit)
-        .filter(|index| !in_string[*index])
-        .map(|index| (index, lines[index].trim()))
+        .filter(|index| lines.triple(*index).is_some_and(|(masked, _)| !masked))
+        .filter_map(|index| Some((index, lines.line(index)?.trim())))
         .find(|(_, trimmed)| !trimmed.is_empty() && !trimmed.starts_with('#'))
-        .is_some_and(|(index, _)| leading_whitespace(lines[index]) > chain_indent)
-}
-
-/// Per line, whether it starts inside (or is wholly part of) a triple-quoted
-/// string, so docstring text that looks like `if X:` / `return` is not read as
-/// code. A line that closes a string and then holds code counts as inside;
-/// the callers only skip such lines, which fails open.
-fn lines_inside_triple_quotes(lines: &[&str]) -> Vec<bool> {
-    scan_triple_quotes(lines)
-        .into_iter()
-        .map(|(inside, _)| inside)
-        .collect()
+        .is_some_and(|(index, _)| {
+            lines
+                .indent(index)
+                .is_some_and(|indent| indent > chain_indent)
+        })
 }
 
 /// A masked line that begins in code (not inside a string a prior line opened)
@@ -777,7 +788,7 @@ fn masked_header_opens_string(trimmed: &str, masked: bool, starts_in_code: bool)
 }
 
 /// Per line: whether it is masked, and whether it begins in code.
-fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
+pub(super) fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
     let mut open: Option<&str> = None;
     let mut mask = Vec::with_capacity(lines.len());
     for line in lines {
@@ -822,8 +833,9 @@ fn scan_triple_quotes(lines: &[&str]) -> Vec<(bool, bool)> {
     mask
 }
 
-/// Conditions of simple `if X:` statements in the changed line's own block
-/// that precede it and always leave the owner (`return`/`raise` as the last
+/// Conditions of simple `if X:` statements that precede the changed line in
+/// its own block, or precede the header of a block that encloses it, and
+/// always leave the owner (`return`/`raise` as the last
 /// body statement, no `elif`/`else` chain). The changed line runs only for
 /// inputs that fail every such condition. Anything the reader cannot place
 /// honestly yields no entry, which keeps the existing verdict.
@@ -832,50 +844,70 @@ fn early_exit_conditions(
     owner_source: &str,
     changed_line: usize,
 ) -> Vec<(usize, String)> {
-    let lines: Vec<&str> = owner_source.lines().collect();
+    let lines = super::line_index::line_index(owner_source);
+    let in_string = |index: usize| lines.triple(index).map(|(masked, _)| masked);
     let Some(changed_index) = changed_line.checked_sub(1) else {
         return Vec::new();
     };
-    let Some(changed) = lines.get(changed_index) else {
+    let (Some(changed), Some(mut block_indent)) =
+        (lines.line(changed_index), lines.indent(changed_index))
+    else {
         return Vec::new();
     };
     if owner.start_line == 0 || changed.trim().is_empty() {
         return Vec::new();
     }
-    let block_indent = leading_whitespace(changed);
-    let in_string = lines_inside_triple_quotes(&lines);
-    if in_string.get(changed_index).copied().unwrap_or(true) {
+    if in_string(changed_index).unwrap_or(true) {
         return Vec::new();
     }
     let mut found = Vec::new();
     for index in (owner_body_start(owner_source, owner)..changed_index).rev() {
-        if in_string[index] {
+        let (Some(masked), Some(raw), Some(indent)) =
+            (in_string(index), lines.line(index), lines.indent(index))
+        else {
+            continue;
+        };
+        if masked {
             // Docstring or multi-line string text is not code.
             continue;
         }
-        let raw = lines[index];
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
-        let indent = leading_whitespace(raw);
         if indent < block_indent {
-            // Left the changed line's block; enclosing levels are not read.
-            break;
+            // The header of the enclosing block (#17965). An exit that
+            // precedes it in its own block leaves the owner before the
+            // header runs, so the walk continues one level out. A line that
+            // is not a block header (a wrapped statement's first line) cannot
+            // be placed, and the read stops there.
+            if !super::arm_activation::strip_comment(trimmed)
+                .trim_end()
+                .ends_with(':')
+            {
+                break;
+            }
+            block_indent = indent;
+            continue;
         }
         if indent > block_indent {
             continue;
         }
-        let Some(condition) = trimmed
+        // A trailing comment on the header (`if n >= 90:  # top grade`) is
+        // not part of the condition.
+        let Some(condition) = super::arm_activation::strip_comment(trimmed)
             .strip_prefix("if ")
             .and_then(|rest| rest.trim_end().strip_suffix(':'))
         else {
             continue;
         };
-        let mut body: Vec<&str> = Vec::new();
+        let mut body: Vec<(&str, usize)> = Vec::new();
         let mut chain_continues = false;
-        for (offset, line) in lines[index + 1..].iter().enumerate() {
-            if in_string.get(index + 1 + offset).copied().unwrap_or(false) {
+        for next in index + 1..lines.len() {
+            let (Some(line), Some(line_indent)) = (lines.line(next), lines.indent(next)) else {
+                break;
+            };
+            if in_string(next).unwrap_or(false) {
                 // String text is not a statement: a closing line that reads
                 // `return ..."""` neither ends the body nor exits it.
                 continue;
@@ -884,8 +916,8 @@ fn early_exit_conditions(
             if t.is_empty() || t.starts_with('#') {
                 continue;
             }
-            if leading_whitespace(line) > block_indent {
-                body.push(line);
+            if line_indent > block_indent {
+                body.push((line, line_indent));
                 continue;
             }
             chain_continues = t.starts_with("elif ") || t.starts_with("else");
@@ -894,9 +926,9 @@ fn early_exit_conditions(
         // The last body statement must sit at the body's own top level; a
         // nested `return` under an inner `if` does not always exit.
         let terminates = match (body.first(), body.last()) {
-            (Some(first), Some(last)) => {
+            (Some((_, first_indent)), Some((last, last_indent))) => {
                 let t = last.trim();
-                leading_whitespace(first) == leading_whitespace(last)
+                first_indent == last_indent
                     && (t == "return"
                         || t.starts_with("return ")
                         || t == "raise"
@@ -1283,11 +1315,116 @@ pub(super) fn parameter_rebound_before(
         if line_rebinds_parameter(trimmed, name) {
             return true;
         }
-        if for_target_rebinds(trimmed, name) {
+        if for_target_rebinds(trimmed, name)
+            || header_target_rebinds(trimmed, name)
+            || import_binds(trimmed, name)
+            || inline_suite(trimmed).is_some_and(|suite| import_binds(suite, name))
+        {
             return true;
         }
     }
     false
+}
+
+/// True when a statement header on `trimmed` may bind `name` in a way the
+/// assignment reading misses (#19502): an `as name` target that is not the
+/// last thing before the colon (`with a() as name, b():`, a parenthesized
+/// `with` item on its own line, `case [_, _] as name if ..:`), a capture in
+/// a `case` pattern (`case (name,):`, `case {"k": name}:`, `case [*name]:`),
+/// and an `async for` target. Only for a reader whose every use of a
+/// rebinding is a refusal: any bare mention of the name on a line that
+/// starts with `case` counts (a value the pattern's guard reads, a call
+/// statement `case(name)`, `case = name`), as does ` as name` in a string.
+fn header_target_rebinds(trimmed: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix("async ")
+        && for_target_rebinds(rest.trim_start(), name)
+    {
+        return true;
+    }
+    // `case` as a whole word: `case [x]:`, `case[x]:`, `case{"k": x}:`.
+    let case_line = trimmed.strip_prefix("case").is_some_and(|rest| {
+        rest.bytes()
+            .next()
+            .is_some_and(|byte| !is_identifier_byte(byte))
+    });
+    let bytes = trimmed.as_bytes();
+    let mut search = 0;
+    while let Some(offset) = trimmed[search..].find(name) {
+        let start = search + offset;
+        let end = start + name.len();
+        search = end;
+        if start > 0 && (is_identifier_byte(bytes[start - 1]) || bytes[start - 1] == b'.') {
+            continue;
+        }
+        if bytes.get(end).is_some_and(|byte| is_identifier_byte(*byte)) {
+            continue;
+        }
+        if case_line {
+            return true;
+        }
+        // `as name`, and a name inside a bracketed target list
+        // (`as (name, other)`, `as[name]`, `as ((a, b), name)`).
+        let before = trimmed[..start].trim_end();
+        let direct = before.len() != trimmed[..start].len() && ends_with_word_as(before);
+        if direct || inside_as_target_list(&trimmed[..start]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the end of `before` lies inside a bracket opened right after a
+/// keyword `as` (optional whitespace between) and not closed since: the
+/// next name is then one of that `as` clause's targets. Brackets are
+/// balanced, so a nested target list (`as ((a, b), name)`) still counts and
+/// a later item (`as (a, b), other(name)`) does not.
+fn inside_as_target_list(before: &str) -> bool {
+    let bytes = before.as_bytes();
+    let mut at = 0;
+    while let Some(offset) = before[at..].find("as") {
+        let keyword = at + offset;
+        at = keyword + 2;
+        if keyword > 0 && is_identifier_byte(bytes[keyword - 1]) {
+            continue;
+        }
+        let opener = before[at..]
+            .find(|ch: char| !ch.is_whitespace())
+            .map(|skip| at + skip);
+        let Some(opener) = opener.filter(|&opener| matches!(bytes[opener], b'(' | b'[')) else {
+            continue;
+        };
+        let mut depth = 0usize;
+        let mut open = true;
+        for &byte in &bytes[opener..] {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        open = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if open {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `text` ends in the keyword `as` (not `has`, `alias`).
+fn ends_with_word_as(text: &str) -> bool {
+    text.strip_suffix("as").is_some_and(|head| {
+        head.as_bytes()
+            .last()
+            .is_none_or(|byte| !is_identifier_byte(*byte))
+    })
 }
 
 /// True when a `for` header's targets bind `name`: `for name in ..`,
@@ -1386,17 +1523,26 @@ pub(super) fn owner_binding_lines<'a>(
     // Rescanning the whole owner per line made such diffs quadratic (#16443),
     // so the last owner's answers are kept by name as byte ranges of its own
     // source text, and rebuilt as slices of the caller's identical text.
+    // The scan reads only lines before `owner.end_line`, so the text through
+    // the end of that line is its whole input: the cache keys on it, and a
+    // module's unrelated tail is neither copied nor compared.
+    let prefix_end = owner
+        .end_line
+        .checked_sub(1)
+        .and_then(|last| owner_source.match_indices('\n').nth(last))
+        .map_or(owner_source.len(), |(offset, _)| offset + 1);
+    let prefix = owner_source.get(..prefix_end).unwrap_or(owner_source);
     LAST_OWNER_BINDINGS.with_borrow_mut(|last| {
         let entry = match last {
             Some(entry)
                 if entry.start_line == owner.start_line
                     && entry.end_line == owner.end_line
-                    && entry.source == owner_source =>
+                    && entry.source == prefix =>
             {
                 entry
             }
             _ => last.insert(OwnerBindings {
-                source: owner_source.to_owned(),
+                source: prefix.to_owned(),
                 start_line: owner.start_line,
                 end_line: owner.end_line,
                 by_name: HashMap::new(),
@@ -1405,7 +1551,7 @@ pub(super) fn owner_binding_lines<'a>(
         let ranges = entry
             .by_name
             .entry(name.to_owned())
-            .or_insert_with(|| scan_owner_binding_lines(owner_source, owner, name));
+            .or_insert_with(|| scan_owner_binding_lines(prefix, owner, name));
         ranges
             .iter()
             .filter_map(|(index, range)| Some((*index, owner_source.get(range.clone())?)))
@@ -1424,6 +1570,13 @@ thread_local! {
     static LAST_OWNER_BINDINGS: std::cell::RefCell<Option<OwnerBindings>> = const { std::cell::RefCell::new(None) };
     #[cfg(test)]
     pub(super) static OWNER_BINDING_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Length of the text the owner-binding cache holds, for tests that pin
+/// that a module's tail is not kept.
+#[cfg(test)]
+fn cached_owner_binding_source_len() -> Option<usize> {
+    LAST_OWNER_BINDINGS.with_borrow(|last| last.as_ref().map(|entry| entry.source.len()))
 }
 
 fn scan_owner_binding_lines(
@@ -1455,17 +1608,106 @@ fn scan_owner_binding_lines(
         .filter(|(_, (_, line))| {
             // A condition header ends in `:`, which the annotated-assignment
             // reading of `name:` would take for a rebinding; only a walrus
-            // can bind inside one.
+            // can bind inside one. A one-line suite after the header
+            // (`if gnu: n = 0`) is a statement and binds as usual
+            // (review on #18214).
             let condition = ["if ", "elif ", "while "]
                 .iter()
                 .any(|keyword| line.starts_with(keyword));
             if condition && !line.contains(":=") {
-                return false;
+                // A header whose `:` is not on this line (`if (` continued
+                // below) binds nothing here; its closing line is read as a
+                // statement of its own, and a rule that needs the complete
+                // answer confirms it against the syntax tree.
+                return inline_suite(line).is_some_and(|suite| {
+                    line_rebinds_parameter(suite, name) || import_binds(suite, name)
+                });
             }
-            line_rebinds_parameter(line, name) || for_target_rebinds(line, name)
+            line_rebinds_parameter(line, name)
+                || for_target_rebinds(line, name)
+                || import_binds(line, name)
+                || inline_suite(line).is_some_and(|suite| import_binds(suite, name))
         })
         .map(|(index, (start, line))| (index, start..start + line.len()))
         .collect()
+}
+
+/// Whether an `import` statement in `text` binds `name`: `import a.b` binds
+/// `a`, `import a as n` and `from m import x as n` bind `n`, and
+/// `from m import n` binds `n` (review on #18214). A star import, or a
+/// parenthesized name list that continues on later lines, may bind any name
+/// and counts as a binding (fail closed). `;`-separated statements are read
+/// one by one.
+fn import_binds(text: &str, name: &str) -> bool {
+    text.split(';').any(|statement| {
+        let statement = statement.trim();
+        if let Some(names) = statement.strip_prefix("import ") {
+            return names.split(',').any(|item| {
+                let item = item.trim();
+                let bound = match item.split_once(" as ") {
+                    Some((_, alias)) => alias.trim(),
+                    None => item.split('.').next().unwrap_or(item).trim(),
+                };
+                bound == name
+            });
+        }
+        let Some(names) = statement
+            .strip_prefix("from ")
+            .and_then(|rest| rest.split_once(" import "))
+            .map(|(_, names)| names.trim())
+        else {
+            return false;
+        };
+        if names == "*" || (names.contains('(') && !names.contains(')')) {
+            return true;
+        }
+        names
+            .trim_start_matches('(')
+            .trim_end_matches(')')
+            .split(',')
+            .any(|item| {
+                let item = item.trim();
+                let bound = item
+                    .split_once(" as ")
+                    .map_or(item, |(_, alias)| alias.trim());
+                bound == name
+            })
+    })
+}
+
+/// The text after a compound header's `:` on the same line, trimmed:
+/// `Some("")` for a header that ends the line (a comment counts as empty),
+/// None when the header's `:` cannot be found outside brackets and strings,
+/// which is a header continued on a later line.
+fn inline_suite(line: &str) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, ch) in line.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            // `lambda x: ..` in the condition has its own colon.
+            ':' if depth == 0 && !line[..at].contains("lambda") => {
+                let suite = line[at + 1..].trim();
+                return Some(if suite.starts_with('#') { "" } else { suite });
+            }
+            '#' => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// One `left <op> right` comparison under a row's literal bindings, or None
@@ -1479,6 +1721,13 @@ fn eval_comparison(
     owner_start: usize,
 ) -> Option<bool> {
     let (start, len) = comparison_operator(text)?;
+    // `size < 1024**3` reads as `size < 1073741824` (`integer_expression.rs`);
+    // any other comparison is unchanged.
+    let folded = super::integer_expression::fold_comparison_operands(text, start, len);
+    let (text, start) = match &folded {
+        Some((folded, start)) => (folded.as_str(), *start),
+        None => (text, start),
+    };
     let (left, right) = simple_comparison_operands(text, start, len)?;
     for operand in [&left, &right] {
         // A bare name the owner rebinds before the guard reads a different

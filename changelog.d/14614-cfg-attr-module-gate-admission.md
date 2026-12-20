@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A module declared with `#[cfg_attr(all(), cfg(feature = ".."))]` now shares the same predicate `assert_eq!` admission as a direct `#[cfg(feature = "..")]` declaration when the outer `cfg_attr` predicate is evaluably true; provably-off and unestablished `cfg_attr` gates stay refused (#14614).

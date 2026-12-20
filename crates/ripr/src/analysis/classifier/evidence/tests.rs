@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::evidence_summaries;
 use super::owner_local_binding_names;
 use super::trailing_path_segments;
@@ -1146,6 +1147,7 @@ fn preferred_refusal_note_puts_a_non_limit_owner_call_first() {
         reason: String::new(),
         calls_owner,
         is_analyzer_limit,
+        is_always_failing: false,
     };
     let pick =
         |notes: Vec<AssertionRefusalNote>| preferred_refusal_note(notes).map(|note| note.location);
