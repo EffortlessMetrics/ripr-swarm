@@ -6,7 +6,7 @@ use super::super::related_tests::TestLookup;
 use super::classify_change_with_old;
 use super::classify_change_with_source;
 use crate::domain::{
-    ExposureClass, Finding, OracleStrength, ProbeFamily, StageState, StaticLimitKind,
+    ExposureClass, Finding, OracleKind, OracleStrength, ProbeFamily, StageState, StaticLimitKind,
 };
 use std::path::Path;
 
@@ -4704,6 +4704,25 @@ fn classify_load_message_change(tests: &str) -> Result<Finding, String> {
 #[test]
 fn assertin_literal_membership_pins_changed_exception_message() -> Result<(), String> {
     let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(\n            str(exc_info.exception),\n            (\"File must be opened in binary mode\", \"bytes object expected; got str\"),\n        )\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
+    assert_eq!(
+        finding.related_tests[0].oracle_strength,
+        OracleStrength::Strong,
+        "{finding:?}"
+    );
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant,
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn assertin_conjunct_and_chain_pins_changed_exception_message() -> Result<(), String> {
+    let tests = "import pytest\nfrom io import StringIO\nfrom src.subject import load\n\ndef test_incorrect_load():\n    with pytest.raises(TypeError) as exc_info:\n        load(StringIO(\"x=1\"))\n    assert len(exc_info.value.args) == 1 and str(exc_info.value) in (\n        \"File must be opened in binary mode\",\n        \"bytes object expected; got str\",\n    )\n";
     let finding = classify_load_message_change(tests)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())

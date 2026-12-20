@@ -97,21 +97,33 @@ pub(super) fn exception_message_change(
     owner: &PythonOwner,
     owner_source: Option<&str>,
     line: usize,
-) -> Option<(String, String)> {
-    let (_, old_message, new_message) =
+) -> Option<(String, String, String)> {
+    let (exception, old_message, new_message) =
         changed_message(line_text, old_line_text?, owner, owner_source, line)?;
-    Some((old_message, new_message))
+    Some((exception, old_message, new_message))
+}
+
+/// The text a value-preserving `str(<raised error>)` reads for a one-argument
+/// builtin raise (for example `KeyError` quotes its argument).
+fn exception_str_display(exception: &str, message: &str) -> String {
+    match exception {
+        "KeyError" => format!("'{message}'"),
+        _ => message.to_string(),
+    }
 }
 
 /// Whether a rule 14 membership check on the bound exception tells the two
 /// messages apart (#17436).
 pub(super) fn exception_membership_discriminates(
     members: &[String],
+    exception: &str,
     old_message: &str,
     new_message: &str,
 ) -> bool {
-    members.iter().any(|member| member == old_message)
-        && !members.iter().any(|member| member == new_message)
+    let old_display = exception_str_display(exception, old_message);
+    let new_display = exception_str_display(exception, new_message);
+    members.iter().any(|member| member == &old_display)
+        && !members.iter().any(|member| member == &new_display)
 }
 
 pub(super) fn python_message_pin_gap(
@@ -140,25 +152,31 @@ pub(super) fn python_message_pin_gap(
                 continue;
             }
             if let Some(members) = &assertion.exception_message_membership {
-                let old_in = members.iter().any(|member| member == &old_message);
-                let new_in = members.iter().any(|member| member == &new_message);
+                let old_display = exception_str_display(&new_exception, &old_message);
+                let new_display = exception_str_display(&new_exception, &new_message);
+                let old_in = members.iter().any(|member| member == &old_display);
+                let new_in = members.iter().any(|member| member == &new_display);
+                let pattern = format!(
+                    "membership in ({})",
+                    members
+                        .iter()
+                        .map(|member| format!("{member:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
                 match (old_in, new_in) {
+                    (true, false) => return None,
                     (true, true) => {
-                        let pattern = format!(
-                            "membership in ({})",
-                            members
-                                .iter()
-                                .map(|member| format!("{member:?}"))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        );
                         if !both.contains(&pattern) {
                             both.push(pattern);
                         }
-                        continue;
                     }
-                    (true, false) => continue,
-                    _ => return None,
+                    (false, false) => {
+                        if !neither.contains(&pattern) {
+                            neither.push(pattern);
+                        }
+                    }
+                    (false, true) => return None,
                 }
             }
             if !is_strong_error_variant(assertion) {
@@ -940,7 +958,8 @@ fn changed_message_values(
     if let (Some((old_exception, old_message)), Some((new_exception, new_message))) = (
         single_raise_message(old_line_text),
         single_raise_message(line_text),
-    ) {
+    ) && raise_exception_context_matches(old_line_text, line_text)
+    {
         return (old_exception == new_exception).then_some((
             new_exception,
             old_message,
@@ -1117,6 +1136,48 @@ fn raised_through_local(
     }
 }
 
+fn expr_is_none_literal(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::None,
+            ..
+        })
+    )
+}
+
+#[derive(PartialEq, Eq)]
+enum RaiseExceptionContext {
+    Absent,
+    FromNone,
+    Other,
+}
+
+fn raise_exception_context(line: &str) -> Option<RaiseExceptionContext> {
+    let text = line.trim();
+    if !text.starts_with("raise ") {
+        return None;
+    }
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<raise-context>"), text) else {
+        return None;
+    };
+    let [Stmt::Raise(raise)] = module.body.as_slice() else {
+        return None;
+    };
+    Some(match raise.cause.as_deref() {
+        None => RaiseExceptionContext::Absent,
+        Some(cause) if expr_is_none_literal(cause) => RaiseExceptionContext::FromNone,
+        Some(_) => RaiseExceptionContext::Other,
+    })
+}
+
+fn raise_exception_context_matches(old_line: &str, new_line: &str) -> bool {
+    matches!(
+        (raise_exception_context(old_line), raise_exception_context(new_line)),
+        (Some(left), Some(right)) if left == right
+    )
+}
+
 /// The exception expression text and the message argument of a line that is
 /// exactly `raise Exc(<one message expression or one bare name>)`.
 fn single_raise_argument(line: &str) -> Option<(String, RaiseArgument)> {
@@ -1130,7 +1191,9 @@ fn single_raise_argument(line: &str) -> Option<(String, RaiseArgument)> {
     let [Stmt::Raise(raise)] = module.body.as_slice() else {
         return None;
     };
-    if raise.cause.is_some() {
+    if let Some(cause) = raise.cause.as_deref()
+        && !expr_is_none_literal(cause)
+    {
         return None;
     }
     let Expr::Call(call) = raise.exc.as_deref()? else {

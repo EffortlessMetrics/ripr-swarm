@@ -1167,9 +1167,44 @@ fn classify_change_for_owner_inner<'a>(
     };
     let exception_message_change_storage =
         message_pin::exception_message_change(line_text, old_line_text, owner, owner_source, line);
-    let exception_message_change = exception_message_change_storage
-        .as_ref()
-        .map(|(old_message, new_message)| (old_message.as_str(), new_message.as_str()));
+    let exception_message_change =
+        exception_message_change_storage
+            .as_ref()
+            .map(|(exception, old_message, new_message)| {
+                (
+                    exception.as_str(),
+                    old_message.as_str(),
+                    new_message.as_str(),
+                )
+            });
+    if let Some((exception, old_message, new_message)) = &exception_message_change_storage {
+        for candidate in related_candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle())
+        {
+            for assertion in &candidate.test.assertions {
+                if !focus.admits(assertion) {
+                    continue;
+                }
+                let Some(members) = &assertion.exception_message_membership else {
+                    continue;
+                };
+                if message_pin::exception_membership_discriminates(
+                    members,
+                    exception,
+                    old_message,
+                    new_message,
+                ) && let Some(row) = related.iter_mut().find(|row| {
+                    row.file == candidate.test.file
+                        && row.line == candidate.test.line
+                        && row.name == candidate.test.name
+                }) {
+                    row.oracle_kind = OracleKind::ExactErrorVariant;
+                    row.oracle_strength = OracleStrength::Strong;
+                }
+            }
+        }
+    }
     let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
         line_text,

@@ -1514,7 +1514,7 @@ pub(super) fn classify_sink_alignment_prepared(
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
-    exception_message_change: Option<(&str, &str)>,
+    exception_message_change: Option<(&str, &str, &str)>,
 ) -> SinkAlignment {
     sink_alignment_and_rows(
         owner,
@@ -1537,7 +1537,7 @@ pub(super) fn sink_alignment_and_rows(
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
-    exception_message_change: Option<(&str, &str)>,
+    exception_message_change: Option<(&str, &str, &str)>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
     let ChangedLineFacts {
         guard_entered,
@@ -2517,7 +2517,7 @@ fn alignment_units<'a>(
     error_path: bool,
     focus: &PythonAssertionFocus,
     effect: Option<&ChangedEffect>,
-    exception_message_change: Option<(&str, &str)>,
+    exception_message_change: Option<(&str, &str, &str)>,
 ) -> Vec<AlignmentUnit<'a>> {
     let admits = |kind: &OracleKind| !error_path || matches!(kind, OracleKind::ExactErrorVariant);
     let admits_mock = effect.is_some_and(ChangedEffect::admits_mock_assertion);
@@ -2529,19 +2529,21 @@ fn alignment_units<'a>(
         let before = units.len();
         if let Some(test) = test {
             units.extend(test.assertions.iter().filter_map(|assertion| {
-                let membership_promotes =
-                    exception_message_change.is_some_and(|(old_message, new_message)| {
+                let membership_promotes = exception_message_change.is_some_and(
+                    |(exception, old_message, new_message)| {
                         assertion
                             .exception_message_membership
                             .as_ref()
                             .is_some_and(|members| {
                                 super::message_pin::exception_membership_discriminates(
                                     members,
+                                    exception,
                                     old_message,
                                     new_message,
                                 )
                             })
-                    });
+                    },
+                );
                 let kind = if membership_promotes {
                     OracleKind::ExactErrorVariant
                 } else {

@@ -639,32 +639,10 @@ fn bound_exception_comparison(
         return None;
     };
     for stmt in after {
-        // In an `and` chain an earlier operand runs before the equality, so a
-        // chain that rebinds or mutates the error credits nothing
-        // (`assert setattr(N.value, "args", ...) is None and str(N.value) ==
-        // "..."`). A lone equality has nothing before it in its statement.
-        let chain_touches = matches!(stmt, Stmt::Assert(assert_stmt)
-            if matches!(assert_stmt.test.as_ref(), Expr::BoolOp(_)))
-            && statement_touches_name(stmt, bound, source);
-        if !chain_touches {
-            for (left, right) in required_equalities(stmt) {
-                // One operand reads the error; the other must not, or the
-                // comparison can hold for any message (`str(e.value) ==
-                // str(e.value.args[0])`), as a tautology does (rule 1).
-                let pinned = |read: &Expr, other: &Expr| {
-                    reads_raised_error(read, bound, field) && !mentions_name(source, other, bound)
-                };
-                if !pins_no_value(source, left, right)
-                    && (pinned(left, right) || pinned(right, left))
-                {
-                    // The failure message observes nothing (rule 4).
-                    return Some(format!(
-                        "assert {} == {}",
-                        text_for_range(source, left.range()).trim(),
-                        text_for_range(source, right.range()).trim()
-                    ));
-                }
-            }
+        match scan_rule14_equality(stmt, bound, field, source) {
+            Rule14Scan::Found(text) => return Some(text),
+            Rule14Scan::Invalidate => return None,
+            Rule14Scan::Miss => {}
         }
         if statement_touches_name(stmt, bound, source) {
             return None;
@@ -700,24 +678,158 @@ fn bound_exception_membership(
         return None;
     };
     for stmt in after {
-        let chain_touches = matches!(stmt, Stmt::Assert(assert_stmt)
-            if matches!(assert_stmt.test.as_ref(), Expr::BoolOp(_)))
-            && statement_touches_name(stmt, bound, source);
-        if !chain_touches {
-            for (needle, container) in required_memberships(stmt) {
-                let pins = reads_raised_error(needle, bound, field)
-                    && !mentions_name(source, container, bound);
-                if pins && let Some(members) = literal_string_container(container) {
-                    let comparison = membership_comparison_text(stmt, needle, container, source);
-                    return Some((comparison, members));
-                }
-            }
+        match scan_rule14_membership(stmt, bound, field, source) {
+            Rule14Scan::Found(membership) => return Some(membership),
+            Rule14Scan::Invalidate => return None,
+            Rule14Scan::Miss => {}
         }
         if statement_touches_name(stmt, bound, source) {
             return None;
         }
     }
     None
+}
+
+enum Rule14Scan<T> {
+    Found(T),
+    /// An `and` conjunct before the pin rebinds or mutates the bound name.
+    Invalidate,
+    Miss,
+}
+
+fn flatten_and_conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    match expr {
+        Expr::BoolOp(bool_op) if bool_op.op == ast::BoolOp::And => {
+            for value in &bool_op.values {
+                flatten_and_conjuncts(value, out);
+            }
+        }
+        _ => out.push(expr),
+    }
+}
+
+fn membership_operands_expr(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    match expr {
+        Expr::Compare(compare)
+            if compare.ops.len() == 1 && matches!(compare.ops[0], ast::CmpOp::In) =>
+        {
+            Some((compare.left.as_ref(), compare.comparators.first()?))
+        }
+        Expr::Call(call)
+            if expr_full_name(call.func.as_ref())
+                .is_some_and(|name| name.rsplit('.').next() == Some("assertIn")) =>
+        {
+            compared_operands(call)
+        }
+        _ => None,
+    }
+}
+
+fn equality_operands_expr(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    match expr {
+        Expr::Compare(compare)
+            if compare.ops.len() == 1 && matches!(compare.ops[0], ast::CmpOp::Eq) =>
+        {
+            Some((compare.left.as_ref(), compare.comparators.first()?))
+        }
+        Expr::Call(call)
+            if expr_full_name(call.func.as_ref())
+                .is_some_and(|name| name.rsplit('.').next() == Some("assertEqual")) =>
+        {
+            compared_operands(call)
+        }
+        _ => None,
+    }
+}
+
+fn scan_rule14_equality(
+    stmt: &Stmt,
+    bound: &str,
+    field: &str,
+    source: &SourceText<'_>,
+) -> Rule14Scan<String> {
+    if let Stmt::Assert(assert_stmt) = stmt {
+        if let Expr::BoolOp(bool_op) = assert_stmt.test.as_ref() {
+            if bool_op.op == ast::BoolOp::And && statement_touches_name(stmt, bound, source) {
+                let mut conjuncts = Vec::new();
+                flatten_and_conjuncts(assert_stmt.test.as_ref(), &mut conjuncts);
+                for conjunct in conjuncts {
+                    if calls_into(conjunct, bound) {
+                        return Rule14Scan::Invalidate;
+                    }
+                    if let Some((left, right)) = equality_operands_expr(conjunct) {
+                        let pinned = |read: &Expr, other: &Expr| {
+                            reads_raised_error(read, bound, field)
+                                && !mentions_name(source, other, bound)
+                        };
+                        if !pins_no_value(source, left, right)
+                            && (pinned(left, right) || pinned(right, left))
+                        {
+                            return Rule14Scan::Found(format!(
+                                "assert {} == {}",
+                                text_for_range(source, left.range()).trim(),
+                                text_for_range(source, right.range()).trim()
+                            ));
+                        }
+                    }
+                }
+                return Rule14Scan::Miss;
+            }
+        }
+    }
+    for (left, right) in required_equalities(stmt) {
+        let pinned = |read: &Expr, other: &Expr| {
+            reads_raised_error(read, bound, field) && !mentions_name(source, other, bound)
+        };
+        if !pins_no_value(source, left, right) && (pinned(left, right) || pinned(right, left)) {
+            return Rule14Scan::Found(format!(
+                "assert {} == {}",
+                text_for_range(source, left.range()).trim(),
+                text_for_range(source, right.range()).trim()
+            ));
+        }
+    }
+    Rule14Scan::Miss
+}
+
+fn scan_rule14_membership(
+    stmt: &Stmt,
+    bound: &str,
+    field: &str,
+    source: &SourceText<'_>,
+) -> Rule14Scan<(String, Vec<String>)> {
+    if let Stmt::Assert(assert_stmt) = stmt {
+        if let Expr::BoolOp(bool_op) = assert_stmt.test.as_ref() {
+            if bool_op.op == ast::BoolOp::And && statement_touches_name(stmt, bound, source) {
+                let mut conjuncts = Vec::new();
+                flatten_and_conjuncts(assert_stmt.test.as_ref(), &mut conjuncts);
+                for conjunct in conjuncts {
+                    if calls_into(conjunct, bound) {
+                        return Rule14Scan::Invalidate;
+                    }
+                    if let Some((needle, container)) = membership_operands_expr(conjunct) {
+                        let pins = reads_raised_error(needle, bound, field)
+                            && !mentions_name(source, container, bound);
+                        if pins && let Some(members) = literal_string_container(container) {
+                            let comparison =
+                                membership_comparison_text(stmt, needle, container, source);
+                            return Rule14Scan::Found((comparison, members));
+                        }
+                    }
+                }
+                return Rule14Scan::Miss;
+            }
+        }
+    }
+    for (needle, container) in required_memberships(stmt) {
+        let pins =
+            reads_raised_error(needle, bound, field) && !mentions_name(source, container, bound);
+        if pins && let Some(members) = literal_string_container(container) {
+            let comparison = membership_comparison_text(stmt, needle, container, source);
+            return Rule14Scan::Found((comparison, members));
+        }
+    }
+    Rule14Scan::Miss
 }
 
 fn membership_comparison_text(
