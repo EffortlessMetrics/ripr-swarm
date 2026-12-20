@@ -9124,7 +9124,7 @@ fn indexed_method_receiver_types(
                     // The impl supplies the default to its type only in a
                     // build that compiles it: one removed in every build is
                     // no implementor, and a conditional one is not read.
-                    match indexed_factory_availability(other, index) {
+                    match indexed_factory_availability(other, index, &BTreeSet::new()) {
                         FactoryAvailability::Available => {
                             types.insert(ty);
                         }
@@ -9176,6 +9176,89 @@ enum FactoryAvailability {
     Available,
     Unavailable,
     Unknown,
+}
+
+/// The feature of an attribute that is exactly `#[cfg(feature = "name")]` or
+/// `#![cfg(feature = "name")]`. Any other predicate (`not`, `all`, `any`, a
+/// target or `test` atom) and `cfg_attr` are `None`.
+fn single_feature_gate(attr_text: &str) -> Option<String> {
+    let compact: String = attr_text.split_whitespace().collect();
+    let body = compact
+        .strip_prefix("#[cfg(")
+        .or_else(|| compact.strip_prefix("#![cfg("))?
+        .strip_suffix(")]")?;
+    let name = body.strip_prefix("feature=\"")?.strip_suffix('"')?;
+    (!name.is_empty()
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || "_-+.".contains(character)))
+    .then(|| name.to_string())
+}
+
+/// Whether the attribute is a `cfg_attr` whose applied attributes are all
+/// `doc(..)`: it documents the item and cannot remove it from a build.
+fn cfg_attr_applies_only_doc(attr_text: &str) -> bool {
+    let compact: String = attr_text.split_whitespace().collect();
+    let Some(body) = compact
+        .strip_prefix("#[cfg_attr(")
+        .and_then(|rest| rest.strip_suffix(")]"))
+    else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (offset, character) in body.char_indices() {
+        match character {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            '"' => return false,
+            ',' if depth == 0 => {
+                parts.push(&body[start..offset]);
+                start = offset + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&body[start..]);
+    let applied: Vec<&str> = parts
+        .iter()
+        .skip(1)
+        .copied()
+        .filter(|part| !part.is_empty())
+        .collect();
+    !applied.is_empty() && applied.iter().all(|part| part.starts_with("doc("))
+}
+
+/// The features the test's own enclosing scopes state as a plain
+/// `cfg(feature = "name")`: on the test function, on a module around it, or
+/// as an inner attribute of such a module or of the file. The test runs only
+/// in a build that enables each of them. Empty when the test is not in the
+/// same package as `row_file`, whose features are another namespace.
+fn test_stated_features(
+    index: &RustIndex,
+    test: &TestSummary,
+    row_file: &Path,
+) -> BTreeSet<String> {
+    let mut features = BTreeSet::new();
+    if path_is_absolute_form(&test.file)
+        || path_is_absolute_form(row_file)
+        || package_prefix(&test.file) != package_prefix(row_file)
+    {
+        return features;
+    }
+    let Ok(Some(function)) = parent_tuple_import::test_function_node(index, test) else {
+        return features;
+    };
+    for scope in function.syntax().ancestors() {
+        features.extend(
+            scope
+                .children()
+                .filter_map(ast::Attr::cast)
+                .filter_map(|attr| single_feature_gate(&attr.syntax().text().to_string())),
+        );
+    }
+    features
 }
 
 /// The parsed function item behind an indexed method fact, located by the
@@ -9237,6 +9320,7 @@ fn indexed_factory_receiver_mode(
 fn indexed_factory_availability(
     function: &FunctionSummary,
     index: &RustIndex,
+    stated_features: &BTreeSet<String>,
 ) -> FactoryAvailability {
     let Some(node) = indexed_function_node(function, index) else {
         return FactoryAvailability::Unknown;
@@ -9254,6 +9338,11 @@ fn indexed_factory_availability(
             ) {
                 (Some(false), Some(false)) => return FactoryAvailability::Unavailable,
                 (Some(true), Some(true)) => {}
+                // The calling test is compiled only under this same feature,
+                // so every build that runs it compiles the row too.
+                _ if single_feature_gate(&text)
+                    .is_some_and(|feature| stated_features.contains(&feature)) => {}
+                _ if cfg_attr_applies_only_doc(&text) => {}
                 _ => unknown = true,
             }
         }
@@ -9335,7 +9424,8 @@ fn method_return_initializer_names_type(
         if !function.item.has_self_param {
             continue;
         }
-        match indexed_factory_availability(function, context.index) {
+        let stated = test_stated_features(context.index, context.test, &function.file);
+        match indexed_factory_availability(function, context.index, &stated) {
             FactoryAvailability::Available => {}
             FactoryAvailability::Unavailable => continue,
             FactoryAvailability::Unknown => return false,
@@ -9539,9 +9629,11 @@ fn method_return_initializer_names_type(
 /// unestablished. So does any other binding of the trait's name in a scope
 /// that is read: a declared item of that name, or a `use` whose bound name
 /// (its `as` name, else its last segment) is the name and which did not
-/// resolve to the trait. A `use` in a nested block, a path into another file
-/// or crate, a re-export and any other glob are not read; a second glob
-/// beside `use super::*;` refuses the pass to the parent.
+/// resolve to the trait. A `use` in a nested block, a path into another
+/// crate and any other glob are not read; a second glob beside
+/// `use super::*;` refuses the pass to the parent. One path leaves the test's
+/// file: an integration test of the root package that names its own library
+/// by crate name is read through [`OwnLibrary::path_names_trait`].
 fn factory_trait_in_scope(index: &RustIndex, test: &TestSummary, trait_leaf: &str) -> bool {
     if file_imports_name_from_external_crate(index, &test.file, trait_leaf) {
         return false;
@@ -9552,10 +9644,18 @@ fn factory_trait_in_scope(index: &RustIndex, test: &TestSummary, trait_leaf: &st
     let Some(home) = enclosing_item_container(function.syntax()) else {
         return false;
     };
+    // An integration test of the root package names that package's library
+    // by its crate name; a path through it is read from the library root.
+    let own = index
+        .root_library_name
+        .as_deref()
+        .filter(|krate| root_library_name_is_unshadowed(index, test, krate))
+        .map(|krate| OwnLibrary { index, krate });
+    let own = own.as_ref();
     // A `use` among the function's top-level statements covers the whole
     // body; one in a nested block covers only that block.
     if let Some(statements) = function.body().and_then(|body| body.stmt_list()) {
-        match trait_scope_reading(statements.syntax(), &home, &test.file, trait_leaf) {
+        match trait_scope_reading(statements.syntax(), &home, &test.file, trait_leaf, own) {
             TraitScope::Established => return true,
             TraitScope::Refused => return false,
             TraitScope::Open { .. } => {}
@@ -9563,7 +9663,7 @@ fn factory_trait_in_scope(index: &RustIndex, test: &TestSummary, trait_leaf: &st
     }
     let mut scope = Some(home);
     while let Some(node) = scope {
-        match trait_scope_reading(&node, &node, &test.file, trait_leaf) {
+        match trait_scope_reading(&node, &node, &test.file, trait_leaf, own) {
             TraitScope::Established => return true,
             TraitScope::Refused | TraitScope::Open { parent_glob: false } => return false,
             TraitScope::Open { parent_glob: true } => scope = parent_item_container(&node),
@@ -9608,6 +9708,7 @@ fn trait_scope_reading(
     container: &SyntaxNode,
     file: &Path,
     trait_leaf: &str,
+    own: Option<&OwnLibrary<'_>>,
 ) -> TraitScope {
     let is_leaf = |text: &str| text.trim_start_matches("r#") == trait_leaf.trim_start_matches("r#");
     let mut established = false;
@@ -9664,8 +9765,9 @@ fn trait_scope_reading(
                 continue;
             };
             let names_trait = is_leaf(last)
-                && resolve_inline_module_path(container, modules, file)
-                    .is_some_and(|target| container_declares_ungated_trait(&target, trait_leaf));
+                && (resolve_inline_module_path(container, modules, file)
+                    .is_some_and(|target| container_declares_ungated_trait(&target, trait_leaf))
+                    || own.is_some_and(|own| own.path_names_trait(modules, trait_leaf)));
             // `as _` binds no name; any other rename binds its own.
             let bound = match tree.rename() {
                 Some(rename) => rename.name().map(|name| name.text().to_string()),
@@ -9690,6 +9792,192 @@ fn trait_scope_reading(
     } else {
         TraitScope::Open { parent_glob }
     }
+}
+
+/// The root package's library, as an integration test of that package names
+/// it: `krate` is its crate name, established unshadowed in the test file.
+struct OwnLibrary<'a> {
+    index: &'a RustIndex,
+    krate: &'a str,
+}
+
+impl OwnLibrary<'_> {
+    /// Whether `krate::modules..::trait_leaf` names a trait the library
+    /// declares, or re-exports with a plain `pub use`, under no `cfg`.
+    fn path_names_trait(&self, modules: &[String], trait_leaf: &str) -> bool {
+        let Some((first, rest)) = modules.split_first() else {
+            return false;
+        };
+        first.trim_start_matches("r#") == self.krate
+            && library_root(self.index).is_some_and(|(file, root)| {
+                library_path_names_trait(self.index, file, root, rest, trait_leaf, 0)
+            })
+    }
+}
+
+/// The root package's library root file and its syntax root.
+fn library_root(index: &RustIndex) -> Option<(std::path::PathBuf, SyntaxNode)> {
+    let file = Path::new("src/lib.rs");
+    let tree = index.source_syntax.get(index, file)?.tree()?;
+    Some((file.to_path_buf(), tree.syntax().clone()))
+}
+
+/// How many `pub use` hops [`library_path_names_trait`] follows.
+const LIBRARY_REEXPORT_HOPS: usize = 4;
+
+/// Whether `modules..::trait_leaf`, read from the item list `container` of
+/// library file `file`, names a trait. Each module is an inline `mod` or a
+/// `mod name;` of a file's top level whose one module file is indexed, under
+/// no `cfg` and no `path` attribute. The last item list must declare the
+/// trait under no `cfg`, or bind the name exactly once, by an ungated plain
+/// `pub use` that keeps the name, whose own path is read the same way.
+/// Anything else is `false`: a glob, a rename, another item of the name, a
+/// restricted visibility, `super`, an unindexed module file.
+fn library_path_names_trait(
+    index: &RustIndex,
+    file: std::path::PathBuf,
+    container: SyntaxNode,
+    modules: &[String],
+    trait_leaf: &str,
+    hops: usize,
+) -> bool {
+    let (mut file, mut container) = (file, container);
+    for segment in modules {
+        let Some(next) = library_child_module(index, &file, &container, segment) else {
+            return false;
+        };
+        (file, container) = next;
+    }
+    if container_declares_ungated_trait(&container, trait_leaf) {
+        return true;
+    }
+    let is_leaf = |text: &str| text.trim_start_matches("r#") == trait_leaf.trim_start_matches("r#");
+    let mut reexport: Option<Vec<String>> = None;
+    for child in container.children() {
+        let Some(item) = ast::Use::cast(child.clone()) else {
+            if child
+                .children()
+                .find_map(ast::Name::cast)
+                .is_some_and(|name| is_leaf(name.text()))
+            {
+                return false;
+            }
+            continue;
+        };
+        for tree in item
+            .syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .filter(|tree| tree.use_tree_list().is_none() && tree.star_token().is_none())
+        {
+            let Some(segments) = use_tree_segments(&tree) else {
+                return false;
+            };
+            let Some(last) = segments.last() else {
+                continue;
+            };
+            let bound = match tree.rename() {
+                Some(rename) => rename.name().map(|name| name.text().to_string()),
+                None => Some(last.clone()),
+            };
+            if !bound.as_deref().is_some_and(is_leaf) {
+                continue;
+            }
+            let plain_pub = ast::HasVisibility::visibility(&item)
+                .is_some_and(|visibility| visibility.syntax().text() == "pub");
+            if tree.rename().is_some()
+                || !plain_pub
+                || has_cfg_attribute(&child)
+                || reexport.is_some()
+            {
+                return false;
+            }
+            reexport = Some(segments);
+        }
+    }
+    let Some(segments) = reexport else {
+        return false;
+    };
+    let Some((_, path)) = segments.split_last() else {
+        return false;
+    };
+    if hops >= LIBRARY_REEXPORT_HOPS {
+        return false;
+    }
+    match path.split_first() {
+        None => false,
+        Some((first, rest)) if first == "crate" => {
+            library_root(index).is_some_and(|(file, root)| {
+                library_path_names_trait(index, file, root, rest, trait_leaf, hops + 1)
+            })
+        }
+        Some((first, _)) if first == "super" => false,
+        Some((first, rest)) if first == "self" => {
+            library_path_names_trait(index, file, container, rest, trait_leaf, hops + 1)
+        }
+        Some(_) => library_path_names_trait(index, file, container, path, trait_leaf, hops + 1),
+    }
+}
+
+/// The item list of the module `segment` declared directly in `container`
+/// of library file `file`, with the file that holds it.
+fn library_child_module(
+    index: &RustIndex,
+    file: &Path,
+    container: &SyntaxNode,
+    segment: &str,
+) -> Option<(std::path::PathBuf, SyntaxNode)> {
+    let mut named = container
+        .children()
+        .filter_map(ast::Module::cast)
+        .filter(|module| {
+            module.name().is_some_and(|name| {
+                name.text().trim_start_matches("r#") == segment.trim_start_matches("r#")
+            })
+        });
+    let (Some(module), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    // Any attribute that can remove or remap the module is not followed.
+    if ast::HasAttrs::attrs(&module).any(|attr| {
+        let text: String = attr
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        text.starts_with("#[cfg") || text.contains("path")
+    }) {
+        return None;
+    }
+    if let Some(items) = module.item_list() {
+        return Some((file.to_path_buf(), items.syntax().clone()));
+    }
+    // `mod name;` is read only at a file's top level, where the module file
+    // sits beside a root or `mod.rs`, or under the file's own stem.
+    if !ast::SourceFile::can_cast(container.kind()) {
+        return None;
+    }
+    let parent = file.parent()?;
+    let stem = file.file_stem()?.to_str()?;
+    let directory = if matches!(stem, "lib" | "main" | "mod") {
+        parent.to_path_buf()
+    } else {
+        parent.join(stem)
+    };
+    let name = segment.trim_start_matches("r#");
+    let candidates = [
+        directory.join(format!("{name}.rs")),
+        directory.join(name).join("mod.rs"),
+    ];
+    let mut indexed = candidates
+        .into_iter()
+        .filter(|candidate| index.files().get(candidate).is_some());
+    let (Some(module_file), None) = (indexed.next(), indexed.next()) else {
+        return None;
+    };
+    let tree = index.source_syntax.get(index, &module_file)?.tree()?;
+    Some((module_file, tree.syntax().clone()))
 }
 
 /// The item list or source file that holds `node`.

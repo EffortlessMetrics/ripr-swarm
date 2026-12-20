@@ -41,6 +41,22 @@ fn parsed_source(source: &str) -> Result<RustIndex, String> {
     Ok(index)
 }
 
+/// An index over several files of the root package, whose library is
+/// named `krate`: the shape an integration test under `tests/` sees.
+fn parsed_package(files: &[(&str, &str)], krate: &str) -> Result<RustIndex, String> {
+    let mut index = RustIndex::default();
+    for (path, source) in files {
+        let path = Path::new(path);
+        let facts = RaRustSyntaxAdapter.summarize_file(path, source)?;
+        index.extend_tests(facts.tests.iter().cloned());
+        index.extend_functions(facts.functions.iter().cloned());
+        index.insert_file_only(PathBuf::from(path), facts);
+    }
+    index.package_names.insert(krate.to_string());
+    index.root_library_name = Some(krate.to_string());
+    Ok(index)
+}
+
 /// Whether `ripr check`'s owner-call relation credits the one test as a
 /// direct call of the one function whose symbol id ends in `owner_suffix`.
 fn direct(production: &str, owner_suffix: &str, test_body: &str) -> Result<bool, String> {
@@ -1441,4 +1457,222 @@ fn the_primitive_inherent_method_list_is_sorted() {
     assert!(!super::a_primitive_inherent_method_names_the_method(
         "shout"
     ));
+}
+
+/// The body every integration-shaped row below runs.
+const STORE_BODY: &str =
+    "let mut buf = BytesMut::new(); let mut w = buf.writer(); w.store_all(b\"hi\");";
+
+/// `tests/test_writer.rs` of the package: `header` then one test.
+fn integration_test(header: &str) -> String {
+    format!("{header}\n#[test]\nfn t() {{ {STORE_BODY} }}\n")
+}
+
+/// Repair-required review on #19557 (real `bytes` replay): the acceptance
+/// test is an integration test that imports the factory's trait through
+/// the library's own crate name, `use bytes::{BufMut, BytesMut};`. The
+/// import is read from the library root: the trait declared there, in a
+/// module, or re-exported by a plain `pub use`, across module files. Each
+/// credited row has a withheld twin.
+#[test]
+fn an_integration_test_imports_the_factory_trait_through_its_own_crate() -> Result<(), String> {
+    let lib = concrete_store_all_fixture();
+    let credited = |files: &[(&str, &str)]| -> Result<bool, String> {
+        direct_in(&parsed_package(files, "bytes")?, CONCRETE_STORE_OWNER)
+    };
+    let imported = integration_test("use bytes::{BufMut, BytesMut, StoreAll};");
+    assert!(credited(&[
+        ("src/lib.rs", &lib),
+        ("tests/test_writer.rs", &imported)
+    ])?);
+    // No import, another crate's namesake, and a module child of the test
+    // crate (whose paths this read does not follow) stay withheld.
+    for header in [
+        "use bytes::{BytesMut, StoreAll};",
+        "use other::BufMut;\nuse bytes::{BytesMut, StoreAll};",
+    ] {
+        assert!(
+            !credited(&[
+                ("src/lib.rs", &lib),
+                ("tests/test_writer.rs", &integration_test(header))
+            ])?,
+            "{header}"
+        );
+    }
+    assert!(!credited(&[
+        ("src/lib.rs", &lib),
+        ("tests/suite/writer.rs", &imported)
+    ])?);
+    // The library is not named `bytes` here, so the path names another crate.
+    assert!(!direct_in(
+        &parsed_package(
+            &[("src/lib.rs", &lib), ("tests/test_writer.rs", &imported)],
+            "octets"
+        )?,
+        CONCRETE_STORE_OWNER
+    )?);
+
+    // The trait and its impl in an out-of-line module, re-exported at the
+    // root as the real crate does.
+    let trait_decl = "pub trait BufMut {\nfn advance_mut(&mut self, cnt: usize);\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n}\n";
+    let bufmut_impl = "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n";
+    let moved = lib.replacen(trait_decl, "", 1).replacen(bufmut_impl, "", 1);
+    assert_eq!(
+        moved.len() + trait_decl.len() + bufmut_impl.len(),
+        lib.len()
+    );
+    let by_path = moved.replace("BufMut", "buf::BufMut");
+    let module = format!("use super::{{BytesMut, Writer}};\n{trait_decl}{bufmut_impl}");
+    let through_module =
+        integration_test("use bytes::buf::BufMut;\nuse bytes::{BytesMut, StoreAll};");
+    for (reexport, by_root_name, by_module_path) in [
+        ("pub use crate::buf::BufMut;", true, true),
+        ("pub use self::buf::BufMut;", true, true),
+        ("pub use buf::BufMut;", true, true),
+        ("", false, true),
+        // Not a plain public re-export of the name, or not unconditional.
+        ("pub(crate) use crate::buf::BufMut;", false, true),
+        ("use crate::buf::BufMut;", false, true),
+        (
+            "#[cfg(feature = \"buf\")]\npub use crate::buf::BufMut;",
+            false,
+            true,
+        ),
+        ("pub use crate::buf::*;", false, true),
+        ("pub use crate::buf::BufMut as Other;", false, true),
+        (
+            "pub use crate::buf::BufMut;\npub struct BufMut;",
+            false,
+            true,
+        ),
+    ] {
+        let root = format!("pub mod buf;\n{reexport}\n{by_path}");
+        for module_file in ["src/buf.rs", "src/buf/mod.rs"] {
+            let files = [
+                ("src/lib.rs", root.as_str()),
+                (module_file, module.as_str()),
+            ];
+            let with = |test: &str| {
+                let mut all = files.to_vec();
+                all.push(("tests/test_writer.rs", test));
+                credited(&all)
+            };
+            assert_eq!(with(&imported)?, by_root_name, "{reexport} {module_file}");
+            assert_eq!(
+                with(&through_module)?,
+                by_module_path,
+                "{reexport} {module_file}"
+            );
+        }
+    }
+    // A module the library gates, remaps or does not hold is not followed,
+    // and neither is a same-named item that is not the trait.
+    for declaration in [
+        "#[cfg(feature = \"buf\")]\npub mod buf;",
+        "#[path = \"buf.rs\"]\npub mod buf;",
+    ] {
+        let root = format!("{declaration}\npub use crate::buf::BufMut;\n{by_path}");
+        for test in [&imported, &through_module] {
+            assert!(
+                !credited(&[
+                    ("src/lib.rs", &root),
+                    ("src/buf.rs", &module),
+                    ("tests/test_writer.rs", test)
+                ])?,
+                "{declaration}"
+            );
+        }
+    }
+    let root = format!("pub mod buf;\npub use crate::buf::BufMut;\n{by_path}");
+    assert!(!credited(&[
+        ("src/lib.rs", &root),
+        ("tests/test_writer.rs", &imported)
+    ])?);
+    let namesake = format!("{lib}pub mod other {{\n    pub struct BufMut;\n}}\n");
+    assert!(!credited(&[
+        ("src/lib.rs", &namesake),
+        (
+            "tests/test_writer.rs",
+            &integration_test("use bytes::other::BufMut;\nuse bytes::{BytesMut, StoreAll};")
+        )
+    ])?);
+    Ok(())
+}
+
+/// Repair-required review on #19557: the real factory is
+/// `#[cfg(feature = "std")] fn writer` and its test file is
+/// `#![cfg(feature = "std")]`. A test that states the same single feature
+/// runs only in builds that compile the factory. Any other pairing keeps
+/// the feature unknown and the reading withheld.
+#[test]
+fn a_feature_gated_factory_is_read_by_a_test_under_the_same_feature() -> Result<(), String> {
+    let lib = concrete_store_all_fixture();
+    let factory = "fn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }";
+    let gated = |gate: &str| {
+        let gated = lib.replacen(factory, &format!("{gate}\n{factory}"), 1);
+        assert_ne!(gated, lib);
+        gated
+    };
+    let credited = |lib: &str, header: &str| -> Result<bool, String> {
+        direct_in(
+            &parsed_package(
+                &[
+                    ("src/lib.rs", lib),
+                    (
+                        "tests/test_writer.rs",
+                        &integration_test(&format!(
+                            "{header}\nuse bytes::{{BufMut, BytesMut, StoreAll}};"
+                        )),
+                    ),
+                ],
+                "bytes",
+            )?,
+            CONCRETE_STORE_OWNER,
+        )
+    };
+    let std_gate = "#[cfg(feature = \"std\")]";
+    let doc_gate = "#[cfg(feature = \"std\")]\n#[cfg_attr(docsrs, doc(cfg(feature = \"std\")))]";
+    for gate in [std_gate, doc_gate] {
+        assert!(
+            credited(&gated(gate), "#![cfg(feature = \"std\")]")?,
+            "{gate}"
+        );
+        // The test states no feature, or another one.
+        assert!(!credited(&gated(gate), "")?, "{gate}");
+        assert!(
+            !credited(&gated(gate), "#![cfg(feature = \"alloc\")]")?,
+            "{gate}"
+        );
+        assert!(
+            !credited(&gated(gate), "#![cfg(not(feature = \"std\"))]")?,
+            "{gate}"
+        );
+    }
+    // Only a single positive feature pairs; identical text of any other
+    // predicate does not, and a `cfg_attr` that can apply a `cfg` never does.
+    for (gate, header) in [
+        (
+            "#[cfg(not(feature = \"std\"))]",
+            "#![cfg(not(feature = \"std\"))]",
+        ),
+        (
+            "#[cfg(all(feature = \"std\", unix))]",
+            "#![cfg(all(feature = \"std\", unix))]",
+        ),
+        ("#[cfg(any())]", "#![cfg(feature = \"std\")]"),
+        (
+            "#[cfg(feature = \"std\")]\n#[cfg_attr(docsrs, cfg(any()))]",
+            "#![cfg(feature = \"std\")]",
+        ),
+        (
+            "#[cfg_attr(feature = \"std\", cfg(feature = \"std\"))]",
+            "#![cfg(feature = \"std\")]",
+        ),
+    ] {
+        assert!(!credited(&gated(gate), header)?, "{gate}");
+    }
+    // Ungated, the header changes nothing.
+    assert!(credited(&lib, "#![cfg(feature = \"std\")]")?);
+    assert!(credited(&lib, "")?);
+    Ok(())
 }
