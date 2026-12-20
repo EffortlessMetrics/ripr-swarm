@@ -13,6 +13,7 @@ use crate::analysis::syntax::loop_accumulator::{
 pub(in crate::analysis::classify) struct LoopRangeBoundPin<'a> {
     pub changed_line: usize,
     pub owner_body: &'a str,
+    pub old_owner_body: &'a str,
     pub bound: &'a LoopRangeBound,
     pub expected: &'a str,
     pub old_line: &'a str,
@@ -41,11 +42,11 @@ pub(in crate::analysis::classify) fn pinned_run_discriminates(
     let Some(argument) = integer_literal_value(argument) else {
         return false;
     };
-    if integer_literal_value(pin.expected.trim()).is_none() {
+    let Some(expected) = integer_literal_value(pin.expected.trim()) else {
         return false;
-    }
+    };
     let Some(old) = fold_range_line_for_argument(
-        pin.owner_body,
+        pin.old_owner_body,
         pin.changed_line,
         pin.old_line,
         pin.bound,
@@ -63,5 +64,13 @@ pub(in crate::analysis::classify) fn pinned_run_discriminates(
         return false;
     };
     let _ = test;
-    old.trip_count != new.trip_count && old.fold != new.fold
+    if old.trip_count == new.trip_count || old.fold == new.fold {
+        return false;
+    }
+    let matches_old = expected == old.fold;
+    let matches_new = expected == new.fold;
+    matches_old != matches_new
 }
+
+#[cfg(test)]
+mod tests;

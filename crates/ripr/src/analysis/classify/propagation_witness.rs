@@ -1124,7 +1124,17 @@ fn range_bound_reaches_returned_local(probe: &Probe, sink: &FlowSinkFact) -> boo
     {
         return false;
     }
-    normalize_semantic_text(&probe.expression).contains("..")
+    if !crate::analysis::syntax::loop_accumulator::is_loop_header_range_probe_expression(
+        &probe.expression,
+    ) {
+        return false;
+    }
+    // SPEC-0370 flow names the accumulator local, not the range text or a call.
+    let sink_text = normalize_semantic_text(&sink.text);
+    !sink_text.is_empty()
+        && sink_text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 fn accumulates_into_returned_local(probe: &Probe, sink: &FlowSinkFact) -> bool {

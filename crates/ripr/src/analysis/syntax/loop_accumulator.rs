@@ -587,11 +587,18 @@ fn declares_zero(let_stmt: &ast::LetStmt, local: &str) -> bool {
 /// RIPR-SPEC-0370: a `for i in 1..n { acc += i; }` accumulator whose iterable
 /// is a range with literal or single-use parameter bounds.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RangeBoundUpdate {
+    LoopVariable,
+    Constant(i128),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoopRangeBound {
     pub(crate) local: String,
     pub(crate) walked_position: usize,
     pub(crate) subtracts: bool,
     pub(crate) parameter: String,
+    pub(crate) update: RangeBoundUpdate,
 }
 
 /// Folded range walk for one pinned argument.
@@ -613,6 +620,10 @@ pub(crate) fn integer_literal_value(text: &str) -> Option<i128> {
         Some(rest) => (true, rest),
         None => (false, text),
     };
+    let first = text.chars().next()?;
+    if !first.is_ascii_digit() {
+        return None;
+    }
     let compact: String = text.chars().filter(|ch| *ch != '_').collect();
     if compact.starts_with("0x")
         || compact.starts_with("0b")
@@ -720,6 +731,16 @@ pub(crate) fn loop_range_bound(
         return None;
     };
     let loop_variable = loop_variable(for_expr)?;
+    let update_kind = if path_ident(&term).as_deref() == Some(loop_variable.as_str()) {
+        RangeBoundUpdate::LoopVariable
+    } else if let ast::Expr::Literal(literal) = &term
+        && matches!(literal.kind(), ast::LiteralKind::IntNumber(_))
+        && let Some(value) = integer_literal_value(&literal.syntax().text().to_string())
+    {
+        RangeBoundUpdate::Constant(value)
+    } else {
+        return None;
+    };
     if !is_plain_term(&term, &loop_variable) {
         return None;
     }
@@ -771,7 +792,51 @@ pub(crate) fn loop_range_bound(
         walked_position: position,
         subtracts,
         parameter,
+        update: update_kind,
     })
+}
+
+/// Whether the diff changes only the `for` header line between `old_body` and
+/// `new_body` at `changed_line`, with the expected old and new header text.
+pub(crate) fn loop_range_header_is_sole_owner_change(
+    new_body: &str,
+    old_body: Option<&str>,
+    owner_start_line: usize,
+    changed_line: usize,
+    old_header_line: &str,
+    new_header_line: &str,
+    owner_file_changed_lines: Option<&[usize]>,
+) -> bool {
+    let header_line = owner_start_line + changed_line;
+    if let Some(changed) = owner_file_changed_lines {
+        let unique: std::collections::BTreeSet<usize> = changed.iter().copied().collect();
+        if unique.len() != 1 || unique.iter().next().copied() != Some(header_line) {
+            return false;
+        }
+    }
+    let Some(old_body) = old_body else {
+        return owner_file_changed_lines.is_some_and(|changed| {
+            let unique: std::collections::BTreeSet<usize> = changed.iter().copied().collect();
+            unique.len() == 1 && unique.iter().next().copied() == Some(header_line)
+        });
+    };
+    let new_lines: Vec<&str> = new_body.lines().collect();
+    let old_lines: Vec<&str> = old_body.lines().collect();
+    if new_lines.len() != old_lines.len() {
+        return false;
+    }
+    new_lines
+        .iter()
+        .zip(old_lines.iter())
+        .enumerate()
+        .all(|(index, (new_line, old_line))| {
+            if index == changed_line {
+                new_line.trim() == new_header_line.trim()
+                    && old_line.trim() == old_header_line.trim()
+            } else {
+                new_line == old_line
+            }
+        })
 }
 
 /// Folds the `for` range on `changed_line` after substituting `for_line` into
@@ -816,7 +881,15 @@ fn fold_range_expr(
     let inclusive = matches!(range.op_kind()?, ast::RangeOp::Inclusive);
     let start = bound_endpoint(range.start(), &bound.parameter, argument)?;
     let end = bound_endpoint(range.end(), &bound.parameter, argument)?;
-    let (trip_count, sum) = arithmetic_range_sum(start, end, inclusive)?;
+    let (trip_count, sum) = match bound.update {
+        RangeBoundUpdate::LoopVariable => arithmetic_range_sum(start, end, inclusive)?,
+        RangeBoundUpdate::Constant(literal) => {
+            let trip_count = arithmetic_range_sum(start, end, inclusive)?.0;
+            let trip_i128 = i128::try_from(trip_count).ok()?;
+            let fold = literal.checked_mul(trip_i128)?;
+            (trip_count, fold)
+        }
+    };
     let fold = if bound.subtracts {
         sum.checked_neg()?
     } else {

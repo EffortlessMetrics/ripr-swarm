@@ -228,6 +228,33 @@ fn integer_literal_value_rejects_computed_or_non_decimal_tokens() {
 }
 
 #[test]
+fn integer_literal_value_rejects_identifier_like__4() {
+    assert!(integer_literal_value("_4").is_none());
+    assert!(integer_literal_value("n").is_none());
+    assert_eq!(integer_literal_value("0_4"), Some(4));
+}
+
+#[test]
+fn range_fold_constant_add_zero_accumulates_no_indices() {
+    let body = "fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 0..n {
+        acc += 0;
+    }
+    acc
+}\n";
+    let bound = loop_range_bound_at(body, 2).expect("constant-update range shape");
+    assert!(matches!(
+        bound.update,
+        crate::analysis::syntax::loop_accumulator::RangeBoundUpdate::Constant(0)
+    ));
+    let fold =
+        fold_range_line_for_argument(body, 2, "    for i in 0..n {", &bound, 5).expect("fold");
+    assert_eq!(fold.trip_count, 5);
+    assert_eq!(fold.fold, 0);
+}
+
+#[test]
 fn loop_header_range_probe_expression_matches_only_range_iterables() {
     assert!(is_loop_header_range_probe_expression("0..n"));
     assert!(is_loop_header_range_probe_expression("1..=n"));

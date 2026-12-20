@@ -210,3 +210,62 @@ index 1111111..2222222 100644
     );
     Ok(())
 }
+
+#[test]
+fn producer_does_not_credit_wrong_expected_on_both_folds() -> Result<(), String> {
+    none_exposed(&header_findings("assert_eq!(sum_to(5), 99);")?);
+    Ok(())
+}
+
+#[test]
+fn producer_does_not_credit_numeric_looking_binding_expectation() -> Result<(), String> {
+    none_exposed(&header_findings("assert_eq!(sum_to(5), _4);")?);
+    Ok(())
+}
+
+#[test]
+fn producer_declines_when_range_and_body_change_together() -> Result<(), String> {
+    let lib = "pub fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 1..n {
+        acc += i;
+    }
+    acc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pinned() { assert_eq!(sum_to(5), 15); }
+}
+";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,2 +3,2 @@
+-    for i in 1..=n {
+-        acc += i;
++    for i in 1..n {
++        acc += 0;
+";
+    let repo = TempRepo::create(lib, diff)?;
+    let output = check_workspace(CheckInput {
+        root: repo.root.clone(),
+        base: None,
+        diff_file: Some(repo.root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let findings: Vec<_> = output
+        .findings
+        .iter()
+        .filter(|f| f.probe.location.line == HEADER_LINE)
+        .cloned()
+        .collect();
+    none_exposed(&findings);
+    Ok(())
+}
