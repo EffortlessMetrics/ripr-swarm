@@ -542,6 +542,90 @@ fn method_is_closed(function: &ast::Fn, masked: &str) -> bool {
     method_body_is_closed(text, &parameters)
 }
 
+/// #19948: whether a sibling-module rival's method body is the closed
+/// non-forwarding form that may withhold credit for #19641. A body that calls
+/// through `super::`, `crate::`, a helper, closure or any other identifier
+/// outside parameters and keywords stands down, as do non-inert `cfg`
+/// attributes on the rival `impl` or function.
+pub(super) fn production_rival_method_withholds_credit(
+    index: &RustIndex,
+    rival: &FunctionSummary,
+) -> bool {
+    if !indexed_attrs_are_inert(&rival.attrs) || !indexed_attrs_are_inert(&rival.impl_attrs) {
+        return false;
+    }
+    let Some(file) = index.files().get(&rival.file) else {
+        return false;
+    };
+    let source: &str = &file.source;
+    let Some(snapshot) = index.source_syntax.get(index, &rival.file) else {
+        return false;
+    };
+    let masked = snapshot.masked_source(|| mask_comments_and_strings(source));
+    let Some(tree) = snapshot.tree() else {
+        return false;
+    };
+    let rival_name = rival.name.trim_start_matches("r#");
+    let line_range = rival.start_line..=rival.end_line;
+    let Some(function) = function_in_span(&tree, &line_range, rival_name, |offset| {
+        snapshot.line(offset)
+    }) else {
+        return false;
+    };
+    let Some(impl_block) = function.syntax().ancestors().find_map(ast::Impl::cast) else {
+        return false;
+    };
+    if impl_block.trait_().is_some() || impl_block.self_ty().is_none() {
+        return false;
+    }
+    let impl_node = impl_block.syntax();
+    if !(attributes_are_inert(impl_node) && enclosing_items_are_inert(impl_node)) {
+        return false;
+    }
+    method_is_closed(&function, masked)
+}
+
+fn indexed_attrs_are_inert(attrs: &[String]) -> bool {
+    attrs.iter().all(|line| attribute_line_is_inert(line))
+}
+
+fn attribute_line_is_inert(line: &str) -> bool {
+    let compact: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
+    if compact.is_empty() {
+        return true;
+    }
+    if compact.starts_with("#![") {
+        return false;
+    }
+    let Some(rest) = compact.strip_prefix("#[") else {
+        return true;
+    };
+    let Some(end) = rest.find(']') else {
+        return false;
+    };
+    let head = &rest[..end];
+    let name = head.split(['(', '=']).next().unwrap_or(head);
+    INERT_ATTRIBUTES.contains(&name)
+}
+
+fn function_in_span(
+    tree: &ast::SourceFile,
+    lines: &std::ops::RangeInclusive<usize>,
+    name: &str,
+    line_at: impl Fn(TextSize) -> usize,
+) -> Option<ast::Fn> {
+    tree.syntax().descendants().find_map(|node| {
+        let function = ast::Fn::cast(node)?;
+        let token = function.fn_token()?;
+        let line = line_at(token.text_range().start());
+        let matches_line = lines.contains(&line);
+        let matches_name = function
+            .name()
+            .is_some_and(|found| found.text().trim_start_matches("r#") == name);
+        (matches_line && matches_name).then_some(function)
+    })
+}
+
 /// The closed method body text (comments and strings masked, braces included).
 fn method_body_is_closed(body: &str, parameters: &BTreeSet<String>) -> bool {
     const KEYWORDS: [&str; 6] = ["if", "else", "match", "true", "false", "return"];

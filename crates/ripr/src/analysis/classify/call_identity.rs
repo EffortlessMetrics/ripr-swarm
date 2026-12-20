@@ -4469,14 +4469,9 @@ fn site_calls_owner(
                     let module = &segments[..segments.len() - 1];
                     !rival
                         || (!module.is_empty()
-                            && module_path_of(owner, true).is_some_and(|path| {
-                                anchored_rest(index, owner, test, module).is_some_and(|rest| {
-                                    rest == &path[..]
-                                        || module_reexports_self_type(
-                                            index, owner, &path, rest, self_type,
-                                        )
-                                })
-                            }))
+                            && anchored_type_path_reaches_owner(
+                                index, owner, test, module, self_type,
+                            ))
                 }
                 _ => false,
             }
@@ -4485,14 +4480,82 @@ fn site_calls_owner(
     }
 }
 
-/// #19641: whether every call of the owner's name in `test` is spelled
+/// Indexed same-type rivals in other modules of the owner's crate (#19641).
+fn sibling_module_rivals<'a>(
+    index: &'a RustIndex,
+    owner: &'a FunctionSummary,
+    self_type: &str,
+    owner_path: &[String],
+) -> Option<Vec<(&'a FunctionSummary, Vec<String>)>> {
+    if package_remaps_owner_module_paths(index, owner) {
+        return None;
+    }
+    let owner_package = package_key_in(index, &owner.file);
+    let layout = CrateLayout::new(index, owner_package.as_deref());
+    let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
+        return None;
+    };
+    Some(
+        index
+            .functions()
+            .iter()
+            .filter(|other| {
+                other.name == owner.name
+                    && other.id != owner.id
+                    && matches!(&other.impl_context,
+                        FunctionImplContext::Impl { self_type: own } if own == self_type)
+                    && package_key_in(index, &other.file) == owner_package
+                    && matches!(layout.classify(index, &other.file),
+                        CrateClass::Crate(other_crate) if other_crate == owner_crate)
+            })
+            .filter_map(|other| {
+                module_path_of(other, true)
+                    .and_then(|path| (path != owner_path).then_some((other, path)))
+            })
+            .collect(),
+    )
+}
+
+/// Whether `module::SelfType::name(..)` spelled in `test` reaches the owner:
+/// the owner's own module, a re-export of its type, or a forwarding sibling
+/// rival (#19763, #19948).
+fn anchored_type_path_reaches_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    module: &[String],
+    self_type: &str,
+) -> bool {
+    let Some(owner_path) = module_path_of(owner, true) else {
+        return false;
+    };
+    let Some(rest) = anchored_rest(index, owner, test, module) else {
+        return false;
+    };
+    if *rest == owner_path[..] {
+        return true;
+    }
+    if module_reexports_self_type(index, owner, &owner_path, rest, self_type) {
+        return true;
+    }
+    sibling_module_rivals(index, owner, self_type, &owner_path).is_some_and(|rivals| {
+        rivals.iter().any(|(rival, path)| {
+            path[..] == *rest
+                && !test_file_type::production_rival_method_withholds_credit(index, rival)
+        })
+    })
+}
+
+/// #19641 / #19948: whether every call of the owner's name in `test` is spelled
 /// `path::Type::name(..)` with a module path that settles on another impl of
 /// the same type name and method (`demo::b::C::check` beside an owner
-/// `a::C::check`). Such a test never runs the owner. Only a path that
-/// resolves to the module of a rival in the owner's own crate counts, so a
-/// re-export, an unreadable or unanchored path, a package with a `#[path]`
-/// remap, a bare `C::check`, a method call or any other spelling keeps the
-/// relation.
+/// `a::C::check`) whose method is a closed non-forwarding body with no `cfg`
+/// on the rival `impl` or function. Such a test never runs the owner. A
+/// sibling method that forwards to the owner, or any other non-closed body,
+/// stands down. Only a path that resolves to the module of a rival in the
+/// owner's own crate counts, so a re-export, an unreadable or unanchored path,
+/// a package with a `#[path]` remap, a bare `C::check`, a method call or any
+/// other spelling keeps the relation.
 pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -4504,35 +4567,10 @@ pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
     let Some(owner_path) = module_path_of(owner, true) else {
         return false;
     };
-    // A `#[path]` may mount a file away from the module path its layout
-    // spells, so a rival's path is not established (#19760 review).
-    if package_remaps_owner_module_paths(index, owner) {
-        return false;
-    }
-    let owner_package = package_key_in(index, &owner.file);
-    let layout = CrateLayout::new(index, owner_package.as_deref());
-    let CrateClass::Crate(owner_crate) = layout.classify(index, &owner.file) else {
+    let Some(rivals) = sibling_module_rivals(index, owner, self_type, &owner_path) else {
         return false;
     };
-    // Only an impl in the owner's own crate shares its module paths; a
-    // same-named module in another package or crate is no rival (#19760
-    // review).
-    let rival_paths: Vec<Vec<String>> = index
-        .functions()
-        .iter()
-        .filter(|other| {
-            other.name == owner.name
-                && other.id != owner.id
-                && matches!(&other.impl_context,
-                    FunctionImplContext::Impl { self_type: own } if own == self_type)
-                && package_key_in(index, &other.file) == owner_package
-                && matches!(layout.classify(index, &other.file),
-                    CrateClass::Crate(other_crate) if other_crate == owner_crate)
-        })
-        .filter_map(|other| module_path_of(other, true))
-        .filter(|path| *path != owner_path)
-        .collect();
-    if rival_paths.is_empty() {
+    if rivals.is_empty() {
         return false;
     }
     let sites = call_sites(&test.body, &owner.name, true);
@@ -4545,8 +4583,14 @@ pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
                     };
                     last == self_type
                         && !module.is_empty()
-                        && anchored_rest(index, owner, test, module)
-                            .is_some_and(|rest| rival_paths.iter().any(|path| path[..] == *rest))
+                        && anchored_rest(index, owner, test, module).is_some_and(|rest| {
+                            rivals.iter().any(|(rival, path)| {
+                                path[..] == *rest
+                                    && test_file_type::production_rival_method_withholds_credit(
+                                        index, rival,
+                                    )
+                            })
+                        })
                 })
         })
 }
