@@ -22,8 +22,8 @@
 //! trace.
 
 use super::related_tests::{
-    body_calls_method_on_owner_bound_receiver, contains_attribute_call, contains_call_name,
-    helper_owner_call_candidates, import_source_module_matches_owner,
+    PythonRelationKind, body_calls_method_on_owner_bound_receiver, contains_attribute_call,
+    contains_call_name, helper_owner_call_candidates, import_source_module_matches_owner,
     module_name_identifies_owner_for, owner_class_locals, owner_module_paths,
     related_test_relation,
 };
@@ -175,17 +175,40 @@ fn find_enclosing_factory_witness(
     None
 }
 
+/// Whether a relation says the test runs the owner, for the enclosing-factory
+/// witness. The name-proximity labels rank a test that only mentions the
+/// owner (`callable(make_safe)`), and an activation-limited row is a test
+/// that may not run, so neither is a witness.
+fn relation_calls_the_owner(relation: PythonRelationKind) -> bool {
+    !matches!(
+        relation,
+        PythonRelationKind::SameStem
+            | PythonRelationKind::TestNameSimilarity
+            | PythonRelationKind::FixtureName
+            | PythonRelationKind::ActivationLimited
+    )
+}
+
 /// The first test (by file, line and name) that reaches `parent`, an
 /// enclosing function of a nested owner: a directly related test, else a
-/// caller-relation test, else a same-class witness.
+/// caller-relation test, else a same-class witness. A test that never runs
+/// (an unconditional skip), one related only by name proximity, and, for a
+/// method, one that does not import the method's class are not witnesses.
 fn enclosing_function_witness(
     parent: &PythonOwner,
     owners: &[PythonOwner],
     tests: &[PythonTest],
 ) -> Option<PythonTransitiveWitness> {
+    let class = owner_class_name(parent);
     let witnesses: Vec<&PythonTest> = tests
         .iter()
-        .filter(|test| related_test_relation(test, parent).is_some())
+        .filter(|test| {
+            super::test_activation::never_runs(test).is_none()
+                && related_test_relation(test, parent).is_some_and(relation_calls_the_owner)
+                // A method name alone does not identify the class
+                // (`other.escape(...)`): the test must also import it.
+                && class.is_none_or(|class| !owner_class_locals(test, parent, class).is_empty())
+        })
         .collect();
     if let Some(first) = witnesses
         .iter()
@@ -202,6 +225,10 @@ fn enclosing_function_witness(
     let mut through_callers: Vec<PythonTransitiveWitness> =
         helper_owner_call_candidates(parent, owners, tests)
             .into_iter()
+            .filter(|found| {
+                relation_calls_the_owner(found.candidate.relation)
+                    && super::test_activation::never_runs(found.candidate.test).is_none()
+            })
             .map(|found| PythonTransitiveWitness {
                 test_name: found.candidate.test.name.clone(),
                 test_file: found.candidate.test.file.clone(),

@@ -816,6 +816,50 @@ fn enclosing_function_climb_is_bounded() -> Result<(), String> {
     Ok(())
 }
 
+/// A test that only mentions the factory (`callable(make_safe)`) is related
+/// by file-stem proximity, which is not a call.
+#[test]
+fn factory_mentioned_without_a_call_stays_silent() -> Result<(), String> {
+    assert_silent(&returned_closure_finding(
+        "from src.floats import make_safe\n\ndef test_is_callable():\n    assert callable(make_safe)\n",
+    )?);
+    Ok(())
+}
+
+/// An unconditionally skipped test never runs the factory.
+#[test]
+fn skipped_factory_test_stays_silent() -> Result<(), String> {
+    assert_silent(&returned_closure_finding(
+        "import pytest\n\nfrom src.floats import make_safe\n\n@pytest.mark.skip\ndef test_rejects_list():\n    with pytest.raises(ValueError):\n        make_safe(lambda s: [])(\"0.1\")\n",
+    )?);
+    Ok(())
+}
+
+/// A same-named method on a class the test does not import is not the
+/// enclosing method.
+#[test]
+fn same_named_method_of_another_class_stays_silent() -> Result<(), String> {
+    let source = r#"
+import re
+
+class Escaper:
+    def escape(self, text):
+        def repl(match):
+            return "\\" + match.group(0)
+
+        return re.sub("[.]", repl, text)
+"#;
+    let finding = classify_owner(
+        source,
+        "from src.other import Quoter\n\ndef test_escape():\n    assert Quoter().escape(\"a.b\") == \"a.b\"\n",
+        "src/escaper.py",
+        "tests/test_escaper.py",
+        "            return \"\\\\\" + match.group(0)",
+    )?;
+    assert_silent(&finding);
+    Ok(())
+}
+
 #[test]
 fn limitation_detail_names_edges_route_and_non_claim() {
     let witness = PythonTransitiveWitness {
