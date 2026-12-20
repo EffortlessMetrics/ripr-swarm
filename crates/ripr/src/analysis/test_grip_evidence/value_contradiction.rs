@@ -604,7 +604,8 @@ impl PointerReturnChange {
         let callee = call.get(..open)?.trim();
         let owner_name = callee.rsplit("::").next().unwrap_or(callee).trim();
         let outer_path = callee.strip_suffix(owner_name)?;
-        let changed = fold_call_arguments(&self.current, arguments.clone(), owner_name, outer_path)?;
+        let changed =
+            fold_call_arguments(&self.current, arguments.clone(), owner_name, outer_path)?;
         let unchanged = fold_call_arguments(baseline, arguments, owner_name, outer_path)?;
         Some((changed, unchanged))
     }
