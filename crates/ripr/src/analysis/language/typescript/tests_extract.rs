@@ -176,6 +176,7 @@ pub(crate) fn try_extract_tests_with_expansion(
             source: hoisted,
             call_lines: Vec::new(),
             covered: Vec::new(),
+            reach_only_starts: Vec::new(),
         });
     }
     Ok(extraction)
@@ -579,6 +580,10 @@ fn extract_tests_expanding_suite_factories(
         // indexes `body_text` by `assertion.line - test.line`. A rendered
         // pointer reads the call line instead (`evidence_line`).
         let expanded_start = test.line;
+        if expansion.is_reach_only(expanded_start) {
+            test.assertions.clear();
+            test.assertion_admission = TypeScriptAssertionAdmission::Unresolved;
+        }
         let reported_start = expansion.reported_line(expanded_start);
         test.factory_call_line = expansion.call_line_of(expanded_start);
         test.line = reported_start;
@@ -588,8 +593,14 @@ fn extract_tests_expanding_suite_factories(
     }
     // The disclosure was found on an appended line the file does not have.
     if let Some(gap) = &mut gap {
+        gap.sites.retain(|site| !expansion.is_reach_only(site.line));
+        if let Some(site) = gap.sites.first() {
+            gap.sample_line = site.line;
+            gap.condition.clone_from(&site.condition);
+        }
         gap.sample_line = expansion.reported_line(gap.sample_line);
     }
+    let gap = gap.filter(|gap| !gap.sites.is_empty());
     Ok((tests, gap, Some(expansion)))
 }
 
@@ -6113,6 +6124,50 @@ impl UnextractedTestFinder<'_> {
             && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
     }
 
+    fn relative_callback_suite(&self, call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+        use oxc_ast::ast::BindingPattern;
+
+        let Expression::Identifier(callee) = &call.callee else {
+            return false;
+        };
+        let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+            return false;
+        };
+        let (params, body) = match callback {
+            Argument::ArrowFunctionExpression(arrow) => (&arrow.params, &arrow.body),
+            Argument::FunctionExpression(function) => {
+                let Some(body) = &function.body else {
+                    return false;
+                };
+                (&function.params, body)
+            }
+            _ => return false,
+        };
+        self.admission.name_bound_only_by_relative_import(callee.name.as_str())
+            && params.items.iter().any(|param| {
+                let is_runner = |name: &str| matches!(name, "it" | "test");
+                let calls_parameter = |name: &str| {
+                    body.statements.iter().filter_map(statement_call).any(|test| {
+                        matches!(&test.callee, Expression::Identifier(callee) if callee.name == name)
+                            && matches!(test.arguments.first(), Some(Argument::StringLiteral(_)))
+                            && matches!(test.arguments.get(1), Some(Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)))
+                    })
+                };
+                match &param.pattern {
+                    BindingPattern::BindingIdentifier(id) => {
+                        is_runner(id.name.as_str()) && calls_parameter(id.name.as_str())
+                    }
+                    BindingPattern::ObjectPattern(pattern) => pattern.properties.iter().any(|property| {
+                        !property.computed
+                            && property.key.static_name().is_some_and(|key| is_runner(&key))
+                            && super::owners::binding_identifier_name(&property.value)
+                                .is_some_and(calls_parameter)
+                    }),
+                    _ => false,
+                }
+            })
+    }
+
     fn call_is_active_each_declaration(
         &self,
         call: &oxc_ast::ast::CallExpression<'_>,
@@ -6136,6 +6191,11 @@ impl UnextractedTestFinder<'_> {
     }
 
     fn visit_statement(&mut self, stmt: &Statement<'_>) {
+        let span = stmt.span();
+        let span = span.start as usize..span.end as usize;
+        if self.covered.contains(&span) {
+            return;
+        }
         match stmt {
             Statement::BlockStatement(block) => self.visit_statements(&block.body),
             Statement::ExpressionStatement(expr_stmt) => {
@@ -6225,8 +6285,7 @@ impl UnextractedTestFinder<'_> {
                 }
             }
             Statement::FunctionDeclaration(func) => {
-                let span = func.span.start as usize..func.span.end as usize;
-                if !self.evaluated_only && !self.covered.contains(&span) {
+                if !self.evaluated_only {
                     self.visit_function(func);
                 }
             }
@@ -6468,6 +6527,18 @@ impl UnextractedTestFinder<'_> {
             return;
         }
         if statement_position && self.gap.is_none() && !self.callee_is_parameter(&call.callee) {
+            if !evaluated_arguments && self.relative_callback_suite(call) {
+                self.gap = Some((
+                    self.source.line_for_offset(call.span.start as usize),
+                    "possible test registration through a cross-file suite callback",
+                    snippet_for_span(
+                        self.source,
+                        call.span.start as usize,
+                        call.span.end as usize,
+                    ),
+                ));
+                return;
+            }
             // Tagged-template `.each`: `` test.each`table`('name', fn) `` — the
             // tagged template sits in CALLEE position, so the call's callee is
             // not an identifier/member the extractor recognizes at all; the
