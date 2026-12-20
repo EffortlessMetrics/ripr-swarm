@@ -9547,7 +9547,7 @@ fn factory_trait_in_scope(index: &RustIndex, test: &TestSummary, trait_leaf: &st
                         .path()
                         .and_then(|path| path.segment())
                         .and_then(|segment| segment.name_ref())
-                        .is_some_and(|name| bare(&name.text()))
+                        .is_some_and(|name| bare(name.text()))
             })
     };
     if file_imports_name_from_external_crate(index, &test.file, trait_leaf) {
@@ -9575,7 +9575,7 @@ fn factory_trait_in_scope(index: &RustIndex, test: &TestSummary, trait_leaf: &st
         for child in node.children() {
             if ast::Trait::cast(child.clone())
                 .and_then(|declared| declared.name())
-                .is_some_and(|name| bare(&name.text()))
+                .is_some_and(|name| bare(name.text()))
             {
                 return true;
             }
