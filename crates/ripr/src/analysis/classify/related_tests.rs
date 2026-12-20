@@ -9389,7 +9389,7 @@ fn method_return_initializer_names_type(
     unit_struct: &dyn Fn(&str) -> bool,
     unit_variant: &dyn Fn(&str) -> bool,
     factory: &dyn Fn(&str, &str) -> bool,
-    param_typing: ParamTyping<'_>,
+    _param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
 ) -> bool {
     let Some(context) = method_return else {
@@ -9448,6 +9448,17 @@ fn method_return_initializer_names_type(
     let mut matched_types = BTreeSet::new();
     for (_, types) in &methods {
         for ty in types {
+            // Parameter evidence is candidate-local: the final method owner's
+            // type must not type the factory receiver. A callback bound can
+            // only be read against an owner declaration, so it is not reused
+            // for this nested candidate.
+            let candidate_unrebound = || !file_rebinds_type(context.index, &context.test.file, ty);
+            let not_callback_typed = |_: &ast::ClosureExpr, _: usize| false;
+            let candidate_param_typing = (
+                &candidate_unrebound as &dyn Fn() -> bool,
+                &not_callback_typed as &dyn Fn(&ast::ClosureExpr, usize) -> bool,
+                is_primitive_type_qualifier(ty),
+            );
             if scoped_receiver_names_type(
                 receiver.clone(),
                 receiver.syntax(),
@@ -9455,7 +9466,7 @@ fn method_return_initializer_names_type(
                 unit_struct,
                 unit_variant,
                 factory,
-                param_typing,
+                candidate_param_typing,
                 nested,
             ) {
                 matched_types.insert(ty.clone());

@@ -1332,6 +1332,51 @@ fn a_blanket_impl_rival_does_not_leave_a_factory_credited() -> Result<(), String
     Ok(())
 }
 
+/// The final method owner's callback type is not evidence for the factory
+/// receiver. Here the callback really receives `Writer`; only the hidden
+/// macro-written factory on that type runs, so the indexed `BytesMut` factory
+/// must not type `buf` or credit `Writer`'s `write_all`.
+#[test]
+fn a_callback_parameter_types_only_the_factory_receiver_it_declares() -> Result<(), String> {
+    let production = r#"pub struct Writer;
+impl std::io::Write for Writer {
+    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }
+    fn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+pub struct Limit;
+impl std::io::Write for Limit {
+    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }
+    fn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+pub struct BytesMut;
+impl BytesMut {
+    pub fn new() -> BytesMut { BytesMut }
+    pub fn writer(self) -> Writer { Writer }
+}
+macro_rules! hidden_writer {
+    () => {
+        impl Writer {
+            pub fn writer(self) -> Limit { Limit }
+        }
+    };
+}
+hidden_writer!();
+pub struct Runner;
+impl Runner {
+    pub fn new() -> Runner { Runner }
+    pub fn run<F: Fn(Writer)>(&self, f: F) { f(Writer) }
+}
+"#;
+    assert!(!direct(
+        production,
+        "impl std::io::Write for Writer::write_all",
+        "use std::io::Write; Runner::new().run(|buf| { let mut w = buf.writer(); w.write_all(b\"hi\").unwrap(); });"
+    )?);
+    Ok(())
+}
+
 /// Configuration-gated rows never supply evidence the bounded resolver has
 /// not established: a row removed in every build cannot compete, while an
 /// unresolved feature gate withholds the factory reading.
