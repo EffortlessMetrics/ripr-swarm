@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Spelled `path::Type::owner(..)` inherent calls fail closed when rustc would run another function (re-export, non-`pub` inherent, cfg-gated impl, type-alias routing, or an `extern crate` rename), matching the alias-form guards (#19954).
