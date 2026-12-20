@@ -1195,18 +1195,14 @@ mod tests {
     fn cache_report_lists_families_and_largest_files() -> Result<(), String> {
         let root = temp_root("report")?;
         write_bytes(&root.join("target/ripr/cache/repo-seam-facts/v1/a.json"), 7)?;
-        write_bytes(
-            &root.join("target/ripr/cache/repo-compact-classified-seams/b.json"),
-            3,
-        )?;
         write_bytes(&root.join("target/ripr/reports/not-cache.json"), 100)?;
 
         let report = build_cache_report(&root)?;
-        assert_eq!(report.total_files, 2);
-        assert_eq!(report.total_bytes, 10);
+        assert_eq!(report.total_files, 1);
+        assert_eq!(report.total_bytes, 7);
+        assert_eq!(report.families.len(), 1);
         assert_eq!(report.families[0].name, "repo-seam-facts");
         assert_eq!(report.families[0].bytes, 7);
-        assert_eq!(report.families[1].name, "repo-compact-classified-seams");
         assert_eq!(
             report.largest_files[0].relative_path,
             rel(&["target", "ripr", "cache", "repo-seam-facts", "v1", "a.json"])

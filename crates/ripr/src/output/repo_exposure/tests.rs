@@ -32,20 +32,40 @@ fn write_fixture_file(path: &std::path::Path, content: &str) -> Result<(), Strin
 }
 
 fn list_compact_family_entries(root: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
-    let dir = root
+    let layer = root
         .join("target")
         .join("ripr")
         .join("cache")
-        .join("repo-compact-classified-seams")
-        .join(crate::analysis::seam_cache::COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION);
-    if !dir.exists() {
+        .join("repo-compact-classified-seams");
+    if !layer.exists() {
         return Ok(Vec::new());
     }
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(&dir).map_err(|err| format!("read {}: {err}", dir.display()))? {
-        out.push(entry.map_err(|err| format!("read entry: {err}"))?.path());
+    for entry in walkdir_compact_layer(&layer)? {
+        if entry.extension().is_some_and(|ext| ext == "json") {
+            out.push(entry);
+        }
     }
     out.sort();
+    Ok(out)
+}
+
+fn walkdir_compact_layer(dir: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut pending = vec![dir.to_path_buf()];
+    let mut out = Vec::new();
+    while let Some(path) = pending.pop() {
+        for entry in
+            std::fs::read_dir(&path).map_err(|err| format!("read {}: {err}", path.display()))?
+        {
+            let entry = entry.map_err(|err| format!("read entry: {err}"))?;
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                out.push(path);
+            }
+        }
+    }
     Ok(out)
 }
 
