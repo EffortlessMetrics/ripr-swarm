@@ -1773,7 +1773,22 @@ impl OwnerPinSyntax {
         test: &TestSummary,
         index: &RustIndex,
     ) -> bool {
-        if self.source_provenance_refusal(test, index, None).is_some() {
+        self.targeted_source_provenance_is_admitted_skipping(test, index, None)
+    }
+
+    /// [`Self::targeted_source_provenance_is_admitted`] with an optional #14537
+    /// skip of the composing `Module` edge, used only from the execution-context
+    /// path that already accounted for the gated `mod` (#14613).
+    fn targeted_source_provenance_is_admitted_skipping(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        skip_module_child: Option<&Path>,
+    ) -> bool {
+        if self
+            .source_provenance_refusal(test, index, skip_module_child)
+            .is_some()
+        {
             return false;
         }
         let Some(_facts) = index.files().get(&test.file) else {
@@ -1784,6 +1799,11 @@ impl OwnerPinSyntax {
             return false;
         };
         context.edges.iter().all(|edge| {
+            if edge.kind == SourceRoleProvenanceEdgeKind::Module
+                && skip_module_child.is_some_and(|child| edge.child == child)
+            {
+                return true;
+            }
             let Some(parent) = index.files().get(&edge.parent) else {
                 return false;
             };
@@ -1801,7 +1821,18 @@ impl OwnerPinSyntax {
         name: &str,
         index: &RustIndex,
     ) -> bool {
-        self.macro_binding_is_unambiguous(test, line, name, index, false)
+        self.targeted_macro_binding_is_unambiguous_skipping(test, line, name, index, None)
+    }
+
+    fn targeted_macro_binding_is_unambiguous_skipping(
+        &self,
+        test: &TestSummary,
+        line: usize,
+        name: &str,
+        index: &RustIndex,
+        skip_module_child: Option<&Path>,
+    ) -> bool {
+        self.macro_binding_is_unambiguous(test, line, name, index, false, skip_module_child)
     }
 
     /// RIPR-SPEC-0352: the same decision with exactly one input lifted, the
@@ -1817,7 +1848,7 @@ impl OwnerPinSyntax {
         name: &str,
         index: &RustIndex,
     ) -> bool {
-        self.macro_binding_is_unambiguous(test, line, name, index, true)
+        self.macro_binding_is_unambiguous(test, line, name, index, true, None)
     }
 
     fn macro_binding_is_unambiguous(
@@ -1827,7 +1858,13 @@ impl OwnerPinSyntax {
         name: &str,
         index: &RustIndex,
         trust_unplaced_standard_root: bool,
+        skip_module_child: Option<&Path>,
     ) -> bool {
+        let skip_module_child = if trust_unplaced_standard_root {
+            None
+        } else {
+            skip_module_child
+        };
         let name = if let Some(leaf) = drop_in_assertion_leaf(name) {
             let Some((root, _)) = name.strip_prefix("::").unwrap_or(name).split_once("::") else {
                 return false;
@@ -1869,8 +1906,11 @@ impl OwnerPinSyntax {
                 return false;
             }
             // A qualified root does not borrow a custom bare leaf's ambiguity.
-            return self.targeted_source_provenance_is_admitted(test, index)
-                && std::iter::once(&test.file)
+            return self.targeted_source_provenance_is_admitted_skipping(
+                test,
+                index,
+                skip_module_child,
+            ) && std::iter::once(&test.file)
                     .chain(context.edges.iter().map(|e| &e.parent))
                     .all(|path| {
                         index.files().get(path).is_some_and(|facts| {
@@ -1922,7 +1962,7 @@ impl OwnerPinSyntax {
         let own_package = unplaced
             .then(|| self.own_package_ambiguities(test, index))
             .flatten();
-        self.targeted_source_provenance_is_admitted(test, index)
+        self.targeted_source_provenance_is_admitted_skipping(test, index, skip_module_child)
             && !match own_package {
                 // RIPR-SPEC-0352: with placement unavailable, a site in
                 // another package reaches this test only through a file
@@ -2866,7 +2906,13 @@ impl OwnerPinSyntax {
         }
         if let Some(path) = qualified.into_iter().find(|path| {
             !(rooted.is_unrebound(path, &facts.source)
-                && self.targeted_macro_binding_is_unambiguous(test, assertion.line, path, index))
+                && self.targeted_macro_binding_is_unambiguous_skipping(
+                    test,
+                    assertion.line,
+                    path,
+                    index,
+                    skip_module_child,
+                ))
         }) {
             return Some(AssertionRefusal::Syntax(
                 AssertionContextRefusal::OpaqueMacro(path),
@@ -2897,11 +2943,12 @@ impl OwnerPinSyntax {
                         file == &test.file
                             && STD_ROOTED_ASSERT_EQ.contains(&path.as_str())
                             && rooted.is_unrebound(&path, &facts.source)
-                            && self.targeted_macro_binding_is_unambiguous(
+                            && self.targeted_macro_binding_is_unambiguous_skipping(
                                 test,
                                 assertion.line,
                                 &path,
                                 index,
+                                skip_module_child,
                             )
                     })
                 });
@@ -13291,6 +13338,21 @@ fn projected_standard_roots_shadowed(index: &RustIndex) -> bool {
 
 fn projected_constructor_shadowed(constructor: &str, test_file: &Path, index: &RustIndex) -> bool {
     let names_constructor = |name: String| name.strip_prefix("r#").unwrap_or(&name) == constructor;
+    // A local glob carries its target module's imports, so a prelude derive
+    // is admitted under one only when no indexed file can rebind a derive
+    // name. Computed once, and only when such a derive is met.
+    let workspace_rebinds_derive = std::cell::OnceCell::new();
+    let derive_rebound_somewhere = || {
+        *workspace_rebinds_derive.get_or_init(|| {
+            index.files().iter().any(|(_, facts)| {
+                parse_clean_source_file(&facts.source).is_none_or(|parsed| {
+                    crate::analysis::facts::inert_attribute::source_rebinds_builtin_derive(
+                        &parsed.tree(),
+                    )
+                })
+            })
+        })
+    };
     index.files().iter().any(|(file, facts)| {
         #[cfg(test)]
         PROJECTED_WORKSPACE_FILE_VISITS.with(|count| count.set(count.get() + 1));
@@ -13327,12 +13389,12 @@ fn projected_constructor_shadowed(constructor: &str, test_file: &Path, index: &R
         };
         parsed.tree().syntax().descendants().any(|node| {
             // Attribute/derive expansion can also manufacture a binding.
-            // This bounded construction admits only the ordinary test
-            // harness attributes; expansion is not type-identity evidence.
+            // This bounded construction admits the ordinary test harness
+            // attributes, `cfg`, built-ins that expand to nothing and prelude
+            // derives the file cannot rebind (#18073); expansion is not
+            // type-identity evidence.
             ast::Attr::cast(node.clone()).is_some_and(|attr| {
-                let text = attr.syntax().text().to_string();
-                collapse_whitespace(&text) != "#[test]"
-                    && !crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(&text)
+                !attribute_cannot_bind(&attr, &parsed.tree(), &derive_rebound_somewhere)
             }) ||
             // Arbitrary expansion can introduce a constructor binding that
             // the parsed item index never saw. The two observation macros
@@ -13363,6 +13425,30 @@ fn projected_constructor_shadowed(constructor: &str, test_file: &Path, index: &R
                     .is_some_and(|name| names_constructor(name.text().to_string()))
         })
     })
+}
+
+/// Whether an attribute is known to introduce no binding: `#[test]`, a
+/// plain `cfg`, an inert built-in or a prelude derive the file cannot rebind.
+fn attribute_cannot_bind(
+    attr: &ast::Attr,
+    file: &ast::SourceFile,
+    derive_rebound_somewhere: &dyn Fn() -> bool,
+) -> bool {
+    use crate::analysis::facts::inert_attribute::{
+        attribute_is_inert_builtin, builtin_derive_only, source_has_local_module_glob,
+        source_rebinds_builtin_derive,
+    };
+    let text = attr.syntax().text().to_string();
+    collapse_whitespace(&text) == "#[test]"
+        || crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(&text)
+        || attr
+            .meta()
+            .and_then(|meta| meta.simple_name())
+            .is_some_and(|name| name == "cfg")
+        || attribute_is_inert_builtin(attr)
+        || (builtin_derive_only(attr)
+            && !source_rebinds_builtin_derive(file)
+            && !(source_has_local_module_glob(file) && derive_rebound_somewhere()))
 }
 
 /// RIPR-SPEC-0225 rule 4: whether a field type compares by value: a

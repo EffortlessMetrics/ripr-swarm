@@ -2164,6 +2164,30 @@ read-out: the boolean the classifier uses is derived from the surfaced
   match keep the `dynamic_dispatch` abstention. The builtin-attribute list is
   a finite catalogue of the Python 3.14 literal types, not a general claim
   about Python semantics (#9619, #9421).
+  `strong_oracle_observes_constructor_store` (`direct`) credits a changed
+  `self.<attr> = <value>` of `__init__`, or a changed default on the one-line
+  `def __init__` header that such a store reads, when a straight-line pytest
+  test reads the attribute off the built instance (`lock = Lock()`, then
+  `assert lock.<attr> is True`, or `Lock().<attr>` inline) and compares it
+  with a literal by `==`, `!=`, `is` or `is not`. The credit computes the
+  stored value before and after the edit and needs the comparison to hold for
+  exactly one of them, so it reads only a stored literal, parameter or
+  `not <parameter>` whose parameter the construction binds to a literal or
+  leaves to a literal default (`None`, `bool`, `int`, `str`; identity only
+  against `None`, `True`, `False`). The store is a one-line top-level
+  statement, the only write of the attribute in `__init__`, with no `return`
+  above it and no rebinding of the parameter either side of the edit reads;
+  `__init__` uses its receiver
+  only for plain instance attributes (no method call, property read or bare
+  use); the class is plain, has no base, decorator, metaclass, attribute hook
+  or class-level name for the attribute, and the module neither writes on the
+  class, hands it to a call, nor loads its name for anything but a
+  construction. The test file imports the class and at most `pytest`. Up to
+  the assertion the test names the class only to construct it and touches
+  the instance only through plain attribute reads, and every earlier
+  assertion is a literal comparison that holds before the edit; a fixture, a parameter the call passes, an equal value (`1` ->
+  `True` under `==`), an assertion both values satisfy, or any doubt keeps
+  the prior reading (#17857).
   `strong_oracle_observes_changed_effect_channel` (`direct`) credits a
   changed write (`print`, a file write, a call on a passed collaborator, or
   a `self` field) whose strong oracle compares the channel that write
