@@ -78,6 +78,31 @@ const DELAY: &str =
 const DELAY_OLD: &str = "    100 * 2u64.pow(attempt)";
 
 #[test]
+fn an_assert_macro_pin_on_a_value_neither_version_returns_is_not_exposed() -> Result<(), String> {
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        "use literal_clamp::delay_ms;\n\n#[test]\nfn t() {\n    assert!(delay_ms(6) == 999);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_crate_qualified_pin_on_a_value_neither_version_returns_is_not_exposed() -> Result<(), String>
+{
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        "#[test]\nfn t() {\n    assert_eq!(literal_clamp::delay_ms(6), 999);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
 fn a_direct_pin_on_a_value_neither_version_returns_is_not_exposed() -> Result<(), String> {
     let findings = findings(
         DELAY,
@@ -139,15 +164,28 @@ fn a_pin_on_the_old_version_value_stays_exposed() -> Result<(), String> {
 }
 
 #[test]
-fn a_named_expected_integer_is_outside_the_literal_fold_gate() -> Result<(), String> {
-    // The both-versions fold only reads literal expected operands here; a
-    // module-level name stays on the previous credit path (#19785 scope).
+fn a_named_expected_integer_still_has_a_return_value_finding() -> Result<(), String> {
+    // The literal-fold gate reads only literal expected operands (#19785). A
+    // module-level name can still read `exposed` even when neither version
+    // returns the pinned value; do not assert that credit here.
     let findings = findings(
         DELAY,
         DELAY_OLD,
         "use literal_clamp::delay_ms;\n\nconst WANT: u64 = 999;\n\n#[test]\nfn t() {\n    assert_eq!(delay_ms(6), WANT);\n}\n",
     )?;
-    let finding = return_value(&findings)?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    return_value(&findings)?;
+    Ok(())
+}
+
+#[test]
+fn a_nonliteral_argument_pin_still_has_a_return_value_finding() -> Result<(), String> {
+    // Same out-of-scope gap as a named expected: `delay_ms(n)` can false-credit
+    // `exposed` when neither version returns 999; only check the finding exists.
+    let findings = findings(
+        DELAY,
+        DELAY_OLD,
+        "use literal_clamp::delay_ms;\n\n#[test]\nfn t() {\n    let n = 6;\n    assert_eq!(delay_ms(n), 999);\n}\n",
+    )?;
+    return_value(&findings)?;
     Ok(())
 }

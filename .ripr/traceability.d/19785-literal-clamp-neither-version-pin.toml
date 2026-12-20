@@ -3,6 +3,8 @@
 id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_plain_comparison_keeps_a_call_it_cannot_evaluate",
+  "crates/ripr/tests/literal_clamp_neither_version_pin.rs::an_assert_macro_pin_on_a_value_neither_version_returns_is_not_exposed",
+  "crates/ripr/tests/literal_clamp_neither_version_pin.rs::a_crate_qualified_pin_on_a_value_neither_version_returns_is_not_exposed",
   "crates/ripr/tests/literal_clamp_neither_version_pin.rs::a_direct_pin_on_a_value_neither_version_returns_is_not_exposed",
   "crates/ripr/tests/literal_clamp_neither_version_pin.rs::a_let_bound_pin_on_a_value_neither_version_returns_is_not_exposed",
   "crates/ripr/tests/literal_clamp_neither_version_pin.rs::a_reversed_operand_pin_on_a_value_neither_version_returns_is_not_exposed",
