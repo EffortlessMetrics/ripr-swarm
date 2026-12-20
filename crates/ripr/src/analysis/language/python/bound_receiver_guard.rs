@@ -139,6 +139,11 @@ pub(super) fn field_store_carry(
     // tuple or annotated target, or a one-line `if x: self.f = v` is read
     // from the parse, not from the line text.
     let mut fields: BTreeSet<&str> = BTreeSet::new();
+    // A store statement that also binds a local (`result, self.total = ...`)
+    // can hand the change back through that local, which the field reads
+    // below do not follow, so it never narrows to a returned `self`
+    // (#19905 review).
+    let mut binds_local = false;
     for statement in leaf_statements(body) {
         let range = statement.range();
         let (first, last) = (
@@ -146,6 +151,7 @@ pub(super) fn field_store_carry(
             line_of(usize::from(range.end())),
         );
         if (first..=last).contains(&line) {
+            binds_local |= store_binds_local(statement);
             stored_self_fields(statement, &mut fields);
         }
     }
@@ -175,6 +181,8 @@ pub(super) fn field_store_carry(
         })
         .collect();
     if reaches.contains(&Reach::Read) {
+        FieldStoreCarry::Carried
+    } else if reaches.contains(&Reach::SelfOnly) && binds_local {
         FieldStoreCarry::Carried
     } else if reaches.contains(&Reach::SelfOnly) {
         FieldStoreCarry::SelfOnly(fields.iter().map(|field| (*field).to_string()).collect())
@@ -222,6 +230,26 @@ fn stored_self_fields<'a>(statement: &'a Stmt, fields: &mut BTreeSet<&'a str>) {
     };
     for target in targets {
         target_self_fields(target, fields);
+    }
+}
+
+/// Whether an assignment statement binds a plain local name in any target
+/// (a tuple/list/starred element included).
+fn store_binds_local(statement: &Stmt) -> bool {
+    fn binds(target: &Expr) -> bool {
+        match target {
+            Expr::Name(_) => true,
+            Expr::Tuple(tuple) => tuple.elts.iter().any(binds),
+            Expr::List(list) => list.elts.iter().any(binds),
+            Expr::Starred(starred) => binds(&starred.value),
+            _ => false,
+        }
+    }
+    match statement {
+        Stmt::Assign(stmt) => stmt.targets.iter().any(binds),
+        Stmt::AugAssign(stmt) => binds(&stmt.target),
+        Stmt::AnnAssign(stmt) => binds(&stmt.target),
+        _ => false,
     }
 }
 

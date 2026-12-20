@@ -851,6 +851,24 @@ fn the_field_store_carry_names_the_fields_only_self_returns() -> Result<(), Stri
     );
     // Not a store: credit unchanged.
     assert_eq!(at(RETURNS_SELF, 7)?, FieldStoreCarry::Carried);
+    // A store that also binds a returned local can carry the change through
+    // it, so it keeps the earlier reading (#19905 review); a chained store
+    // into two fields still narrows.
+    let paired = RETURNS_SELF.replace(
+        "        self.total += amount * 2\n        return self\n",
+        "        result, self.total = amount * 2, amount\n        return self, result\n",
+    );
+    assert_ne!(paired, RETURNS_SELF);
+    assert_eq!(at(&paired, 6)?, FieldStoreCarry::Carried);
+    let chained = RETURNS_SELF.replace(
+        "self.total += amount * 2",
+        "self.total = self.seen = amount * 2",
+    );
+    assert_ne!(chained, RETURNS_SELF);
+    assert_eq!(
+        at(&chained, 6)?,
+        FieldStoreCarry::SelfOnly(vec!["seen".to_string(), "total".to_string()])
+    );
     Ok(())
 }
 
