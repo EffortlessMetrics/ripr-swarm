@@ -511,7 +511,34 @@ wrong credits.
    iterable may be empty or hide their length and stay
    refused. A `break` or `continue` anywhere in the loop before the
    assertion refuses it, as for `loop`. This admits the assertion's
-   execution only; every other rule still applies to it. A row value counts
+   execution only; every other rule still applies to it.
+   Literal-row honesty (#19523): a nested block (a `for` row body, an `if` arm,
+   an inner block) refuses every invocation it encloses when it declares an
+   item able to rebind the invoked callee: a glob `use`, or a `use`, `fn`,
+   `mod`, `const`, `static`, `struct`, `extern crate` or macro item binding the
+   callee's identifier or its path's first segment (after `r#` normalization)
+   or aliasing it, or a macro-expanded item. An unrelated item refuses nothing, nor does `use
+   super::over;` in a tests module whose parent declares `fn over` and which
+   binds the name no other way. A root statement that always leaves the test
+   (`panic!`, `unreachable!`, `todo!`, `unimplemented!`, `Err(..)?`, a process
+   exit) or calls by name (`f(..)`, `(f)(..)`, `m::f::<T>(..)`; not a variable,
+   value or method so named) a same-file function that exits the process at its
+   top level, directly or by a top-level call of another such function, refuses
+   every later invocation; an exit some path can skip (one branch, a closure or
+   nested function) does not count. Helpers are read beside the test, in its
+   body, and in an enclosing module imported by `use super::*` or `use
+   super::name`, never from another file. A macro operand calling one refuses
+   its own assertion. An asserted operand that discards the owner's value (`*
+   0` or `& 0` in any integer spelling or `0.0`, `% 1`, `&& false`, `|| true`,
+   on the call or a name bound to it) is no boundary observation. A table cell
+   reads like a plain literal: a cell both versions return alike (`[(0, 0)]`
+   for `qty * 2` changed to `qty * 3`) credits nothing, and a test whose every
+   owner call passes an unresolved cast (`over(-1i64 as u32)`) has no resolved
+   activating input; a cast of an integer literal whose value the target type
+   keeps (`10u8 as u32`) is resolved. A two-operand `&&`/`||` owner whose other
+   operand is an unchanged comparison reads like one guarded by a Boolean
+   parameter: the changed operand counts only on a pinned call where the other
+   operand lets it decide. A row value counts
    as an expected value only when every row is constant: every row leaf is a
    literal, a negated literal, `None`, `Some`, `Ok` or `Err` (bare or
    called), a qualified path whose segments are all CamelCase other than
@@ -4192,8 +4219,49 @@ assertions. This repair shares the existing callback without that larger migrati
     holds a nested closure, a `return`,
     `?`, `break`, `continue` or a process exit (also inside an assertion
     macro); and when the rows do not reach the changed boundary.
+11. Given `fn over(qty: u32) -> bool { qty >= 10 }` changed from
+    `qty > 10`, none of these reads `exposed` (#19523): the rows
+    `[(10, false), (11, true)]` run inside `{ use other::over; .. }` for an
+    `other::over` of the old behavior, `assert_eq!(over(q) as u32 * 0, e)`
+    over `[(10, 0), (9, 0)]` (also through `let r = over(q);` before
+    `assert_eq!(r as u32 * 0, e)`, or `let r = over(q) as u32 * 0;` before
+    `assert_eq!(r, e)`, with `e` a table cell), `finish(0);` before the pins
+    for a `fn finish(_: u32) -> bool { std::process::exit(0) }` (also a
+    helper that ends in `loop { exit }`, in an `if`/`else if`/`else` chain or
+    in a `match` whose every path exits), a `panic!` between the pins, and
+    `assert_eq!(over(-1i64 as u32), true)`. The plain table
+    `[(10, true), (9, false)]`, plain pins on both sides of the boundary
+    and a helper that does not exit before them stay `exposed`. Given
+    `fn dbl(qty: u32) -> u32 { qty * 3 }` changed from `qty * 2`, the table
+    `[(0, 0)]` stays below `exposed` and `[(2, 6)]` reads `exposed`; given
+    `fn over2(a: u32, b: u32) -> bool { a >= 10 && b > 10 }` changed from
+    `a > 10`, `assert_eq!(over2(10, 10), false)` stays below `exposed`
+    because `b > 10` is false. Unrelated items in a nested block (`const K` in
+    a `for` body, `use std::collections::HashMap;`, `use super::over;`), a
+    helper whose only exit is on an error branch or follows a statement that
+    can leave it (`if x > 5 { return; }`, `Err::<(), u32>(x)?;`, a `break` out
+    of its loop), a helper with a path that does not exit, and a local
+    variable named like an exiting helper do not withhold `exposed`, while a
+    helper in the parent module reached by `use super::*` that exits at its
+    top level does. A `10u8 as u32` row is read as `10` but, since #16114,
+    pairs with no assertion. Residual limits, tracked in #19595, are missed
+    refusals unless noted: after an early exit the return-value family still
+    credits the boundary literal of a pin that never runs; a `?` on a bound
+    always-`Err` value, a zero spelled `* ZERO` or `* -0.0`, a float `% 1.0`
+    of an integer-derived value, a qualified owner call or three `let` hops in
+    a folded oracle, an exit inside a compound operand of a helper, and
+    exiting helpers reached as values, aliases, associated functions, nested
+    or re-exported modules or through another scope are not read. A local
+    closure named like an exiting helper, a `?` or `return` inside a macro
+    argument of a helper, and an inner block's `use super::over;` under an
+    outer block's rebinding item over-refuse.
 
 ## Test Mapping
+
+- Literal-row honesty (#19523): `crates/ripr/tests/literal_row_honesty.rs`
+  (one refusal case per shape above and the controls that stay `exposed`,
+  each checked against a compiled run of the changed and the original owner)
+  and the evidence-promotion honesty corpus cases `rust_literal_row_*`.
 
 - Tuple-struct owners and agreeing operands (#12808):
   `crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs`
