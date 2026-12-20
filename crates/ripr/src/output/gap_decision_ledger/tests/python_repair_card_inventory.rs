@@ -355,6 +355,7 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_parametrized_boundary_repair_gap", NoStrongOracle, 1),
     ("python_parent_collected_test_shadow", Orthogonal, 1),
     ("python_positional_only_marker_no_exposed_credit", Direct, 1),
+    ("python_property_membership_getter", NoStrongOracle, 1),
     (
         "python_protocol_entry_both_sides_relational",
         NoStrongOracle,

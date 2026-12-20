@@ -47,7 +47,10 @@ product-qualification shortcut.
   ancestor of live main at admission and again before the terminal result. A
   historical PR synthetic merge, a recomposed merge on another base, or a base
   that live main no longer contains is not G. Commits that reach main after
-  the admitted base are outside the tested tree.
+  the admitted base are outside the tested tree. Parents [admitted base, H]
+  hold only when GitHub's merge preview was built on the PR's recorded base,
+  so the head's last push must have merged the then-live main; a preview
+  built on a later main is refused, and the head is merged with main again.
 - **M**: the live main commit at landing. Because M may be past the admitted
   base, a landing requires a passing local composition check of [M, H]
   (compile, goldens, architecture) that names M. Immediately before the merge
