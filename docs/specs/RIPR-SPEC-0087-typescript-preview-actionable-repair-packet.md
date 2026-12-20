@@ -257,6 +257,12 @@ that ineligibility and remains the sole packet-readiness authority.
   plain reads). Then the shape is the observed call with that argument set to
   the boundary value, the observed call stays as stop-condition context, and
   the shared validator decides as for any other packet.
+  Plain integer numeric reachability reads each Number spelling as the integer
+  value produced by JavaScript binary64 rounding while a BigInt spelling stays
+  exact, so matching decimal source text does not make an unsafe mixed
+  Number/BigInt input hit the boundary. When the analysis side pins a Number
+  boundary input, the packet substitutes that pinned Number rather than reusing
+  a numerically equal BigInt spelling, which strict equality cannot witness.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the
   observed integer-literal arguments at those positions decide hit or miss,

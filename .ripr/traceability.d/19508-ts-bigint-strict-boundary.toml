@@ -1,4 +1,4 @@
-# Registers the strict numeric-kind boundary witness controls (#19508) under RIPR-SPEC-0027 and the honesty corpus (RIPR-SPEC-0108).
+# Registers the strict numeric-kind boundary witness controls (#19508) under RIPR-SPEC-0027, their repair-packet reachability control under RIPR-SPEC-0087, and the honesty corpus (RIPR-SPEC-0108).
 [[extend]]
 id = "RIPR-SPEC-0027"
 tests = [
@@ -23,6 +23,15 @@ code = [
   "crates/ripr/src/analysis/language/typescript/classifier.rs",
   "crates/ripr/src/analysis/language/typescript/classifier/changed_constant.rs",
   "crates/ripr/src/analysis/language/typescript/probe_shape.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0087"
+tests = [
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::mixed_numeric_boundary_shape_uses_javascript_numeric_values",
+]
+code = [
+  "crates/ripr/src/output/typescript_packet_projection.rs",
 ]
 
 [[extend]]

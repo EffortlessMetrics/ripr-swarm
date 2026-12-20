@@ -1002,6 +1002,67 @@ fn observed_input_hitting_boundary_keeps_observed_shape_and_validator_pass() -> 
     Ok(())
 }
 
+/// Mixed numeric inputs compare the exact BigInt integer with the Number
+/// value after JavaScript rounding. A matching decimal spelling is therefore
+/// not enough above the contiguous-integer precision boundary, while exact
+/// mixed values and same-rounded Number spellings still hit.
+#[test]
+fn mixed_numeric_boundary_shape_uses_javascript_numeric_values() -> Result<(), String> {
+    let missing = boundary_finding(
+        "login(9007199254740993n)",
+        "'session'",
+        "x == 9007199254740993",
+    );
+    let record =
+        typescript_gap_record_for(&missing).ok_or_else(|| "record must project".to_string())?;
+    let route = record
+        .repair_route
+        .as_ref()
+        .ok_or_else(|| "repair route must be present".to_string())?;
+    assert_eq!(
+        route.assertion_shape.as_deref(),
+        Some("expect(login(/* boundary input for x == 9007199254740993 */)).toBe(expected)")
+    );
+    assert!(
+        validate_agent_gap_record_packet(&record).is_err(),
+        "the non-discriminating BigInt input must fail the packet closed"
+    );
+
+    let mut pinned = boundary_finding("login(4n)", "'session'", "x == 4");
+    pinned.evidence.push(boundary_input_fact("x", 0, "4", 4));
+    let record = typescript_gap_record_for(&pinned)
+        .ok_or_else(|| "pinned record must project".to_string())?;
+    assert_eq!(
+        record
+            .repair_route
+            .as_ref()
+            .and_then(|route| route.assertion_shape.as_deref()),
+        Some("expect(login(4)).toBe(expected)"),
+        "a pinned Number boundary must replace even a numerically equal BigInt input"
+    );
+
+    for (observed, discriminator) in [
+        ("login(4n)", "x == 4"),
+        ("login(9007199254740992n)", "x == 9007199254740992"),
+        ("login(9007199254740993)", "x == 9007199254740992"),
+    ] {
+        let finding = boundary_finding(observed, "'session'", discriminator);
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| format!("{observed}: record must project"))?;
+        let shape = record
+            .repair_route
+            .as_ref()
+            .and_then(|route| route.assertion_shape.as_deref())
+            .ok_or_else(|| format!("{observed}: shape must be present"))?;
+        assert_eq!(
+            shape,
+            format!("expect({observed}).toBe(expected)"),
+            "{observed} against {discriminator}"
+        );
+    }
+    Ok(())
+}
+
 /// Multi-argument call: without signature evidence the argument binding
 /// would be a guess, so the observed shape stands (undecided, fail-open).
 #[test]

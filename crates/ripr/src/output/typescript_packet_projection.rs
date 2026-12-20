@@ -691,7 +691,10 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
             value,
         };
     }
-    if !matches!(reach, BoundaryReach::Hits)
+    let prefer_number_boundary_fact = boundary_input
+        .as_ref()
+        .is_some_and(|fact| observed_bigint_reaches_number_boundary_fact(&call, fact));
+    if (!matches!(reach, BoundaryReach::Hits) || prefer_number_boundary_fact)
         && let Some(fact) = boundary_input
         && let Some(boundary_call) = derived_boundary_call(&call, &comparison, fact)
     {
@@ -1252,6 +1255,21 @@ fn parse_integer_literal(raw: &str) -> Option<i64> {
     raw.replace('_', "").parse::<i64>().ok()
 }
 
+/// A BigInt integer literal (`4n`). The exact integer is kept separate from
+/// the already-rounded Number boundary value during comparison.
+fn parse_bigint_literal(raw: &str) -> Option<i64> {
+    parse_integer_literal(raw.strip_suffix('n')?)
+}
+
+/// The exact integer value a JavaScript integer Number spelling evaluates
+/// to. `i64 as f64` applies the same round-to-nearest conversion as the
+/// decimal literal grammar for this bounded integer subset; reading the
+/// integral binary64 value back through `i128` preserves that rounded integer
+/// exactly instead of rounding it again.
+fn javascript_integer_number_value(value: i64) -> i128 {
+    (value as f64) as i128
+}
+
 /// A constant-shaped operand: leading ASCII uppercase, then uppercase, digits,
 /// or `_` only. Mirrors the analysis-side `is_constant_shaped_operand`
 /// (typescript classifier, #4104-E3). A lowercase identifier is NOT treated
@@ -1282,6 +1300,17 @@ fn is_parameter_shaped_operand(operand: &str) -> bool {
 }
 
 fn apply_static_comparison(op: StaticComparisonOp, lhs: i64, rhs: i64) -> bool {
+    match op {
+        StaticComparisonOp::Equal => lhs == rhs,
+        StaticComparisonOp::NotEqual => lhs != rhs,
+        StaticComparisonOp::GreaterEqual => lhs >= rhs,
+        StaticComparisonOp::LessEqual => lhs <= rhs,
+        StaticComparisonOp::Greater => lhs > rhs,
+        StaticComparisonOp::Less => lhs < rhs,
+    }
+}
+
+fn apply_static_integer_comparison(op: StaticComparisonOp, lhs: i128, rhs: i128) -> bool {
     match op {
         StaticComparisonOp::Equal => lhs == rhs,
         StaticComparisonOp::NotEqual => lhs != rhs,
@@ -1332,6 +1361,21 @@ fn static_argument_reaches_boundary(
         Some(false) => BoundaryReach::Misses,
         None => BoundaryReach::Undecided,
     }
+}
+
+/// Whether the observed argument is an exact BigInt input to a Number
+/// literal boundary pinned by the analysis-side fact. Numeric reachability
+/// can call that pair equal under ordering or loose equality, but the pinned
+/// Number spelling is the safer packet input and is required when the source
+/// comparison was strict equality.
+fn observed_bigint_reaches_number_boundary_fact(
+    call: &StaticCall,
+    fact: &TypeScriptBoundaryInputFact,
+) -> bool {
+    call.args
+        .get(fact.index)
+        .is_some_and(|argument| parse_bigint_literal(argument.trim()).is_some())
+        && parse_integer_literal(&fact.operand).is_some()
 }
 
 /// The observed call with the fact's argument replaced by the boundary
@@ -1453,8 +1497,20 @@ fn static_literal_argument_reaches_boundary(
     }
     match &comparison.boundary {
         StaticBoundary::Int(boundary) => {
+            let boundary_value = javascript_integer_number_value(*boundary);
+            if let Some(bigint) = parse_bigint_literal(argument) {
+                return Some(apply_static_integer_comparison(
+                    comparison.op,
+                    bigint as i128,
+                    boundary_value,
+                ));
+            }
             let value = parse_integer_literal(argument)?;
-            Some(apply_static_comparison(comparison.op, value, *boundary))
+            Some(apply_static_integer_comparison(
+                comparison.op,
+                javascript_integer_number_value(value),
+                boundary_value,
+            ))
         }
         StaticBoundary::Constant(_) | StaticBoundary::Parameter(_) => None,
         StaticBoundary::Str(boundary) => {
