@@ -5322,6 +5322,7 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         BoundaryInputEvidence {
             fact: boundary_fact,
             witness_literals,
+            operator,
         },
         owner,
         candidate,
@@ -5760,6 +5761,7 @@ pub(crate) fn ts_loop_bound_witnessed(
 struct BoundaryInputEvidence<'a> {
     fact: Option<&'a TypeScriptBoundaryFact>,
     witness_literals: Option<&'a [String]>,
+    operator: &'a str,
 }
 
 fn row_boundary_input_activation(
@@ -5802,8 +5804,12 @@ fn row_boundary_input_activation(
         for arguments in owner_call_arguments(callback, name, owner_receivers) {
             let arguments =
                 substitute_constant_arguments(arguments, test, owner, alias_map, workspace_root);
-            if call_hits_boundary_or_witness_literal(fact, &arguments, evidence.witness_literals)
-                == Some(true)
+            if call_hits_boundary_or_witness_literal(
+                fact,
+                &arguments,
+                evidence.witness_literals,
+                evidence.operator,
+            ) == Some(true)
             {
                 return TypeScriptPredicateActivation::ReachedWithoutDiscriminator;
             }
@@ -5901,7 +5907,12 @@ fn row_boundary_input_activation(
         {
             return unresolved;
         }
-        match call_hits_boundary_or_witness_literal(fact, &arguments, evidence.witness_literals) {
+        match call_hits_boundary_or_witness_literal(
+            fact,
+            &arguments,
+            evidence.witness_literals,
+            evidence.operator,
+        ) {
             Some(true) => return TypeScriptPredicateActivation::ReachedWithoutDiscriminator,
             Some(false) => {}
             None => every_call_missed = false,
@@ -5923,6 +5934,7 @@ fn call_hits_boundary_or_witness_literal(
     fact: &TypeScriptBoundaryFact,
     arguments: &[String],
     witness_literals: Option<&[String]>,
+    operator: &str,
 ) -> Option<bool> {
     let hit = fact.call_hits_boundary(arguments);
     if hit == Some(true) {
@@ -5933,11 +5945,8 @@ fn call_hits_boundary_or_witness_literal(
     };
     let witnesses_other_end = witness_literals.is_some_and(|literals| {
         literals.iter().any(|literal| {
-            super::boundary_input::integer_literal(literal).is_some_and(|witness| {
-                arguments
-                    .get(input.index)
-                    .and_then(|argument| super::boundary_input::integer_literal(argument))
-                    == Some(witness)
+            arguments.get(input.index).is_some_and(|argument| {
+                numeric_literals_match_for_operator(argument, literal, operator)
             })
         })
     });

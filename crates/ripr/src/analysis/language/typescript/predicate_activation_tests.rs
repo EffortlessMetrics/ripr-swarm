@@ -1247,6 +1247,19 @@ fn equality_witness_literals_reach_both_ends_without_a_discriminator() -> Result
         );
     }
 
+    let decimal_literals = vec!["4".to_string(), "5.0".to_string()];
+    let decimal = one_test(
+        "weak decimal old equality end",
+        IMPORT_NUMERIC_PICKS,
+        "  expect(strictPick(5)).toBeTruthy();",
+    );
+    let evaluated =
+        evaluate_with_witness_literals(&STRICT_PICK, &decimal, true, &decimal_literals)?;
+    assert_eq!(
+        evaluated.activation("weak decimal old equality end")?,
+        A::ReachedWithoutDiscriminator
+    );
+
     let bigint = one_test(
         "weak bigint strict kind control",
         IMPORT_NUMERIC_PICKS,
@@ -1255,6 +1268,18 @@ fn equality_witness_literals_reach_both_ends_without_a_discriminator() -> Result
     let evaluated = evaluate_with_witness_literals(&STRICT_PICK, &bigint, true, &literals)?;
     assert_eq!(
         evaluated.activation("weak bigint strict kind control")?,
+        A::Unresolved
+    );
+
+    let decimal_bigint = one_test(
+        "weak bigint decimal strict kind control",
+        IMPORT_NUMERIC_PICKS,
+        "  expect(strictPick(5n)).toBeTruthy();",
+    );
+    let evaluated =
+        evaluate_with_witness_literals(&STRICT_PICK, &decimal_bigint, true, &decimal_literals)?;
+    assert_eq!(
+        evaluated.activation("weak bigint decimal strict kind control")?,
         A::Unresolved
     );
     Ok(())
