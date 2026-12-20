@@ -178,9 +178,10 @@ pub(super) fn collect_owners_from_statements(
                 {
                     owner.class_facts.plain = plain;
                     owner.class_facts.no_bases = no_bases;
-                    if owner.class_facts.constructs_own_class {
-                        owner.class_facts.factory_name_binds_once =
-                            super::module_callees::scope_binds_once(&class.body, &owner.name);
+                    if owner.class_facts.constructs_own_class
+                        && !super::module_callees::scope_binds_once(&class.body, &owner.name)
+                    {
+                        owner.class_facts.constructs_own_class = false;
                     }
                 }
                 out.push(owner_from_class(

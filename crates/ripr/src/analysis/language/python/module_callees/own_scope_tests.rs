@@ -342,16 +342,16 @@ fn constant_displays_and_scoped_names_are_not_opaque() -> Result<(), String> {
     Ok(())
 }
 
-fn class_body<'a>(source: &'a str) -> Result<&'a [Stmt], String> {
+fn class_body(source: &str) -> Result<Vec<Stmt>, String> {
     let module = parse(source, Mode::Module, "<scope-binds-once>")
         .map_err(|error| format!("fixture must parse: {error}"))?;
     let Mod::Module(module) = module else {
         return Err("fixture must be a module".into());
     };
-    let Some(Stmt::ClassDef(class)) = module.body.first() else {
+    let Some(Stmt::ClassDef(class)) = module.body.into_iter().next() else {
         return Err("fixture must define one class".into());
     };
-    Ok(&class.body)
+    Ok(class.body)
 }
 
 #[test]
@@ -359,12 +359,12 @@ fn class_scope_binds_once_counts_def_and_class_body_assignment() -> Result<(), S
     let rebound = class_body(
         "class Target:\n    @classmethod\n    def make(cls):\n        return cls()\n    make = Rival\n",
     )?;
-    if scope_binds_once(rebound, "make") {
+    if scope_binds_once(&rebound, "make") {
         return Err("a class-body rebound must not bind `make` once".into());
     }
     let single =
         class_body("class Target:\n    @classmethod\n    def make(cls):\n        return cls()\n")?;
-    if !scope_binds_once(single, "make") {
+    if !scope_binds_once(&single, "make") {
         return Err("a sole `def make` must bind `make` once".into());
     }
     Ok(())

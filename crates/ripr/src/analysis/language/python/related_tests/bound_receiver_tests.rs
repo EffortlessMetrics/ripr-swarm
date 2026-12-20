@@ -2,6 +2,7 @@
 //! A local bound once to the owner's class is a receiver even when the test
 //! constructs the class again elsewhere (#17495).
 use super::super::owners_tests::{extract_owners, extract_tests};
+use super::super::sink_alignment::parse_test_function_scope;
 use super::{body_calls_method_on_owner_bound_receiver, owner_method_bound_locals};
 use std::path::Path;
 
@@ -82,6 +83,25 @@ fn an_unrebound_class_name_keeps_the_receiver_bound() -> Result<(), String> {
     assert_eq!(bound_locals_after("")?, vec!["v".to_string()]);
     let sibling = "class Other:\n    def bump_pre(self, token):\n        return 1\n";
     assert_eq!(bound_locals_after(sibling)?, vec!["v".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn fixture_bodies_used_with_body_calls_parse_for_shadow_guard() -> Result<(), String> {
+    for body in [
+        "    v = Version(5)\n    expected = Version(5, \"1\")\n    assert v.bump_pre(\"\") == expected\n",
+        "    v = Version(5)\n    assert v.bump_pre(\"\") == Version(5, \"1\")\n",
+        "    v = Legacy()\n    expected = Version(5, \"1\")\n    assert v.bump_pre(\"\") == expected\n",
+        "    v = Version(5)\n    v = Version(6)\n    assert v.bump_pre(\"\") == Version(6, \"1\")\n",
+        "    v = Version(5)\n    def check(v):\n        return v.bump_pre(\"\")\n    assert check(Legacy()) == Version(5, \"1\")\n",
+        "    v = Version(5)\n    def check(other):\n        return v.bump_pre(\"\")\n    assert v.bump_pre(\"\") == Version(5, \"1\")\n",
+    ] {
+        if parse_test_function_scope(body).is_none() {
+            return Err(format!(
+                "pattern-3 shadow guard must parse fixture bodies; unparsable snippet: {body:?}"
+            ));
+        }
+    }
     Ok(())
 }
 
