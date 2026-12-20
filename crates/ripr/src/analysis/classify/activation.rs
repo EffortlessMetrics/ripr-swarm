@@ -2165,10 +2165,11 @@ fn closed_form_reading(
     // unasserted call (`let _ = initial("")`) is not an input row. A row on a
     // continuation line of a wrapped `assert_eq!` counts when the opening line
     // is strongly asserted (#19887).
-    let strong_assertion_coverage: Vec<(
-        &TestSummary,
-        Vec<(&OracleFact, std::ops::RangeInclusive<usize>)>,
-    )> = related_tests
+    type StrongAssertionCoverage<'a> = Vec<(
+        &'a TestSummary,
+        Vec<(&'a OracleFact, std::ops::RangeInclusive<usize>)>,
+    )>;
+    let strong_assertion_coverage: StrongAssertionCoverage<'_> = related_tests
         .iter()
         .map(|test| {
             let coverage = test

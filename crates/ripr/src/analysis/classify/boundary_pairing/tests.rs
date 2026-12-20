@@ -2940,7 +2940,7 @@ fn trailing_comment_after_wrapped_assert_does_not_extend_physical_span() {
         "gate(50);\n"
     );
     let mut oracle = exact("assert_eq!(");
-    oracle.line = 1;
+    oracle.line = 2;
     oracle.text = "assert_eq!(".to_string();
     let mut test = test_summary(
         "span",
@@ -2950,14 +2950,15 @@ fn trailing_comment_after_wrapped_assert_does_not_extend_physical_span() {
         &[],
     );
     test.end_line = 6;
+    test.calls[0].line = 6;
     test.calls.push(call("gate", "    gate(10),"));
-    test.calls[1].line = 2;
+    test.calls[1].line = 3;
     assert!(
-        !assertion_line_is_strongly_asserted(&test, &test.assertions[0], 5),
+        !assertion_line_is_strongly_asserted(&test, &test.assertions[0], 6),
         "a following call line must not inherit the wrapped assertion span"
     );
     assert!(
-        assertion_line_is_strongly_asserted(&test, &test.assertions[0], 2),
+        assertion_line_is_strongly_asserted(&test, &test.assertions[0], 3),
         "continuation lines stay inside the span"
     );
 }
@@ -2986,7 +2987,7 @@ fn rust_hex_decode_to_slice_wrapped_odd_length_pairs() {
     )
     .into();
     let wrapped = "assert_eq!(\n            decode_to_slice(b\"6\", &mut output_3),\n            Err(FromHexError::OddLength)\n        );";
-    let body = concat!(
+    let prefix = concat!(
         "        let mut output_1 = [0; 4];\n",
         "        decode_to_slice(b\"6b697769\", &mut output_1).unwrap();\n",
         "        assert_eq!(&output_1, b\"kiwi\");\n",
@@ -2997,7 +2998,15 @@ fn rust_hex_decode_to_slice_wrapped_odd_length_pairs() {
         "\n",
         "        let mut output_3 = [0; 4];\n",
         "\n",
-        "{wrapped}\n"
+    );
+    let body = format!("{prefix}{wrapped}\n");
+    assert!(
+        body.contains("decode_to_slice(b\"6\", &mut output_3)"),
+        "fixture must embed the wrapped continuation-line call"
+    );
+    assert!(
+        !body.contains("{wrapped}"),
+        "fixture must not retain a concat/format placeholder"
     );
     let mut odd_call = call("decode_to_slice", "decode_to_slice(b\"6\", &mut output_3),");
     odd_call.line = 496;
@@ -3011,7 +3020,7 @@ fn rust_hex_decode_to_slice_wrapped_odd_length_pairs() {
     };
     let mut test = test_summary(
         "test_decode_to_slice",
-        body,
+        &body,
         vec![
             CallFact {
                 line: 486,
