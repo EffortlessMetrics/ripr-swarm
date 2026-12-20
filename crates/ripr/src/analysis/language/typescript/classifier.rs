@@ -5317,8 +5317,10 @@ pub(crate) fn ts_predicate_boundary_row_activation(
         return TypeScriptPredicateActivation::ReachedWithoutDiscriminator;
     }
     row_boundary_input_activation(
-        boundary_fact,
-        witness_literals,
+        BoundaryInputEvidence {
+            fact: boundary_fact,
+            witness_literals,
+        },
         owner,
         candidate,
         sibling_tests,
@@ -5753,9 +5755,13 @@ pub(crate) fn ts_loop_bound_witnessed(
 /// A visible owner call at the boundary is checked first: the input is
 /// present (`reached_without_discriminator`) whatever else the test does.
 /// Anything else the fact cannot read leaves the row unresolved.
+struct BoundaryInputEvidence<'a> {
+    fact: Option<&'a TypeScriptBoundaryFact>,
+    witness_literals: Option<&'a [String]>,
+}
+
 fn row_boundary_input_activation(
-    boundary_fact: Option<&TypeScriptBoundaryFact>,
-    witness_literals: Option<&[String]>,
+    evidence: BoundaryInputEvidence<'_>,
     owner: &TypeScriptOwner,
     candidate: &TypeScriptRelatedCandidate<'_>,
     sibling_tests: &[TypeScriptTest],
@@ -5764,7 +5770,7 @@ fn row_boundary_input_activation(
     workspace_root: Option<&Path>,
 ) -> TypeScriptPredicateActivation {
     let unresolved = TypeScriptPredicateActivation::Unresolved;
-    let (Some(fact), Some(root)) = (boundary_fact, workspace_root) else {
+    let (Some(fact), Some(root)) = (evidence.fact, workspace_root) else {
         return unresolved;
     };
     let test = candidate.test;
@@ -5794,7 +5800,7 @@ fn row_boundary_input_activation(
         for arguments in owner_call_arguments(callback, name, owner_receivers) {
             let arguments =
                 substitute_constant_arguments(arguments, test, owner, alias_map, workspace_root);
-            if call_hits_boundary_or_witness_literal(fact, &arguments, witness_literals)
+            if call_hits_boundary_or_witness_literal(fact, &arguments, evidence.witness_literals)
                 == Some(true)
             {
                 return TypeScriptPredicateActivation::ReachedWithoutDiscriminator;
@@ -5893,7 +5899,7 @@ fn row_boundary_input_activation(
         {
             return unresolved;
         }
-        match call_hits_boundary_or_witness_literal(fact, &arguments, witness_literals) {
+        match call_hits_boundary_or_witness_literal(fact, &arguments, evidence.witness_literals) {
             Some(true) => return TypeScriptPredicateActivation::ReachedWithoutDiscriminator,
             Some(false) => {}
             None => every_call_missed = false,
