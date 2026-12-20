@@ -1,6 +1,7 @@
 //! Reach-only evidence for a literal stdlib run_module invocation (#17248).
 use super::PythonTest;
 use super::module_constants::ModuleBindingFacts;
+use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, test_body};
 use rustpython_parser::ast::{CmpOp, Constant, Expr, Mod, Ranged, Stmt};
@@ -164,6 +165,18 @@ fn test_target(test: &PythonTest) -> Option<String> {
     runner_target(capture.body.first()?).map(str::to_owned)
 }
 
+/// Map a literal `run_module` spelling to a unique unshadowed workspace file
+/// using the same import-root names as related-test identity.
+fn resolve_literal_module(module: &str, unshadowed: &BTreeSet<PathBuf>) -> Option<PathBuf> {
+    let mut paths = unshadowed.iter().filter(|path| {
+        owner_module_paths(path)
+            .iter()
+            .any(|candidate| candidate == module)
+    });
+    let path = paths.next()?;
+    paths.next().is_none().then(|| path.clone())
+}
+
 /// Use only whole dotted names and module-scope absolute imports. Legacy
 /// import facts can represent an unresolved relative import with an empty
 /// source module too, so they cannot establish this provenance alone.
@@ -185,10 +198,9 @@ pub(super) fn target_tests(
         {
             continue;
         }
-        let path = PathBuf::from(module.replace('.', "/")).with_extension("py");
-        if !unshadowed.contains(&path) {
+        let Some(path) = resolve_literal_module(&module, unshadowed) else {
             continue;
-        }
+        };
         let trusted = files.entry(&test.file).or_insert_with(|| {
             let Some(source) = sources.get(&test.file) else { return false };
             let Ok(Mod::Module(ast)) = parse_module_result(&test.file, source) else { return false };
@@ -207,4 +219,19 @@ pub(super) fn target_tests(
         }
     }
     targets
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn docstring_before_main_entry_is_admitted() {
+        let source = "\"\"\"Defines the main() entry point.\"\"\"\n\n\
+            def main():\n    print(\"entry reached\")\n\n\n\
+            if __name__ == \"__main__\":\n    main()\n";
+        let lines = entry_lines(Path::new("probe/entry.py"), source);
+        assert_eq!(lines, Some([7, 8]), "{lines:?}");
+    }
 }

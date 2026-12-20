@@ -963,7 +963,11 @@ the weak `run_module_as_main` relation on the resolved module's final
 `__name__ == "__main__"` guard and its sole direct call. The reader admits
 a direct test statement and the standard stdout-capture witness. The relation
 supplies reach only. An ordinary import, unresolved runner, dynamic module or
-other run name supplies no such relation (#17248).
+other run name supplies no such relation (#17248). Module docstrings and other
+standalone string-literal statements before the entry guard do not count as
+header effects, and the literal module name resolves through the same admitted
+import-root spellings as other Python identity (`probe.entry` under a `src/`
+layout, not only at the repository root) (#19518).
 
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it

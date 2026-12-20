@@ -2,6 +2,9 @@
 id = "RIPR-SPEC-0028"
 tests = [
   "crates/ripr/tests/python_runpy_module_entry.rs::literal_module_as_main_reaches_both_entry_lines",
+  "crates/ripr/tests/python_runpy_module_entry.rs::module_docstring_with_parenthesis_or_import_still_relates",
+  "crates/ripr/tests/python_runpy_module_entry.rs::src_layout_pythonpath_resolves_literal_module",
+  "crates/ripr/tests/python_runpy_module_entry.rs::header_code_before_entry_guard_stays_unrelated",
   "crates/ripr/tests/python_runpy_module_entry.rs::unresolved_runner_or_target_keeps_both_gaps",
   "crates/ripr/tests/python_runpy_module_entry.rs::direct_first_statement_requires_main_mode",
   "crates/ripr/tests/python_runpy_module_entry.rs::ordinary_candidate_survives_a_runner_in_the_same_test",
