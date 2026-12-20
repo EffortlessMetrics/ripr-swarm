@@ -488,3 +488,126 @@ fn an_alias_call_of_a_non_pub_owner_is_not_credited() -> Result<(), String> {
     assert_eq!(class, ExposureClass::Exposed, "pub owner");
     Ok(())
 }
+
+/// Whether the predicate finding reads neither `exposed` nor
+/// `weakly_exposed` (the alias must never read higher than the truth).
+fn assert_no_exposure(files: &[(&str, &str)], what: &str) -> Result<(), String> {
+    let class = predicate_class_in(files)?;
+    assert!(
+        !matches!(class, ExposureClass::Exposed | ExposureClass::WeaklyExposed),
+        "{what}: {class:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_macro_call_spaced_from_its_bang_that_may_rebind_the_alias_is_not_credited()
+-> Result<(), String> {
+    let rows = [
+        (
+            "spaced `dbg !`",
+            "    let v = dbg !({ use demo::Other as D; D::check(10) });\n    assert_eq!(v, false);\n",
+        ),
+        (
+            "`assert_eq` and `!` on separate lines",
+            "    assert_eq\n!({ use demo::Other as D; D::check(10) }, false);\n",
+        ),
+        (
+            "a comment between `dbg` and `!`",
+            "    let v = dbg /* x */ !({ use demo::Other as D; D::check(10) });\n    assert_eq!(v, false);\n",
+        ),
+    ];
+    for (what, inner) in rows {
+        let test = format!("{FREE}{USE_C_AS_D}\n\n#[test]\nfn t() {{\n{inner}}}\n");
+        assert_no_exposure(&[("src/lib.rs", LIB_OTHER), ("tests/t.rs", &test)], what)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_library_macro_call_that_may_rebind_the_alias_is_not_credited() -> Result<(), String> {
+    // `demo::rebind!();` expands to `use demo::Other as D;` in the test's
+    // block, which shadows the file-level alias with no token at the call.
+    let lib = format!(
+        "{LIB_OTHER}\n#[macro_export]\nmacro_rules! rebind {{\n    ($($t:tt)*) => {{\n        use $crate::Other as D;\n    }};\n}}\n"
+    );
+    for assertion in [
+        "assert!(!D::check(10));",
+        "assert_eq!(D::check(10), false);",
+    ] {
+        let test = format!(
+            "{FREE}{USE_C_AS_D}\n\n#[test]\nfn t() {{\n    demo::rebind!();\n    {assertion}\n}}\n"
+        );
+        assert_no_exposure(&[("src/lib.rs", &lib), ("tests/t.rs", &test)], assertion)?;
+    }
+    // The same macro imported under an allow-listed std name.
+    let test = format!(
+        "{FREE}{USE_C_AS_D}\nuse demo::rebind as dbg;\n\n#[test]\nfn t() {{\n    dbg!();\n    assert!(!D::check(10));\n}}\n"
+    );
+    assert_no_exposure(
+        &[("src/lib.rs", &lib), ("tests/t.rs", &test)],
+        "a library macro imported as `dbg`",
+    )?;
+    // Control: a plain alias call in an allow-listed std macro is credited.
+    let plain = format!(
+        "{FREE}{USE_C_AS_D}\n\n#[test]\nfn t() {{\n    assert_eq!(D::check(10), false);\n}}\n"
+    );
+    assert_credited(LIB_OTHER, &plain, "plain alias call")?;
+    Ok(())
+}
+
+/// `api::C` whose `pub fn check` sits in `owner_impl`, beside a trait
+/// default `Check::check`.
+fn lib_with_placed_owner(owner_impl: &str) -> String {
+    format!(
+        "pub mod api {{\n    pub struct C;\n\n{owner_impl}\n\n    pub trait Check {{\n        fn check(_qty: u32) -> bool {{\n            false\n        }}\n    }}\n\n    impl Check for C {{}}\n}}\n"
+    )
+}
+
+const OWNER_IMPL: &str =
+    "impl C {\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }";
+
+#[test]
+fn an_alias_call_of_a_gated_or_nested_owner_impl_is_not_credited() -> Result<(), String> {
+    let test = format!(
+        "{FREE}{}",
+        test_fn("    use demo::api::{C as D, Check};\n", "D::check(10)")
+    );
+    let rows = [
+        // An integration test links the library without `cfg(test)`, so
+        // `D::check` is the trait default.
+        ("`#[cfg(test)]` impl", format!("    #[cfg(test)]\n    {OWNER_IMPL}")),
+        (
+            "`#[cfg(feature)]` impl",
+            format!("    #[cfg(feature = \"x\")]\n    {OWNER_IMPL}"),
+        ),
+        (
+            "`#[cfg_attr]` on the owner",
+            "    impl C {\n        #[cfg_attr(test, inline)]\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }".to_string(),
+        ),
+        (
+            "`#[cfg]` on the owner",
+            "    impl C {\n        #[cfg(feature = \"x\")]\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }".to_string(),
+        ),
+        (
+            "fn-local impl",
+            format!("    pub fn setup() {{\n        {OWNER_IMPL}\n    }}"),
+        ),
+        (
+            "const-block impl",
+            format!("    const _: () = {{\n        {OWNER_IMPL}\n    }};"),
+        ),
+    ];
+    for (what, owner_impl) in &rows {
+        let lib = lib_with_placed_owner(owner_impl);
+        assert_no_exposure(&[("src/lib.rs", &lib), ("tests/t.rs", &test)], what)?;
+    }
+    // Control: a module-level ungated impl is credited.
+    let lib = lib_with_placed_owner(&format!("    {OWNER_IMPL}"));
+    assert_eq!(
+        predicate_class_in(&[("src/lib.rs", &lib), ("tests/t.rs", &test)])?,
+        ExposureClass::Exposed,
+        "module-level ungated impl"
+    );
+    Ok(())
+}

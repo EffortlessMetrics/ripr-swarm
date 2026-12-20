@@ -356,12 +356,27 @@ when a glob import, `mod`, item or import of the path's first segment is in
 scope; when a same-named twin impl of the type sits in the same module; when
 the type is reached through a `type` alias or a re-export the spelled path
 does not settle; or when the test file defines a macro, invokes an
-item-position macro or `include!`, or remaps a module with `#[path]`; or
-when a macro argument in the test holds a `use` or an item keyword (a block
-there may rebind the alias unseen). A private or restricted owner (invisible
-at the call, where a trait's same-named function in scope wins) and an
-`impl crate::model::C` (whose block's module is not its type's) also read
-nothing. A trait
+item-position macro or `include!`, or remaps a module with `#[path]`. A
+macro's expansion may rebind the alias unseen, so the test is read only when
+every macro call in it, parsed from its syntax tree (spacing or a comment
+before `!` included), is a bare single-segment call of an allow-list of std
+macros that declare nothing into the caller's scope (`assert`, `assert_eq`,
+`assert_ne`, the `debug_assert` family, `dbg`, `print`/`println`,
+`eprint`/`eprintln`, `format`, `matches`, `panic`, `todo`, `unimplemented`,
+`unreachable`, `vec`, `write`, `writeln`), its tokens hold no `use` or item
+keyword and no nested call of another macro, the test carries no attribute
+but a lint level, and no allow-listed name may be rebound where the test calls
+it: a macro definition or an import of that name, an attributed
+`extern crate`, or a glob import from a crate other than `std`, `core`,
+`alloc`, the crate itself or the alias's crate, in the test file or a
+non-integration-test file of the owner's or the test's package, withholds the
+credit. A private or restricted owner (invisible at the call, where a trait's
+same-named function in scope wins), an `impl crate::model::C` (whose block's
+module is not its type's), and an owner whose `fn`, `impl`, enclosing inline
+module or file carries a `cfg` or `cfg_attr`, or whose `impl` is not a
+module-level item (in a function body or a `const _` block), also read
+nothing: a build may compile that impl out, and a trait's same-named function
+then runs. A trait
 impl or trait default owner, a method called with method syntax, a
 method taking `self`, a test that holds a nested function (an assertion in
 one is not credited by a direct call, so settling the call would only lower

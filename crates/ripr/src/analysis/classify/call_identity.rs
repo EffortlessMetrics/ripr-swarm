@@ -4499,12 +4499,20 @@ fn test_name_scopes(index: &RustIndex, test: &TestSummary) -> Option<Arc<NameSco
 /// [`module_path_of`]), so an alias is credited exactly when the spelling
 /// would be. It is read for a plain `pub` inherent associated function that
 /// takes no `self` (a private or restricted one may be invisible at the
-/// call, where a trait's same-named function wins) in an `impl` that names
-/// its type without a path (`impl crate::model::C` sits away from its type's
-/// module). A test that also calls the name any other way (a bare call, a
+/// call, where a trait's same-named function wins), declared directly in an
+/// `impl` that names its type without a path (`impl crate::model::C` sits
+/// away from its type's module) and is a module-level item, with no `cfg` or
+/// `cfg_attr` on the `fn`, the `impl`, an enclosing inline module or the
+/// file ([`owner_impl_is_ungated_module_item`]: an impl compiled out of the
+/// caller's build or nested in a function body or a `const` block is not
+/// read). A test that also calls the name any other way (a bare call, a
 /// method call, another path) is not read: that call may be the one an
-/// assertion pins, nor is one whose macro arguments hold a `use` or an item
-/// keyword, which may rebind the alias out of the scope reader's sight.
+/// assertion pins. Every macro call in the test must be an allow-listed std
+/// macro named by a bare path whose tokens hold no `use`, item keyword or
+/// other nested macro call, the test may carry only lint attributes
+/// ([`test_macro_calls_are_inert`]), and no allow-listed macro name may be
+/// rebound where the test calls it ([`inert_macro_names_may_be_rebound`]):
+/// a macro's expansion may rebind the alias out of the scope reader's sight.
 ///
 /// The alias must be bound once in the scopes around the test and by nothing
 /// else ([`unambiguous_type_aliases`]: a second binding, a local item,
@@ -4525,19 +4533,24 @@ pub(in crate::analysis) fn renamed_type_call_names_owner(
     // An impl that names its type by a path (`impl crate::model::C` in
     // `api`) does not sit in its type's module, so the module of the impl
     // is not the module a spelled path settles on (#19762 review).
-    if owner.item.has_self_param || self_ty.split('<').next().is_none_or(|ty| ty.contains("::")) {
+    let head = self_ty
+        .split_once('<')
+        .map_or(&self_ty[..], |(head, _)| head);
+    if owner.item.has_self_param || head.contains("::") {
         return false;
     }
     let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
         return false;
     };
-    // A private or restricted owner may be invisible at the call, where a
-    // trait's same-named function in scope then wins (#19762 review).
+    // A private or restricted owner may be invisible at the call, and a
+    // gated or nested impl may be compiled out or sit away from its module;
+    // a trait's same-named function in scope then wins (#19762 review).
     if !super::transitive_reach::indexed_declaration(index, owner).is_some_and(|declaration| {
         use ra_ap_syntax::{AstNode, ast::HasVisibility};
         declaration
             .visibility()
             .is_some_and(|visibility| visibility.syntax().text() == "pub")
+            && owner_impl_is_ungated_module_item(&declaration)
     }) {
         return false;
     }
@@ -4545,9 +4558,9 @@ pub(in crate::analysis) fn renamed_type_call_names_owner(
         return false;
     };
     let source: &str = &facts.source;
-    // The scopes do not see into a macro's tokens, where a block may
-    // import or declare the alias anew (#19762 review).
-    if macro_tokens_declare_items(&test.body)
+    // The scopes do not see into a macro's expansion, which may import or
+    // declare the alias anew (#19762 review).
+    if !test_macro_calls_are_inert(&test.body)
         || source_may_splice_items(source, true)
         || has_path_attribute(source)
         || package_remaps_owner_module_paths(index, owner)
@@ -4627,6 +4640,7 @@ pub(in crate::analysis) fn renamed_type_call_names_owner(
                 // not the library (#19478).
                 && !(first == "crate" && index.doctest_source(test).is_some())
                 && anchored_rest(index, owner, test, module) == Some(&owner_module[..])
+                && !inert_macro_names_may_be_rebound(index, owner, test, first)
         })
         .map(|alias| alias.bound)
         .collect();
@@ -4634,11 +4648,42 @@ pub(in crate::analysis) fn renamed_type_call_names_owner(
         .all(|alias| settled.iter().any(|name| name == alias))
 }
 
-/// Whether a macro invocation in `body` holds a `use` or an item keyword
-/// among its tokens: a block in a macro argument may bind a name there that
-/// no scope reader sees. Comments and strings are masked first.
-fn macro_tokens_declare_items(body: &str) -> bool {
-    const ITEM_WORDS: [&str; 11] = [
+/// The std macros a test may call around an alias call: each expands to an
+/// expression or a statement that declares nothing into the caller's scope.
+const INERT_STD_MACROS: [&str; 20] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "dbg",
+    "eprint",
+    "eprintln",
+    "format",
+    "matches",
+    "panic",
+    "print",
+    "println",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
+
+/// Whether every macro call in the test `body` is one of
+/// [`INERT_STD_MACROS`] named by a bare single-segment path, whose tokens hold
+/// no `use` or item keyword and no nested call of another macro, and the body
+/// carries no attribute but a lint level (#19762 review). A scope reader does
+/// not see into a macro's expansion, where `demo::rebind!();` or a block in a
+/// macro argument may import or declare the alias anew. Read from the syntax
+/// tree, so `dbg /* c */ !(..)` and `assert_eq\n!(..)` are macro calls too;
+/// a body that does not parse is not read.
+fn test_macro_calls_are_inert(body: &str) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast};
+    const ITEM_WORDS: [&str; 14] = [
         "use",
         "struct",
         "enum",
@@ -4650,42 +4695,219 @@ fn macro_tokens_declare_items(body: &str) -> bool {
         "fn",
         "extern",
         "macro_rules",
+        "macro",
+        "static",
+        "const",
     ];
-    let masked = mask_comments_and_strings(body);
-    masked.match_indices('!').any(|(at, _)| {
-        if !ident_char_before(&masked, at) {
+    const LINT_LEVELS: [&str; 5] = ["allow", "expect", "warn", "deny", "forbid"];
+    let wrapped = format!("fn __ripr_test_body() {{\n{body}\n}}\n");
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&wrapped) else {
+        return false;
+    };
+    let tree = parse.tree();
+    let single_segment = |path: Option<ast::Path>, allowed: &[&str]| {
+        path.is_some_and(|path| {
+            let text = path.syntax().to_string();
+            allowed.contains(&text.as_str())
+        })
+    };
+    // An attribute macro or a derive may emit items as well.
+    if !tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Attr::cast)
+        .all(|attr| single_segment(attr.path(), &LINT_LEVELS))
+    {
+        return false;
+    }
+    tree.syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .all(|call| {
+            if !single_segment(call.path(), &INERT_STD_MACROS) {
+                return false;
+            }
+            let Some(tokens) = call.token_tree() else {
+                return false;
+            };
+            let tokens: Vec<_> = tokens
+                .syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .filter(|token| !token.kind().is_trivia())
+                .collect();
+            tokens.iter().enumerate().all(|(at, token)| {
+                if ITEM_WORDS.contains(&token.text()) {
+                    return false;
+                }
+                // `name ! (..)` among the tokens is a nested macro call.
+                let nested = token.text() == "!"
+                    && tokens
+                        .get(at + 1)
+                        .is_some_and(|next| matches!(next.text(), "(" | "[" | "{"))
+                    && at
+                        .checked_sub(1)
+                        .and_then(|before| tokens.get(before))
+                        .is_some_and(|before| before.kind() == SyntaxKind::IDENT);
+                !nested
+                    || at
+                        .checked_sub(1)
+                        .and_then(|before| tokens.get(before))
+                        .is_some_and(|name| INERT_STD_MACROS.contains(&name.text()))
+                        && at
+                            .checked_sub(2)
+                            .and_then(|before| tokens.get(before))
+                            .is_none_or(|before| !matches!(before.text(), ":" | "::"))
+            })
+        })
+}
+
+/// Whether an [`INERT_STD_MACROS`] name may be bound to another macro where
+/// the test calls it: a macro definition of that name, an import binding it,
+/// a `#[macro_use]` (or otherwise attributed) `extern crate`, or a glob import
+/// from a crate other than `std`/`core`/`alloc`, the crate itself
+/// (`self`/`super`/`crate`) or `crate_name` (the alias's crate, whose files
+/// are read here) in the test's file or in any non-integration-test file of
+/// the owner's or the test's package. An unparseable file answers yes.
+fn inert_macro_names_may_be_rebound(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    crate_name: &str,
+) -> bool {
+    use ra_ap_syntax::ast::{HasAttrs, HasName};
+    use ra_ap_syntax::{AstNode, ast};
+    let packages = [
+        package_key_in(index, &owner.file),
+        package_key_in(index, &test.file),
+    ];
+    let inert = |name: &str| INERT_STD_MACROS.contains(&name.trim_start_matches("r#"));
+    index.files().iter().any(|(path, _)| {
+        if path != &test.file
+            && (under_tests_dir(path) || !packages.contains(&package_key_in(index, path)))
+        {
             return false;
         }
-        let rest = masked[at + 1..].trim_start();
-        let Some(open) = rest
-            .chars()
-            .next()
-            .filter(|ch| matches!(ch, '(' | '[' | '{'))
+        let Some(tree) = index
+            .source_syntax
+            .get(index, path)
+            .and_then(|snapshot| snapshot.tree())
+        else {
+            return true;
+        };
+        tree.syntax().descendants().any(|node| {
+            if let Some(rules) = ast::MacroRules::cast(node.clone()) {
+                return rules.name().is_none_or(|name| inert(name.text()));
+            }
+            if let Some(def) = ast::MacroDef::cast(node.clone()) {
+                return def.name().is_none_or(|name| inert(name.text()));
+            }
+            if let Some(item) = ast::ExternCrate::cast(node.clone()) {
+                return item.attrs().next().is_some();
+            }
+            let Some(tree) = ast::UseTree::cast(node) else {
+                return false;
+            };
+            if tree.use_tree_list().is_some() {
+                return false;
+            }
+            if tree.star_token().is_some() {
+                // The first segment of the outermost path above the glob.
+                let mut outer: Vec<ast::UseTree> = tree
+                    .syntax()
+                    .ancestors()
+                    .filter_map(ast::UseTree::cast)
+                    .collect();
+                outer.reverse();
+                let first = outer
+                    .iter()
+                    .find_map(ast::UseTree::path)
+                    .and_then(|path| path.first_segment())
+                    .map(|segment| segment.syntax().to_string());
+                return first.is_none_or(|first| {
+                    !["std", "core", "alloc", "self", "super", "crate", crate_name]
+                        .contains(&first.as_str())
+                });
+            }
+            // The name a leaf binds: its rename, or its last segment (`self`
+            // in a group binds the group's prefix, read by its text).
+            if let Some(rename) = tree.rename() {
+                return rename.name().is_some_and(|name| inert(name.text()));
+            }
+            tree.path()
+                .and_then(|path| path.segment())
+                .is_none_or(|segment| {
+                    let text = segment.syntax().to_string();
+                    if text == "self" {
+                        let item = tree
+                            .syntax()
+                            .ancestors()
+                            .find_map(ast::Use::cast)
+                            .map(|item| item.syntax().to_string())
+                            .unwrap_or_default();
+                        INERT_STD_MACROS
+                            .iter()
+                            .any(|name| mentions_word(&item, name))
+                    } else {
+                        inert(&text)
+                    }
+                })
+        })
+    })
+}
+
+/// Whether the owner `fn` sits directly in an `impl` that is a module-level
+/// item, with no `cfg` or `cfg_attr` on the `fn`, its `impl`, any enclosing
+/// inline module or the file's inner attributes (#19762 review). An impl that
+/// a build compiles out (`#[cfg(test)]` is off for an integration test) or
+/// that sits in a function body or a `const _` block is not read: the call
+/// may then run a trait's same-named function instead.
+fn owner_impl_is_ungated_module_item(declaration: &ra_ap_syntax::ast::Fn) -> bool {
+    use ra_ap_syntax::ast::HasAttrs;
+    use ra_ap_syntax::{AstNode, ast};
+    fn ungated(item: &impl HasAttrs) -> bool {
+        item.attrs().all(|attr| {
+            attr.path()
+                .and_then(|path| path.segment())
+                .is_some_and(|segment| {
+                    !matches!(segment.syntax().to_string().as_str(), "cfg" | "cfg_attr")
+                })
+        })
+    }
+    if !ungated(declaration) {
+        return false;
+    }
+    let Some(impl_item) = declaration
+        .syntax()
+        .parent()
+        .filter(|parent| ast::AssocItemList::can_cast(parent.kind()))
+        .and_then(|list| list.parent())
+        .and_then(ast::Impl::cast)
+    else {
+        return false;
+    };
+    if !ungated(&impl_item) {
+        return false;
+    }
+    let mut parent = impl_item.syntax().parent();
+    loop {
+        let Some(node) = parent else {
+            return false;
+        };
+        if let Some(file) = ast::SourceFile::cast(node.clone()) {
+            return ungated(&file);
+        }
+        let Some(module) = ast::ItemList::cast(node)
+            .and_then(|list| list.syntax().parent())
+            .and_then(ast::Module::cast)
         else {
             return false;
         };
-        let close = match open {
-            '(' => ')',
-            '[' => ']',
-            _ => '}',
-        };
-        let mut depth = 0usize;
-        let mut end = rest.len();
-        for (offset, ch) in rest.char_indices() {
-            if ch == open {
-                depth += 1;
-            } else if ch == close {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    end = offset;
-                    break;
-                }
-            }
+        if !ungated(&module) {
+            return false;
         }
-        rest[..end]
-            .split(|ch: char| !is_ident_char(ch))
-            .any(|word| ITEM_WORDS.contains(&word))
-    })
+        parent = module.syntax().parent();
+    }
 }
 
 /// The text of every `use` item of `source` that carries an attribute.
