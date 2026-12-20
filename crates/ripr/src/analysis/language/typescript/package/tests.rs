@@ -1632,3 +1632,47 @@ fn a_package_config_file_names_its_own_framework() {
     assert_eq!(discovery.own_manifest_framework, None);
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn monorepo_workspace_root_reads_nested_manifests_against_repo_root_overlay() -> Result<(), String>
+{
+    use std::sync::Arc;
+
+    let root = unique_test_dir("overlay-ws-root");
+    let _ = fs::create_dir_all(root.join("packages/a/tests"));
+    // Dirty worktree root manifest omits the monorepo marker.
+    let _ = fs::write(root.join("package.json"), r#"{"name":"ws","private":true}"#);
+    let _ = fs::write(root.join("package-lock.json"), "{}");
+    let leaf = r#"{"name":"a","devDependencies":{"vitest":"^3.0.0"}}"#;
+    let _ = fs::write(root.join("packages/a/package.json"), leaf);
+    let _ = fs::write(
+        root.join("packages/a/tests/x.test.ts"),
+        "test('x', () => {})\n",
+    );
+
+    let head_root = r#"{"name":"ws","private":true,"workspaces":["packages/*"]}"#;
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &root,
+        vec![
+            ("package.json", Some(head_root.as_bytes())),
+            ("packages/a/package.json", Some(leaf.as_bytes())),
+        ],
+    );
+    let discovery =
+        crate::analysis::committed_source::with_overlay(Some(Arc::new(overlay)), || {
+            resolve_package_discovery(&root.join("packages/a/tests/x.test.ts"), &root)
+        });
+
+    assert_eq!(
+        discovery.workspace_root.as_deref(),
+        Some(std::path::Path::new(".")),
+        "workspace root must be the repo root from committed root package.json"
+    );
+    assert_ne!(
+        discovery.workspace_root.as_deref(),
+        Some(std::path::Path::new("packages/a")),
+        "must not treat the leaf package as the monorepo root from a mis-stripped overlay lookup"
+    );
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}

@@ -1184,12 +1184,15 @@ pub fn pay(amount: u64) -> Result<u64, PayError> {
 }
 
 #[test]
-fn issue_18663_a_second_assertion_in_the_test_withholds_the_removed_pin() -> Result<(), String> {
-    // The second assertion fails on the old owner as well, so the test does
-    // not discriminate even though its first assertion pins the removed exit.
+fn issue_18663_any_other_statement_in_the_test_withholds_the_removed_pin() -> Result<(), String> {
+    // The other statement fails on the old owner as well, so the test does
+    // not discriminate even though one assertion pins the removed exit.
     for assertion in [
         "assert_eq!(pay(0), Err(PayError::Code(8)));\n    assert_eq!(pay(0), Err(PayError::Code(9)))",
         "assert_eq!(1, 2);\n    assert!(matches!(pay(0), Err(PayError::Code(_))))",
+        "assert_eq!(pay(0), Err(PayError::Code(8)));\n    panic!(\"x\")",
+        "pay(0).unwrap();\n    assert_eq!(pay(0), Err(PayError::Code(8)))",
+        "assert!(matches!(pay(0), Err(PayError::Code(_))));\n    let v: Vec<u8> = Vec::new();\n    let _ = v[std::hint::black_box(7)]",
     ] {
         let (class, oracles, exposed) = swap_reading(
             SWAP_TO_UNIT_SOURCE,

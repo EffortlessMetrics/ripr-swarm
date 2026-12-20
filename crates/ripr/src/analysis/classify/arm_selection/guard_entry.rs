@@ -108,6 +108,10 @@ enum Branch {
     /// The plain `else` block of an `if` that is not itself an `else if`: it
     /// runs when the condition does not hold. Only the seam view reads it.
     Else,
+    /// The code after an `if` whose block always returns, in the same block
+    /// as that `if` (#18657): it runs only when the condition does not hold.
+    /// Only the seam view reads it.
+    AfterReturn,
 }
 
 /// The guarded parameter's value type and the bound in it.
@@ -207,6 +211,42 @@ impl GuardEntry {
             GuardForm {
                 from_body_brace: false,
                 branch,
+                floats: true,
+            },
+        )
+    }
+
+    /// The repo seam view's early-return guard (#18657): the closest `if`
+    /// before the probe's line, at the top level of the innermost block
+    /// around that line, whose block holds no nested block and ends in a
+    /// `return` statement. The line runs only when that condition does not
+    /// hold, so the comparison is read negated, as for a plain `else`. The
+    /// `if` must start a statement (not an `else if`, not a `let` value).
+    /// Every other reading of [`GuardEntry::establish_enclosing_branch`]
+    /// still holds.
+    pub(in crate::analysis) fn establish_after_early_return(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        resolve_bound: impl FnOnce(&str) -> Option<i128>,
+    ) -> Option<Self> {
+        let (masked, brace) = Self::innermost_block(probe, owner)?;
+        let relative = probe.location.line.checked_sub(owner.start_line)?;
+        let line_offset = masked
+            .split_inclusive('\n')
+            .take(relative)
+            .map(str::len)
+            .sum::<usize>();
+        let segment = masked.get(brace + 1..line_offset)?;
+        let (condition, keyword) = closest_early_return(segment)?;
+        Self::read(
+            probe,
+            owner,
+            condition.as_str(),
+            brace + 1 + keyword,
+            resolve_bound,
+            GuardForm {
+                from_body_brace: false,
+                branch: Branch::AfterReturn,
                 floats: true,
             },
         )
@@ -469,7 +509,7 @@ impl GuardEntry {
         // The `else` block runs exactly when the condition does not hold.
         let comparison = match branch {
             Branch::Then => comparison,
-            Branch::Else => comparison.negated(),
+            Branch::Else | Branch::AfterReturn => comparison.negated(),
         };
         Self {
             owner: owner.name.clone(),
@@ -614,7 +654,14 @@ impl GuardEntry {
         match self.branch {
             Branch::Then => format!("if {}", self.condition),
             Branch::Else => format!("else of if {}", self.condition),
+            Branch::AfterReturn => format!("if {}", self.condition),
         }
+    }
+
+    /// Whether the guarded line follows an early-returning `if` rather than
+    /// sitting inside one of its blocks (#18657).
+    pub(in crate::analysis) fn follows_early_return(&self) -> bool {
+        self.branch == Branch::AfterReturn
     }
 
     /// The guarded parameter's name.
@@ -814,6 +861,61 @@ fn if_condition_opening(head: &str) -> Option<(String, usize)> {
         return None;
     }
     Some((condition.to_string(), keyword))
+}
+
+/// The condition and `if` keyword offset of the closest top-level statement
+/// `if <condition> { ...; return ...; }` in `segment` (the masked text of a
+/// block from its `{` to the probe's line), #18657. Only a top-level `}`
+/// (outside any parenthesis, bracket or nested block) closes a candidate;
+/// its block must hold no brace and its last statement must be a `return`,
+/// and its `if` must start a statement. A closer candidate that does not
+/// qualify is skipped: an earlier early return the calls all take still
+/// leaves the line unrun.
+fn closest_early_return(segment: &str) -> Option<(String, usize)> {
+    let bytes = segment.as_bytes();
+    let mut depth = 0usize;
+    let mut position = bytes.len();
+    while position > 0 {
+        position -= 1;
+        match bytes[position] {
+            b')' | b']' => depth += 1,
+            b'(' | b'[' | b'{' => depth = depth.checked_sub(1)?,
+            b'}' if depth > 0 => depth += 1,
+            b'}' => {
+                let open = matching_open_brace(segment, position)?;
+                if let Some(found) = early_return_guard(segment, open, position) {
+                    return Some(found);
+                }
+                position = open;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The condition and `if` offset when `segment[open..=close]` is the block
+/// of a statement-starting `if` that holds no nested block and ends in a
+/// `return` statement.
+fn early_return_guard(segment: &str, open: usize, close: usize) -> Option<(String, usize)> {
+    let block = segment.get(open + 1..close)?;
+    if block.contains(['{', '}']) {
+        return None;
+    }
+    let last = block
+        .split(';')
+        .map(str::trim)
+        .rfind(|statement| !statement.is_empty())?;
+    if whole_word_offsets(last, "return").first() != Some(&0) {
+        return None;
+    }
+    let head = segment.get(..open)?;
+    let (condition, keyword) = if_condition_opening(head)?;
+    let before = head.get(..keyword)?.trim_end();
+    if !(before.is_empty() || before.ends_with([';', '{', '}'])) {
+        return None;
+    }
+    Some((condition, keyword))
 }
 
 /// The offset of the `{` that the `}` at `close` closes, counting only

@@ -74,6 +74,12 @@ This spec writes that contract.
 
 ## Behavior
 
+`receipt write` and `receipt check` resolve the workspace root the way `ripr
+check` does when `--root` is omitted (#17768): the HEAD binding, the default
+receipts directory and a relative `--out` use that root, and `receipt check
+--gap` reads the same default location. `--path` and `--ledger` are read as
+typed.
+
 ### Canonical receipt command
 
 The canonical receipt command is:
@@ -110,6 +116,13 @@ When `--gap` is provided without `--path`, `ripr receipt check`
 resolves the path from the canonical location
 `target/ripr/receipts/<canonical_gap_id>.json` using the same default
 path portability rule as `receipt write`.
+
+A structurally valid receipt whose `verify_status` is `not_run` records no
+verification yet, so the check message adds the next step: run its
+`verify_command`, then rewrite the receipt with `ripr receipt write`, using the
+same `--gap`, `--verify-command` and `--out`, and `--status passed` (or
+`failed`). The
+step names no shell command, so the recorded verify command is never re-quoted.
 
 ### Default path portability
 
@@ -366,6 +379,10 @@ non-zero on any error, printing a human-readable message to stderr.
 10. The canonical checker recognizes a workflow receipt only by the producer's shape: every `verification.commands_run` element is a string, `complete` and `incomplete` outcome statuses pair with an `analysis_outcome` object, and `missing` and `invalid` pair with `null` and an error string. A document that breaks that shape keeps the generic refusal and does not get the `ripr agent review-summary` route. Because `review-summary` reads only `target/ripr/reports/agent-receipt.json`, a workflow receipt checked from any other path names that file as the place to copy it and gets no runnable `review-summary` route.
 
 ## Test Mapping
+
+Root anchoring — `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs`:
+
+- `receipt_write_and_check_share_the_resolved_root`
 
 Unit tests (app layer) — `crates/ripr/src/app/receipt.rs`:
 

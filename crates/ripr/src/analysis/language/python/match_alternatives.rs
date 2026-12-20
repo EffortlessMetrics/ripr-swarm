@@ -5,7 +5,7 @@ pub(super) use whole_arm::{WholeArmEdit, whole_arm_edits};
 use super::approx_band::parse_expression;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
-    BoundaryActivation, PythonBoundaryEvidence, strong_owner_call_rows_with_gaps,
+    BoundaryActivation, PythonBoundaryEvidence, strong_owner_call_rows_as_written,
     unrebound_constants,
 };
 use super::module_constants::visit_statements;
@@ -432,7 +432,7 @@ fn witnessed_inputs(
         let skip = super::range_activation::receiver_skip(owner)?;
         let constants = unrebound_constants(owner, candidates);
         for candidate in candidates {
-            let (rows, gaps) = strong_owner_call_rows_with_gaps(
+            let (rows, gaps) = strong_owner_call_rows_as_written(
                 owner,
                 &constants,
                 std::slice::from_ref(candidate),
@@ -558,6 +558,11 @@ pub(super) fn missing(
     )?;
     let missing = altered.find(|a| !inputs.iter().any(|input| a.accepts(input)));
     if any_change && missing.is_none() {
+        return None;
+    }
+    // No test call witnesses the edit, but the owner can run again inside
+    // one with a value no test spells (#19548): nothing to ask a test for.
+    if owner.term_facts.runs_beyond_test_calls() {
         return None;
     }
     let discriminator = missing.filter(|a| {
