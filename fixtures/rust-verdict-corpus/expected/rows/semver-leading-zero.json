@@ -15,7 +15,8 @@
     "static_unknown"
   ],
   "stop_reasons": [
-    "helper_identity_unresolved"
+    "helper_identity_unresolved",
+    "transitive_reach_unresolved"
   ],
   "outcome": "abstained",
   "contradictions": [],

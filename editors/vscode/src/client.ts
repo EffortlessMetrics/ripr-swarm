@@ -29,8 +29,10 @@ import { windowsShellArguments } from './lspCompatibility';
 import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
 import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems } from './workspaceHelpers';
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
-import { statusText, statusSummary, statusBarColors, canProjectFirstUsefulAction, shouldShowMainStatusBar, workspaceStatusDeliveryBudgetLines } from './statusRender';
-import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus, StatusBarColors } from './statusRender';
+import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatusDeliveryBudgetLines } from './statusRender';
+import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from './statusRender';
+import { RiprStatusBarController } from './statusBar';
+import { repairUnavailableMessage } from './repairUnavailableMessage';
 import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
@@ -144,32 +146,6 @@ function disabledStatus(): RiprStatusState {
     detail: 'Set ripr.enabled to true to start saved-workspace diagnostics.',
     nextStep: 'Set ripr.enabled to true, then run ripr: Restart Server.'
   };
-}
-
-/**
- * Status-bar colour pair for one attempt-status tone, or `undefined` for the
- * theme default (pass/info). Mirrors the main status bar's convention:
- * `statusBarItem.*Background`, error for refused/failed, warning for degraded
- * or historical states. Never invoked with a stronger tone than the typed
- * class carries.
- */
-function attemptStatusBarColors(
-  tone: AttemptStatusPresentation['tone']
-): StatusBarColors | undefined {
-  switch (tone) {
-    case 'error':
-      return {
-        background: new vscode.ThemeColor('statusBarItem.errorBackground'),
-        foreground: new vscode.ThemeColor('statusBarItem.errorForeground')
-      };
-    case 'warning':
-      return {
-        background: new vscode.ThemeColor('statusBarItem.warningBackground'),
-        foreground: new vscode.ThemeColor('statusBarItem.warningForeground')
-      };
-    default:
-      return undefined;
-  }
 }
 
 export const RIPR_DOCUMENT_SELECTORS: Array<{ language: string; scheme: 'file' }> = [
@@ -436,6 +412,8 @@ export interface RiprTargetedTestBriefTarget {
 }
 
 export interface RiprAgentLoopCommandTarget {
+  project_verify?: unknown;
+  shell?: unknown;
   command?: string;
   label?: string;
   root?: string;
@@ -674,15 +652,23 @@ export class RiprClientController {
     diagnosticProfile: undefined
   };
   private readonly agentHandoff: AgentHandoffController;
+  private readonly statusBarController: RiprStatusBarController;
+  // Wired items stay visible for extension smoke tests that observe the real
+  // status-bar surface (#9917); painting is owned by statusBarController.
+  readonly statusBar?: vscode.StatusBarItem;
+  readonly attemptStatusBar?: vscode.StatusBarItem;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly output: vscode.LogOutputChannel,
     private readonly runtime: RiprClientRuntime = defaultRuntime,
-    private readonly statusBar?: vscode.StatusBarItem,
-    private readonly attemptStatusBar?: vscode.StatusBarItem,
+    statusBar?: vscode.StatusBarItem,
+    attemptStatusBar?: vscode.StatusBarItem,
     crashRecovery?: CrashRecoveryController
   ) {
+    this.statusBar = statusBar;
+    this.attemptStatusBar = attemptStatusBar;
+    this.statusBarController = new RiprStatusBarController(statusBar, attemptStatusBar);
     this.crashRecovery = crashRecovery ?? new CrashRecoveryController();
     this.agentHandoff = new AgentHandoffController({
       runtime: this.runtime,
@@ -1723,9 +1709,13 @@ export class RiprClientController {
     if (generation !== this.startGeneration) {
       return true;
     }
+    if (inventory !== undefined && 'refusal' in inventory) {
+      this.runtime.showErrorMessage(inventory.refusal);
+      return true;
+    }
     if (!inventory) {
       this.runtime.showInformationMessage(
-        'ripr could not read the repair attempt inventory; Start Current Repair is unavailable until agent status is readable.'
+        'ripr could not read the repair attempt inventory; starting a repair is unavailable until agent status is readable.'
       );
       return true;
     }
@@ -1834,6 +1824,10 @@ export class RiprClientController {
     const generation = this.startGeneration;
     const rows = await this.readAttemptInventory(server.command, root);
     if (generation !== this.startGeneration) {
+      return;
+    }
+    if (rows !== undefined && 'refusal' in rows) {
+      this.runtime.showErrorMessage(rows.refusal);
       return;
     }
     if (rows === undefined) {
@@ -2048,7 +2042,13 @@ export class RiprClientController {
     }
     const diagnostic = containingGapDiagnostic(editor);
     if (!diagnostic) {
-      this.runtime.showInformationMessage('No ripr repair gap diagnostic contains the active selection.');
+      this.runtime.showInformationMessage(repairUnavailableMessage(
+        vscode.languages.getDiagnostics(editor.document.uri),
+        editor.selection.active.line,
+        'copy',
+        'No ripr repair gap diagnostic contains the active selection.',
+        editor.document.isDirty
+      ));
       return;
     }
 
@@ -2559,23 +2559,11 @@ export class RiprClientController {
     if (!this.statusBar) {
       return;
     }
-    this.statusBar.text = statusText(this.status.kind, this.firstUsefulAction);
-    this.statusBar.tooltip = statusTooltip(this.status, this.firstUsefulAction, this.statusContext());
-    this.statusBar.command = 'ripr.showStatus';
-    // Set background and foreground colors so error and warning states are
-    // visible at a glance — otherwise `ripr: failed` and `ripr: ready` differ
-    // only in codicon, which is hard to read in peripheral vision. VS Code's
-    // documented convention is red for errors, yellow for warnings. When no
-    // color applies (idle/OK/transient), both are cleared so the theme
-    // default re-applies.
-    const colors = statusBarColors(this.status.kind);
-    this.statusBar.backgroundColor = colors?.background;
-    this.statusBar.color = colors?.foreground;
-    if (shouldShowMainStatusBar(this.status.kind)) {
-      this.statusBar.show();
-    } else {
-      this.statusBar.hide();
-    }
+    this.statusBarController.renderMain({
+      kind: this.status.kind,
+      firstUsefulAction: this.firstUsefulAction,
+      tooltip: statusTooltip(this.status, this.firstUsefulAction, this.statusContext()),
+    });
   }
 
   private async showStatusAsync(): Promise<void> {
@@ -2703,6 +2691,10 @@ export class RiprClientController {
       this.output.appendLine('ripr attempt status read abandoned: the server session stopped during the inventory read.');
       return;
     }
+    if (rows !== undefined && 'refusal' in rows) {
+      this.failAttemptStatus(rows.refusal);
+      return;
+    }
     if (rows === undefined) {
       this.failAttemptStatus(
         'ripr repair-attempt status is unavailable: the CLI schema is unrecognized or older than RIPR-SPEC-0217.'
@@ -2762,6 +2754,10 @@ export class RiprClientController {
       this.output.appendLine('ripr attempt status read abandoned: the server session stopped during the selected read.');
       return;
     }
+    if (status !== undefined && 'refusal' in status) {
+      this.failAttemptStatus(status.refusal);
+      return;
+    }
     if (!status) {
       this.failAttemptStatus(`ripr could not read the selected repair attempt ${resolution.attemptId}.`);
       return;
@@ -2789,13 +2785,13 @@ export class RiprClientController {
   private async readAttemptInventory(
     command: string,
     root: string
-  ): Promise<AttemptInventoryRow[] | undefined> {
+  ): Promise<AttemptInventoryRow[] | AttemptReadRefusal | undefined> {
     let raw: string;
     try {
       raw = await this.runtime.runRipr(command, ['agent', 'status', '--root', root, '--json'], root);
     } catch (error) {
       this.output.appendLine(`ripr agent status inventory failed: ${errorMessage(error)}`);
-      return undefined;
+      return error instanceof BatchShimRefusal ? { refusal: error.message } : undefined;
     }
     return this.parseAttemptDocument(raw, parseAttemptInventory);
   }
@@ -2804,7 +2800,7 @@ export class RiprClientController {
     command: string,
     root: string,
     attemptId: string
-  ): Promise<AgentAttemptStatus | undefined> {
+  ): Promise<AgentAttemptStatus | AttemptReadRefusal | undefined> {
     let raw: string;
     try {
       raw = await this.runtime.runRipr(
@@ -2814,7 +2810,7 @@ export class RiprClientController {
       );
     } catch (error) {
       this.output.appendLine(`ripr agent status --attempt failed: ${errorMessage(error)}`);
-      return undefined;
+      return error instanceof BatchShimRefusal ? { refusal: error.message } : undefined;
     }
     return this.parseAttemptDocument(raw, parseAgentAttemptStatus);
   }
@@ -2880,33 +2876,17 @@ export class RiprClientController {
   }
 
   private renderAttemptStatusBar(presentation: AttemptStatusPresentation): void {
-    if (!this.attemptStatusBar) {
-      return;
-    }
-    this.attemptStatusBar.text = presentation.statusBarText;
-    this.attemptStatusBar.tooltip = presentation.summaryLines.join('\n');
-    this.attemptStatusBar.command = 'ripr.showAttemptStatus';
-    const colors = attemptStatusBarColors(presentation.tone);
-    this.attemptStatusBar.backgroundColor = colors?.background;
-    this.attemptStatusBar.color = colors?.foreground;
-    this.attemptStatusBar.show();
+    this.statusBarController.renderAttempt(presentation);
   }
 
   private failAttemptStatus(message: string): void {
     this.output.appendLine(message);
-    if (this.attemptStatusBar) {
-      this.attemptStatusBar.text = '$(warning) ripr: attempt status unavailable';
-      this.attemptStatusBar.tooltip = message;
-      this.attemptStatusBar.command = 'ripr.showAttemptStatus';
-      this.attemptStatusBar.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
-      this.attemptStatusBar.color = new vscode.ThemeColor('statusBarItem.warningForeground');
-      this.attemptStatusBar.show();
-    }
+    this.statusBarController.showAttemptUnavailable(message);
     this.warnWithOutput(message);
   }
 
   private clearAttemptStatusBar(): void {
-    this.attemptStatusBar?.hide();
+    this.statusBarController.clearAttempt();
   }
 
   // ---------------------------------------------------------------------------
@@ -2949,7 +2929,7 @@ export class RiprClientController {
   async openReport(): Promise<void> {
     const workspaceRoot = this.workspaceRoot;
     if (!workspaceRoot) {
-      this.runtime.showInformationMessage('Open a workspace before using ripr: Open Report.');
+      this.runtime.showInformationMessage('Open a workspace before opening the ripr report.');
       return;
     }
     const reportsDir = riprReportsDir(workspaceRoot);
@@ -3643,6 +3623,8 @@ function serverStartedSummary(kind: RiprStatusKind): string {
     case 'analysisReady':
     case 'analysisFiltered':
     case 'analysisLimited':
+    case 'analysisDeferred':
+    case 'analysisStaticLimit':
     case 'languageNotEnabled':
     case 'gapActionable':
     case 'gapNoAction':
@@ -3679,6 +3661,10 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
       return 'stale; save or refresh before acting';
     case 'analysisLimited':
       return 'limited; run ripr: Refresh Full Analysis for full evidence';
+    case 'analysisDeferred':
+      return 'diagnostics current for the saved workspace; spot and gap evidence deferred until ripr: Refresh Full Analysis';
+    case 'analysisStaticLimit':
+      return 'current saved-workspace status reported by server refresh; some findings name a static analysis limit, which a refresh does not change';
     case 'analysisQueued':
     case 'analysisRunning':
     case 'starting':
@@ -3987,7 +3973,7 @@ function actionableGapQueueTopLines(queue: RiprActionableGapQueueStatus): string
   if (queue.confidenceBasis) {
     lines.push(`Confidence basis: ${queue.confidenceBasis}`);
   }
-  lines.push('Next safe queue action: inspect the related test or matching diagnostic; Copy Current Repair Packet is a later queue action.');
+  lines.push('Next safe queue action: inspect the related test or matching diagnostic; copying the repair packet is a later queue action.');
   lines.push('Actionable gap queue is advisory static evidence only; it does not prove runtime adequacy, mutation coverage, policy eligibility, or gate status.');
   return lines;
 }
@@ -4506,9 +4492,16 @@ function capitalizeFirst(value: string): string {
  *   explicit line that the published findings are not trustworthy evidence
  *   for this snapshot. Run statuses without component detail keep the canned
  *   presentations unchanged;
- * - `'seams_deferred'` additionally gets its own disclosure: interactive saves
- *   defer the seam inventory, so the summary says seam/gap evidence is deferred
- *   and the recovery is the full refresh;
+ * - `'seams_deferred'` gets its own `analysisDeferred` kind instead: interactive
+ *   saves defer the seam inventory on every save, so this is the normal
+ *   after-save state and renders in the default colour with its own
+ *   `$(history)` icon (#17414 finding 7). The summary still says seam/gap
+ *   evidence is deferred and the recovery is the full refresh;
+ * - a `limited` run whose typed components are present and none degraded gets
+ *   its own `analysisStaticLimit` kind: the limit comes from findings that name
+ *   a static analysis limit, a refresh re-derives it, and it renders in the
+ *   default colour so the warning is not this workspace's steady state
+ *   (#19689 finding 1);
  * - `'full'`, a missing run_status, and any unknown value keep today's healthy
  *   `analysisReady` presentation.
  */
@@ -4573,14 +4566,23 @@ function presentRunStatus(
     };
   }
   if (runStatus === 'seams_deferred') {
+    // #19689 finding 4: a save defers spots on every run, so this is the
+    // status most users see. Findings the actionable profile hid are the same
+    // ones a full refresh reports as `analysisFiltered`; name their count here
+    // too, or it only appears after a full refresh.
+    const hidden = input.withheldCount ?? 0;
     return {
-      kind: 'analysisLimited',
-      summary: 'ripr analysis completed; spot and gap evidence is deferred.',
+      kind: 'analysisDeferred',
+      summary: hidden > 0
+        ? `ripr analysis completed; spot and gap evidence is deferred, and ${hidden} finding(s) are hidden by the actionable diagnostic profile.`
+        : 'ripr analysis completed; spot and gap evidence is deferred.',
       detail: [
         input.detail,
         'Interactive saves defer the spot inventory to keep saves fast, so spot and gap evidence is absent until a full refresh.'
       ].filter((line): line is string => Boolean(line)).join('\n'),
-      nextStep: `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory.`
+      nextStep: hidden > 0
+        ? `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory. To see the hidden findings, set ripr.diagnosticProfile to "full".`
+        : `Run ${REFRESH_DIAGNOSTICS_COMMAND_TITLE} to compute the full spot inventory.`
     };
   }
   // #8585: changed files of a language whose adapter is not enabled were not
@@ -4601,7 +4603,7 @@ function presentRunStatus(
   }
   if (limitedByFindingStaticLimitOnly(runStatus, input.components)) {
     return {
-      kind: 'analysisLimited',
+      kind: 'analysisStaticLimit',
       summary: STATIC_LIMIT_RUN_STATUS_PRESENTATION.summary,
       detail: [input.detail, STATIC_LIMIT_RUN_STATUS_PRESENTATION.detail]
         .filter((line): line is string => Boolean(line))
@@ -4714,7 +4716,9 @@ function statusForUnavailableLanguages(
     : 'Add the language to ripr.toml [languages] enabled, then run ripr: Restart Server.';
   // A degraded base (incomplete input with component recoveries) keeps its
   // own detail and next step after the language disclosure.
-  const degradedBase = base.kind === 'analysisLimited';
+  const degradedBase = base.kind === 'analysisLimited'
+    || base.kind === 'analysisDeferred'
+    || base.kind === 'analysisStaticLimit';
   return {
     kind: 'languageNotEnabled',
     summary: `ripr did not analyze changed ${described.join(', ')}: the language adapter is not enabled.`,
@@ -5879,6 +5883,15 @@ async function writeTestClipboardCapture(text: string): Promise<void> {
   }
 }
 
+/**
+ * A command line the extension refused to hand to cmd.exe (#17823). Callers
+ * that would otherwise turn a failed CLI read into a schema or availability
+ * message show this message instead, since it names the remedy.
+ */
+export class BatchShimRefusal extends Error {}
+
+type AttemptReadRefusal = { readonly refusal: string };
+
 function execRiprProcess(
   command: string,
   args: string[],
@@ -5914,7 +5927,7 @@ function execRiprProcess(
     if (isWindowsBatchShim(command)) {
       const shim = windowsBatchShimCommandLine(command, args);
       if ('refusal' in shim) {
-        reject(new Error(shim.refusal));
+        reject(new BatchShimRefusal(shim.refusal));
         return;
       }
       cp.exec(shim.commandLine, { cwd, maxBuffer: 1024 * 1024 }, settle);

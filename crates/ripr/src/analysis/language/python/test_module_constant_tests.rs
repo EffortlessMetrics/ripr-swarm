@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! #10707: a boundary input held in a constant of the test's own module places
 //! the input like the literal would, and every way that constant can differ at
 //! the call keeps the finding `weakly_exposed`.

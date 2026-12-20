@@ -49,7 +49,7 @@ By board, so the weak areas show before the full table:
 | Trust | Commands that exit 0 when pointed at a missing repository | 0 commands | <= 0 commands | meets the bar | -2 commands since c6ccf9d (was 2 commands) |
 | Trust | Hostile-repository journeys (odd file names, symlink loops, shallow clones, submodules) where ripr neither finds nor refuses cleanly | 0 journeys | <= 0 journeys | meets the bar | no earlier measurement |
 | Trust | Findings or seams whose own evidence contradicts itself | 0 findings | <= 0 findings | meets the bar | -1 finding since c6ccf9d (was 1 finding) |
-| Trust | Wrong verdicts on hand-checked changes from real repositories | 0.0% | <= 5.0% | meets the bar | first receipt (verdict corpus, upstream cases only; all 881 cases: 0.0%) |
+| Trust | Wrong verdicts on hand-checked changes from real repositories | 0.0% | <= 5.0% | meets the bar | first receipt (verdict corpus, upstream cases only; all 881 cases: 0.1%) |
 | Trust | Hand-checked edits the crate's tests fully catch that ripr still flags as a gap | **11.0%** | <= 5.0% | below the bar | no earlier measurement (observed at 2af3f38) |
 | Trust | Hand-checked edits where ripr gives no specific verdict (including abstentions a spec asks for) | **37.1%** | <= 32.0% | below the bar | no earlier measurement (observed at 2af3f38) |
 | Trust | Hand-checked edits where ripr gives no specific verdict and no spec asks it to abstain | **35.9%** | <= 28.0% | below the bar | no earlier measurement |
@@ -115,8 +115,8 @@ Not measured, and why:
 
 Each line below is computed from the receipts above. Detail sections follow.
 
-- **Wrong gaps.** On changes from real repositories ripr reported a gap on 0 of 22 whose tests caught every listed mutant (0.0%): no case recorded. On the authored cases, which were written to fill empty corpus cells, it did so on 0 of 427 (0.0%).
-  The scoreboard row for this measure reads 11.0% (26 of 236) from a snapshot of the corpus recorded at 2af3f38, which held 477 cases; the counts on this line come from the current verdict-corpus receipt, which holds 881 cases (0 of 449 over all of them).
+- **Wrong gaps.** On changes from real repositories ripr reported a gap on 0 of 22 whose tests caught every listed mutant (0.0%): no case recorded. On the authored cases, which were written to fill empty corpus cells, it did so on 1 of 427 (0.2%).
+  The scoreboard row for this measure reads 11.0% (26 of 236) from a snapshot of the corpus recorded at 2af3f38, which held 477 cases; the counts on this line come from the current verdict-corpus receipt, which holds 881 cases (1 of 449 over all of them).
 - **Mostly unsure.** On real-repository changes it abstained on 30 of 41 cases (73.2%); on the authored cases, 284 of 840 (33.8%). Abstaining is the safe failure, but each abstention is a change ripr gave the developer no help on.
 - **How real mutants compare.** Of 12 mutants on seams ripr called ungripped, real mutation testing caught 0 that ripr said nothing would catch; ripr agreed on 12. No false-gap examples are recorded.
 - **Thin ground truth.** Only 75 of 1745 mutants (4.3%) enter an agreement rate. 493 join a ripr seam precisely, and 418 of those still do not enter a rate.
@@ -172,13 +172,13 @@ Only the upstream cases come from real repositories. The authored cases were wri
 
 | Rate | All cases | Upstream (real repositories) | Authored |
 | --- | --- | --- | --- |
-| False verdicts (all cases) | 0/881 (0.0%) | 0/41 (0.0%) | 0/840 (0.0%) |
-| False actionable (of discriminated) | 0/449 (0.0%) | 0/22 (0.0%) | 0/427 (0.0%) |
+| False verdicts (all cases) | 1/881 (0.1%) | 0/41 (0.0%) | 1/840 (0.1%) |
+| False actionable (of discriminated) | 1/449 (0.2%) | 0/22 (0.0%) | 1/427 (0.2%) |
 | False exposed (of not fully discriminated) | 0/432 (0.0%) | 0/19 (0.0%) | 0/413 (0.0%) |
 | False silent (of not fully discriminated) | 0/432 (0.0%) | 0/19 (0.0%) | 0/413 (0.0%) |
-| Ideal verdict | 567/881 (64.4%) | 11/41 (26.8%) | 556/840 (66.2%) |
+| Ideal verdict | 566/881 (64.2%) | 11/41 (26.8%) | 555/840 (66.1%) |
 | Abstained (limited or silent where acceptable) | 314/881 (35.6%) | 30/41 (73.2%) | 284/840 (33.8%) |
-| Missed credit (abstained on discriminated rows) | 163/449 (36.3%) | 19/22 (86.4%) | 144/427 (33.7%) |
+| Missed credit (abstained on discriminated rows) | 162/449 (36.1%) | 19/22 (86.4%) | 143/427 (33.5%) |
 | Findings with a contradiction | 0/1070 (0.0%) | not split by origin | not split by origin |
 
 | Case | Origin | Truth | Ideal | Observed | Static classes | Outcome | Contradictions |
@@ -228,7 +228,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `cell-0096-drop-of-stored-result` | authored | discriminated | credited | limited | propagation_unknown | abstained | none |
 | `cell-0096-eprintln-flag-only` | authored | not_discriminated | gap | limited | propagation_unknown | abstained | none |
 | `cell-0096-log-info-captured` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `cell-0096-log-info-smoke-only` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `cell-0096-log-info-smoke-only` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `cell-0153-xtask-edit-seeds` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `cell-0166-cargo-bin-stderr-unread` | authored | not_discriminated | gap | limited | no_static_path | abstained | none |
 | `cell-0166-cargo-bin-stdout` | authored | discriminated | credited | limited | no_static_path | abstained | none |
@@ -301,8 +301,8 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `free-call-swallowed-owner` | authored | not_discriminated | gap | limited | propagation_unknown | abstained | none |
 | `grid-arith-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-arith-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `grid-arith-none` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
-| `grid-arith-property` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `grid-arith-none` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
+| `grid-arith-property` | authored | partially_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `grid-arith-table` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-bindings-computed-arg` | authored | discriminated | credited | credited | exposed, infection_unknown | ideal | none |
 | `grid-bindings-reassigned` | authored | discriminated | credited | limited | static_unknown | abstained | none |
@@ -318,13 +318,13 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `grid-bool-table` | authored | discriminated | credited | credited | exposed, propagation_unknown | ideal | none |
 | `grid-boundary-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-boundary-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `grid-boundary-none` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `grid-boundary-none` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `grid-boundary-property` | authored | partially_discriminated | gap | gap | exposed, weakly_exposed | ideal | none |
 | `grid-boundary-table` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-constant-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-constant-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `grid-constant-none` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
-| `grid-constant-property` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `grid-constant-none` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
+| `grid-constant-property` | authored | partially_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `grid-constant-table` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-delete-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-delete-helper` | authored | discriminated | credited | limited | static_unknown | abstained | none |
@@ -333,12 +333,12 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `grid-delete-table` | authored | discriminated | credited | limited | static_unknown | abstained | none |
 | `grid-early-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-early-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `grid-early-none` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
-| `grid-early-property` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `grid-early-none` | authored | partially_discriminated | gap | gap | reachable_unrevealed | ideal | none |
+| `grid-early-property` | authored | partially_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `grid-early-table` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-equality-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-equality-helper` | authored | discriminated | credited | credited | exposed, propagation_unknown | ideal | none |
-| `grid-equality-none` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `grid-equality-none` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `grid-equality-property` | authored | partially_discriminated | gap | limited | infection_unknown, propagation_unknown | abstained | none |
 | `grid-equality-table` | authored | discriminated | credited | credited | exposed, propagation_unknown | ideal | none |
 | `grid-flow-else-loose` | authored | not_discriminated | gap | limited | static_unknown | abstained | none |
@@ -348,14 +348,14 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `grid-flow-field-opaque` | authored | discriminated | credited | credited | exposed, infection_unknown | ideal | none |
 | `grid-iter-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-iter-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `grid-iter-none` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
-| `grid-iter-property` | authored | partially_discriminated | gap | gap | infection_unknown, weakly_exposed | ideal | none |
+| `grid-iter-none` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
+| `grid-iter-property` | authored | partially_discriminated | gap | gap | infection_unknown, reachable_unrevealed | ideal | none |
 | `grid-iter-table` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-loop-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-loop-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `grid-loop-none` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
-| `grid-loop-property` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
-| `grid-loop-table` | authored | discriminated | credited | limited | static_unknown | abstained | none |
+| `grid-loop-none` | authored | partially_discriminated | gap | gap | reachable_unrevealed | ideal | none |
+| `grid-loop-property` | authored | partially_discriminated | gap | gap | reachable_unrevealed | ideal | none |
+| `grid-loop-table` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-match-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-match-guard` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-match-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
@@ -366,12 +366,12 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `grid-results-swallowed-err` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `grid-returns-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-returns-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `grid-returns-none` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `grid-returns-none` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `grid-returns-property` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `grid-returns-table` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-try-exact` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `grid-try-helper` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `grid-try-none` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `grid-try-none` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `grid-try-property` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `grid-try-table` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `guard-9751-rebound-mask` | authored | discriminated | credited | credited | exposed | ideal | none |
@@ -450,7 +450,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `lib-pretty-discount-assert-ne` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `lib-pretty-line-struct-literal` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `lib-pretty-render-shadowed-assert-eq` | authored | discriminated | credited | limited | static_unknown | abstained | none |
-| `lib-pretty-total-path-qualified` | authored | discriminated | credited | credited | exposed | ideal | none |
+| `lib-pretty-total-path-qualified` | authored | discriminated | credited | gap | reachable_unrevealed | false_actionable | none |
 | `lib-proptest-encode-roundtrip` | authored | partially_discriminated | gap | limited | static_unknown | abstained | none |
 | `lib-proptest-even-sum-model` | authored | discriminated | credited | limited | static_unknown | abstained | none |
 | `lib-proptest-parse-no-panic` | authored | not_discriminated | gap | limited | static_unknown | abstained | none |
@@ -471,7 +471,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `lib-test-case-with-closure-bound` | authored | partially_discriminated | gap | limited | reachable_unrevealed | abstained | none |
 | `lib-tokio-multi-thread-timeout-is-ok` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `lib-tokio-spawn-await-unwrap` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `lib-tokio-spawn-handle-dropped` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `lib-tokio-spawn-handle-dropped` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `lib-tokio-test-await-assert-eq` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `lib-trybuild-compile-fail-const-in-stderr` | authored | discriminated | credited | limited | no_static_path | abstained | none |
 | `lib-trybuild-compile-fail-type-only` | authored | not_discriminated | gap | limited | no_static_path | abstained | none |
@@ -514,7 +514,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `method-hop-unobserved-result` | authored | not_discriminated | gap | limited | propagation_unknown | abstained | none |
 | `mined-allowlist-listed-row-ftp` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `mined-allowlisted-row-gopher` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
-| `mined-blanket-trait-negative-zero` | authored | discriminated | credited | limited | weakly_exposed | abstained | none |
+| `mined-blanket-trait-negative-zero` | authored | discriminated | credited | limited | static_unknown | abstained | none |
 | `mined-bool-property-read-u32` | authored | discriminated | credited | limited | propagation_unknown | abstained | none |
 | `mined-debug-assert-after-index` | authored | not_discriminated | gap | limited | propagation_unknown | abstained | none |
 | `mined-debug-assert-only-oracle` | authored | discriminated | credited | limited | static_unknown | abstained | none |
@@ -615,7 +615,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `shape-assoc-const-value` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `shape-async-await-accumulate` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `shape-async-fn-block-on` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `shape-async-future-never-polled` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `shape-async-future-never-polled` | authored | not_discriminated | gap | gap | reachable_unrevealed | ideal | none |
 | `shape-cast-truncation-mask` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `shape-closure-returned-adder` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `shape-closure-returned-zero-input` | authored | partially_discriminated | gap | gap | weakly_exposed | ideal | none |
@@ -631,7 +631,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `shape-generic-largest-compare` | authored | discriminated | credited | limited | infection_unknown | abstained | none |
 | `shape-hostile-attribute-noise-test` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `shape-hostile-cfg-attr-test` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `shape-hostile-comment-only-test` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `shape-hostile-comment-only-test` | authored | not_discriminated | gap | limited | no_static_path | abstained | none |
 | `shape-hostile-deep-nesting` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `shape-hostile-long-line` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `shape-hostile-macro-defined-owner` | authored | discriminated | credited | limited | static_unknown | abstained | none |
@@ -782,7 +782,7 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `spec0117-proximity-macro-only` | authored | discriminated | credited | limited | weakly_exposed | abstained | none |
 | `spec0117-proximity-macro-plus-direct` | authored | discriminated | credited | limited | weakly_exposed | abstained | none |
 | `spec0118-facade-reexport` | authored | not_discriminated | gap | limited | no_static_path | abstained | none |
-| `spec0118-semver-shaped-greater` | authored | discriminated | credited | limited | no_static_path | abstained | none |
+| `spec0118-semver-shaped-greater` | authored | discriminated | credited | limited | infection_unknown, static_unknown | abstained | none |
 | `spec0118-unit-helper-chain` | authored | discriminated | credited | limited | weakly_exposed | abstained | none |
 | `spec0120-builtin-assert-eq` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `spec0120-custom-assert-macro` | authored | discriminated | credited | credited | exposed | ideal | none |
@@ -876,14 +876,14 @@ Only the upstream cases come from real repositories. The authored cases were wri
 | `spec0228-field-write-sibling-read` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `spec0228-keyed-getter-other-field` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `spec0228-keyed-getter-other-key` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
-| `spec0228-keyed-getter-refused-call` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
+| `spec0228-keyed-getter-refused-call` | authored | not_discriminated | gap | gap | reachable_unrevealed, weakly_exposed | ideal | none |
 | `spec0228-keyed-getter-rewritten-before-read` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `spec0228-keyed-getter-same-key` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `spec0228-pushed-literal-case-insensitive-eq` | authored | partially_discriminated | gap | gap | exposed, weakly_exposed | ideal | none |
 | `spec0228-pushed-literal-derived-eq-beside-handwritten` | authored | discriminated | credited | credited | exposed | ideal | none |
 | `spec0228-pushed-literal-embedded-handwritten-eq` | authored | partially_discriminated | gap | gap | exposed, weakly_exposed | ideal | none |
 | `spec0228-pushed-literal-hand-built-expected` | authored | discriminated | credited | credited | exposed | ideal | none |
-| `spec0228-pushed-literal-helper-built-expected` | authored | not_discriminated | gap | gap | exposed, weakly_exposed | ideal | none |
+| `spec0228-pushed-literal-helper-built-expected` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |
 | `spec0228-pushed-literal-key-only-eq` | authored | not_discriminated | gap | gap | exposed, weakly_exposed | ideal | none |
 | `spec0228-pushed-literal-len-projection` | authored | not_discriminated | gap | gap | exposed, weakly_exposed | ideal | none |
 | `spec0228-pushed-literal-owner-built-expected` | authored | not_discriminated | gap | gap | weakly_exposed | ideal | none |

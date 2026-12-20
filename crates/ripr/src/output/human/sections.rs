@@ -147,6 +147,9 @@ fn digest_missing_label(finding: &Finding, missing: &str) -> &'static str {
     if finding.class == ExposureClass::Exposed {
         "Check (observed, advisory)"
     } else if missing.starts_with(TYPED_STATIC_LIMITATION_PREFIX)
+        || finding
+            .confidence_basis
+            .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
         || ((matches!(
             finding.class,
             ExposureClass::PropagationUnknown | ExposureClass::StaticUnknown
@@ -280,7 +283,13 @@ pub(super) fn why_class_line(finding: &Finding) -> Option<String> {
             label == "Analyzer limit" && restates_digest_fact(hint, value)
         })
     };
-    unresolved_fixture_hint(finding)
+    finding
+        .confidence_basis
+        .contains(&crate::domain::ConfidenceCap::BoundaryInputNotEstablished)
+        .then(|| {
+            crate::domain::ConfidenceCap::BoundaryInputNotEstablished.summary(finding.language)
+        })
+        .or_else(|| unresolved_fixture_hint(finding))
         .or_else(|| crate::domain::guard_refusal_digest_classification_hint(finding))
         .or_else(|| {
             untraced_reach_no_path_finding(finding).then(|| UNTRACED_REACH_NO_PATH_HINT.to_string())
@@ -303,7 +312,7 @@ fn restates_digest_fact(left: &str, right: &str) -> bool {
     normalize(left) == normalize(right)
 }
 
-/// The full Evidence legend to print once after the top finding, or `None`
+/// The full Evidence legend to print once above `Start here:`, or `None`
 /// when the run keeps only the pointer line (later runs, #10481). `check`
 /// records its first-run marker only when this block rendered, so a hidden
 /// legend is never recorded as displayed.
@@ -445,6 +454,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         if let Some(node_id) = placement.test_node_id {
             out.push_str(&format!("  Test node: {node_id}\n"));
         }
+        push_project_pytest_forms(&mut out, finding, root);
         if let Some(action) = rooted_pytest_action(finding, root) {
             out.push_str(&format!(
                 "  Verify command (Bash): {action} ({})\n",
@@ -505,9 +515,14 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         // next step. The full block prints once after the top finding on a
         // first run (see `evidence_legend_block`), so first-run tracking in
         // `check` still records only a legend that actually rendered.
-        out.push_str(
-            "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
-        );
+        // A run that prints that block (first run, or `--legend` itself)
+        // skips the pointer: telling the reader to rerun with `--legend`
+        // above the legend it already shows is a doubled, circular line.
+        if evidence_legend_block(config).is_none() {
+            out.push_str(
+                "    Terms: rerun with `--legend` for the stage, state and summary definitions\n",
+            );
+        }
         // A stage detail that repeats the missing-evidence line above adds
         // no fact to the two-line window; the full form keeps it.
         let details: Vec<String> = evidence
@@ -774,7 +789,30 @@ pub(crate) fn render_finding_with_config(
     root: &Path,
     wording: JsonPointerWording,
 ) -> String {
-    render_finding_with_shared_sections(finding, config, root, wording, None, None, true)
+    render_finding_with_shared_sections(
+        finding,
+        config,
+        root,
+        wording,
+        None,
+        None,
+        FindingBlockStyle {
+            plain_repair_card_wording: true,
+            full_record_command: None,
+        },
+    )
+}
+
+/// Per-surface choices for one rendered finding block.
+#[derive(Clone, Copy)]
+pub(crate) struct FindingBlockStyle<'a> {
+    /// Plain wording on the Python repair card (explain and single-finding
+    /// renders) instead of check's listing wording.
+    pub(crate) plain_repair_card_wording: bool,
+    /// `explain` (#18348): the scoped `ripr check ... --format human-full`
+    /// command that prints the preview actionability record the explain
+    /// block trims. `None` renders that record in full.
+    pub(crate) full_record_command: Option<&'a str>,
 }
 
 /// #15325: the TypeScript preview adapter also analyzes JavaScript, and its
@@ -910,19 +948,11 @@ pub(super) fn render_finding_with_shared_sections(
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
     files: Option<&[Option<std::path::PathBuf>]>,
-    plain_repair_card_wording: bool,
+    style: FindingBlockStyle<'_>,
 ) -> String {
     name_finding_language(
         finding,
-        render_finding_block(
-            finding,
-            config,
-            root,
-            wording,
-            shared,
-            files,
-            plain_repair_card_wording,
-        ),
+        render_finding_block(finding, config, root, wording, shared, files, style),
     )
 }
 
@@ -933,8 +963,12 @@ fn render_finding_block(
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
     files: Option<&[Option<std::path::PathBuf>]>,
-    plain_repair_card_wording: bool,
+    style: FindingBlockStyle<'_>,
 ) -> String {
+    let FindingBlockStyle {
+        plain_repair_card_wording,
+        full_record_command,
+    } = style;
     let mut out = String::new();
     let severity = display_severity(finding, config);
     out.push_str(&format!(
@@ -1019,7 +1053,17 @@ fn render_finding_block(
     }
 
     if let Some(actionability) = preview_actionability_for(finding) {
-        push_preview_actionability(&mut out, &actionability);
+        // #18348 trims the blocked record for TypeScript/JavaScript, the
+        // languages its spec note covers; other preview languages keep it.
+        // The trimmed block points at the explain run's own scoped check.
+        let trimmed_full_record = full_record_command.filter(|_| {
+            wording == JsonPointerWording::ExplainNamesCheck
+                && matches!(
+                    finding.language,
+                    Some(LanguageId::TypeScript | LanguageId::JavaScript)
+                )
+        });
+        push_preview_actionability(&mut out, &actionability, trimmed_full_record);
     }
 
     out.push_str("\nStatic exposure\n");
@@ -1156,11 +1200,12 @@ fn render_finding_block(
         next_step_pushed = true;
         push_python_repair_card(&mut out, &card, finding, root, plain_repair_card_wording);
     } else if let Some(card) = typescript_preview_card(finding) {
-        push_typescript_preview_card(&mut out, &card);
+        let explain = wording == JsonPointerWording::ExplainNamesCheck;
+        push_typescript_preview_card(&mut out, &card, explain);
         // §PR8 (RIPR-SPEC-0088): surface the full work-packet field-note when
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.
-        push_typescript_repair_packet_field_note(&mut out, finding);
+        push_typescript_repair_packet_field_note(&mut out, finding, explain);
     } else if let Some((card, _)) = perl_preview_projection_for(finding) {
         push_shared_preview_card(&mut out, &card);
     } else if let Some(placement) = finding
@@ -1177,6 +1222,7 @@ fn render_finding_block(
             out.push_str(&format!("  pytest node: {node_id}\n"));
         }
         if finding.language == Some(LanguageId::Python) {
+            push_project_pytest_forms(&mut out, finding, root);
             if let Some(action) = rooted_pytest_action(finding, root) {
                 out.push_str(&format!(
                     "  verify (Bash): {action} ({})\n",
@@ -1251,8 +1297,32 @@ fn limitation_detail_lines(finding: &Finding) -> Vec<(&'static str, &str)> {
     .collect()
 }
 
-fn push_preview_actionability(out: &mut String, actionability: &PreviewActionability) {
+/// `explain` (#18348) is the user's drill-in: for a blocked packet it keeps
+/// that the packet is not ready and why, and leaves the producer's internal record
+/// (authority token, gap state, category, missing field names, the analyzer's
+/// own next capability, raw evidence refs) to `--format human-full` and JSON.
+/// `trimmed_full_record` is the scoped `ripr check ... --format human-full`
+/// command that prints that record; `None` renders the record in full.
+fn push_preview_actionability(
+    out: &mut String,
+    actionability: &PreviewActionability,
+    trimmed_full_record: Option<&str>,
+) {
     out.push_str("\nPreview actionability\n");
+    if let Some(full_record_command) = trimmed_full_record
+        && !actionability.repair_packet_ready
+    {
+        out.push_str("  repair packet ready: false\n");
+        out.push_str(&format!(
+            "  why not actionable: {}\n",
+            actionability.why_not_actionable
+        ));
+        if let Some(unlock_condition) = &actionability.unlock_condition {
+            out.push_str(&format!("  unlock condition: {unlock_condition}\n"));
+        }
+        out.push_str(&format!("  full record: {full_record_command}\n"));
+        return;
+    }
     out.push_str(&format!(
         "  authority: {}\n",
         actionability.authority_boundary
@@ -1337,6 +1407,19 @@ fn push_raw_ref(out: &mut String, raw_ref: &PreviewRawEvidenceRef) {
     }
 }
 
+fn push_project_pytest_forms(out: &mut String, finding: &Finding, root: &Path) {
+    let Some(forms) = crate::output::python_repair_card::ProjectPytestRoute::from_finding(finding)
+        .and_then(|route| route.bound(root))
+    else {
+        return;
+    };
+    for (key, shell) in [("powershell", "PowerShell"), ("bash", "Git Bash")] {
+        if let Some(command) = forms["shells"][key].as_str() {
+            out.push_str(&format!("  verify from project ({shell}): {command}\n"));
+        }
+    }
+}
+
 fn push_python_repair_card(
     out: &mut String,
     card: &PythonRepairCard,
@@ -1380,6 +1463,7 @@ fn push_python_repair_card(
     if let Some(node_id) = &card.suggested_test_node_id {
         out.push_str(&format!("  pytest node: {node_id}\n"));
     }
+    push_project_pytest_forms(out, finding, root);
     if let Some(action) = rooted_pytest_action(finding, root) {
         out.push_str(&format!(
             "  verify (Bash): {action} ({})\n",
@@ -1416,7 +1500,7 @@ fn push_python_repair_card(
     }
 }
 
-fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) {
+fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, explain: bool) {
     out.push_str("\nTypeScript preview card (advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!(
@@ -1558,6 +1642,13 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) 
     if let Some(command) = &card.verify_command {
         out.push_str(&format!("  verify: {command}\n"));
     }
+    // #18348: in `explain`, the Preview actionability block above already
+    // says a blocked packet is not ready and why; repeating it here (with the
+    // analyzer's own repair route) only restated internal state.
+    if explain && !card.repair_packet_ready {
+        push_card_limits(out, card);
+        return;
+    }
     out.push_str(&format!(
         "  repair packet ready: {}\n",
         card.repair_packet_ready
@@ -1575,6 +1666,10 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) 
         ));
         out.push_str(&format!("  repair route: {}\n", card.repair_route));
     }
+    push_card_limits(out, card);
+}
+
+fn push_card_limits(out: &mut String, card: &TypeScriptPreviewCard) {
     out.push_str("  limits:\n");
     for limit in &card.limits {
         out.push_str(&format!("    - {limit}\n"));
@@ -1587,7 +1682,15 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard) 
 ///
 /// RIPR-SPEC-0088 §PR8: the full work-packet is surfaced ONLY when
 /// `repair_packet_ready: true`; blocked findings get the named limitation.
-pub(crate) fn push_typescript_repair_packet_field_note(out: &mut String, finding: &Finding) {
+///
+/// `explain` (#18348) skips the blocked note unless it carries a target shape:
+/// its limitation repeats the Preview actionability block, and its "next
+/// capability needed" names analyzer work, not a step the user can take.
+pub(crate) fn push_typescript_repair_packet_field_note(
+    out: &mut String,
+    finding: &Finding,
+    explain: bool,
+) {
     // Only emit for TypeScript/JavaScript preview findings.
     if !matches!(
         finding.language,
@@ -1667,21 +1770,28 @@ pub(crate) fn push_typescript_repair_packet_field_note(out: &mut String, finding
                     .unwrap_or_else(|| raw_why.to_string());
             let next_capability = evidence_value(finding, "evidence_needed_to_promote: ")
                 .unwrap_or("no further capability information");
-            out.push_str("\nTypeScript repair packet (advisory)\n");
-            out.push_str("  status: not actionable\n");
-            out.push_str(&format!("  limitation: {why}\n"));
             // #4105: when a record WAS projected but the shared validator kept
             // it ineligible, disclose the non-delegatable target shape so the
             // boundary stays visible without presenting a delegatable packet.
-            if let Some(shape) = maybe_record
+            let target_shape = maybe_record
                 .as_ref()
                 .and_then(|record| record.repair_route.as_ref())
                 .and_then(|route| route.assertion_shape.as_deref())
-                .filter(|shape| !shape.trim().is_empty())
-            {
+                .filter(|shape| !shape.trim().is_empty());
+            if explain && target_shape.is_none() {
+                return;
+            }
+            out.push_str("\nTypeScript repair packet (advisory)\n");
+            out.push_str("  status: not actionable\n");
+            if !explain {
+                out.push_str(&format!("  limitation: {why}\n"));
+            }
+            if let Some(shape) = target_shape {
                 out.push_str(&format!("  target shape (not delegatable): {shape}\n"));
             }
-            out.push_str(&format!("  next capability needed: {next_capability}\n"));
+            if !explain {
+                out.push_str(&format!("  next capability needed: {next_capability}\n"));
+            }
         }
     }
 }

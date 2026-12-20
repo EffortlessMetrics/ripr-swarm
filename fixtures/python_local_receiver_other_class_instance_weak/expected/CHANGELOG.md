@@ -12,3 +12,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_local_receiver_other_class_instance_weak (2)
+
+Reason:
+RIPR-SPEC-0238: a Python finding a base would not start says it has no startable repair packet instead of pointing at --base (#17401, #17605 review)
+
+Command:
+`cargo xtask goldens bless python_local_receiver_other_class_instance_weak --reason "..."`
+
+Updated:
+- `expected/human.txt`

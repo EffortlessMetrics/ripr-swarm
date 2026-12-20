@@ -17,8 +17,7 @@
   ],
   "stop_reasons": [
     "infection_evidence_unknown",
-    "propagation_evidence_unknown",
-    "transitive_reach_unresolved"
+    "propagation_evidence_unknown"
   ],
   "outcome": "abstained",
   "abstention_expected": true,

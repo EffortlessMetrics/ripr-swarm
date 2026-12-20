@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting
+  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`
   File: src/price.ts:5
   Language: typescript
   Language status: preview
@@ -25,9 +25,9 @@ Start here:
     the mock can replace the changed value, so static evidence cannot say the assertion observes the
     change
   Related test: tests/priceMocked.test.ts:6 price with a mocked fee
-  Next step — TypeScript preview advisory: static limit `mocked_module`; Repair route: add
-    mock-shape support or validate the real substitution under test before issuing a repair packet.;
-    no actionable repair packet is emitted
+  Next step — TypeScript preview advisory: static limit `mocked_module`; Add a test that runs the
+    real implementation, with no mock replacing the changed module, and assert on its result; no
+    actionable repair packet is emitted
   Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related test(s) found for owner `price`

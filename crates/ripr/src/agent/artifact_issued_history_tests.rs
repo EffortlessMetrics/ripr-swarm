@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "agent"))]
 //! Stored terminal evidence keeps structural validity without live currentness.
 use super::*;
 
