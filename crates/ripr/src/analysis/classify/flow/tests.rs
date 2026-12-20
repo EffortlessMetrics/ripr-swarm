@@ -980,6 +980,16 @@ fn predicate_tuple_tail_negative_controls_refuse_unreturned_or_mismatched_shapes
             "a >= 0",
             2,
         ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = async move { return (a, a >= 0); };\n    (a, true)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    fn inner(a: i32) -> (i32, bool) { (a, a >= 0) }\n    inner(a)\n}",
+            "a >= 0",
+            2,
+        ),
     ] {
         let owner = tail_owner(body);
         let mut case_probe = probe(ProbeFamily::Predicate, expression, line);

@@ -266,6 +266,14 @@ fn predicate_flow_sinks(
             owner,
         )];
     }
+    if deferred_body::comparison_in_nested_enclosure(probe, owner_fn) {
+        return vec![flow_sink(
+            FlowSinkKind::Unknown,
+            "comparison is in a closure, async block, or nested item; propagation unknown",
+            probe.location.line,
+            owner,
+        )];
+    }
     if let Some(error) = first_error_return(owner_fn, probe.location.line) {
         return vec![flow_sink(
             FlowSinkKind::ErrorVariant,
