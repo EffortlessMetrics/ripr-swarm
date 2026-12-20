@@ -9,6 +9,7 @@ tests = [
   "crates/ripr/tests/assertion_helper_credit.rs::load_edge_the_walk_cannot_follow_in_a_shadowed_root_does_not_raise_its_target",
   "crates/ripr/tests/assertion_helper_credit.rs::shadowed_root_loading_a_target_cargo_test_skips_does_not_raise_it",
   "crates/ripr/tests/assertion_helper_credit.rs::second_loader_cargo_test_skips_does_not_settle_a_shadowed_tree",
+  "crates/ripr/tests/assertion_helper_credit.rs::second_loader_behind_an_unmet_cfg_gives_a_shadowed_tree_file_no_credit",
   "crates/ripr/tests/assertion_helper_credit.rs::second_loader_in_a_nested_package_does_not_settle_a_shadowed_tree",
   "crates/ripr/tests/assertion_helper_credit.rs::second_loader_discovery_off_by_inherited_edition_does_not_settle_a_shadowed_tree",
 ]

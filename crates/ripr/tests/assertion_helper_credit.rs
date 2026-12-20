@@ -1046,6 +1046,51 @@ fn second_loader_cargo_test_skips_does_not_settle_a_shadowed_tree() -> Result<()
 }
 
 #[test]
+fn second_loader_behind_an_unmet_cfg_gives_a_shadowed_tree_file_no_credit() -> Result<(), String> {
+    // #19642 review (merged-head round): the running tests/real.rs names
+    // tests/common/mod.rs only under a `cfg` this build does not meet, so
+    // `cargo test` runs `z` alone (measured with cargo 1.100.0). Setting the
+    // shadowed root aside must give the file's tests no credit: the reading
+    // is the one the same workspace has with tests/gate/main.rs deleted.
+    let layout = |shadowed_root: bool, gate: &str| {
+        let mut files = vec![
+            ("Cargo.toml", package_manifest(SHADOWING_ENTRY)),
+            ("src/lib.rs", GATE.to_string()),
+            ("tests/real.rs", format!("{gate}\nmod common;\n")),
+            ("tests/common/mod.rs", DIRECT_GATE_TEST.to_string()),
+            ("checks/gate.rs", "#[test]\nfn z() {}\n".to_string()),
+        ];
+        if shadowed_root {
+            files.push((
+                "tests/gate/main.rs",
+                "#[path = \"../common/mod.rs\"]\nmod common;\n".to_string(),
+            ));
+        }
+        TempRepo::create_files(&files)?.predicate()
+    };
+    for gate in [
+        "#[cfg(windows)]",
+        "#[cfg(feature = \"absent\")]",
+        "#[cfg(not(test))]",
+    ] {
+        let finding = layout(true, gate)?;
+        assert!(
+            !matches!(
+                finding.class,
+                ExposureClass::Exposed | ExposureClass::WeaklyExposed
+            ),
+            "{gate}: a loader the build leaves out runs nothing: {finding:?}"
+        );
+        let without_root = layout(false, gate)?;
+        assert_eq!(
+            finding.class, without_root.class,
+            "{gate}: the shadowed root reads as absent: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn second_loader_in_a_nested_package_does_not_settle_a_shadowed_tree() -> Result<(), String> {
     // #19642 review: tests/common/ is a package of its own whose test loads
     // tests/common/mod.rs. `cargo test` in the outer package builds neither
