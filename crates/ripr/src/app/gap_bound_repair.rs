@@ -378,10 +378,7 @@ fn python_not_ready_reason(finding: &Finding, record: &GapRecord, reason: String
     }
     if crate::output::human::uncredited_boundary_test(&finding.evidence).is_some()
         || crate::output::human::unresolved_boundary_operand(&finding.missing).is_some()
-        || finding
-            .missing
-            .iter()
-            .any(|line| line.contains("Some strong related calls have unresolved inputs"))
+        || crate::output::human::has_unresolved_strong_calls(&finding.missing)
     {
         return reason;
     }
