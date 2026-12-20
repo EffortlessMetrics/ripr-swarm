@@ -2843,9 +2843,123 @@ fn byte_string_arguments_are_whole_scalar_literals() {
         "x + b\"1\"",
         "b\"a\" + b\"b\"",
         "decode(b\"ab\")",
+        "b\"",
+        "br#\"#",
+        "br\"",
     ] {
         assert!(!argument_is_whole_byte_string_literal(refused), "{refused}");
     }
+}
+
+#[test]
+fn malformed_byte_string_literals_do_not_panic() {
+    for literal in ["b\"", "br#\"#", "br\"", "b'"] {
+        let _ = argument_is_whole_byte_string_literal(literal);
+    }
+}
+
+#[test]
+fn diagnostic_arguments_mentioning_owner_do_not_count_as_pairing_operands() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let line = "assert_eq!(gate(50), true, \"msg {:?}\", gate(10));";
+    let test = test_summary(
+        "diag",
+        line,
+        vec![call("gate", line)],
+        vec![exact(line)],
+        &["10", "50"],
+    );
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 1,
+            text: String::new(),
+            value: "input == 10".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+        "boundary call in the compared operand still pairs"
+    );
+    let boundary_only_in_diag = test_summary(
+        "diag_only",
+        "assert!(true, \"got {:?}\", gate(50));",
+        vec![call("gate", "assert!(true, \"got {:?}\", gate(50));")],
+        vec![exact("assert!(true, \"got {:?}\", gate(50));")],
+        &["50"],
+    );
+    assert!(
+        !pairing_with_admitted_oracles(
+            &probe,
+            Some(&owner),
+            &[&boundary_only_in_diag],
+            &activation,
+        ),
+        "an owner call only in a diagnostic argument must not pair"
+    );
+}
+
+#[test]
+fn computed_owner_arguments_do_not_use_activation_line_fallback() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let line = "assert_eq!(gate(10 * 2), true);";
+    let test = test_summary(
+        "computed",
+        line,
+        vec![call("gate", line)],
+        vec![exact(line)],
+        &["20"],
+    );
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 1,
+            text: String::new(),
+            value: "input == 10".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        !pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+        "computed arguments must not earn activation fallback credit"
+    );
+}
+
+#[test]
+fn trailing_comment_after_wrapped_assert_does_not_extend_physical_span() {
+    let body = concat!(
+        "assert_eq!(\n",
+        "    gate(10),\n",
+        "    true\n",
+        "); // trailing\n",
+        "gate(50);\n"
+    );
+    let mut oracle = exact("assert_eq!(");
+    oracle.line = 1;
+    oracle.text = "assert_eq!(".to_string();
+    let mut test = test_summary(
+        "span",
+        body,
+        vec![call("gate", "gate(50);")],
+        vec![oracle],
+        &[],
+    );
+    test.end_line = 6;
+    test.calls.push(call("gate", "    gate(10),"));
+    test.calls[1].line = 2;
+    assert!(
+        !assertion_line_is_strongly_asserted(&test, &test.assertions[0], 5),
+        "a following call line must not inherit the wrapped assertion span"
+    );
+    assert!(
+        assertion_line_is_strongly_asserted(&test, &test.assertions[0], 2),
+        "continuation lines stay inside the span"
+    );
 }
 
 #[test]

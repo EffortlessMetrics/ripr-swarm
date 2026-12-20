@@ -2452,25 +2452,35 @@ fn row_expected_operands(
             let (file, line) = key;
             let test = related_tests.iter().find(|test| {
                 file.as_deref().is_none_or(|file| test.file == file)
-                    && test
-                        .assertions
-                        .iter()
-                        .any(|assertion| assertion.line == line)
+                    && test.assertions.iter().any(|assertion| {
+                        super::boundary_pairing::assertion_line_is_strongly_asserted(
+                            test, assertion, line,
+                        )
+                    })
             })?;
-            let mut on_line = test
+            let matching: Vec<_> = test
                 .assertions
                 .iter()
-                .filter(|assertion| assertion.line == line);
-            let assertion = on_line.next()?;
-            if on_line.next().is_some() || !matches!(assertion.strength, OracleStrength::Strong) {
+                .filter(|assertion| {
+                    super::boundary_pairing::assertion_line_is_strongly_asserted(
+                        test, assertion, line,
+                    )
+                })
+                .collect();
+            let assertion = matching.first()?;
+            if matching.len() > 1 || !matches!(assertion.strength, OracleStrength::Strong) {
                 return None;
             }
-            let text = assertion.text.trim();
-            let text = text.strip_prefix("debug_").unwrap_or(text);
-            if !text.starts_with("assert_eq!") {
+            let mut source = assertion.text.trim();
+            source = source.strip_prefix("debug_").unwrap_or(source);
+            if !source.starts_with("assert_eq!") {
                 return None;
             }
-            let (left, right) = assert_eq_operands(text)?;
+            let (left, right) = assert_eq_operands(source).or_else(|| {
+                assert_eq_operands(
+                    super::boundary_pairing::physical_assertion_text(test, assertion).trim(),
+                )
+            })?;
             let call = format!("{}(", owner.name);
             let expected = match (left.contains(&call), right.contains(&call)) {
                 (true, false) => right,
