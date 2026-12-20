@@ -1095,6 +1095,10 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
     /// The owner's result cannot carry the changed effect (#17962,
     /// [`super::effect_alignment::result_cannot_read_effect`]).
     pub(in crate::analysis::language::python) result_unread_effect: bool,
+    /// The changed line stores a plain local that the owner rebinds before
+    /// any read (#18742, [`super::dead_local_store`]), so no read of the
+    /// result can carry the change.
+    pub(in crate::analysis::language::python) changed_local_unread: bool,
 }
 
 /// What the owner source says about the changed line beyond its text: the
@@ -1112,6 +1116,10 @@ pub(super) struct AlignmentSite<'a> {
     /// The changed line is a `self.<field>` store that no `return`/`yield`
     /// able to follow it reads, so the returned value cannot carry it (#19409).
     pub(super) unreturned_field_store: bool,
+    /// The fields the changed line stores when only a returned `self`
+    /// carries them (#19495 item 2); empty otherwise. A bound-receiver
+    /// assertion observes the store only when it reads one of them.
+    pub(super) self_returned_fields: &'a [String],
 }
 
 /// Per-finding state that does not depend on the related rows: the test index
@@ -1533,6 +1541,7 @@ pub(super) fn sink_alignment_and_rows(
     let ChangedLineFacts {
         guard_entered,
         result_unread_effect,
+        changed_local_unread,
     } = line_facts;
     // Whether the changed line is genuinely a control-flow construct gates the
     // empty-token-delta fallback below: only a control-flow change may credit
@@ -1549,6 +1558,7 @@ pub(super) fn sink_alignment_and_rows(
         module_globals,
         feeds_return,
         unreturned_field_store,
+        self_returned_fields,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -2177,7 +2187,10 @@ pub(super) fn sink_alignment_and_rows(
     // entry, module call). The changed-token branch reads the written field
     // itself and keeps `gates_ok` alone.
     let result_gates_ok = |unit: &AlignmentUnit<'_>| {
-        !result_cannot_observe_write && !unread_by_test(unit) && gates_ok(unit)
+        !result_cannot_observe_write
+            && !changed_local_unread
+            && !unread_by_test(unit)
+            && gates_ok(unit)
     };
     // What each related test can read of the changed effect, with its owner
     // identity, is a per-test fact: built once, then checked per assertion.
@@ -2304,6 +2317,13 @@ pub(super) fn sink_alignment_and_rows(
                     // store the result does not carry is not observed by it
                     // (#19409, RIPR-SPEC-0238).
                     && !unreturned_field_store
+                    // A returned receiver tells the store apart only through
+                    // a read of the stored field (#19495 item 2).
+                    && (self_returned_fields.is_empty()
+                        || super::bound_receiver_guard::assertion_reads_field(
+                            &unit.text,
+                            self_returned_fields,
+                        ))
                     && !unit.test.is_some_and(|test| {
                         method_name_token.as_ref().is_some_and(|method| {
                             super::bound_receiver_guard::test_replaces_method(test, method)

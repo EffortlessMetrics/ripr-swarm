@@ -513,6 +513,10 @@ pub(crate) struct ErrorChangeFacts {
     /// The old line calls something that may throw its own error: any call
     /// but a pure `Math` method or a built-in construction (#13827).
     old_line_calls_unknown: bool,
+    /// The owner's other `throw` statements and `reject` calls, read from the
+    /// owner source after the change; `None` when the owner is unread
+    /// (#18868).
+    other_throw_sites: Option<Vec<String>>,
     /// Both sides throw and the text before the throw site is the same, so
     /// the change lies inside the thrown expression (#17576).
     throw_prefix_unchanged: bool,
@@ -639,6 +643,7 @@ impl ErrorChangeFacts {
                 let masked = ts_mask_literals_and_comments(line);
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
             }),
+            other_throw_sites: None,
         }
     }
 
@@ -737,6 +742,8 @@ impl ErrorChangeFacts {
         owner_source: Option<&str>,
         owner_params: &[String],
         changed_line: &str,
+        changed_file_line: Option<usize>,
+        owner_source_start_line: Option<usize>,
     ) -> Self {
         let mut pure_math_sole = false;
         self.sole_throw_site = owner_source.is_some_and(|source| {
@@ -779,7 +786,28 @@ impl ErrorChangeFacts {
             one_throw && !calls_unknown_function(&masked, owner_params)
         });
         self.sole_throw_site_allowing_pure_math = pure_math_sole;
+        self.other_throw_sites = owner_source.and_then(|source| {
+            other_throw_sites::other_throw_sites(
+                source,
+                owner_params,
+                changed_line,
+                changed_file_line,
+                owner_source_start_line,
+            )
+        });
         self
+    }
+
+    /// Whether another throw or reject site of the owner may throw
+    /// `message` (#18868): a test that pins it can then pass on both
+    /// versions by reaching that site instead of the changed one. An unread
+    /// owner may.
+    fn another_site_may_throw(&self, message: &str) -> bool {
+        self.other_throw_sites.as_ref().is_none_or(|sites| {
+            sites
+                .iter()
+                .any(|site| other_throw_sites::site_may_carry(site, message))
+        })
     }
 
     /// On a message-only change, whether a payload that `matches` a message
@@ -1400,6 +1428,7 @@ pub(crate) fn plain_anchored_regex_text(text: &str) -> Option<String> {
 }
 
 mod exact_message;
+mod other_throw_sites;
 
 #[cfg(test)]
 mod tests;

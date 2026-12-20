@@ -106,8 +106,10 @@ to completion.
 An enabled preview adapter skips changed files under its excluded directories
 (for TypeScript/JavaScript: `vendor/`, `node_modules/`, `dist/`, `build/`,
 `coverage/`, `out/`, `.next/`, `.cache/`, `.direnv/`, `__generated__/`, plus `docs/` and tool configuration scripts such as
-`jest.config.ts`, `vitest.config.*` and `.eslintrc.cjs` for diff and repo
-analysis (the workspace walk still reads them; #15947); for
+`jest.config.ts`, `vitest.config.*` and `.eslintrc.cjs`, and files under the
+repository-root `scripts/` directory, for diff and repo analysis (the
+workspace walk still reads them; #15947, #17404; a nested `scripts/` may hold
+shipped code and stays a finding subject); for
 Python: the `PYTHON_EXCLUDED_DIRS` set plus `vendor/`, and for diff analysis only
 a Sphinx `conf.py` under `docs/` or `doc/`, files under `typing_tests/` and the
 repository-root `setup.py`/`noxfile.py` build scripts, #17404; a nested

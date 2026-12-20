@@ -51,3 +51,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_predicate_parameter_token_passthrough_field_no_exposed_credit (5)
+
+Reason:
+RIPR-SPEC-0028: #19864 abstaining constructor rows fail closed on unread inputs (class unchanged)
+
+Command:
+`cargo xtask goldens bless python_predicate_parameter_token_passthrough_field_no_exposed_credit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

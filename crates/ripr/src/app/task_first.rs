@@ -459,7 +459,9 @@ fn opaque_reach_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<Stri
         .filter(|rest| rest.starts_with('`') && rest.contains(", which may lead to `"));
     let candidate = if let Some(rest) = transitive {
         format!("ripr found {rest}")
-    } else if let Some(test) = entry.evidence.related_tests.first() {
+    } else if let Some(test) =
+        crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence)
+    {
         format!(
             "a related test is `{}` ({}:{}), but ripr cannot show that it runs this code",
             test.test_name,
@@ -652,11 +654,8 @@ fn reaching_test_guidance(
     // branch (#11466 follow-up). Only a direct owner call counts there, since
     // activation is exactly what a weaker relation fails to establish.
     if entry.class == SeamGripClass::ActivationUnknown {
-        let test = entry
-            .evidence
-            .related_tests
-            .iter()
-            .find(|test| test.relation_reason == RelationReason::DirectOwnerCall)?;
+        let test = crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence)
+            .filter(|test| test.relation_reason == RelationReason::DirectOwnerCall)?;
         let file = root
             .source
             .and_then(|root| test.file.strip_prefix(root).ok())
@@ -678,11 +677,7 @@ fn reaching_test_guidance(
     }
     // Same pick as `RepairStartRefusal::related_test` (a direct owner call
     // first), so one refusal never names two different tests.
-    let related = &entry.evidence.related_tests;
-    let test = related
-        .iter()
-        .find(|test| test.relation_reason == RelationReason::DirectOwnerCall)
-        .or_else(|| related.first())?;
+    let test = crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence)?;
     if !matches!(
         test.relation_reason,
         RelationReason::DirectOwnerCall
@@ -733,11 +728,10 @@ fn owner_call_absent_guidance(
     {
         return None;
     }
-    let related = &entry.evidence.related_tests;
     // Same pick as `RepairStartRefusal::related_test` (no direct owner call
-    // exists here, so that is the first related test), so one refusal never
-    // names two different tests.
-    let test = related.first()?;
+    // exists here, so that is the first followable related test), so one
+    // refusal never names two different tests.
+    let test = crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence)?;
     let file = root
         .source
         .and_then(|root| test.file.strip_prefix(root).ok())
@@ -3481,12 +3475,7 @@ pub(crate) fn repair_start_refusal_for_entry(
                 (RefusalKind::Other, held_inline_reason(&file))
             })
         })?;
-    let related = entry
-        .evidence
-        .related_tests
-        .iter()
-        .find(|test| test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)
-        .or_else(|| entry.evidence.related_tests.first());
+    let related = crate::analysis::test_grip_evidence::related_test_to_follow(&entry.evidence);
     let related_test = related.map(|test| {
         let file = test.file.strip_prefix(root).unwrap_or(&test.file);
         format!(
@@ -3575,7 +3564,7 @@ pub(crate) fn repair_start_withheld_note(
 /// shared agent-packet validator accepts. This is the single admission both
 /// `ripr check` (the printed start line) and `ripr agent status` (the routed
 /// warning, #10001) consult; it forks no validator and fails closed.
-fn gap_bound_route(
+pub(crate) fn gap_bound_route(
     output: &super::CheckOutput,
     check_config: &crate::config::RiprConfig,
     finding: &crate::domain::Finding,
@@ -3930,6 +3919,10 @@ fn repair_route_lookup(
             // preview authority's own reason names the finding's static
             // limit; a named advisory blocker is a different cause (#17693).
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                missed_input: crate::output::typescript_preview_card::unactivated_typescript_input(
+                    finding,
+                )
+                .is_some(),
                 language: language.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: from_static_limit
@@ -3942,6 +3935,7 @@ fn repair_route_lookup(
             && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
         {
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                missed_input: false,
                 language: crate::domain::LanguageId::Python.display_name().to_string(),
                 reason: crate::output::human::plain_internal_wording(&reason),
                 production_side_limit: false,
@@ -3959,6 +3953,7 @@ fn repair_route_lookup(
         && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
     {
         return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+            missed_input: false,
             language: crate::domain::LanguageId::Python.display_name().to_string(),
             reason: crate::output::human::plain_internal_wording(&reason),
             production_side_limit: false,
@@ -3978,6 +3973,7 @@ fn repair_route_lookup(
         {
             // An unplaced test input is a test-side limit, not production.
             return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
+                missed_input: false,
                 language: language.to_string(),
                 reason,
                 production_side_limit: false,

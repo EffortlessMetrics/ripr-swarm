@@ -3899,6 +3899,83 @@ fn working_set_card_projects_first_related_test_oracle_when_no_strong() -> Resul
     Ok(())
 }
 
+#[test]
+fn review_card_withholds_a_lone_different_arm_pin_as_the_example_to_follow() -> Result<(), String> {
+    let mut seam = classified(88);
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template.clone();
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin)];
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 88)]);
+    let value = render_value(&working_set, &[seam])?;
+    for card in all_cards(&value) {
+        if card.get("seam").is_none() {
+            continue;
+        }
+        assert_eq!(
+            card.get("oracle_kind").and_then(Value::as_str),
+            Some("unknown")
+        );
+        assert_eq!(
+            card.get("oracle_strength").and_then(Value::as_str),
+            Some("none")
+        );
+        assert!(
+            card.pointer("/suggested_test/near_test")
+                .is_none_or(Value::is_null)
+        );
+        return Ok(());
+    }
+    Err("expected a working-set card".to_string())
+}
+
+#[test]
+fn review_card_prefers_a_weak_value_test_over_a_different_arm_pin() -> Result<(), String> {
+    let mut seam = classified(88);
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template.clone();
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    let mut weak = template;
+    weak.test_name = "reads_the_value_loosely".to_string();
+    weak.oracle_kind = OracleKind::RelationalCheck;
+    weak.oracle_strength = OracleStrength::Weak;
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin), std::sync::Arc::new(weak.clone())];
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 88)]);
+    let value = render_value(&working_set, &[seam])?;
+    for card in all_cards(&value) {
+        if card.get("seam").is_none() {
+            continue;
+        }
+        assert_eq!(
+            card.get("oracle_kind").and_then(Value::as_str),
+            Some("relational_check")
+        );
+        assert_eq!(
+            card.get("oracle_strength").and_then(Value::as_str),
+            Some("weak")
+        );
+        assert!(
+            card.pointer("/suggested_test/near_test")
+                .is_none_or(Value::is_null),
+            "near_test names only a strong exemplar: {card:?}"
+        );
+        return Ok(());
+    }
+    Err("expected a working-set card".to_string())
+}
+
 /// #17806: the cap can hide a changed-line seam only when the last seam it
 /// kept is itself on a changed line (or a retention overflow happened).
 #[test]

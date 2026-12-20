@@ -1,0 +1,11 @@
+# Registers the nested environment exit and arm-certainty readings (#18640) under RIPR-SPEC-0243 rule 11.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_environment_conditional_assertion.rs::a_nested_environment_return_withholds_what_follows_its_statement",
+  "crates/ripr/tests/typescript_environment_conditional_assertion.rs::an_environment_arm_that_can_skip_its_assertion_earns_no_credit",
+  "crates/ripr/tests/typescript_environment_conditional_assertion.rs::nested_shapes_that_always_assert_keep_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/environment_gate/flow.rs",
+]
