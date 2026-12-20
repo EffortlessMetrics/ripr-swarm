@@ -408,7 +408,13 @@ fn a_registration_before_the_exit_keeps_its_credit() -> Result<(), String> {
 /// Shapes whose loop never runs its callback or whose table is emptied
 /// before it: no registration is credited and the owner is not `exposed`
 /// (review of #19085).
-const NEVER_CREDITED: [(&str, &str); 5] = [
+const NEVER_CREDITED: [(&str, &str); 6] = [
+    // One row property under two names: emptying it through the second
+    // name leaves the first with no row.
+    (
+        "pattern-binds-one-key-twice",
+        "const rows = [{ cases: [['a', '/a']] }];\nfor (const { cases, cases: alias } of rows) {\n  alias.pop();\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\n",
+    ),
     // An object's own `length` is a value: the read hands out the case
     // list, and emptying it through the new name leaves no row.
     (

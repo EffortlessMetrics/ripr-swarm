@@ -384,7 +384,9 @@ repeated or `__proto__` key, an accessor, an object with an own `length`,
 `join` would reach it) as unknown. A `for...of` over that
 name, over `Object.entries`/`keys`/`values` of it or over an inline literal, or
 a `.forEach` over that name or an inline literal, binds each name of its header
-pattern to the values it takes across the rows. Two readings follow, and both
+pattern to the values it takes across the rows; a name with a default, a rest
+element, a computed key, or a key the pattern reads twice
+(`{ cases, cases: alias }`) stays unknown. Two readings follow, and both
 need the values to be known:
 
 - a loop over such a binding (`for (const [a, b, todo] of cases)`, where

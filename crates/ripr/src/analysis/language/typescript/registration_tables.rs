@@ -197,8 +197,9 @@ const PROTOTYPE_NAMES: [&str; 8] = [
 ];
 
 /// Bind each name of a loop-header `pattern` to the values it takes over the
-/// iterations in `values`. A name with a default, a rest element or a
-/// computed key is left unbound, which reads as unknown.
+/// iterations in `values`. A name with a default, a rest element, a
+/// computed key or a key the pattern reads twice is left unbound, which
+/// reads as unknown.
 pub(crate) fn bind_pattern(
     pattern: &BindingPattern<'_>,
     values: &[TableValue],
@@ -228,15 +229,28 @@ pub(crate) fn bind_pattern(
             }
         }
         BindingPattern::ObjectPattern(object) => {
-            for property in &object.properties {
-                if property.computed {
+            let key_of = |property: &oxc_ast::ast::BindingProperty<'_>| match &property.key {
+                _ if property.computed => None,
+                PropertyKey::StaticIdentifier(identifier) => Some(identifier.name.to_string()),
+                PropertyKey::StringLiteral(literal) => Some(literal.value.to_string()),
+                _ => None,
+            };
+            let keys: Vec<Option<String>> = object.properties.iter().map(key_of).collect();
+            for (property, key) in object.properties.iter().zip(&keys) {
+                let Some(key) = key.as_deref() else {
+                    continue;
+                };
+                // `{ cases, cases: alias }` binds one value under two names,
+                // and the use scan follows names: a change through one
+                // would leave the other read as written (review of #19085).
+                if keys
+                    .iter()
+                    .filter(|other| other.as_deref() == Some(key))
+                    .count()
+                    > 1
+                {
                     continue;
                 }
-                let key = match &property.key {
-                    PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
-                    PropertyKey::StringLiteral(literal) => literal.value.as_str(),
-                    _ => continue,
-                };
                 let at: Vec<TableValue> = values
                     .iter()
                     .map(|value| match value {
