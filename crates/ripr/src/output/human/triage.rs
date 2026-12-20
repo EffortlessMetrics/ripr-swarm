@@ -2761,11 +2761,63 @@ fn has_no_distinct_change(unknown: &Finding) -> bool {
     }
 }
 
+/// Whether an initializer is in the closed subset the whole-old-owner
+/// proof reads (#19572): integer literals, names and arithmetic only.
+/// Any call, macro, index, block, method, field access, reference or
+/// cast carries a character outside this set and is refused, so a
+/// `let` that runs other code keeps its own headline.
+fn closed_let_initializer(initializer: &str) -> bool {
+    let initializer = initializer.trim();
+    !initializer.is_empty()
+        && initializer.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || character == '_'
+                || character == ' '
+                || matches!(character, '+' | '-' | '*' | '/' | '%')
+        })
+        && !initializer.contains("//")
+        && !initializer.contains("/*")
+        && !initializer.split(' ').any(|word| word == "as")
+}
+
+/// Whether an unknown probe is a prefix `let` whose initializer is in
+/// the closed subset (#19572): one `let <binding> = <initializer>;`
+/// statement, nothing after the semicolon.
+fn closed_prefix_let_static_unknown(unknown: &Finding) -> bool {
+    if !matches!(unknown.class, ExposureClass::StaticUnknown) {
+        return false;
+    }
+    let Some(statement) = unknown.probe.expression.trim().strip_prefix("let ") else {
+        return false;
+    };
+    let Some(statement) = statement.trim_end().strip_suffix(';') else {
+        return false;
+    };
+    match statement.split_once('=') {
+        Some((_, initializer)) => closed_let_initializer(initializer),
+        None => false,
+    }
+}
+
+/// #19572: an `exposed` field-construction verdict shadows a closed
+/// prefix `let` above it in the same file. The whole-old-owner proof
+/// that credits the field already evaluated such a `let`, so the field
+/// verdict covers the binding edit.
+fn exposed_field_covers_closed_prefix_let(decisive: &Finding, unknown: &Finding) -> bool {
+    decisive.class == ExposureClass::Exposed
+        && decisive.probe.family == ProbeFamily::FieldConstruction
+        && decisive.probe.location.file == unknown.probe.location.file
+        && decisive.probe.location.line > unknown.probe.location.line
+        && closed_prefix_let_static_unknown(unknown)
+}
+
 /// Whether a decisive production verdict shadows an unknown probe:
 /// same changed owner, and either the same changed behavior or an
 /// unknown with no distinct change of its own to lose. Owner identity
 /// alone never shadows — two independent edits in one function keep
-/// the unknown's limitation headline.
+/// the unknown's limitation headline. The one further case is #19572:
+/// an `exposed` field construction below a closed prefix `let`
+/// (`exposed_field_covers_closed_prefix_let`).
 fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
     let (Some(decisive_owner), Some(unknown_owner)) =
         (triage_owner_key(decisive), triage_owner_key(unknown))
@@ -2773,7 +2825,9 @@ fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
         return false;
     };
     decisive_owner == unknown_owner
-        && (covers_same_changed_behavior(decisive, unknown) || has_no_distinct_change(unknown))
+        && (covers_same_changed_behavior(decisive, unknown)
+            || has_no_distinct_change(unknown)
+            || exposed_field_covers_closed_prefix_let(decisive, unknown))
 }
 
 /// `repair_rank` for a non-preview static-limited finding: behind every

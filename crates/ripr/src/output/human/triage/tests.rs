@@ -2089,6 +2089,133 @@ fn start_here_does_not_demote_production_unknown_below_test_decisive() {
     assert_eq!(triage.state, HumanTriageState::StaticLimited);
 }
 
+/// #19572 pair: a `let` unknown at line 9 and an `exposed` finding of
+/// `family` at `decisive_line`, both in `version`. The unknown is listed
+/// first so insertion order cannot masquerade as ranking.
+fn prefix_let_and_exposed(
+    let_statement: &str,
+    family: ProbeFamily,
+    decisive_line: usize,
+) -> Vec<Finding> {
+    let mut unknown = finding_for_owner(
+        "finding:let-unknown",
+        "src/lib.rs",
+        9,
+        ExposureClass::StaticUnknown,
+        "version",
+    );
+    unknown.probe.expression = let_statement.to_string();
+    unknown.probe.before = Some("let k = 5;".to_string());
+    unknown.probe.after = Some(let_statement.to_string());
+    let mut decisive = finding_for_owner(
+        "finding:field-exposed",
+        "src/lib.rs",
+        decisive_line,
+        ExposureClass::Exposed,
+        "version",
+    );
+    decisive.probe.family = family;
+    vec![unknown, decisive]
+}
+
+fn selected_id(findings: Vec<Finding>) -> Option<String> {
+    let output = test_output(findings);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    triage.selected.map(|finding| finding.id.clone())
+}
+
+/// #19572: a closed prefix `let` (literals, names, arithmetic) with a
+/// real before/after edit stays behind an `exposed` field construction
+/// below it on the same owner, so Start here keeps a plain gap id.
+#[test]
+fn start_here_prefers_exposed_field_over_closed_prefix_let_static_unknown() {
+    for let_statement in [
+        "let k = 2;",
+        "let k: u64 = major + 2;",
+        "    let mut k = minor * 3 - 1;",
+    ] {
+        let output = test_output(prefix_let_and_exposed(
+            let_statement,
+            ProbeFamily::FieldConstruction,
+            12,
+        ));
+        let triage = select_human_triage(&output, &RiprConfig::default());
+        assert_eq!(
+            triage.selected.map(|finding| finding.id.as_str()),
+            Some("finding:field-exposed"),
+            "{let_statement}"
+        );
+        assert_eq!(triage.state, HumanTriageState::NoActionableGap);
+        let mut out = String::new();
+        render_human_triage(
+            &mut out,
+            &triage,
+            &output,
+            &RiprConfig::default(),
+            None,
+            CheckDiffProvenance::CommittedHistory,
+        );
+        assert!(!out.contains("static_unknown"), "{out}");
+    }
+}
+
+/// #19572 control: a prefix `let` whose initializer runs other code is
+/// an independent edit and keeps its unknown headline beside an
+/// `exposed` field construction (the `infect_value_returned` shape).
+#[test]
+fn start_here_keeps_open_prefix_let_unknown_beside_exposed_field() {
+    for let_statement in [
+        "let result = helper(amount * MULTIPLIER);",
+        "let k = values[0];",
+        "let k = input.len();",
+        "let k = config.minor;",
+        "let k = vec![1];",
+        "let k = { 2 };",
+        "let k = major as u8;",
+        "let k = &minor;",
+        "let k = if major > 1 { 2 } else { 3 };",
+        "let k = 2; helper();",
+        "let k = 2",
+        "let k;",
+        "k = 2;",
+    ] {
+        assert_eq!(
+            selected_id(prefix_let_and_exposed(
+                let_statement,
+                ProbeFamily::FieldConstruction,
+                12
+            ))
+            .as_deref(),
+            Some("finding:let-unknown"),
+            "{let_statement}"
+        );
+    }
+}
+
+/// #19572 control: only an `exposed` field construction below the `let`
+/// covers it. Another exposed family, or a field above the `let`, is a
+/// second edit in the same function.
+#[test]
+fn start_here_keeps_closed_prefix_let_unknown_beside_other_exposed_edits() {
+    for (family, decisive_line) in [
+        (ProbeFamily::ReturnValue, 12),
+        (ProbeFamily::Predicate, 12),
+        (ProbeFamily::FieldConstruction, 8),
+        (ProbeFamily::FieldConstruction, 9),
+    ] {
+        assert_eq!(
+            selected_id(prefix_let_and_exposed(
+                "let k = 2;",
+                family.clone(),
+                decisive_line
+            ))
+            .as_deref(),
+            Some("finding:let-unknown"),
+            "{family:?} at line {decisive_line}"
+        );
+    }
+}
+
 /// #9346 (same-owner): the live witness shape — a whole-function
 /// `static_unknown` at the signature line and a decisive predicate
 /// probe on the next line, both for the same production function.
