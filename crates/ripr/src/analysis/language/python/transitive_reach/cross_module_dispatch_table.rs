@@ -4,13 +4,10 @@
 //! table whose entries call or hold the owner, name the same value-reference
 //! limitation as same-file #18171. Fail-closed only.
 
-use super::{
-    PythonTransitiveWitness, caller_reach_witness, direct_reach_witness,
-    find_python_transitive_witness,
-};
+use super::{PythonTransitiveWitness, caller_reach_witness, find_python_transitive_witness};
 use crate::analysis::language::python::related_tests::{
-    cross_module_attribute_binding, cross_module_owner_binding,
-    helper_owner_is_unique_top_level_function,
+    PythonRelationKind, cross_module_attribute_binding, cross_module_owner_binding,
+    helper_owner_is_unique_top_level_function, related_test_relation,
 };
 use crate::analysis::language::python::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -50,6 +47,31 @@ fn referrer_holds_owner_as_value(
         .any(|local| referrer.value_refs.iter().any(|held| held == local))
 }
 
+fn referrer_invocation_witness(
+    referrer: &PythonOwner,
+    tests: &[PythonTest],
+) -> Option<PythonTransitiveWitness> {
+    tests
+        .iter()
+        .find(|test| {
+            related_test_relation(test, referrer).is_some_and(|kind| {
+                !matches!(
+                    kind,
+                    PythonRelationKind::SameStem
+                        | PythonRelationKind::TestNameSimilarity
+                        | PythonRelationKind::FixtureName
+                )
+            })
+        })
+        .map(|test| PythonTransitiveWitness {
+            test_name: test.name.clone(),
+            test_file: test.file.clone(),
+            test_line: test.line,
+            entry_symbol: referrer.qualified_name.clone(),
+            other_test_count: 0,
+        })
+}
+
 /// A reached function in another module that holds the owner as a value through
 /// a dispatch table (or partial/callback), with the witness for that reach.
 pub(super) fn find_cross_module_dispatch_table_witness(
@@ -71,7 +93,7 @@ pub(super) fn find_cross_module_dispatch_table_witness(
         .collect();
     referrers.sort_by(|left, right| left.qualified_name.cmp(&right.qualified_name));
     for referrer in referrers {
-        let witness = direct_reach_witness(referrer, tests)
+        let witness = referrer_invocation_witness(referrer, tests)
             .or_else(|| caller_reach_witness(referrer, owners, tests))
             .or_else(|| find_python_transitive_witness(referrer, owners, tests));
         if let Some(witness) = witness {

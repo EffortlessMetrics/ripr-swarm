@@ -883,6 +883,38 @@ fn cross_module_table_string_mention_of_owner_stays_silent() -> Result<(), Strin
 }
 
 #[test]
+fn cross_module_precomputed_table_value_stays_silent() -> Result<(), String> {
+    let strf = STRF_SOURCE
+        .replace(
+            "lambda offset: tz_format(offset, \"%h\")",
+            "tz_format(2, \"%h\")",
+        )
+        .replace(
+            "lambda offset: tz_format(offset, \"%Z\")",
+            "tz_format(2, \"%Z\")",
+        );
+    let finding = isodate_style_finding(&strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_dispatch_table_lambda_parameter_shadow_stays_silent() -> Result<(), String> {
+    let strf = "from builtins import str as format_value\n\n\nSTRF_MAP = {\n    \"%h\": lambda format_value, value: format_value(value),\n}\n\n\ndef strftime(offset, directive):\n    return STRF_MAP[directive](str, offset)\n";
+    let finding = isodate_style_finding(strf, STRF_TESTS)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
+fn cross_module_callable_only_reference_stays_silent() -> Result<(), String> {
+    let tests = "from src.strf import strftime\n\n\ndef test_hour_offset():\n    assert callable(strftime)\n";
+    let finding = isodate_style_finding(STRF_SOURCE, tests)?;
+    assert_silent(&finding);
+    Ok(())
+}
+
+#[test]
 fn cross_module_same_named_helper_in_another_module_stays_silent() -> Result<(), String> {
     let other_tz = "def tz_format(offset, style):\n    return offset\n\n\ndef convert(offset):\n    fn = tz_format\n    return fn(offset)\n";
     let mut owners = extract_owners(Path::new("src/tz.py"), TZ_SOURCE);

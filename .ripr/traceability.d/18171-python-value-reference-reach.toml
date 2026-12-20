@@ -18,6 +18,9 @@ tests = [
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_dispatch_table_only_in_unreached_function_stays_silent",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_table_string_mention_of_owner_stays_silent",
   "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_same_named_helper_in_another_module_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_precomputed_table_value_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_dispatch_table_lambda_parameter_shadow_stays_silent",
+  "crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::cross_module_callable_only_reference_stays_silent",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/transitive_reach.rs",
