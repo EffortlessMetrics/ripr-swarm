@@ -128,6 +128,12 @@ fn any_route_to_a_local_definition_keeps_the_helper_reach() -> Result<(), String
         );
         assert!(reach_of(&source, "test_a")?, "{label}");
     }
+    // A class-private property read by the spelling Python mangles it to
+    // runs its getter with no call in the test.
+    let private = "class TestShop:\n    @property\n    def __probe(self):\n        return total(4)\n\n    def test_a(self):\n        self._TestShop__probe\n\n    def test_b(self):\n        self._TestShop__other\n";
+    let private = format!("{IMPORT}{private}");
+    assert!(reach_of(&private, "test_a")?);
+    assert!(!reach_of(&private, "test_b")?);
     Ok(())
 }
 

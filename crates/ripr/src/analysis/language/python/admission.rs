@@ -2171,7 +2171,20 @@ fn test_may_use_local_name(
     let is_word = |c: char| c == '_' || c.is_alphanumeric();
     text.split(|c: char| !is_word(c))
         .filter(|word| !word.is_empty() && *word != test.name)
-        .any(|word| local.contains(word) || DYNAMIC_LOOKUPS.contains(&word))
+        .any(|word| {
+            local.contains(word) || DYNAMIC_LOOKUPS.contains(&word) || mangled_local(word, local)
+        })
+}
+
+/// Whether `word` is the spelling Python gives a class-private name of this
+/// module from outside its class (`_TestShop__probe` for `__probe`): a
+/// leading underscore, then some suffix that starts with two underscores and
+/// is a local name. The class part is not checked, so this only over-matches.
+fn mangled_local(word: &str, local: &BTreeSet<String>) -> bool {
+    word.starts_with('_')
+        && word
+            .match_indices("__")
+            .any(|(at, _)| at > 0 && local.contains(&word[at..]))
 }
 
 /// Where one function sits in its file: its byte range from `def` (or
