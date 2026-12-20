@@ -1,8 +1,9 @@
 //! #14466: module-level shadowing of the owner's bare name in a related test file.
 
 use crate::analysis::classify::{
-    CallTarget, file_imports_foreign_callee_name, file_use_statements, macro_may_define_item_named,
-    owner_import_crate_names, owner_or_solo_call_identity, use_statement_binds_name,
+    CallTarget, TestFileRootBinding, file_imports_foreign_callee_name, file_use_statements,
+    macro_may_define_item_named, owner_import_crate_names, owner_or_solo_call_identity,
+    use_statement_binds_name,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::rust_index::RustIndex;
@@ -19,81 +20,91 @@ pub(super) fn test_file_shadows_owner_name(
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {
+    match root_binding(test, owner, index) {
+        TestFileRootBinding::Rebound => true,
+        TestFileRootBinding::Unbound => false,
+        // An explicit root import of the name. The call identity reads what
+        // the bare name is bound to in the test's scope: the owner (`use
+        // ranges::{other, sum_to};`, or `pub use real::ready;` in the crate
+        // root an inline test module globs), or another definition.
+        TestFileRootBinding::Imported {
+            rival_when_unsettled,
+        } => match owner_or_solo_call_identity(index, owner)
+            .map(|identity| identity.resolve_call(test, index, &[]))
+        {
+            Some(CallTarget::Owner) => false,
+            Some(CallTarget::Other) => true,
+            Some(CallTarget::Unsettled) | None => rival_when_unsettled,
+        },
+    }
+}
+
+/// The root binding of the owner's name in the test's home file, read once
+/// per (file, owner) for the run: every related test of the file and every
+/// assertion asks, and reading the file is counted classifier work
+/// (`check_work_budget`).
+fn root_binding(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> TestFileRootBinding {
+    let key = (test.file.clone(), owner.id.0.clone());
+    let memo = &index.call_identity_memos.test_file_root_bindings;
+    if let Some(known) = memo.borrow().get(&key).copied() {
+        return known;
+    }
+    let binding = read_root_binding(test, owner, index);
+    memo.borrow().insert(key, binding);
+    binding
+}
+
+fn read_root_binding(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> TestFileRootBinding {
     let Some(file) = index.files().get(&test.file) else {
-        return false;
+        return TestFileRootBinding::Unbound;
     };
     let source = file.source.as_ref();
     let Some(parse) = parse_clean_source_file_memoized(source) else {
         // Fail-closed: an unparseable slice must not reopen shadowed folds (#14466).
-        return true;
+        return TestFileRootBinding::Rebound;
     };
     let root = parse.tree();
-    let indexed_test_fn_lines = indexed_test_fn_start_lines(index, test.file.as_path());
-    root_level_fn_named_owner_shadows(&root, owner, test, source, &indexed_test_fn_lines) || {
-        let root_use_source = root_level_use_source(&root);
-        let root_non_mod_source = root_level_non_mod_item_source(&root);
-        root_level_binding_shadows_imports(
-            &root,
-            root_use_source.as_str(),
-            root_non_mod_source.as_str(),
-            &owner.name,
-            owner,
-            test,
-            index,
-        )
-    }
-}
-
-fn root_level_binding_shadows_imports(
-    root: &ast::SourceFile,
-    root_use_source: &str,
-    root_non_mod_source: &str,
-    owner_name: &str,
-    owner: &FunctionSummary,
-    test: &TestSummary,
-    index: &RustIndex,
-) -> bool {
-    if module_level_item_binds_owner_name(root, owner_name) {
-        return true;
-    }
-    if macro_may_define_item_named(root_non_mod_source, owner_name) {
-        return true;
-    }
-    if !non_glob_use_binds_name(root_use_source, owner_name) {
-        return false;
-    }
-    // An explicit root import of the name. The call identity reads what the
-    // bare name is bound to in the test's scope: the owner (`use
-    // ranges::{other, sum_to};`, or `pub use real::ready;` in the crate root
-    // an inline test module globs), or another definition.
-    match owner_or_solo_call_identity(index, owner)
-        .map(|identity| identity.resolve_call(test, index, &[]))
+    let owner_name = owner.name.as_str();
+    if root_level_fn_named_owner_shadows(&root, owner, test, source, index)
+        || module_level_item_binds_owner_name(&root, owner_name)
+        || macro_may_define_item_named(&root_level_non_mod_item_source(&root), owner_name)
     {
-        Some(CallTarget::Owner) => false,
-        Some(CallTarget::Other) => true,
-        // Not settled, or no identity for this layout. Two imports are still
-        // rivals: one that binds the name by renaming another item (`use
-        // fake::stub as ready;`), and one from outside the workspace. A path
-        // through a module the file declares out of line (`pub use
-        // real::ready;` beside `mod real;`) is local, and the root package alone is empty in a
-        // virtual workspace, so the own names are the ones the test's crate
-        // imports the owner's library under plus those modules.
-        Some(CallTarget::Unsettled) | None => {
-            if root_use_renames_another_item_to(root, owner_name) {
-                return true;
+        return TestFileRootBinding::Rebound;
+    }
+    let root_use_source = root_level_use_source(&root);
+    if !non_glob_use_binds_name(&root_use_source, owner_name) {
+        return TestFileRootBinding::Unbound;
+    }
+    // When the call identity does not settle the import, two readings are
+    // still rivals: one that binds the name by renaming another item (`use
+    // fake::stub as ready;`), and one from outside the workspace. A path
+    // through a module the file declares out of line (`pub use real::ready;`
+    // beside `mod real;`) is local, and the root package alone is empty in a
+    // virtual workspace, so the own names are the ones the test's crate
+    // imports the owner's library under plus those modules.
+    let rival_when_unsettled = root_use_renames_another_item_to(&root, owner_name) || {
+        let mut own_crates =
+            owner_import_crate_names(index, Some(owner), &test.file, owner_name).into_owned();
+        own_crates.extend(root.items().filter_map(|item| match item {
+            // Out of line only: an inline `mod common { .. }` holds its own
+            // items, so `use common::sum_to;` stays a rival.
+            ast::Item::Module(module) if module.item_list().is_none() => {
+                module.name().map(|name| name.text().to_string())
             }
-            let mut own_crates =
-                owner_import_crate_names(index, Some(owner), &test.file, owner_name).into_owned();
-            own_crates.extend(root.items().filter_map(|item| match item {
-                // Out of line only: an inline `mod common { .. }` holds its
-                // own items, so `use common::sum_to;` stays a rival.
-                ast::Item::Module(module) if module.item_list().is_none() => {
-                    module.name().map(|name| name.text().to_string())
-                }
-                _ => None,
-            }));
-            file_imports_foreign_callee_name(root_use_source, owner_name, &own_crates)
-        }
+            _ => None,
+        }));
+        file_imports_foreign_callee_name(&root_use_source, owner_name, &own_crates)
+    };
+    TestFileRootBinding::Imported {
+        rival_when_unsettled,
     }
 }
 
@@ -136,9 +147,13 @@ fn root_level_fn_named_owner_shadows(
     owner: &FunctionSummary,
     test: &TestSummary,
     source: &str,
-    indexed_test_fn_lines: &HashSet<usize>,
+    index: &RustIndex,
 ) -> bool {
     let owner_name = owner.name.as_str();
+    // Scanning the index's tests is counted classifier work
+    // (`check_work_budget`), so it happens at most once and only for a root
+    // `fn` of the name that is not the owner itself.
+    let mut indexed_test_fn_lines = None;
     root.items().any(|item| {
         let ast::Item::Fn(function) = item else {
             return false;
@@ -146,16 +161,13 @@ fn root_level_fn_named_owner_shadows(
         if !function
             .name()
             .is_some_and(|declared| declared.text() == owner_name)
+            || is_owner_function(function.syntax(), owner, test, source)
         {
             return false;
         }
-        if is_indexed_test_function(function.syntax(), indexed_test_fn_lines, source) {
-            return false;
-        }
-        if is_owner_function(function.syntax(), owner, test, source) {
-            return false;
-        }
-        true
+        let lines = indexed_test_fn_lines
+            .get_or_insert_with(|| indexed_test_fn_start_lines(index, test.file.as_path()));
+        !is_indexed_test_function(function.syntax(), lines, source)
     })
 }
 

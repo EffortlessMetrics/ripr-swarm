@@ -134,7 +134,7 @@ pub(in crate::analysis) use builder_override::{
     setter_plainly_writes,
 };
 pub(in crate::analysis) use call_identity::{
-    CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities,
+    CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
     bare_owner_call_settles_on_owner, bound_free_owner_calls, owner_or_solo_call_identity,
     prime_call_identity_shapes, qualified_owner_calls_resolve, shared_owner_call_identity,
     test_call_settles_on_owner, test_calls_only_a_local_binding,
