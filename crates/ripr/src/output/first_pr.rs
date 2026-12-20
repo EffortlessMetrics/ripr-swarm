@@ -1,7 +1,7 @@
 use crate::agent::command_specs::report_regeneration_command_spec_from_display;
+use crate::agent::command_words::tokenize_command_words;
 use crate::agent::loop_commands::{
     PILOT_BEFORE_SNAPSHOT_ARTIFACT, check_repo_exposure_command, display_path, shell_arg,
-    tokenize_command_words,
 };
 use crate::app::agent_status::pilot_select_command;
 use crate::domain::CommandSpec;

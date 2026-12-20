@@ -465,8 +465,8 @@ fn manifest_test_script_cannot_forward_file(pkg_json: &str) -> bool {
     })
 }
 
-fn script_commands(script: &str) -> Option<Vec<Vec<crate::agent::loop_commands::CommandWord>>> {
-    crate::agent::loop_commands::tokenize_command_words(
+fn script_commands(script: &str) -> Option<Vec<Vec<crate::agent::command_words::CommandWord>>> {
+    crate::agent::command_words::tokenize_command_words(
         script,
         |ch, starts_word| ch == '#' && starts_word,
         |ch| matches!(ch, ';' | '|' | '&' | '\n' | '\r'),
