@@ -1092,13 +1092,14 @@ RangeError("x")`), only the class check can separate the versions: a
 `name` or instance class credits when it names exactly one side's built-in
 class, an AVA `instanceOf` credits only for a built-in sibling swap that
 names one side (AVA tests `instanceof`), and a payload with no class check
-does not credit (#17576). No other `throw` statement or `reject(...)` call in
+does not credit (#17576). No other `throw` statement, `reject(...)` call, or may-throw helper call in
 the owner may throw the message an object or instance pins: one that holds it as a literal, builds a
 message from a template or a `+` concatenation that could form it, or holds
-no literal at all (a forwarded error, a message read from a name) lets the
+no literal at all (a forwarded error, a message read from a name, or an
+argument passed through a call ripr cannot prove non-throwing) lets the
 test pass on both versions without reaching the changed line, so it reads
 `broad_error` / weak, as does an owner ripr cannot read (amended
-2026-12-10, #18868). Another site is ruled out only when it throws a
+2026-12-10, #18868; helper calls amended 2026-12-20, #18995). Another site is ruled out only when it throws a
 primitive or a built-in error class and ripr reads every
 argument as a literal, a number or a flat `+` chain: a user class or
 factory may build any message from a literal argument, and an

@@ -5,7 +5,9 @@
 //! `assert.throws(() => parse(''), { message: 'invalid media type' })` pins
 //! the old message of an edited `throw`. When another, unchanged `throw` in
 //! `parse` throws the same message, the test can pass on both versions by
-//! reaching that other site instead of the edited one.
+//! reaching that other site instead of the edited one. The same holds when
+//! the duplicate is reached through a helper call such as
+//! `fail('invalid media type')` (#18995).
 
 use super::*;
 
@@ -64,7 +66,120 @@ pub(super) fn other_throw_sites(
         }
         sites.push(text.to_string());
     }
+    sites.extend(other_may_throw_call_sites(
+        owner_source,
+        owner_params,
+        changed_line,
+        &masked,
+    ));
     Some(sites)
+}
+
+/// Calls in the owner that may throw, when ripr cannot read a local callee
+/// definition: a literal argument may carry the pinned message (#18995).
+fn other_may_throw_call_sites(
+    owner_source: &str,
+    owner_params: &[String],
+    changed_line: &str,
+    masked: &str,
+) -> Vec<String> {
+    let body = masked.find('{').map_or(masked, |at| &masked[at..]);
+    let body_offset = masked.len() - body.len();
+    let body_chars: Vec<char> = body.chars().collect();
+    let changed = changed_line.trim();
+    let mut sites = Vec::new();
+    for (rel_at, ch) in body_chars.iter().enumerate() {
+        if *ch != '(' {
+            continue;
+        }
+        if !super::masked_invocation_may_throw(body, &body_chars, rel_at, owner_params, true) {
+            continue;
+        }
+        // Throw helpers are usually bare calls such as `fail(msg)`. Member
+        // calls (`.includes`, `.push`, library helpers) have their own error
+        // shapes and must not count as duplicate message carries (#18995).
+        if callee_word(&body_chars, rel_at).is_none_or(|word| word.contains('.') || word.is_empty())
+        {
+            continue;
+        }
+        let Some((rel_start, rel_end)) = call_expression_byte_span(body, &body_chars, rel_at)
+        else {
+            continue;
+        };
+        let start = body_offset + rel_start;
+        let end = body_offset + rel_end;
+        let Some(text) = owner_source.get(start..end) else {
+            continue;
+        };
+        let line_start = owner_source[..start].rfind('\n').map_or(0, |at| at + 1);
+        let line_end = owner_source[end..]
+            .find('\n')
+            .map_or(owner_source.len(), |at| end + at);
+        if owner_source[line_start..line_end]
+            .lines()
+            .any(|line| line.trim() == changed)
+        {
+            continue;
+        }
+        sites.push(text.to_string());
+    }
+    sites
+}
+
+/// The callee name immediately before `(` at `open_paren` in `body_chars`.
+fn callee_word(body_chars: &[char], open_paren: usize) -> Option<String> {
+    let mut end = open_paren;
+    while end > 0 && body_chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0
+        && (body_chars[start - 1].is_alphanumeric()
+            || matches!(body_chars[start - 1], '_' | '$' | '.'))
+    {
+        start -= 1;
+    }
+    let word: String = body_chars[start..end].iter().collect();
+    (!word.is_empty()).then_some(word)
+}
+
+/// Byte span of one `callee(...)` whose argument list opens at the
+/// parenthesis's character index in `body`.
+fn call_expression_byte_span(
+    body: &str,
+    body_chars: &[char],
+    open_paren: usize,
+) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut close = None;
+    for (index, ch) in body_chars.iter().enumerate().skip(open_paren) {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(index);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let mut end = open_paren;
+    while end > 0 && body_chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0
+        && (body_chars[start - 1].is_alphanumeric()
+            || matches!(body_chars[start - 1], '_' | '$' | '.'))
+    {
+        start -= 1;
+    }
+    let byte_start = body.char_indices().nth(start)?.0;
+    let (byte_end, ch) = body.char_indices().nth(close)?;
+    Some((byte_start, byte_end + ch.len_utf8()))
 }
 
 /// Whether a thrown or rejected site may carry `message`. A site is ruled
@@ -80,12 +195,33 @@ pub(super) fn site_may_carry(site: &str, message: &str) -> bool {
     let Some(tokens) = tokenize(site) else {
         return true;
     };
-    let Some(arguments) = error_arguments(&tokens) else {
+    let arguments = error_arguments(&tokens).or_else(|| call_arguments(&tokens));
+    let Some(arguments) = arguments else {
         return true;
     };
     arguments
         .split(|token| is_punctuation(token, ","))
         .any(|argument| argument_may_be(argument, message))
+}
+
+/// Flat arguments of a plain `callee(...)` call when ripr can read every
+/// argument token.
+fn call_arguments(tokens: &[LineToken]) -> Option<&[LineToken]> {
+    let open = tokens
+        .iter()
+        .position(|token| matches!(token, LineToken::Other(text) if text == "("))?;
+    let close = tokens
+        .iter()
+        .rposition(|token| matches!(token, LineToken::Other(text) if text == ")"))?;
+    if open == 0 || open >= close {
+        return None;
+    }
+    let arguments = &tokens[open + 1..close];
+    let flat = arguments.iter().all(|token| match token {
+        LineToken::Other(text) => is_word(text) || text == "+" || text == ",",
+        LineToken::Literal(_) | LineToken::Template { .. } => true,
+    });
+    flat.then_some(arguments)
 }
 
 /// The argument tokens of the error a site throws or rejects:

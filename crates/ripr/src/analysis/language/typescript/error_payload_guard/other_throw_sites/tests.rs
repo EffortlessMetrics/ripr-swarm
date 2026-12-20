@@ -2,6 +2,52 @@ use super::*;
 
 const OWNER: &str = "function parse (header) {\n  if (header.length === 0) {\n    throw new TypeError('invalid media type')\n  }\n  if (!header.includes('/')) {\n    throw new TypeError('invalid media-type')\n  }\n  return header\n}";
 
+const OWNER_HELPER_DUPLICATE: &str = "function parse (header) {\n  if (header.length === 0) {\n    fail('invalid media type')\n  }\n  if (!header.includes('/')) {\n    throw new TypeError('invalid media-type')\n  }\n  return header.toLowerCase()\n}";
+
+#[test]
+fn a_helper_call_with_the_pinned_literal_is_another_site() {
+    let sites = other_throw_sites(
+        OWNER_HELPER_DUPLICATE,
+        &[],
+        "throw new TypeError('invalid media-type')",
+    );
+    assert_eq!(sites, Some(vec!["fail('invalid media type')".to_string()]));
+    assert!(site_may_carry(
+        "fail('invalid media type')",
+        "invalid media type"
+    ));
+    assert!(!site_may_carry(
+        "fail('invalid media type')",
+        "invalid media-type"
+    ));
+}
+
+#[test]
+fn a_helper_call_with_a_distinct_literal_does_not_carry_the_pin() {
+    let owner = "function parse (header) {\n  if (header.length === 0) {\n    fail('empty header')\n  }\n  if (!header.includes('/')) {\n    throw new TypeError('invalid media-type')\n  }\n  return header\n}";
+    let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')")
+        .unwrap_or_default();
+    assert_eq!(sites, vec!["fail('empty header')".to_string()]);
+    assert!(!site_may_carry(&sites[0], "invalid media type"));
+}
+
+#[test]
+fn a_template_or_unknown_helper_argument_may_carry_the_pin() {
+    assert!(site_may_carry(
+        "fail(`invalid ${kind}`)",
+        "invalid media type"
+    ));
+    assert!(site_may_carry("fail(kind)", "invalid media type"));
+}
+
+#[test]
+fn pure_math_calls_are_not_other_throw_sites() {
+    let owner = "function parse (n) {\n  if (n < 0) {\n    Math.floor(n)\n  }\n  throw new TypeError('invalid media-type')\n}";
+    let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')")
+        .unwrap_or_default();
+    assert!(sites.is_empty());
+}
+
 #[test]
 fn the_changed_throw_is_left_out_and_the_other_kept() {
     let sites = other_throw_sites(OWNER, &[], "throw new TypeError('invalid media-type')");

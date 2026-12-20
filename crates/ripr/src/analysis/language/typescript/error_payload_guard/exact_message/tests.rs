@@ -34,6 +34,8 @@ fn another_site_that_may_throw_the_pinned_message_withholds_the_credit() {
         assert!(!credits_in(payload, old, new, &unread), "{payload}");
         let distinct = owner_with("throw new TypeError('no header')");
         assert!(credits_in(payload, old, new, &distinct), "{payload}");
+        let helper = owner_with("fail('invalid media type')");
+        assert!(!credits_in(payload, old, new, &helper), "{payload}");
     }
 }
 
