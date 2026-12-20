@@ -169,6 +169,9 @@ pub(super) fn owner_file_names_are_known(source: &str, file: &Path) -> bool {
 }
 
 fn names_are_known(source: &str, file: &Path, owner: bool) -> bool {
+    if source.len() > super::effect_target::SPY_RULE_FILE_LIMIT {
+        return false;
+    }
     let allocator = oxc_allocator::Allocator::default();
     let ret = oxc_parser::Parser::new(&allocator, source, super::source_type_for(file)).parse();
     if ret.panicked || !ret.errors.is_empty() {

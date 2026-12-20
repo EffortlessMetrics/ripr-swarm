@@ -1213,6 +1213,11 @@ const STACK_WORDS: &[&str] = &[
     "Promise",
 ];
 
+/// Longest changed line the spied-method rule reads (#18782).
+const SPY_RULE_LINE_LIMIT: usize = 240;
+/// Largest owner or test file the spied-method rule reads (#18782).
+pub(super) const SPY_RULE_FILE_LIMIT: usize = 64 * 1024;
+
 /// `true` when the changed statement may move the call record of a spy made
 /// by `spyOn(receiver, 'method')` (#18782). Such a spy records only calls of
 /// that one method.
@@ -1232,6 +1237,11 @@ pub(super) fn changed_statement_may_call_spied_method(
     let Some(source) = owner_file_source else {
         return true;
     };
+    // A very long literal makes the console call slow enough to meet a
+    // runner's time limit.
+    if changed_line.len() > SPY_RULE_LINE_LIMIT || source.len() > SPY_RULE_FILE_LIMIT {
+        return true;
+    }
     let masked = ts_mask_literals_and_comments(changed_line);
     let changed = masked.trim().trim_end_matches(';').trim_end();
     if !only_plain_calls(changed) || identifiers(changed).contains(&method) {

@@ -266,6 +266,7 @@ fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
     assert_eq!(class_in(old, "console.log('x');", &test)?, "exposed");
     // An owner file that reaches the console another way, patches the
     // output stream, or reads its own text.
+    let pad = format!("export const pad = '{}';\n", "x".repeat(70_000));
     for prelude in [
         "const g: any = globalThis;\n",
         "const key = 'con' + 'sole';\nconst table: any = {};\ntable[key] = 1;\n",
@@ -280,6 +281,8 @@ fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
         "export const banner = `x`;\n",
         "export function guard(): number {\n  try {\n    return 1;\n  } catch (e) {\n    return 2;\n  }\n}\n",
         "export class Holder {}\n",
+        // Past the size the rule reads.
+        pad.as_str(),
         "export function many(): number {\n  let t = 0;\n  for (let i = 0; i < 3; i++) {\n    t = t + i;\n  }\n  return t;\n}\n",
         "export function until(): number {\n  let t = 0;\n  while (t < 3) {\n    t = t + 1;\n  }\n  return t;\n}\n",
     ] {

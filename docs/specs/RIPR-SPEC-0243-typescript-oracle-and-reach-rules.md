@@ -2269,7 +2269,8 @@ StaticUnknown families always pass it.
   `for..of`, `while`, `do`), and a runner function takes a string title and
   callbacks only: a loop sets how long a test runs, and a time limit
   (`test('t', fn, 400)`, `{ timeout: 400 }`) can turn the cost of the deleted
-  console call into a different result. So
+  console call into a different result. For the same reason the
+  changed line is at most 240 bytes and each file at most 64 KiB. So
   does an observed local that leaves the assertions: each of its mentions in
   the file must be its one `const` declaration or a read inside an `expect`
   or `assert` call. The same holds for a test file
