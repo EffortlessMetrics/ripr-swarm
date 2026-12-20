@@ -363,10 +363,6 @@ fn fanout_unbuilt_shadowed_test_root_adds_no_outside_read() -> TestResult {
     std::fs::create_dir_all(fixture.0.join("tests/gate"))?;
     std::fs::create_dir_all(fixture.0.join("tests/sub"))?;
     std::fs::create_dir_all(fixture.0.join("checks"))?;
-    std::fs::write(
-        fixture.0.join("tests/sub/helper.rs"),
-        "#[test]\nfn h() {}\n",
-    )?;
     let leaves = format!("#[path = \"../../../{external_name}\"]\nmod old;\n");
     let stays = "#[path = \"../sub/helper.rs\"]\nmod helper;\n".to_string();
     let plain_target = "#[test]\nfn z() {}\n".to_string();
@@ -379,6 +375,15 @@ fn fanout_unbuilt_shadowed_test_root_adds_no_outside_read() -> TestResult {
         ("built target leaves the workspace", &stays, &outside_target),
     ] {
         std::fs::write(fixture.0.join("tests/gate/main.rs"), shadowed_root)?;
+        // Only the trees that stay inside hold the helper: an unlisted
+        // test file beside a root that leaves the workspace is asked of the
+        // escaping scan with or without the shadowing entry.
+        if shadowed_root == &stays {
+            std::fs::write(
+                fixture.0.join("tests/sub/helper.rs"),
+                "#[test]\nfn h() {}\n",
+            )?;
+        }
         std::fs::write(fixture.0.join("checks/gate.rs"), built_target)?;
         // The absolute root, and `--root .` from inside the workspace.
         for (spelling, selected_root) in [("absolute", fixture.0.clone()), ("dot", ".".into())] {

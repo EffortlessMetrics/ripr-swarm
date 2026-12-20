@@ -359,18 +359,40 @@ fn drop_unreached_test_files(
         });
         may_be_unreached(root, path, mentioned, &mut manifests, &mut target_manifests)
     };
+    // Whether the walk would be asked about a plain suspect if no tree were
+    // set aside, that is, with what the trees spell counted as mentions.
+    let mut all_mentioned = None;
+    let mut all_manifests = BTreeMap::new();
+    let mut all_target_manifests = BTreeMap::new();
+    let mut asked_without_trees = |path: &PathBuf| {
+        shadowed_trees.is_empty() || {
+            let mentioned = all_mentioned.get_or_insert_with(|| {
+                mentioned_module_names(root, loaded_files.iter(), &mut all_manifests)
+            });
+            may_be_unreached(
+                root,
+                path,
+                mentioned,
+                &mut all_manifests,
+                &mut all_target_manifests,
+            )
+        }
+    };
     let mut plain_suspects = BTreeSet::new();
     let mut suspects = Vec::new();
-    // Files asked only because they sit in a shadowed tree. Without that
-    // root the run would not walk for them, so their walk stays inside the
-    // workspace: an input the unbuilt root alone brings in is not read.
+    // Files asked only because a shadowed tree exists: they sit in one, or
+    // only a tree names them. Without that root the run would not walk for
+    // them, so their walk stays inside the workspace: an input the unbuilt
+    // root alone brings in is not read.
     let mut tree_only_suspects = Vec::new();
     for (path, bytes) in &loaded_files {
         let plain = plain_suspect(path, bytes);
         if plain {
             plain_suspects.insert(workspace::normalize_path(path));
+        }
+        if plain && asked_without_trees(path) {
             suspects.push(path.as_path());
-        } else if in_shadowed_tree(path) {
+        } else if plain || in_shadowed_tree(path) {
             tree_only_suspects.push(path.as_path());
         }
     }
