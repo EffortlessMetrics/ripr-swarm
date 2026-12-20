@@ -71,6 +71,10 @@ struct ModuleEdge {
     block_level: bool,
 }
 
+/// One indexed declaring owner keyed while resolving ambiguous module parents.
+type ModuleDeclarationOwner = (PathBuf, usize, String, bool, bool);
+type ModuleDeclarationOwnerCandidates = BTreeMap<PathBuf, BTreeSet<ModuleDeclarationOwner>>;
+
 /// The effective test requirement of a file's composition context.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Context {
@@ -1236,8 +1240,7 @@ fn resolved_module_edges(
     workspace_root: &Path,
     execution_parents: &mut BTreeMap<PathBuf, Vec<SourceRoleProvenanceEdge>>,
 ) -> BTreeMap<PathBuf, Result<ModuleEdge, &'static str>> {
-    let mut candidates: BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool, bool)>> =
-        BTreeMap::new();
+    let mut candidates: ModuleDeclarationOwnerCandidates = BTreeMap::new();
     let mut ambiguous: BTreeSet<PathBuf> = BTreeSet::new();
     // (declaring file, `mod` line, declaration text) -> simple cfg guard, for
     // exclusive-alternative and Kani-only detection below. The declaration
@@ -1495,7 +1498,7 @@ fn is_dual_block_and_item_level_path_load(
 fn is_shared_integration_test_module(
     child: &Path,
     owners: &BTreeSet<(PathBuf, usize, String, bool, bool)>,
-    candidates: &BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool, bool)>>,
+    candidates: &ModuleDeclarationOwnerCandidates,
 ) -> bool {
     let Some(tests_dir) = integration_test_module_tests_dir(child) else {
         return false;
@@ -1528,7 +1531,7 @@ fn is_shared_integration_test_module(
 fn are_distinct_target_crate_roots(
     index: &RustIndex,
     owners: &BTreeSet<(PathBuf, usize, String, bool, bool)>,
-    candidates: &BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool, bool)>>,
+    candidates: &ModuleDeclarationOwnerCandidates,
     ambiguous: &BTreeSet<PathBuf>,
     crate_roots: &mut CrateRoots,
     workspace_root: &Path,
