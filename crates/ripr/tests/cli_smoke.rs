@@ -19966,10 +19966,23 @@ fn init_ci_gitlab_writes_advisory_merge_request_pipeline() -> Result<(), String>
     assert!(pipeline.contains(r#"$CI_PIPELINE_SOURCE == "merge_request_event""#));
     assert!(pipeline.contains("ripr check --root ."));
     assert!(pipeline.contains("ripr review-comments --root ."));
+    assert!(
+        pipeline.lines().any(|line| line.trim() == r#"ripr check --root . --base "$base_ref" --format json > target/ripr/pr/check.json"#),
+        "{pipeline}"
+    );
+    assert!(
+        pipeline.lines().any(|line| line.trim() == r#"ripr review-comments --root . --base "$base_ref" --head "$CI_COMMIT_SHA" --out target/ripr/review/comments.json"#),
+        "{pipeline}"
+    );
     assert!(pipeline.contains("target/ripr/"));
     assert!(!pipeline.contains("RIPR_GATE_MODE"));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("merge request"), "{stdout}");
+    assert!(
+        stdout.lines().any(|line| line.starts_with("CI next:")
+            && line.contains("commit the generated files, then open or update a merge request")),
+        "{stdout}"
+    );
 
     ignore_remove_dir_all(&workspace);
     Ok(())

@@ -61,7 +61,7 @@ ripr-advisory:
       fi
       mkdir -p target/ripr/pr target/ripr/review
       ripr check --root . --base "$base_ref" --format json > target/ripr/pr/check.json
-      ripr review-comments --root . --base "$base_ref" --head "$CI_COMMIT_SHA" --check-output target/ripr/pr/check.json --out target/ripr/review/comments.json
+      ripr review-comments --root . --base "$base_ref" --head "$CI_COMMIT_SHA" --out target/ripr/review/comments.json
   artifacts:
     when: always
     paths:

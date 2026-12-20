@@ -16,6 +16,22 @@ fn generated_gitlab_ci_is_advisory_merge_request_only() {
 }
 
 #[test]
+fn generated_gitlab_ci_review_command_is_compatible_with_the_released_pin() {
+    for (generator_version, pinned) in [
+        ("0.10.0", "0.10.0"),
+        ("9.9.9", super::super::LATEST_RELEASED_VERSION),
+    ] {
+        let yaml = generated_gitlab_ci_for_version(generator_version);
+        assert!(yaml.contains(&format!(r#"version="{pinned}""#)), "{yaml}");
+        assert!(
+            yaml.lines().any(|line| line.trim() == r#"ripr review-comments --root . --base "$base_ref" --head "$CI_COMMIT_SHA" --out target/ripr/review/comments.json"#),
+            "{yaml}"
+        );
+        assert!(!yaml.contains("--check-output"), "{yaml}");
+    }
+}
+
+#[test]
 fn generated_gitlab_ci_substitutes_every_placeholder() {
     let yaml = generated_gitlab_ci_for_version("9.9.9");
     assert!(
