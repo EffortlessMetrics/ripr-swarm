@@ -3602,30 +3602,32 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // #18123 review (15e01ded): an alias of the class from another module is
     // not the owner's class, and a module-level construction under an alias
     // of the owner's class is outside the test; both abstain. An alias from
-    // the owner's own module keeps the rows.
+    // the owner's own module keeps the rows. Since #19864 an abstention
+    // fails closed on the unread inputs, so all three report the cap; the
+    // abstaining two name the unread inputs (the third field).
     let foreign =
         "import pytest\n\nfrom src.shop import Config\nfrom other import Config as OtherConfig";
     let own_alias =
         "import pytest\n\nfrom src.shop import Config\nfrom src.shop import Config as C";
-    for (imports, test, unmatched) in [
+    for (imports, test, abstains) in [
         (
             foreign,
             format!(
                 "{off_boundary}\n\ndef test_other():\n    assert OtherConfig(retries=5).retries == 5\n"
             ),
-            false,
+            true,
         ),
         (
             own_alias,
             format!(
                 "CACHED = C(0)\n\n\n{off_boundary}\n\ndef test_cached():\n    assert Config(retries=5).retries == 5\n"
             ),
-            false,
+            true,
         ),
         (
             own_alias,
             format!("{off_boundary}\n\ndef test_alias():\n    assert C(retries=5).retries == 5\n"),
-            true,
+            false,
         ),
     ] {
         let finding = classify_finding_with_source(
@@ -3636,7 +3638,8 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             false,
             Some(init),
         )?;
-        assert_eq!(reading(finding).2, unmatched, "{imports}\n{test}");
+        assert_eq!(names_unread_inputs(&finding), abstains, "{imports}\n{test}");
+        assert!(reading(finding).2, "{imports}\n{test}");
     }
 
     Ok(())
