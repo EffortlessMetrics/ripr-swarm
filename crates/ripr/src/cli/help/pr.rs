@@ -5,8 +5,8 @@ Usage: ripr pr-ledger record --pr-number VALUE --base REV --head REV
                              (--gate PATH|--baseline-delta PATH|--zero-status PATH|--pr-guidance PATH|--gap-ledger PATH)
                              [--recommendation-calibration PATH]
                              [--agent-receipt PATH] [--coverage PATH]
-                             [--history PATH] [--out PATH] [--out-md PATH]
-                             [--out-jsonl PATH]
+                             [--history PATH] [--root PATH] [--out PATH]
+                             [--out-md PATH] [--out-jsonl PATH]
 
 At least one artifact input is required: `--gate`, `--baseline-delta`,
 `--zero-status`, `--pr-guidance`, or `--gap-ledger`. Each one below is
@@ -15,6 +15,11 @@ than guessing where artifacts live, so the paths printed in `ripr help --all`
 are examples of what to pass, not defaults that are read for you.
 
 Record options:
+  --root PATH                          Repository root. Defaults to the current directory, then walks up to
+                                       the enclosing workspace or package, or the git top level; `--root .`
+                                       pins this directory. The default and relative --out / --out-md /
+                                       --out-jsonl paths resolve against it; the artifact input paths are
+                                       read as typed from the current directory.
   --pr-number VALUE                    Pull request number or local identifier.
   --base REV                           Pull request base revision.
   --head REV                           Pull request head revision.
@@ -34,11 +39,16 @@ Record options:
   --agent-receipt PATH                 Optional agent receipt JSON.
   --coverage PATH                      Optional coverage summary JSON.
   --history PATH                       Optional previous PR evidence ledger
-                                       JSONL history.
+                                       JSONL history. Read as typed from the
+                                       current directory, like the other inputs.
   --out PATH                           JSON output path. Defaults to
-                                       target/ripr/reports/pr-evidence-ledger.json.
+                                       target/ripr/reports/pr-evidence-ledger.json
+                                       under the root; a relative path resolves
+                                       against the root.
   --out-md PATH                        Markdown output path. Defaults to
-                                       target/ripr/reports/pr-evidence-ledger.md.
+                                       target/ripr/reports/pr-evidence-ledger.md
+                                       under the root; a relative path resolves
+                                       against the root.
   --out-jsonl PATH                     Optional append-only JSONL producer.
                                        Writes one compact record per run.
                                        Generated CI does not pass this flag.
@@ -63,8 +73,12 @@ Usage: ripr pr-comments plan [--root PATH] [--pr-guidance PATH]
                              [--out-md PATH]
 
 Plan options:
-  --root PATH                 Workspace root label. Defaults to current
-                              directory.
+  --root PATH                 Workspace root: shown in the plan and the base of
+                              the default and relative --out / --out-md paths.
+                              Defaults to the current directory, then walks up
+                              to the enclosing workspace or package, or the git
+                              top level; `--root .` pins this directory. Inputs
+                              are read as typed from the current directory.
   --pr-guidance PATH          PR guidance JSON from `ripr review-comments`.
   --existing-comments PATH    Optional existing RIPR comment metadata.
   --mode MODE                 off, plan, or inline. Defaults to off.

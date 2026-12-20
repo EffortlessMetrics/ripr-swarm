@@ -24,6 +24,28 @@ Command:
 Updated:
 - `expected/human.txt`
 
+## Pending — python_staticmethod_type_self_alias_names_limitation (4)
+
+Reason:
+RIPR-SPEC-0026: unplaced and compound Python boundaries name the analyzer limit and a conditional manual step instead of a test edit (#10985, #14345)
+
+Command:
+`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_staticmethod_type_self_alias_names_limitation (5)
+
+Reason:
+RIPR-SPEC-0026: refresh the no-repair-start wording for the current merged base (#18804)
+
+Command:
+`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — python_staticmethod_type_self_alias_names_limitation (3)
 
 Reason:
@@ -36,3 +58,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_staticmethod_type_self_alias_names_limitation (4)
+
+Reason:
+RIPR-SPEC-0122: Summary wording 'N only through a test link ripr could not confirm, so no test is known to notice it' (PR 18377) applied to newer fixture
+
+Command:
+`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
+
+Updated:
+- `expected/human.txt`

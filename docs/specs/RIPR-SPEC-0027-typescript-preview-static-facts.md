@@ -544,6 +544,14 @@ operands to the same value. Predicates without a comparable boundary (such as
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
 
+A changed return names the missing check `return value == <expression>`. An
+expression whose top-level operator binds no tighter than `==` (comparison,
+equality, bitwise, logical, nullish, conditional, assignment, arrow, comma,
+`in` or `instanceof`) is wrapped in one pair of parentheses, so the check reads
+as the returned expression (`return value == (min <= v && v <= max)`) rather
+than a regrouped one (#18993). The first line of a multi-line return, which
+ends in an operator, keeps its text.
+
 The named boundary is the comparison the edit changed (#10399). On a compound
 condition (`a > b || c >= d`) the adapter compares parser-owned tokens of the old and new line and reads
 the boundary from the one condition-level comparison whose tokens differ,
@@ -585,7 +593,39 @@ the same boundary written the other way round and is still named; a swap plus
 any other edit in the line, and exchanging operands without mirroring the
 operator, are withheld. The named clause is a boundary fact only: under
 `&&` it is observable when the other clauses hold, so it never claims that a
-test can drive that clause independently.
+test can drive that clause independently. A related call's boundary input
+therefore witnesses a clause of a top-level `&&` condition only when every other
+clause is statically known to hold at that call, and a clause of a top-level
+`||` condition only when every other clause is known to fail (#19510). A clause
+is known from a literal argument at an owner parameter's position: a bare
+boolean parameter or its `!` negation with a `true` or `false` argument, or a
+parameter, its `typeof` or the `.length` of a string argument compared with a
+number, string or boolean literal of the same kind, or
+`Number.isInteger`, `isSafeInteger`, `isFinite` or `isNaN` of such a parameter
+when the owner text does not rebind `Number`. A clause wrapped whole in
+parentheses is read as the clause. Everything else is unknown and withholds the
+witness: a mixed `&&` / `||` condition, a group around several clauses, a
+conditional expression whose test holds a join, `??`, a template or comment
+among the clauses, a derived local, call, property read or non-literal
+argument, a spread, a missing argument, an owner with no parameter facts, a
+parameter the owner text rebinds in a spelling the scan reads (an assignment
+operator after the name or after a pattern that names it, `++` / `--`, a
+declaration, loop head, `catch` or inner-function parameter of the same name),
+a clause on its own line whose neighbouring code line carries the join, an
+owner text whose scan ends inside an open string, template or comment or
+finds a string or regex literal running into a line break (JSX text such as
+`<p>don't</p>` reads that way), and a
+joined condition that is not the test of an `if` / `while` or the value of a
+`return` or expression arrow. A single-clause condition is unchanged: `&&` or `||`
+spelled only inside a string, comment, regex literal or the branch of a
+conditional expression is not a join. The scan is textual, so a rebinding it
+cannot read (a comment between the name and `=`, a non-null, `as` or
+`satisfies` target, a unicode-escaped name, `eval`, a `;` inside a
+destructuring default, a patched `Number` method, a regex literal right
+after `<` or a `/>` regex after `}`, which read as JSX tags) and a `return a && b` value,
+which is not a predicate boundary, keep the reading they have without this
+rule.
+`crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
 
 A constant-only edit (#18978) keeps the operator and the non-constant side of
 the selected comparison and replaces a literal constant (`x > 5` to `x > 4`,

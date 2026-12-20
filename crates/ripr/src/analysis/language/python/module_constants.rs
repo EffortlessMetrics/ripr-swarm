@@ -636,6 +636,16 @@ pub(super) struct PythonTestRebinding {
     /// the directory chain that declares a fixture or hook. Decided by
     /// existence, never by reading what that code calls.
     pub(super) implicit_reach: bool,
+    /// The setup half of `implicit_reach` (#19567): code the runner executes
+    /// around the test without the test body naming it (an autouse fixture,
+    /// `pytestmark`, a setup or teardown hook, a `pytest_*` hook, a plugin,
+    /// a star import, a module-level effect, a fixture-declaring
+    /// `conftest.py`). It leaves out the helper heuristics `implicit_reach`
+    /// also counts, a function with an assertion-like name and an ordinary
+    /// test-class method, which run only when a test calls them. For rules
+    /// that ask whether setup can change a value before the test's own lines.
+    #[serde(default)]
+    pub(super) setup_reach: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
@@ -663,6 +673,19 @@ pub(super) struct PythonTestRebinding {
     /// by every test of the module.
     #[serde(default)]
     pub(super) outside_test_names: Option<Arc<Vec<String>>>,
+    /// Names the test's file binds outside its test functions to code a test
+    /// can run (#19567 review): a `def`, a `class`, or a module- or
+    /// class-level assignment whose value is not a plain literal (an alias,
+    /// a lambda, `staticmethod(f)`, a list of helpers). A test that mentions
+    /// one may run setup the file defines. Shared by every test of the module.
+    #[serde(default)]
+    pub(super) helper_names: Arc<Vec<String>>,
+    /// A function the test's file defines outside its tests is named outside
+    /// any function body (a hook alias, a decorator argument, a module list),
+    /// so it can run without a test naming it (#19567 review). True when the
+    /// file cannot be read.
+    #[serde(default)]
+    pub(super) helpers_wired: bool,
     /// Names the module rewrites by a route that is not a plain rebinding
     /// statement: an assigned attribute (`mod.Stats = Other`), or, when the
     /// module writes its namespace dynamically, any name the file spells in a
@@ -746,12 +769,15 @@ pub(super) fn python_test_rebinding(
         attributes: Arc::default(),
         edited_in_diff: false,
         implicit_reach: false,
+        setup_reach: false,
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
         module_constants: Arc::default(),
         foreign_attributes: Arc::default(),
         outside_test_names: None,
+        helper_names: Arc::default(),
+        helpers_wired: false,
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
     }
@@ -1905,6 +1931,46 @@ pub(super) fn module_table_binding_at(
                 && matches!(value, Some(Expr::Dict(_)))
                 && line_for_range_start(source, stmt.range()) == line
         })
+}
+
+/// The scalar literal elements of the tuple the module-scope `name` is bound
+/// to, with the stability the scalar constants need: bound once by a plain
+/// top-level `NAME = (..)` (or annotated) statement and never rebound. A tuple
+/// cannot be changed in place, so its elements are what any later read sees.
+/// None for any other binding, an empty tuple or a computed element.
+pub(super) fn module_tuple_elements(
+    source: &SourceText<'_>,
+    statements: &[Stmt],
+    name: &str,
+) -> Option<Vec<String>> {
+    let stable = StableNames::of(source, statements, false)?;
+    if !stable.holds(name) {
+        return None;
+    }
+    let value = statements.iter().find_map(|stmt| {
+        let (target, value) = match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [target] => (target, assign.value.as_ref()),
+                _ => return None,
+            },
+            Stmt::AnnAssign(assign) if assign.simple => {
+                (assign.target.as_ref(), assign.value.as_deref()?)
+            }
+            _ => return None,
+        };
+        matches!(target, Expr::Name(target) if target.id.as_str() == name).then_some(value)
+    })?;
+    let Expr::Tuple(tuple) = value else {
+        return None;
+    };
+    if tuple.elts.is_empty() {
+        return None;
+    }
+    tuple
+        .elts
+        .iter()
+        .map(|element| literal_value(&text_for_range(source, element.range())))
+        .collect()
 }
 
 /// Every binding of a name in one scope, counted per occurrence. `opaque`

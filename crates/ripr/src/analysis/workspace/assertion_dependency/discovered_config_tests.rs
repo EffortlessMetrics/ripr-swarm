@@ -52,6 +52,41 @@ impl home::env::Env for OwnedHome {
     }
 }
 
+/// The first Cargo config above `dir` that the discovered-config identity
+/// refuses. A checkout under the user profile reaches `~/.cargo/config.toml`
+/// this way, and an sccache `rustc-wrapper` there is refused (#19607).
+fn refusing_config_above(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors().skip(1).find_map(|ancestor| {
+        [".cargo/config", ".cargo/config.toml"]
+            .into_iter()
+            .map(|name| ancestor.join(name))
+            .find(|path| {
+                std::fs::read(path)
+                    .ok()
+                    .and_then(|bytes| parse(&bytes))
+                    .is_some_and(|value| {
+                        !config_allowed(&value) || !discovered_config_allowed(&value)
+                    })
+            })
+    })
+}
+
+#[test]
+fn a_refusing_config_above_the_fixture_is_named() -> Result<(), String> {
+    let fixture = Fixture::new("above")?;
+    let inner = fixture.root.join("inner");
+    std::fs::create_dir(&inner).map_err(|e| e.to_string())?;
+    let baseline = refusing_config_above(&inner);
+    fixture.write(".cargo/config.toml", "[build]\nrustc-wrapper = 'sccache'")?;
+    let config = fixture.root.join(".cargo/config.toml");
+    // The closest refusing config is named, whatever lies further up.
+    assert_eq!(refusing_config_above(&inner), Some(config));
+    // An allowed config is not named; the walk goes on past it.
+    fixture.write(".cargo/config.toml", "[build]\njobs = 2")?;
+    assert_eq!(refusing_config_above(&inner), baseline);
+    Ok(())
+}
+
 const EXECUTING: [&str; 10] = [
     "[build]\nrustc = 'tools/rustc'",
     "[build]\nrustc-wrapper = 'tools/wrap'",
@@ -100,6 +135,17 @@ fn snapshot_refuses_a_discovered_config_but_keeps_the_users_cargo_home() -> Resu
     let home_env = OwnedHome(home.clone());
     let env = BTreeMap::new();
     let read = |root: &Path| snapshot_with_environment(root, &env, &home_env);
+    if let Some(outside) = refusing_config_above(&fixture.root) {
+        // Cargo reads this file too, so the fixture's baseline cannot qualify
+        // here; name it rather than blaming the tree under test (#19607).
+        return Err(format!(
+            "this test cannot run here: {} above the fixture directory names a \
+             program or flag for Cargo, which the identity refuses by design. \
+             Run from a checkout outside that directory, or point TMPDIR (TEMP \
+             and TMP on Windows) at a directory with no such config above it",
+            outside.display()
+        ));
+    }
     assert!(read(&repo).is_some(), "an unconfigured tree qualifies");
     for source in EXECUTING {
         for config in [".cargo/config.toml", ".cargo/config"] {

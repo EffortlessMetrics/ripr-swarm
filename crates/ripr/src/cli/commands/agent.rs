@@ -1493,13 +1493,15 @@ fn run_agent_receipt_for_attempt(
     // and the focused-finish custody check compares against those bytes.
     // Only the parse reads them decoded, so a PowerShell 5.1 redirect
     // (UTF-16 or a UTF-8 mark) parses as the UTF-8 file (#15936).
-    let (verify_bytes, verify_json) =
-        crate::bounded_input::read_artifact_bytes_and_text(&verify_path).map_err(|err| {
-            format!(
-                "read agent receipt verify JSON {} failed: {err}",
-                output::outcome::display_path(&verify_path)
-            )
-        })?;
+    let (verify_bytes, verify_json) = crate::bounded_input::read_regular_artifact_bytes_and_text(
+        &verify_path,
+    )
+    .map_err(|err| {
+        format!(
+            "read agent receipt verify JSON {} failed: {err}",
+            output::outcome::display_path(&verify_path)
+        )
+    })?;
     let validated =
         app::agent_receipt::validate_agent_receipt_verify_json(&options.root, &verify_json)?;
     // #9103 (RIPR-SPEC-0311): a receipt for a gap is issued only over a verify
@@ -3316,13 +3318,15 @@ fn run_agent_repair_phase(
                             }
                             let packet = crate::app::repair_attempt::find_manifest_artifact_by_role(&manifest, "agent_packet").ok_or("repair attempt is missing its retained agent packet; run `ripr agent status` and start a new attempt")?;
                             let packet_path = root.join(&packet.path);
-                            let packet_bytes =
-                                crate::bounded_input::read(&packet_path).map_err(|error| {
-                                    format!(
-                                        "read retained repair packet {} failed: {error}",
-                                        packet.path
-                                    )
-                                })?;
+                            let packet_bytes = crate::bounded_input::read_regular_bytes(
+                                &packet_path,
+                            )
+                            .map_err(|error| {
+                                format!(
+                                    "read retained repair packet {} failed: {error}",
+                                    packet.path
+                                )
+                            })?;
                             crate::app::repair_attempt::receipt_binding_from(
                                 &root,
                                 store_ref,
@@ -4835,6 +4839,7 @@ fn write_agent_repo_exposure_snapshot_with_report(
     )?
     .with_rust_inventory(
         report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
         &report.analyzed_production_files,
     );
     if let Some(parent) = path
@@ -6393,7 +6398,7 @@ fn validate_focused_run_input(
             crate::output::path::human_path(result_path)
         ));
     }
-    let raw = crate::bounded_input::read(result_path).map_err(|error| {
+    let raw = crate::bounded_input::read_regular_bytes(result_path).map_err(|error| {
         format!(
             "read the focused test result {} failed: {error}",
             crate::output::path::human_path(result_path)
@@ -6401,6 +6406,9 @@ fn validate_focused_run_input(
     })?;
     let head = crate::agent::artifact::current_git_head(root)?;
     let file = policy.selected_target.path();
+    // The selected test file is a checkout path the attempt chose, not a
+    // user-named input, and the edit cage reads it with `open`; keep that
+    // reader so the gate and the cage judge the same file (#19542).
     let source = crate::bounded_input::read_to_string(root.join(file))
         .map_err(|error| format!("read the selected test file `{file}` failed: {error}"))?;
     let baseline =
