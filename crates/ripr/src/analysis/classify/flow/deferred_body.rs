@@ -51,22 +51,25 @@ fn line_byte_anchor(
     u32::try_from(byte).ok().map(TextSize::from)
 }
 
-fn predicate_flow_scope_at(
-    owner: &FunctionSummary,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PredicateFlowScope {
+    OwnerBody,
+    NestedEnclosure(ra_ap_syntax::TextRange),
+}
+
+fn predicate_flow_scope_key(
+    root: &ra_ap_syntax::SyntaxNode,
+    owner_fn: &ast::Fn,
     anchor: TextSize,
-) -> Option<Option<ra_ap_syntax::SyntaxNode>> {
-    let parse = parse_clean_source_file(&owner.body)?;
-    let tree = parse.tree();
-    let root = tree.syntax();
-    let owner_fn_node = root.children().find_map(ast::Fn::cast)?;
+) -> Option<PredicateFlowScope> {
     let scope = innermost_enclosing_scope(root, anchor)?;
     if deferred_closure_or_async_scope(&scope) {
-        return Some(Some(scope));
+        return Some(PredicateFlowScope::NestedEnclosure(scope.text_range()));
     }
-    if ast::Fn::can_cast(scope.kind()) && scope != *owner_fn_node.syntax() {
-        return Some(Some(scope));
+    if ast::Fn::can_cast(scope.kind()) && scope != *owner_fn.syntax() {
+        return Some(PredicateFlowScope::NestedEnclosure(scope.text_range()));
     }
-    Some(None)
+    Some(PredicateFlowScope::OwnerBody)
 }
 
 /// `nearest_return` may credit only a return in the same flow scope as the probe:
@@ -83,10 +86,18 @@ pub(super) fn predicate_return_matches_probe_enclosure(
     let Some(return_anchor) = line_byte_anchor(owner_fn, return_line, None) else {
         return false;
     };
-    let Some(probe_scope) = predicate_flow_scope_at(owner_fn, probe_anchor) else {
+    let Some(parse) = parse_clean_source_file(&owner_fn.body) else {
         return false;
     };
-    let Some(return_scope) = predicate_flow_scope_at(owner_fn, return_anchor) else {
+    let tree = parse.tree();
+    let root = tree.syntax();
+    let Some(owner_fn_node) = root.children().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    let Some(probe_scope) = predicate_flow_scope_key(root, &owner_fn_node, probe_anchor) else {
+        return false;
+    };
+    let Some(return_scope) = predicate_flow_scope_key(root, &owner_fn_node, return_anchor) else {
         return false;
     };
     probe_scope == return_scope

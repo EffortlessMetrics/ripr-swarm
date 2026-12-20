@@ -2886,6 +2886,24 @@ fn probe(family: ProbeFamily, expression: &str, line: usize) -> Probe {
     }
 }
 
+// ── #16006: predicate return enclosure matches probe scope (single parse) ──
+
+#[test]
+fn predicate_return_matches_probe_enclosure_uses_one_parse_scope_identity() {
+    let closure_body = "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || { return (a, a >= 0); };\n    (a, true)\n}";
+    let owner = tail_owner(closure_body);
+    let mut probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    probe.owner = Some(owner.id.clone());
+    probe.before = Some("a > 0".to_string());
+    probe.location.file = owner.file.clone();
+    assert!(deferred_body::predicate_return_matches_probe_enclosure(
+        &probe, &owner, 2
+    ));
+    assert!(!deferred_body::predicate_return_matches_probe_enclosure(
+        &probe, &owner, 3
+    ));
+}
+
 // ── #18694: an error built in a closure or `async` block is not the owner's ──
 
 /// Body line `n` (0-based from the `fn` line) is source line `n + 1`.
