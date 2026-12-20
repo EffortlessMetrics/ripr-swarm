@@ -602,6 +602,14 @@ fn an_alias_call_of_a_gated_or_nested_owner_impl_is_not_credited() -> Result<(),
             "    impl C {\n        pub fn check(qty: u32) -> bool {\n            #![cfg(feature = \"x\")]\n            qty >= 10\n        }\n    }".to_string(),
         ),
         (
+            "raw-identifier `#[r#cfg]` impl",
+            format!("    #[r#cfg(any())]\n    {OWNER_IMPL}"),
+        ),
+        (
+            "raw-identifier `#[r#cfg_attr]` on the owner",
+            "    impl C {\n        #[r#cfg_attr(all(), r#cfg(any()))]\n        pub fn check(qty: u32) -> bool {\n            qty >= 10\n        }\n    }".to_string(),
+        ),
+        (
             "fn-local impl",
             format!("    pub fn setup() {{\n        {OWNER_IMPL}\n    }}"),
         ),

@@ -375,7 +375,8 @@ credit. A private or restricted owner (invisible at the call, where a trait's
 same-named function in scope wins), an `impl crate::model::C` (whose block's
 module is not its type's), and an owner whose `fn`, `impl`, enclosing inline
 module or file carries a `cfg` or `cfg_attr` (outer or inner, such as
-`impl C { #![cfg(..)] .. }`), or whose `impl` is not a
+`impl C { #![cfg(..)] .. }`; a raw `#[r#cfg(..)]` anywhere in the owner's
+package withholds too), or whose `impl` is not a
 module-level item (in a function body or a `const _` block), also read
 nothing: a build may compile that impl out, and a trait's same-named function
 then runs. The whole module chain from the owner's file up to its package's

@@ -4810,7 +4810,9 @@ fn test_macro_calls_are_inert(body: &str) -> bool {
 /// from a crate other than `std`/`core`/`alloc`, the crate itself
 /// (`self`/`super`/`crate`) or `crate_name` (the alias's crate, whose files
 /// are read here) in the test's file or in any non-integration-test file of
-/// the owner's or the test's package. An unparseable file answers yes.
+/// the owner's or the test's package. An unparseable file, and one with a
+/// `cfg` spelled as a raw identifier (`#[r#cfg(..)]`, which the cfg readers
+/// of the owner's impl and module chain do not see), also answer yes.
 fn inert_macro_names_may_be_rebound(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -4849,6 +4851,24 @@ fn file_may_rebind_inert_macro_name(index: &RustIndex, path: &Path, crate_name: 
         return true;
     };
     tree.syntax().descendants().any(|node| {
+        // A `cfg` spelled so it does not parse as a cfg meta (`#[r#cfg(..)]`,
+        // `#[r#cfg_attr(..)]`) still gates its item, but the cfg readers of
+        // the owner's impl and module chain look for the cfg meta, so its
+        // package is not read at all.
+        if let Some(attr) = ast::Attr::cast(node.clone()) {
+            return !matches!(
+                attr.meta(),
+                Some(ast::Meta::CfgMeta(_) | ast::Meta::CfgAttrMeta(_))
+            ) && attr
+                .path()
+                .and_then(|path| path.segment())
+                .is_some_and(|segment| {
+                    matches!(
+                        segment.syntax().to_string().trim_start_matches("r#"),
+                        "cfg" | "cfg_attr"
+                    )
+                });
+        }
         if let Some(rules) = ast::MacroRules::cast(node.clone()) {
             return rules.name().is_none_or(|name| inert(name.text()));
         }
@@ -4960,7 +4980,10 @@ fn owner_impl_is_ungated_module_item(declaration: &ra_ap_syntax::ast::Fn) -> boo
             attr.path()
                 .and_then(|path| path.segment())
                 .is_some_and(|segment| {
-                    !matches!(segment.syntax().to_string().as_str(), "cfg" | "cfg_attr")
+                    !matches!(
+                        segment.syntax().to_string().trim_start_matches("r#"),
+                        "cfg" | "cfg_attr"
+                    )
                 })
         })
     }
