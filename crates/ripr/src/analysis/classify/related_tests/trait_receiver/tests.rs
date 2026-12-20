@@ -1173,6 +1173,33 @@ fn a_trait_factory_needs_its_impl_compiled_and_its_trait_in_scope() -> Result<()
     assert!(!direct(&out_of_scope, CONCRETE_STORE_OWNER, body)?);
     let imported = format!("use extension::BufMut;\n{out_of_scope}");
     assert!(direct(&imported, CONCRETE_STORE_OWNER, body)?);
+
+    // Third review hold (probes h1, h7). A `use` among the test's own
+    // top-level statements establishes the trait...
+    let own_import = format!("use super::extension::BufMut; {body}");
+    assert!(direct(&out_of_scope, CONCRETE_STORE_OWNER, &own_import)?);
+    // ...one in a sibling block does not reach the asserted call...
+    let sibling_block =
+        format!("{{ use super::extension::BufMut; let _ = BytesMut::new().writer(); }} {body}");
+    assert!(!direct(
+        &out_of_scope,
+        CONCRETE_STORE_OWNER,
+        &sibling_block
+    )?);
+    // ...and a path whose last segment spells the trait's name but names
+    // another item brings no trait method into scope.
+    let same_named_struct = format!("{out_of_scope}pub mod other {{\n    pub struct BufMut;\n}}\n");
+    let other_import = format!("use super::other::BufMut; {body}");
+    assert!(!direct(
+        &same_named_struct,
+        CONCRETE_STORE_OWNER,
+        &other_import
+    )?);
+    assert!(direct(
+        &same_named_struct,
+        CONCRETE_STORE_OWNER,
+        &own_import
+    )?);
     Ok(())
 }
 
