@@ -47,6 +47,7 @@ include = [
   "!src/analysis/classify/reveal/cap_contract.rs",
   "!src/analysis/classify/stop_reason_contract.rs",
   "!src/analysis/language/python/may_reach.rs",
+  "!src/analysis/seam_cache/store/windows.rs",
   "!src/analysis/source_role_corpus.rs",
   "!src/analysis/test_grip_evidence/compact_windows.rs",
   "!src/analysis/test_grip_evidence/value_contradiction/fold_plan.rs",
