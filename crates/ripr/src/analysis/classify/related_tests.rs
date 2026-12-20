@@ -9065,6 +9065,25 @@ fn concrete_method_receiver_type(self_ty: &str) -> Option<String> {
 }
 
 /// Receiver types an indexed method can be called on, as compact type names.
+/// `unknown` are types whose conditional impl may or may not be compiled for
+/// this test; they cannot type the receiver positively, but they also cannot
+/// be ignored when another factory appears to win.
+#[derive(Default)]
+struct IndexedMethodReceiverTypes {
+    known: BTreeSet<String>,
+    unknown: BTreeSet<String>,
+}
+
+impl IndexedMethodReceiverTypes {
+    fn known_only(types: BTreeSet<String>) -> Self {
+        Self {
+            known: types,
+            unknown: BTreeSet::new(),
+        }
+    }
+}
+
+/// Receiver types an indexed method can be called on, as compact type names.
 /// A trait default is applicable to the types the index proves implement its
 /// trait. Empty means no positive receiver type is established; `None` means
 /// the container itself is unreadable or too broad for this bounded reading.
@@ -9072,11 +9091,10 @@ fn indexed_method_receiver_types(
     function: &FunctionSummary,
     index: &RustIndex,
     test: &TestSummary,
-) -> Option<BTreeSet<String>> {
+) -> Option<IndexedMethodReceiverTypes> {
     match &function.item.container {
-        FunctionContainer::Inherent { self_ty } => {
-            concrete_method_receiver_type(self_ty).map(|ty| BTreeSet::from([ty]))
-        }
+        FunctionContainer::Inherent { self_ty } => concrete_method_receiver_type(self_ty)
+            .map(|ty| IndexedMethodReceiverTypes::known_only(BTreeSet::from([ty]))),
         FunctionContainer::TraitImpl {
             trait_path,
             self_ty,
@@ -9092,11 +9110,12 @@ fn indexed_method_receiver_types(
             {
                 return None;
             }
-            concrete_method_receiver_type(self_ty).map(|ty| BTreeSet::from([ty]))
+            concrete_method_receiver_type(self_ty)
+                .map(|ty| IndexedMethodReceiverTypes::known_only(BTreeSet::from([ty])))
         }
         FunctionContainer::Trait { trait_name } => {
             if !function.item.has_body {
-                return Some(BTreeSet::new());
+                return Some(IndexedMethodReceiverTypes::default());
             }
             let owner_trait = impl_trait_name_from_path(trait_name);
             if super::implicit_call::workspace_trait_is_generic(owner_trait, index) {
@@ -9112,7 +9131,7 @@ fn indexed_method_receiver_types(
                 return None;
             }
             let (_, spelling) = declarations.iter().next()?;
-            let mut types = BTreeSet::new();
+            let mut receiver_types = IndexedMethodReceiverTypes::default();
             for other in index.functions() {
                 if let FunctionContainer::TraitImpl {
                     trait_path,
@@ -9123,22 +9142,26 @@ fn indexed_method_receiver_types(
                     && let Some(ty) = concrete_method_receiver_type(self_ty)
                 {
                     // The impl supplies the default to its type only in a
-                    // build that compiles it. A definitely unavailable impl is
-                    // not coverage; a conditional one may be, so it still
-                    // competes for the receiver rather than assuming the
-                    // feature-disabled build.
+                    // build that compiles it. A conditional impl is not
+                    // positive coverage, but remains a possible rival when an
+                    // inherent or other factory appears to win instead.
                     let stated = test_stated_features(index, test, &other.file);
                     match indexed_impl_factory_availability(other, index, &stated) {
-                        FactoryAvailability::Available | FactoryAvailability::Unknown => {
-                            types.insert(ty);
+                        FactoryAvailability::Available => {
+                            receiver_types.known.insert(ty);
+                        }
+                        FactoryAvailability::Unknown => {
+                            receiver_types.unknown.insert(ty);
                         }
                         FactoryAvailability::Unavailable => {}
                     }
                 }
             }
-            Some(types)
+            Some(receiver_types)
         }
-        FunctionContainer::Free | FunctionContainer::Local => Some(BTreeSet::new()),
+        FunctionContainer::Free | FunctionContainer::Local => {
+            Some(IndexedMethodReceiverTypes::default())
+        }
         FunctionContainer::Unknown => None,
     }
 }
@@ -9452,6 +9475,7 @@ fn method_return_initializer_names_type(
         .call_identity_memos
         .function_positions_named(context.index, plain_name);
     let mut methods = Vec::new();
+    let mut unknown_receiver_types = BTreeSet::new();
     for &position in positions {
         let Some(function) = functions.get(position) else {
             return false;
@@ -9472,7 +9496,8 @@ fn method_return_initializer_names_type(
         else {
             return false;
         };
-        methods.push((function, types));
+        unknown_receiver_types.extend(types.unknown);
+        methods.push((function, types.known));
     }
     if methods.is_empty() {
         return false;
@@ -9515,6 +9540,9 @@ fn method_return_initializer_names_type(
     let Some(receiver_type) = matched_types.into_iter().next() else {
         return false;
     };
+    if unknown_receiver_types.contains(&receiver_type) {
+        return false;
+    }
     // The method rows above are only the written ones. A derive or macro
     // expansion the index cannot list may write a same-named method on this
     // receiver, in which case the selected row is not the established
