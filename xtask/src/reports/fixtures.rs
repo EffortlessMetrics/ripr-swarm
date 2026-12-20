@@ -2052,6 +2052,9 @@ fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bo
         return text.to_string();
     }
     let root = format!("<cwd>/fixtures/{fixture}/input");
+    let retired_suffix_active = wording_migrations::VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
+        .iter()
+        .any(|migration| migration.issue != 0);
     let mut projected = String::new();
     let mut lines = text.split_inclusive('\n').peekable();
     while let Some(line) = lines.next() {
@@ -2080,6 +2083,19 @@ fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bo
         let Some(selector) = selector.strip_suffix(')') else {
             projected.push_str(line);
             continue;
+        };
+        let selector = if retired_suffix_active {
+            if let Some((selector, confidence)) = selector.rsplit_once(") (") {
+                if !matches!(confidence, "high" | "medium" | "low") {
+                    projected.push_str(line);
+                    continue;
+                }
+                selector
+            } else {
+                selector
+            }
+        } else {
+            selector
         };
         if declared_root != root
             || selector.is_empty()
@@ -4048,6 +4064,26 @@ mod tests {
         assert_eq!(
             super::project_windows_python_verify_expected("py", &full, true),
             manual.replace("Suggested command", "suggested command")
+        );
+    }
+
+    #[test]
+    fn windows_python_golden_projection_accepts_the_retired_suffix_during_migration() {
+        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", bash, true),
+            manual
+        );
+        let full = bash.replace("Verify command (Bash)", "verify (Bash)");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &full, true),
+            manual.replace("Suggested command", "suggested command")
+        );
+        let wrong_confidence = bash.replace("(high)", "(certain)");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &wrong_confidence, true),
+            wrong_confidence
         );
     }
 
