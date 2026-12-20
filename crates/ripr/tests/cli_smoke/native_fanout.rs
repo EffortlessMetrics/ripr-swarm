@@ -339,6 +339,69 @@ fn fanout_invalid_configuration_refusals_match_native() -> TestResult {
 }
 
 #[test]
+fn fanout_unbuilt_shadowed_test_root_adds_no_outside_read() -> TestResult {
+    // #19642 review: `tests/gate/main.rs` is shadowed by the explicit `gate`
+    // target, so Cargo never builds it. Neither the file it names above the
+    // root nor the one the built target names there becomes an input of the
+    // run because the shadowed root exists, so the bundle is still written.
+    let fixture = Fixture::new()?;
+    let external = fixture.0.with_extension("old.rs");
+    let external_name = external
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("external fixture name")?
+        .to_string();
+    std::fs::write(&external, "#[test]\nfn old() {}\n")?;
+    std::fs::write(
+        fixture.0.join("Cargo.toml"),
+        "[package]\nname = \"fanout-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[[test]]\nname = \"gate\"\npath = \"checks/gate.rs\"\n\n[workspace]\n",
+    )?;
+    std::fs::write(
+        fixture.0.join("ripr.toml"),
+        "[analysis]\nmode = \"ready\"\ninclude_unchanged_tests = true\n[languages]\nenabled = [\"rust\"]\n[severity.findings]\nno_static_path = \"info\"\n",
+    )?;
+    std::fs::create_dir_all(fixture.0.join("tests/gate"))?;
+    std::fs::create_dir_all(fixture.0.join("tests/sub"))?;
+    std::fs::create_dir_all(fixture.0.join("checks"))?;
+    std::fs::write(
+        fixture.0.join("tests/sub/helper.rs"),
+        "#[test]\nfn h() {}\n",
+    )?;
+    let leaves = format!("#[path = \"../../../{external_name}\"]\nmod old;\n");
+    let stays = "#[path = \"../sub/helper.rs\"]\nmod helper;\n".to_string();
+    let plain_target = "#[test]\nfn z() {}\n".to_string();
+    let outside_target =
+        format!("#[path = \"../../{external_name}\"]\nmod outside;\n#[test]\nfn z() {{}}\n");
+    let mut outcomes = Vec::new();
+    for (label, shadowed_root, built_target) in [
+        ("shadowed root leaves the workspace", &leaves, &plain_target),
+        ("shadowed tree is judged", &stays, &plain_target),
+        ("built target leaves the workspace", &stays, &outside_target),
+    ] {
+        std::fs::write(fixture.0.join("tests/gate/main.rs"), shadowed_root)?;
+        std::fs::write(fixture.0.join("checks/gate.rs"), built_target)?;
+        // The absolute root, and `--root .` from inside the workspace.
+        for (spelling, selected_root) in [("absolute", fixture.0.clone()), ("dot", ".".into())] {
+            let directory = format!("shadowed-{}-{spelling}", outcomes.len());
+            let combined = fixture.run_at(&selected_root, &["--output-dir", &directory], &[])?;
+            let manifest = std::fs::read(fixture.0.join(&directory).join("manifest.json"));
+            outcomes.push((format!("{label}, {spelling} root"), combined, manifest));
+        }
+    }
+    std::fs::remove_file(external)?;
+    for (label, combined, manifest) in outcomes {
+        let stderr = String::from_utf8_lossy(&combined.stderr);
+        assert!(
+            !stderr.contains("outside the root"),
+            "{label}: an unbuilt root adds no outside read: {stderr}"
+        );
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest?)?;
+        assert_eq!(manifest["complete_set"], true, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
 fn fanout_external_module_reads_refuse_without_changing_standalone() -> TestResult {
     let fixture = Fixture::new()?;
     let external = fixture.0.with_extension("external.rs");

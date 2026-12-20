@@ -1431,7 +1431,12 @@ fn shadowed_tree_walk_reads_nothing_outside_the_workspace() -> Result<(), String
                 "ws/tests/gate/main.rs",
                 "#[path = \"../../../old_fixture.rs\"]\nmod old;\n",
             ),
-            ("ws/checks/gate.rs", ""),
+            // The built target names the outside file too. Judging the
+            // shadowed tree is no reason to read it either.
+            (
+                "ws/checks/gate.rs",
+                "#[path = \"../../old_fixture.rs\"]\nmod outside;\n",
+            ),
             ("old_fixture.rs", "#[test]\nfn t() {}\n"),
         ],
     )?;
@@ -1451,11 +1456,31 @@ fn shadowed_tree_walk_reads_nothing_outside_the_workspace() -> Result<(), String
     .map_err(|error| error.to_string())?;
     std::fs::create_dir_all(root.join("tests/sub")).map_err(|error| error.to_string())?;
     std::fs::write(root.join("tests/sub/old_fixture.rs"), "").map_err(|error| error.to_string())?;
-    assert_eq!(
-        loaded_files_in_shadowed_test_root_trees(&root, [shadowed_root].into_iter()).len(),
-        1
-    );
+    let inside = Path::new("tests/sub/old_fixture.rs");
+    let trees =
+        loaded_files_in_shadowed_test_root_trees(&root, [shadowed_root, inside].into_iter());
+    assert_eq!(trees, vec![BTreeSet::from([shadowed_root, inside])]);
+    for tree in &trees {
+        assert!(shadowed_tree_files_running_tests_load(&root, tree).is_empty());
+    }
     boundary.verify()?;
+    // The same tree judged from inside the workspace, as `--root .` does:
+    // the tree holds the walked spellings only, so no manifest above the
+    // root is probed for a canonical alias.
+    {
+        let _cwd = crate::testing::cwd_lock::hold_cwd();
+        let previous = std::env::current_dir().map_err(|error| error.to_string())?;
+        std::env::set_current_dir(&root).map_err(|error| error.to_string())?;
+        let relative_boundary = crate::analysis::input_boundary::Boundary::new(Path::new("."));
+        let relative_trees = loaded_files_in_shadowed_test_root_trees(
+            Path::new("."),
+            [shadowed_root, inside].into_iter(),
+        );
+        let verdict = relative_boundary.and_then(|boundary| boundary.verify());
+        std::env::set_current_dir(previous).map_err(|error| error.to_string())?;
+        assert_eq!(relative_trees, trees);
+        verdict?;
+    }
     // Control: the boundary does see an outside read when one happens.
     let _ = read_module(&root, &lexical(&normalize(&outer.join("old_fixture.rs"))));
     assert!(boundary.verify().is_err());

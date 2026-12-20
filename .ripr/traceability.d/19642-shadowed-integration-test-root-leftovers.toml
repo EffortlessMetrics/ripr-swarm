@@ -14,6 +14,7 @@ tests = [
   "crates/ripr/tests/assertion_helper_credit.rs::second_loader_discovery_off_by_inherited_edition_does_not_settle_a_shadowed_tree",
   "crates/ripr/src/analysis/workspace/module_graph/tests.rs::module_a_built_target_shares_with_a_shadowed_tree_keeps_its_escaping_edges",
   "crates/ripr/src/analysis/workspace/module_graph/tests.rs::shadowed_tree_walk_reads_nothing_outside_the_workspace",
+  "crates/ripr/tests/cli_smoke/native_fanout.rs::fanout_unbuilt_shadowed_test_root_adds_no_outside_read",
 ]
 code = [
   "crates/ripr/src/analysis/language/rust/mod.rs",

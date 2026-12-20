@@ -361,13 +361,17 @@ fn drop_unreached_test_files(
     };
     let mut plain_suspects = BTreeSet::new();
     let mut suspects = Vec::new();
+    // Files asked only because they sit in a shadowed tree. Without that
+    // root the run would not walk for them, so their walk stays inside the
+    // workspace: an input the unbuilt root alone brings in is not read.
+    let mut tree_only_suspects = Vec::new();
     for (path, bytes) in &loaded_files {
         let plain = plain_suspect(path, bytes);
         if plain {
             plain_suspects.insert(workspace::normalize_path(path));
-        }
-        if plain || in_shadowed_tree(path) {
             suspects.push(path.as_path());
+        } else if in_shadowed_tree(path) {
+            tree_only_suspects.push(path.as_path());
         }
     }
     // A changed file the #4435 walk already proved unreached seeds no
@@ -387,10 +391,19 @@ fn drop_unreached_test_files(
             })
         })
         .collect::<BTreeSet<_>>();
-    if !suspects.is_empty() {
+    if !suspects.is_empty() || !tree_only_suspects.is_empty() {
         let mut probe = source_role_context.clone();
         probe.module_graph_orphans.clear();
-        workspace::apply_module_graph_evidence(root, &mut probe, suspects);
+        if !suspects.is_empty() {
+            workspace::apply_module_graph_evidence(root, &mut probe, suspects);
+        }
+        if !tree_only_suspects.is_empty() {
+            workspace::apply_module_graph_evidence_inside_workspace(
+                root,
+                &mut probe,
+                tree_only_suspects,
+            );
+        }
         let reached = shadowed_trees
             .iter()
             .flat_map(|tree| workspace::shadowed_tree_files_running_tests_load(root, tree))

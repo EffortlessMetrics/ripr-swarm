@@ -39,9 +39,9 @@ pub(crate) use cargo_targets::{
 };
 pub(crate) use discover::is_regular_source_below_root;
 pub(crate) use module_graph::{
-    apply_module_graph_evidence, autodiscovered_test_is_shadowed,
-    covered_rust_source_manifest_dirs, discovers_targets, inherited_workspace_edition,
-    loaded_files_in_shadowed_test_root_trees, normalize_components,
+    apply_module_graph_evidence, apply_module_graph_evidence_inside_workspace,
+    autodiscovered_test_is_shadowed, covered_rust_source_manifest_dirs, discovers_targets,
+    inherited_workspace_edition, loaded_files_in_shadowed_test_root_trees, normalize_components,
     shadowed_tree_files_running_tests_load, standalone_packages_have_no_source_aliases,
     target_manifest_directories, workspace_symlink_identity,
 };
