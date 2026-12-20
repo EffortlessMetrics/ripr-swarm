@@ -278,6 +278,148 @@ pub(crate) fn test_body_defines_callee_fn(body: &str, callee: &str) -> bool {
 pub(crate) fn body_shadows_callee_at_line(body: &str, callee: &str, body_line: usize) -> bool {
     test_body_defines_callee_fn(body, callee)
         || test_body_let_shadow_line(body, callee).is_some_and(|shadow| shadow <= body_line)
+        || test_body_scoped_shadow_at_line(body, callee)
+}
+
+/// The current match arm's pattern: the text after the last top-level `,`,
+/// `;` or `{` in the pre-`=>` text. Depth tracking keeps a tuple or struct
+/// pattern's bindings, which a plain `rsplit` on `,` would drop (#14508
+/// review, #19494 depth floor).
+fn arm_pattern_before_arrow(text: &str) -> &str {
+    let mut depth = 0i32;
+    let mut cut = 0usize;
+    for (index, byte) in text.bytes().enumerate() {
+        match byte {
+            b')' | b']' | b'}' => depth = (depth - 1).max(0),
+            b'(' | b'[' => depth += 1,
+            b'{' => {
+                if depth == 0 {
+                    cut = index + 1;
+                }
+                depth += 1;
+            }
+            b',' | b';' if depth == 0 => cut = index + 1,
+            _ => {}
+        }
+    }
+    &text[cut..]
+}
+
+/// Lexical fallback for the scoped binding forms the parser facts cover
+/// (#14508 review): a closure, `for`, match-arm, `if let`/`while let` or
+/// nested-fn parameter that names `callee`. The lexical path is a
+/// whole-body approximation like [`test_body_let_shadow_line`]: it withholds
+/// credit for the whole body rather than computing the binding's exact
+/// extent. That is the fail-closed direction (a genuine call after the scope
+/// may lose credit on a file the parser could not read), and it keeps the
+/// fallback from crediting a scoped binding as the owner.
+pub(crate) fn test_body_scoped_shadow_at_line(body: &str, callee: &str) -> bool {
+    if callee.is_empty() {
+        return false;
+    }
+    // `for <pat> in ..`
+    if any_between_keywords(body, "for ", " in ", callee) {
+        return true;
+    }
+    // `if let <pat> = ..` and `while let <pat> = ..`
+    for keyword in ["if let ", "while let "] {
+        if any_between_keywords(body, keyword, " = ", callee) {
+            return true;
+        }
+    }
+    // `match .. { <pat> => .. }`
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find("match ") {
+        let open = search + offset;
+        let Some(brace) = body[open..].find('{') else {
+            break;
+        };
+        let arms = &body[open + brace + 1..];
+        // Only text before a `=>` is a pattern; the final segment is the
+        // last arm's body and must not be scanned as a pattern (#14508
+        // review).
+        let mut rest = arms;
+        while let Some((pattern, after)) = rest.split_once("=>") {
+            let pattern = arm_pattern_before_arrow(pattern);
+            if pattern_contains_word(pattern, callee) {
+                return true;
+            }
+            rest = after;
+        }
+        search = open + brace + 1;
+    }
+    // `|<pat>| ..`
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find('|') {
+        let start = search + offset;
+        if body.as_bytes().get(start + 1) == Some(&b'|') {
+            search = start + 2;
+            continue;
+        }
+        let Some(end) = body[start + 1..].find('|') else {
+            break;
+        };
+        let params = &body[start + 1..start + 1 + end];
+        if pattern_contains_word(params, callee) {
+            return true;
+        }
+        search = start + 1 + end + 1;
+    }
+    // `fn <name>(<pat>: T) ..`
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find("fn ") {
+        let start = search + offset;
+        search = start + 3;
+        let Some(open) = body[start..].find('(') else {
+            continue;
+        };
+        let parameter_list = &body[start + open..];
+        let mut depth = 0usize;
+        let mut close = None;
+        for (offset, byte) in parameter_list.bytes().enumerate() {
+            match byte {
+                b'(' => depth += 1,
+                b')' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        close = Some(offset);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            continue;
+        };
+        let params = &parameter_list[1..close];
+        if pattern_contains_word(params, callee) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether any `<start><pattern><end>` occurrence names `callee`, so a later
+/// loop or `if let` binding is not invisible (#14508 review).
+fn any_between_keywords(body: &str, start: &str, end: &str, callee: &str) -> bool {
+    // Rust tokens may be separated by newlines as well as spaces. Only this
+    // boolean lexical query needs the normalized text; callers retain the
+    // original body and its offsets (#14508 review).
+    let normalized = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let body = normalized.as_str();
+    let mut search = 0usize;
+    while let Some(offset) = body[search..].find(start) {
+        let pattern_start = search + offset + start.len();
+        let Some(end_offset) = body[pattern_start..].find(end) else {
+            return false;
+        };
+        if pattern_contains_word(&body[pattern_start..pattern_start + end_offset], callee) {
+            return true;
+        }
+        search = pattern_start + end_offset + end.len();
+    }
+    false
 }
 
 /// Whole-word containment: `word` delimited by non-identifier characters on
