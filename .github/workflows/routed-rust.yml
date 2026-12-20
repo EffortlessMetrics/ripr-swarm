@@ -723,7 +723,6 @@ jobs:
     permissions:
       actions: read
       checks: read
-      issues: write
       pull-requests: write
     steps:
       - name: Strip merge-ready and report the first refusal line
@@ -760,6 +759,11 @@ jobs:
           [ -n "$refusal" ] || refusal="Admit PR Candidate failed without a recorded refusal line; see that job in $RUN_URL"
           live="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER")"
           jq -e --arg repo "$REPOSITORY" '.state == "open" and .head.repo.full_name == $repo' <<<"$live" >/dev/null
+          live_head="$(jq -r '.head.sha' <<<"$live")"
+          if [ "$live_head" != "$PR_HEAD" ]; then
+            echo "Live head $live_head moved past the refused request head $PR_HEAD; leaving its current merge-ready request untouched." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           has_label="$(jq -r '[.labels[].name] | any(. == "merge-ready")' <<<"$live")"
           digest="$(printf '%s' "$refusal" | sha256sum | cut -c1-16)"
           marker="<!-- admission-refusal:$PR_HEAD:$digest -->"

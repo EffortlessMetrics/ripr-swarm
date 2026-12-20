@@ -1537,7 +1537,7 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
     for (label, snippet) in [
         (
             "depend only on admission for refusal hygiene",
-            "    needs: [admission]",
+            "needs: [admission]",
         ),
         (
             "run refusal hygiene only on an admission failure",
@@ -1554,6 +1554,10 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
         (
             "dedupe refusal comments by the admission-refusal marker",
             "admission-refusal:$PR_HEAD:$digest",
+        ),
+        (
+            "act only while the refused head is still the live head",
+            "\"$live_head\" != \"$PR_HEAD\"",
         ),
     ] {
         if !routed_rust_job_block_any(workflow, "admission-refusal-hygiene", |line| {
