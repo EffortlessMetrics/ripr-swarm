@@ -925,10 +925,18 @@ it can show are off there:
   script that touches a file, starts another program, builds a string to
   print, or uses any name outside the vocabulary decides nothing. The
   manifest parses, names no `build` path, has no build dependencies and no
-  `rustflags`. No `.cargo/config.toml` or `.cargo/config`, and no
-  `rust-toolchain` or `rust-toolchain.toml` that names a `path` (a checked-in
-  compiler can add `--cfg` itself; a channel pin cannot), sits at the package
-  directory or above it inside the analysis root.
+  `rustflags` key in any spelling. No `.cargo/config.toml` or `.cargo/config`
+  sits at the package directory or above it inside the analysis root. A
+  `rust-toolchain` or `rust-toolchain.toml` there is accepted only as a
+  channel pin: the file parses to one `[toolchain]` table whose keys are
+  `channel` (a plain release name), `components`, `targets` and `profile`,
+  or, for the legacy file name, it is one bare release name. A `path` key in
+  any spelling, a bare compiler directory, another key or a file that does
+  not parse decides nothing (a checked-in compiler can add `--cfg` itself).
+  Named limit: files above the analysis root (a narrowed `--root` below the
+  checkout top), a cargo run from a subdirectory holding its own
+  `.cargo/config.toml`, the user's own cargo configuration and an exported
+  `RUSTFLAGS` are the caller's environment and are not read.
 - The name is read nowhere the view does not cover. No library, binary, bench
   or example source of the package spells it, and every test source that
   spells it is rewritten completely: after the rewrite the name appears in no

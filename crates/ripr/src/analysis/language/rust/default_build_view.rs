@@ -199,9 +199,11 @@ fn under_tests_directory(path: &Path) -> bool {
 /// - the manifest parses, names no `build` script path, has no build
 ///   dependencies (a helper crate could print a name this text never
 ///   spells) and does not mention `rustflags`;
-/// - no `.cargo/config.toml` or `.cargo/config`, and no `rust-toolchain`
-///   file that names a `path`, sits at the package directory or above it
-///   inside the analysis root.
+/// - no `.cargo/config.toml` or `.cargo/config` sits at the package
+///   directory or above it inside the analysis root, and a `rust-toolchain`
+///   file there only pins a channel ([`toolchain_file_only_pins_a_channel`]).
+///   Files above the analysis root are the caller's environment, like an
+///   exported `RUSTFLAGS`.
 ///
 /// Anything else answers the empty set, which leaves every file as written.
 fn names_off_by_default(
@@ -239,6 +241,7 @@ fn names_off_by_default(
         || has_build_dependencies(&table)
         || target_build_dependencies
         || manifest.contains("rustflags")
+        || table_has_key(&table, "rustflags")
     {
         return none;
     }
@@ -246,17 +249,22 @@ fn names_off_by_default(
         if !ancestor.starts_with(root) {
             break;
         }
+        // `symlink_metadata` so a dangling link refuses too.
         let config = ancestor.join(".cargo");
-        if config.join("config.toml").exists() || config.join("config").exists() {
+        if ["config.toml", "config"]
+            .iter()
+            .any(|name| config.join(name).symlink_metadata().is_ok())
+        {
             return none;
         }
-        // A toolchain file with a `path` runs whatever compiler the checkout
-        // points at, which can add `--cfg` on its own. A channel pin cannot.
-        for toolchain in ["rust-toolchain.toml", "rust-toolchain"] {
+        // A toolchain file can run whatever compiler the checkout points at,
+        // which can add `--cfg` on its own. Only a channel pin is accepted;
+        // the file is parsed, since a key can be spelled with escapes.
+        for (toolchain, legacy) in [("rust-toolchain.toml", false), ("rust-toolchain", true)] {
             let file = ancestor.join(toolchain);
-            if file.exists()
-                && crate::bounded_input::read_metadata_toml(&file)
-                    .map_or(true, |text| text.contains("path"))
+            if file.symlink_metadata().is_ok()
+                && !crate::bounded_input::read_metadata_toml(&file)
+                    .is_ok_and(|text| toolchain_file_only_pins_a_channel(&text, legacy))
             {
                 return none;
             }
@@ -280,6 +288,54 @@ fn names_off_by_default(
         return none;
     };
     declared_and_never_set(script)
+}
+
+/// Whether a parsed TOML table spells `key` at any depth. The text check
+/// beside it misses a key written with escapes (`"rust\u0066lags"`).
+fn table_has_key(table: &toml::Table, key: &str) -> bool {
+    table
+        .iter()
+        .any(|(name, value)| name == key || value_has_key(value, key))
+}
+
+fn value_has_key(value: &toml::Value, key: &str) -> bool {
+    match value {
+        toml::Value::Table(table) => table_has_key(table, key),
+        toml::Value::Array(values) => values.iter().any(|value| value_has_key(value, key)),
+        _ => false,
+    }
+}
+
+/// Whether a `rust-toolchain(.toml)` file does nothing but pin a channel.
+/// Accepted: one `[toolchain]` table whose keys are `channel` (a plain
+/// release name), `components`, `targets` and `profile`; and, for the legacy
+/// file name only, a single bare release name. A `path` key in any spelling,
+/// a bare filesystem path, any other key and anything that does not parse
+/// refuse.
+fn toolchain_file_only_pins_a_channel(text: &str, legacy: bool) -> bool {
+    let plain_release_name = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    };
+    if legacy && plain_release_name(text.trim()) {
+        return true;
+    }
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return false;
+    };
+    table.len() == 1
+        && table
+            .get("toolchain")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|toolchain| {
+                toolchain.iter().all(|(key, value)| match key.as_str() {
+                    "channel" => value.as_str().is_some_and(plain_release_name),
+                    "components" | "targets" | "profile" => true,
+                    _ => false,
+                })
+            })
 }
 
 fn is_name_byte(byte: u8) -> bool {

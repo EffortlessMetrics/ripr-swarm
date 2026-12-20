@@ -1645,7 +1645,10 @@ fn rustc_minor_version() -> Option<u32> {
         "rust-toolchain.toml",
         "[toolchain]\nchannel = \"1.80\"\ncomponents = [\"clippy\"]\n",
     )?;
-    assert_related(&repo, "toolchain channel pin")
+    assert_related(&repo, "toolchain channel pin")?;
+    let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?
+        .with_file("rust-toolchain", "nightly-2026-01-01\n")?;
+    assert_related(&repo, "legacy toolchain file naming a release")
 }
 
 /// The same crate, each time with one fact that leaves the name undecided:
@@ -1673,6 +1676,26 @@ fn a_twin_type_behind_a_cfg_that_may_be_on_stays_unrelated() -> Result<(), Strin
             "a toolchain file points at a checked-in compiler",
             "rust-toolchain.toml",
             "[toolchain]\npath = \"/work/tc\"\n".to_string(),
+        ),
+        (
+            "a toolchain file spells the path key with an escape",
+            "rust-toolchain.toml",
+            "[toolchain]\n\"\\u0070ath\" = \"/work/tc\"\n".to_string(),
+        ),
+        (
+            "a legacy toolchain file holds a bare compiler directory",
+            "rust-toolchain",
+            "/work/tc\n".to_string(),
+        ),
+        (
+            "a toolchain file has a key this reading does not know",
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"stable\"\nwrapper = \"/work/tc\"\n".to_string(),
+        ),
+        (
+            "a toolchain file does not parse",
+            "rust-toolchain.toml",
+            "[toolchain\nchannel = \"stable\"\n".to_string(),
         ),
         (
             "a build dependency can print for the script",

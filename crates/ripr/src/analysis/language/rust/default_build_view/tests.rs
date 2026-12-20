@@ -1,4 +1,7 @@
-use super::{declared_and_never_set, default_build_text, under_tests_directory};
+use super::{
+    declared_and_never_set, default_build_text, table_has_key, toolchain_file_only_pins_a_channel,
+    under_tests_directory,
+};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -286,4 +289,60 @@ fn everything_else_is_left_as_written() {
     // A decided-off gate beside an undecided one still removes the import.
     let both = "#[cfg(unix)]\n#[cfg(test_node)]\nuse a::B;\n";
     assert!(default_build_text(both, &off).is_some_and(|view| view.trim().is_empty()));
+}
+
+#[test]
+fn a_toolchain_file_is_accepted_only_as_a_channel_pin() {
+    for (text, legacy) in [
+        ("[toolchain]\nchannel = \"stable\"\n", false),
+        (
+            "[toolchain]\nchannel = \"1.80\"\ncomponents = [\"clippy\"]\ntargets = []\nprofile = \"minimal\"\n",
+            false,
+        ),
+        (
+            "[toolchain]\nchannel = \"nightly-2026-01-01\" # path\n",
+            false,
+        ),
+        ("stable\n", true),
+        ("stable-x86_64-unknown-linux-gnu", true),
+        ("[toolchain]\nchannel = \"stable\"\n", true),
+    ] {
+        assert!(toolchain_file_only_pins_a_channel(text, legacy), "{text:?}");
+    }
+    for (text, legacy) in [
+        ("[toolchain]\npath = \"/work/tc\"\n", false),
+        ("[toolchain]\n\"\\u0070ath\" = \"/work/tc\"\n", false),
+        ("[toolchain]\n\"\\u0070ath\" = \"/work/tc\"\n", true),
+        ("toolchain = { 'path' = \"/work/tc\" }\n", false),
+        ("[toolchain]\nchannel = \"/work/tc\"\n", false),
+        ("[toolchain]\nchannel = \"stable\"\n[other]\n", false),
+        ("/work/tc\n", true),
+        ("./tc", true),
+        ("stable\n", false),
+        ("", false),
+        ("", true),
+        ("[toolchain\n", false),
+    ] {
+        assert!(
+            !toolchain_file_only_pins_a_channel(text, legacy),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn a_manifest_key_is_found_in_any_spelling_and_depth() {
+    let parse = |text: &str| text.parse::<toml::Table>().unwrap_or_default();
+    assert!(table_has_key(
+        &parse("[profile.dev]\n\"rust\\u0066lags\" = []\n"),
+        "rustflags"
+    ));
+    assert!(table_has_key(
+        &parse("[[bin]]\nrustflags = 1\n"),
+        "rustflags"
+    ));
+    assert!(!table_has_key(
+        &parse("[package]\nname = \"rustflags\"\n"),
+        "rustflags"
+    ));
 }
