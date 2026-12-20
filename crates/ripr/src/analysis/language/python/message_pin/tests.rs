@@ -287,7 +287,7 @@ fn changed_message_reads_raise_from_none_when_unchanged() {
     let owner = &owners[0];
     let old = "    raise TypeError(\"old\") from None";
     let new = "    raise TypeError(\"new\") from None";
-    let change = exception_message_change(new, Some(old), &owner, Some(source), 2);
+    let change = exception_message_change(new, Some(old), owner, Some(source), 2);
     assert!(change.is_some(), "{change:?}");
 }
 

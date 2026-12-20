@@ -75,7 +75,7 @@ use super::row_discriminator_coverage::evaluate_row_discriminator_coverage;
 use super::row_reach::row_cannot_reach_owner;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, PythonRowSinkAlignmentState,
-    classify_sink_alignment_prepared, row_sink_alignments_prepared,
+    SinkAlignmentChange, classify_sink_alignment_prepared, row_sink_alignments_prepared,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::{
@@ -284,8 +284,6 @@ fn strong_row_miss(
     }
     let alignment = classify_sink_alignment_prepared(
         change.owner,
-        change.line_text,
-        change.old_line_text,
         std::slice::from_ref(row),
         prep,
         change.line_facts,
@@ -296,7 +294,11 @@ fn strong_row_miss(
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
         },
-        None,
+        SinkAlignmentChange {
+            line_text: change.line_text,
+            old_line_text: change.old_line_text,
+            exception_message_change: None,
+        },
     );
     if alignment.observes() {
         let oracle_shape =

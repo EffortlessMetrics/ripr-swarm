@@ -1118,6 +1118,14 @@ pub(super) struct AlignmentSite<'a> {
     pub(super) unreturned_field_store: bool,
 }
 
+/// Changed-line text and optional message-pin context for sink alignment.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SinkAlignmentChange<'a> {
+    pub(super) line_text: &'a str,
+    pub(super) old_line_text: Option<&'a str>,
+    pub(super) exception_message_change: Option<(&'a str, &'a str, &'a str)>,
+}
+
 /// Per-finding state that does not depend on the related rows: the test index
 /// and the owner's import-alias locals across every test. Built once so a
 /// caller that aligns many rows separately does not rebuild it per row. The
@@ -1212,13 +1220,15 @@ pub(super) fn classify_sink_alignment_with_old(
     let prep = AlignmentPrep::new(owner, all_tests);
     classify_sink_alignment_prepared(
         owner,
-        line_text,
-        old_line_text,
         related,
         &prep,
         line_facts,
         site,
-        None,
+        SinkAlignmentChange {
+            line_text,
+            old_line_text,
+            exception_message_change: None,
+        },
     )
 }
 
@@ -1234,13 +1244,15 @@ pub(in crate::analysis::language::python) fn row_sink_alignments_prepared(
 ) -> Vec<PythonRowSinkAlignment> {
     sink_alignment_and_rows(
         owner,
-        line_text,
-        old_line_text,
         related,
         prep,
         line_facts,
         site,
-        None,
+        SinkAlignmentChange {
+            line_text,
+            old_line_text,
+            exception_message_change: None,
+        },
     )
     .1
 }
@@ -1508,37 +1520,28 @@ fn row_sink_alignments_for_evaluated_related<'a>(
 
 pub(super) fn classify_sink_alignment_prepared(
     owner: &PythonOwner,
-    line_text: &str,
-    old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
-    exception_message_change: Option<(&str, &str, &str)>,
+    change: SinkAlignmentChange<'_>,
 ) -> SinkAlignment {
-    sink_alignment_and_rows(
-        owner,
-        line_text,
-        old_line_text,
-        related,
-        prep,
-        line_facts,
-        site,
-        exception_message_change,
-    )
-    .0
+    sink_alignment_and_rows(owner, related, prep, line_facts, site, change).0
 }
 
 pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
-    line_text: &str,
-    old_line_text: Option<&str>,
     related: &[RelatedTest],
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
-    exception_message_change: Option<(&str, &str, &str)>,
+    change: SinkAlignmentChange<'_>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
+    let SinkAlignmentChange {
+        line_text,
+        old_line_text,
+        exception_message_change,
+    } = change;
     let ChangedLineFacts {
         guard_entered,
         result_unread_effect,

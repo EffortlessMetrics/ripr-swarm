@@ -50,8 +50,8 @@ use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
-    classify_sink_alignment_prepared, enclosing_literal_pair, owner_global_names,
-    sink_alignment_and_rows,
+    SinkAlignmentChange, classify_sink_alignment_prepared, enclosing_literal_pair,
+    owner_global_names, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
@@ -1207,8 +1207,6 @@ fn classify_change_for_owner_inner<'a>(
     }
     let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
-        line_text,
-        old_line_text,
         &related,
         alignment_prep,
         line_facts,
@@ -1219,7 +1217,11 @@ fn classify_change_for_owner_inner<'a>(
             feeds_return,
             unreturned_field_store,
         },
-        exception_message_change,
+        SinkAlignmentChange {
+            line_text,
+            old_line_text,
+            exception_message_change,
+        },
     );
     // The credit retains the original assertion and its parsed context;
     // another strong assertion in the same test cannot donate or erase it.
@@ -3051,8 +3053,6 @@ fn classify_change_for_owner_inner<'a>(
         let strength_only_related = related_tests_for_candidates(&related_candidates, None);
         let strength_only = classify_sink_alignment_prepared(
             owner,
-            line_text,
-            old_line_text,
             &strength_only_related,
             alignment_prep,
             line_facts,
@@ -3063,7 +3063,11 @@ fn classify_change_for_owner_inner<'a>(
                 feeds_return,
                 unreturned_field_store,
             },
-            exception_message_change,
+            SinkAlignmentChange {
+                line_text,
+                old_line_text,
+                exception_message_change,
+            },
         );
         let reason = strength_only.alignment_reason;
         if reason == "no_strong_oracle"
