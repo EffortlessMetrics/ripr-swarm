@@ -12754,7 +12754,15 @@ fn classify_resolved_owner_once(
     // the observed behavior is opaque (RIPR-SPEC-0243).
     let named_limitations_from_static: Vec<TypeScriptNamedLimitation> = static_limit
         .as_ref()
-        .and_then(|limit| named_limitation_for_static_limit(limit, file, line))
+        .and_then(|limit| {
+            named_limitation_for_static_limit(
+                limit,
+                file,
+                line,
+                &context.mock_paths,
+                related_candidates,
+            )
+        })
         .filter(|limitation| {
             !(matches!(class, ExposureClass::Exposed)
                 && limitation.name == "typescript_mock_only_observer")
