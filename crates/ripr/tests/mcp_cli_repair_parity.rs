@@ -1054,10 +1054,8 @@ fn item_no_seam_resolves_carries_the_cli_cause_on_prepare_and_card() -> Result<(
 #[cfg(feature = "lang-python")]
 #[test]
 fn prepare_names_the_runnable_python_gap_route() -> Result<(), String> {
-    let fixture = Fixture::python(
-        "py-gap-route",
-        "def test_below_boundary():\n    assert discounted_total(99, 100) == 99\n\ndef test_above_boundary():\n    assert discounted_total(101, 100) == 91\n",
-    )?;
+    let tests = "def test_below_boundary():\n    assert discounted_total(99, 100) == 99\n\ndef test_above_boundary():\n    assert discounted_total(101, 100) == 91\n";
+    let fixture = Fixture::python("py-gap-route", tests)?;
     let mut mcp = Mcp::spawn(&fixture.0)?;
     let refresh = mcp.tool(
         "ripr_refresh",
@@ -1100,13 +1098,39 @@ fn prepare_names_the_runnable_python_gap_route() -> Result<(), String> {
     let gap_id = route["gap_id"].as_str().ok_or("missing route gap id")?;
     let base = route["base"].as_str().ok_or("missing route base")?;
     let phase = route["phase"].as_str().ok_or("missing route phase")?;
-    let output = ripr()
-        .current_dir(&fixture.0)
-        .args([
-            "agent", "repair", "--gap-id", gap_id, "--base", base, "--phase", phase,
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
+    let run_route = || {
+        ripr()
+            .current_dir(&fixture.0)
+            .args([
+                "agent", "repair", "--gap-id", gap_id, "--base", base, "--phase", phase,
+            ])
+            .output()
+            .map_err(|e| e.to_string())
+    };
+
+    let committed_tests = format!("from pricing import discounted_total\n{tests}");
+    fixture.write_all(&[(
+        "test_p.py",
+        format!(
+            "{committed_tests}\ndef test_exact_boundary():\n    assert discounted_total(100, 100) == 100\n"
+        ),
+    )])?;
+    let refused = run_route()?;
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(3), "{stderr}");
+    assert!(
+        stderr.contains("the repair packet is not ready"),
+        "{stderr}"
+    );
+    let dirty = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(dirty["next"]["kind"], "write_test_by_hand", "{dirty}");
+    assert!(dirty["next"].get("cli_repair_route").is_none(), "{dirty}");
+
+    fixture.write_all(&[("test_p.py", committed_tests)])?;
+    let restored = mcp.tool("ripr_prepare_repair", json!({"canonical_id": id}))?;
+    assert_eq!(restored["next"]["kind"], "run_cli_repair", "{restored}");
+    assert_eq!(&restored["next"]["cli_repair_route"], route, "{restored}");
+    let output = run_route()?;
     assert!(
         output.status.success(),
         "MCP route did not start:\n{}\n{}",

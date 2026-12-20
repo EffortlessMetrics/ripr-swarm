@@ -907,9 +907,9 @@ attempt then reads `superseded` by design. `inline_test_module`
 remains optional in the output schema because an ineligible packet omits it.
 An ineligible item returns `isError: true` with `repair_packet_ready: false`,
 the typed ineligibility reason, `attempt: null` and a machine-readable `next`
-object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `change_policy`,
-`commit_then_refresh`, `await_producer_fact`, `terminal_static_limit`, or
-`resume_durable_attempt`; the
+object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `run_cli_repair`,
+`change_policy`, `commit_then_refresh`, `await_producer_fact`,
+`terminal_static_limit`, or `resume_durable_attempt`; the
 `reason`; an `mcp` route or `null`; and, only for `write_test_by_hand`,
 `after_editing_tests`; a
 `seam_not_found` or `seam_ambiguous` refusal also carries `stub_route`, the
@@ -917,7 +917,13 @@ object (`kind` one of `nothing_to_do`, `write_test_by_hand`, `change_policy`,
 names, guidance that does not make the item repair-ready, omitted when the
 resolver names no route or the path would need shell quoting) — no attempt
 is created and no field is guessed, and `next` adds no verdict the shared gate
-did not produce. `terminal_static_limit` marks an `infection_unknown` predicate
+did not produce. For an eligible committed Python gap, `run_cli_repair`
+advises the separate gap-bound CLI before phase in `next.cli_repair_route`
+(`command`, `run_from`, `gap_id`, `base`, and `phase`). Prepare only
+offers this hint when the CLI would still select committed history, not
+when saved tracked edits make it select the worktree. MCP does not run the
+command: `seam_not_found`, `repair_packet_ready: false` and `attempt: null`
+still describe the MCP refusal. `terminal_static_limit` marks an `infection_unknown` predicate
 item that carries a typed producer static limit: `static_limit` holds the limit,
 `mcp` names `ripr_get_top_limitation` and there is no edit-and-recheck route. It
 applies only where the route would have been `write_test_by_hand` or
@@ -1160,10 +1166,11 @@ no seam owner-discriminated binds, keeps `seam_not_found` with the detail
 list row reads `seam_gate_refused`), or the candidate seams (`seam_ambiguous`),
 never a bare "no seam binds"; for an `exposed` item whose seam the existing
 tests already check, it says the gap is closed and nothing remains to do (#18039). Every other such
-`seam_not_found` routes to `ripr_get_gap` and a test written by hand, the same
-route `ripr_prepare_repair` gives as `write_test_by_hand`, and states that
-re-listing or calling the card again changes nothing
+`seam_not_found` routes to `ripr_get_gap` and a test written by hand, and
+states that re-listing or calling the card again changes nothing
 (`remedy.retry_stated: false`).
+`ripr_prepare_repair` gives this manual route as `write_test_by_hand` unless
+it can advise the separate Python CLI start with `run_cli_repair`.
 The MCP policy gate uses the configuration captured at `ripr_refresh`, while
 the CLI reads configuration at call time. `witness_unavailable` stays named for
 wire stability even though this adapter cannot reach it; the rest stay reserved for the slices that own those

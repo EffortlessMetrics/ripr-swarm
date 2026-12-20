@@ -19,6 +19,7 @@ use super::gaps::{GapItem, RepairFixSite};
 use super::workspace::{
     AttemptFailure, RECOVERY_REPAIR_TOO_LARGE, WorkspaceSession, bounded_document,
 };
+use crate::app::diff_source::{DiffSourceRequest, select_live_diff_source};
 use crate::app::repair_attempt::{
     AttemptTerminalReceipt, RepairAttemptInventoryEntry, RepairAttemptState,
     find_manifest_artifact_by_role, find_terminal_artifact_by_role, inventory_repair_attempts_from,
@@ -1194,18 +1195,28 @@ fn cli_gap_repair_route(
     })?;
     let config = &snapshot.card_producers.as_ref()?.config;
     let revisions = output.analyzed_revisions.as_ref()?;
+    let head_commit = revisions.head_commit.as_ref()?;
+    let base_commit = revisions.base_commit.as_ref()?;
+    if select_live_diff_source(
+        root,
+        DiffSourceRequest::Default,
+        Some(crate::app::default_cli_git_timeout()),
+    )
+    .is_working_tree()
+    {
+        return None;
+    }
     let route = crate::app::task_first::gap_bound_route(output, config, finding)
         .ok()
         .flatten()?;
     if route.gap_id != item.canonical_id
         || !route.uncommitted_files.is_empty()
         || crate::edit_cage::exact_git_top_level_above(root).is_some()
-        || crate::agent::artifact::current_git_head(root).ok().as_ref()
-            != Some(revisions.head_commit.as_ref()?)
+        || crate::agent::artifact::current_git_head(root).ok().as_ref() != Some(head_commit)
         || crate::agent::artifact::resolve_commit_rev(root, &route.base)
             .ok()
             .as_ref()
-            != Some(revisions.base_commit.as_ref()?)
+            != Some(base_commit)
     {
         return None;
     }
