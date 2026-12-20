@@ -376,11 +376,49 @@ fn extract_tests_expanding_suite_factories(
         withhold_rebound_scope_receivers(source, &masked, &scope.sites, &mut tests);
         // File-wide lists are held once and shared by every test of the file.
         let shared_mocks: Shared<String> = mocks.into();
+        let named_imports = imports
+            .iter()
+            .filter(|import| !import.namespace && import.imported.is_some())
+            .map(|import| import.local.as_str());
+        let stable = static_class_receivers::stable_classes(&ret.program.body, named_imports);
+        // Aliases of one imported class share it: when any alias escapes,
+        // none of them is a stable receiver. The exported name alone is the
+        // key, because a barrel hands out the same class under another
+        // specifier and barrels are resolved only later. A namespace import
+        // of the same module (`M.Codec`) is not read here, so it can escape
+        // unseen.
+        let escaped: std::collections::BTreeSet<&str> = imports
+            .iter()
+            .filter(|import| !import.namespace && !stable.contains(import.local.as_str()))
+            .filter_map(|import| import.imported.as_deref())
+            .collect();
+        let namespaced: std::collections::BTreeSet<&str> = imports
+            .iter()
+            .filter(|import| import.namespace)
+            .map(|import| import.source.as_str())
+            .collect();
+        let stable_classes: Shared<String> = imports
+            .iter()
+            .filter(|import| {
+                !import.namespace
+                    && stable.contains(import.local.as_str())
+                    && !namespaced.contains(import.source.as_str())
+                    && import
+                        .imported
+                        .as_deref()
+                        .is_some_and(|imported| !escaped.contains(imported))
+            })
+            .map(|import| import.local.clone())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .into();
         let shared_imports: Shared<TypeScriptImport> = imports.clone().into();
         let type_only_import_locals = type_only_import_names(&ret.program.body);
         for test in &mut tests {
             test.type_only_import_locals = type_only_import_locals.clone();
             test.mocks_in_file = shared_mocks.clone();
+            test.stable_static_class_imports = stable_classes.clone();
             test.imports_in_file = shared_imports.clone();
         }
         let code = blank_ranges(source, &masked);
@@ -408,6 +446,40 @@ fn extract_tests_expanding_suite_factories(
         }
         let mut member_only = default_member_only_locals(&imports, &code);
         member_only.extend(namespace_member_call_locals(&imports, &code));
+        let named_imports = || {
+            imports.iter().filter(|import| {
+                !import.namespace
+                    && import
+                        .imported
+                        .as_deref()
+                        .is_some_and(|name| name != "default")
+            })
+        };
+        let stable_calls = namespace_functions::stable_member_calls(
+            &ret.program.body,
+            named_imports().map(|import| import.local.as_str()),
+        );
+        // Aliases of one exported namespace share its object: a member
+        // replaced or an escape through one alias reaches calls through every
+        // other. As for classes above, the exported name alone is the key.
+        let unstable_exports: std::collections::BTreeSet<&str> = named_imports()
+            .filter(|import| !stable_calls.contains_key(import.local.as_str()))
+            .filter_map(|import| import.imported.as_deref())
+            .collect();
+        for import in named_imports() {
+            let stable_export = import
+                .imported
+                .as_deref()
+                .is_some_and(|imported| !unstable_exports.contains(imported));
+            if let (true, Some(members)) = (stable_export, stable_calls.get(import.local.as_str()))
+            {
+                member_only.extend(
+                    members
+                        .iter()
+                        .map(|member| (import.local.clone(), member.clone())),
+                );
+            }
+        }
         if !member_only.is_empty() {
             let member_only: Shared<_> = member_only.into();
             for test in &mut tests {
@@ -4013,6 +4085,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         mocks_in_file: Default::default(),
         imports_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
+        stable_static_class_imports: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
@@ -6841,25 +6914,44 @@ fn find_conditional_assertion_credit(
         .map_or(statements.len(), |index| index + 1);
     let statements = &statements[..live_len];
     for (index, stmt) in statements.iter().enumerate() {
-        // `if (cond) return;` followed by an assertion (#17987): the
-        // assertion runs only when the guard does not fire. An environment
-        // guard withholds what follows; any other guard keeps the credit and
-        // is disclosed like a branch.
-        if let Some(test) = super::environment_gate::early_return_guard(stmt)
+        // An early `return` followed by an assertion (#17987): the assertion
+        // runs only when the guard does not fire. An environment guard, at
+        // any statement depth inside `stmt` (#18640), withholds what follows;
+        // a guard on the test's own data keeps the credit and is disclosed
+        // like a branch.
+        let follows_hold =
+            branch_statements_hold_assertion(&statements[index + 1..], source, sample);
+        if follows_hold && let Some(exit) = super::environment_gate::environment_exit(stmt, raw) {
+            // Conditions inside `stmt` are still walked; the tail is empty,
+            // so this exit is not recorded twice from there.
+            find_conditional_assertion_credit(std::slice::from_ref(stmt), source, raw, sample);
+            let line = source.line_for_offset(exit.span().start as usize);
+            if !sample
+                .sites
+                .iter()
+                .any(|site| site.withheld && site.line == line)
+            {
+                sample.record_site(
+                    line,
+                    snippet_for_span(
+                        raw,
+                        exit.test.span().start as usize,
+                        exit.test.span().end as usize,
+                    ),
+                    true,
+                );
+            }
+            break;
+        }
+        if follows_hold
+            && let Some(test) = super::environment_gate::early_return_guard(stmt)
             && constant_condition_value(test).is_none()
-            && branch_statements_hold_assertion(&statements[index + 1..], source, sample)
         {
-            let (start, end) = (test.span().start as usize, test.span().end as usize);
-            let withheld =
-                super::environment_gate::reads_environment(raw.get(start..end).unwrap_or_default());
             sample.record_site(
                 source.line_for_offset(stmt.span().start as usize),
-                snippet_for_span(raw, start, end),
-                withheld,
+                snippet_for_span(raw, test.span().start as usize, test.span().end as usize),
+                false,
             );
-            if withheld {
-                break;
-            }
         }
         match stmt {
             Statement::BlockStatement(block) => {
@@ -6909,8 +7001,18 @@ fn find_conditional_assertion_credit(
                             );
                             // #17987: an environment condition with a
                             // one-armed assertion was withheld, not credited.
-                            let withheld = !(consequent_holds && alternate_holds)
-                                && super::environment_gate::if_reads_environment(if_stmt, raw);
+                            let withheld =
+                                super::environment_gate::if_reads_environment(if_stmt, raw)
+                                    && !super::environment_gate::environment_if_keeps_credit(
+                                        if_stmt,
+                                        |arm| {
+                                            branch_statements_hold_assertion(
+                                                std::slice::from_ref(arm),
+                                                source,
+                                                sample,
+                                            )
+                                        },
+                                    );
                             sample.record_site(
                                 source.line_for_offset(if_stmt.span().start as usize),
                                 condition,
@@ -7063,7 +7165,13 @@ fn find_conditional_assertion_credit(
                 if super::environment_gate::switch_reads_environment(switch, raw)
                     && !super::environment_gate::environment_switch_keeps_credit(
                         switch,
-                        |arm| branch_statements_hold_assertion(arm, source, sample),
+                        |arm| {
+                            branch_statements_hold_assertion(
+                                std::slice::from_ref(arm),
+                                source,
+                                sample,
+                            )
+                        },
                     ) =>
             {
                 if switch

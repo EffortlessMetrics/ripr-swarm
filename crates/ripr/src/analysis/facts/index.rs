@@ -109,6 +109,40 @@ fn validate<'a, T: 'a>(
     Ok(())
 }
 
+/// Test-only tally of `compute_verified_polling_helpers` runs for one index.
+#[cfg(test)]
+#[derive(Default)]
+struct PollingHelperDiscoveryScanCounter(std::sync::atomic::AtomicUsize);
+
+#[cfg(test)]
+impl Clone for PollingHelperDiscoveryScanCounter {
+    fn clone(&self) -> Self {
+        Self(std::sync::atomic::AtomicUsize::new(
+            self.0.load(std::sync::atomic::Ordering::Relaxed),
+        ))
+    }
+}
+
+#[cfg(test)]
+impl std::fmt::Debug for PollingHelperDiscoveryScanCounter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PollingHelperDiscoveryScanCounter")
+            .field(&self.0.load(std::sync::atomic::Ordering::Relaxed))
+            .finish()
+    }
+}
+
+#[cfg(test)]
+impl PollingHelperDiscoveryScanCounter {
+    fn increment(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn take(&self) -> usize {
+        self.0.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RustIndex {
     pub(super) files: BTreeMap<PathBuf, IndexedFileFacts>,
@@ -193,6 +227,12 @@ pub struct RustIndex {
     /// or files resets it alongside the call-identity memos, so a mutated
     /// index (or a mutated clone) rebuilds it from its own sources.
     pub(crate) blanket_proxy_call_names: std::sync::OnceLock<BTreeMap<String, Vec<String>>>,
+    /// Verified poll-to-completion helper names for async-owner pins (#10633).
+    /// Reset with `blanket_proxy_call_names` when function membership changes.
+    pub(crate) verified_polling_helpers_memo: std::sync::OnceLock<BTreeSet<String>>,
+    /// How often this index recomputed verified poll helpers (#10633 tests).
+    #[cfg(test)]
+    polling_helper_discovery_scans: PollingHelperDiscoveryScanCounter,
     /// The display name and synthetic source of each registered doc
     /// example test, keyed by (file, start line) (#6648). A doctest is its
     /// own crate: its scopes come from this text, not from the file that
@@ -679,8 +719,7 @@ impl RustIndex {
         self.execution_module_parents = None;
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         self.bump_membership_revision();
         let FileFacts {
             path: fact_path,
@@ -751,15 +790,13 @@ impl RustIndex {
     }
     #[cfg(test)]
     pub(crate) fn insert_file_only(&mut self, path: PathBuf, facts: FileFacts) {
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         self.insert_file(path, facts, false);
     }
     pub fn push_function(&mut self, fact: FunctionFact) {
         // Per-index memos (such as the function-name buckets) index function
         // order, so a new function invalidates them.
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         self.bump_membership_revision();
         let id = self.function_facts.allocate(fact);
         self.function_positions
@@ -782,8 +819,7 @@ impl RustIndex {
         let Some(removed) = self.files.remove(path) else {
             return false;
         };
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         self.execution_module_parents = None;
         self.cfg_kani_module_files.clear();
         self.cargo_test_skipped_files.clear();
@@ -1135,6 +1171,7 @@ impl RustIndex {
     }
     #[cfg(test)]
     pub(crate) fn function_at_mut(&mut self, position: usize) -> &mut FunctionFact {
+        self.clear_verified_polling_helpers_memo();
         self.bump_membership_revision();
         &mut self.function_facts[self.function_order[position]]
     }
@@ -1158,21 +1195,20 @@ impl RustIndex {
     #[cfg(test)]
     pub fn file_data_mut(&mut self, path: &Path) -> Option<&mut FileData> {
         self.call_identity_memos.invalidate_empty_macro_candidates();
+        self.clear_verified_polling_helpers_memo();
         self.bump_membership_revision();
         self.files.get_mut(path).map(|file| &mut file.data)
     }
     #[cfg(test)]
     pub fn extend_functions(&mut self, facts: impl IntoIterator<Item = FunctionFact>) {
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         for fact in facts {
             self.push_function(fact);
         }
     }
     #[cfg(test)]
     pub fn extend_tests(&mut self, facts: impl IntoIterator<Item = TestFact>) {
-        self.call_identity_memos.clear();
-        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.clear_function_derived_memos();
         for fact in facts {
             self.push_test(fact);
         }
@@ -1187,7 +1223,7 @@ impl RustIndex {
         local_updates: impl IntoIterator<Item = (FactId<FunctionFact>, FunctionSourceRole)>,
     ) {
         // Per-index memos read function roles (the production-caller tables).
-        self.call_identity_memos.clear();
+        self.clear_function_derived_memos();
         self.bump_membership_revision();
         let count = self.function_facts.len();
         let mut flat_roles = vec![None; count];
@@ -1284,6 +1320,26 @@ impl RustIndex {
     fn bump_membership_revision(&mut self) {
         self.membership_revision = self.membership_revision.saturating_add(1);
     }
+    fn clear_function_derived_memos(&mut self) {
+        self.call_identity_memos.clear();
+        self.blanket_proxy_call_names = std::sync::OnceLock::new();
+        self.verified_polling_helpers_memo = std::sync::OnceLock::new();
+    }
+    #[cfg(test)]
+    fn clear_verified_polling_helpers_memo(&mut self) {
+        self.verified_polling_helpers_memo = std::sync::OnceLock::new();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_polling_helper_discovery_scan(&self) {
+        self.polling_helper_discovery_scans.increment();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_polling_helper_discovery_scans(&self) -> usize {
+        self.polling_helper_discovery_scans.take()
+    }
+
     pub(crate) fn storage_identity(&self) -> (usize, usize, u64) {
         (
             self.test_facts.as_ptr() as usize,

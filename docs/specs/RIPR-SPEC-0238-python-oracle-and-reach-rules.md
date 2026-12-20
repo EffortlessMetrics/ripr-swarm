@@ -1611,7 +1611,41 @@ mutant calibrates the rule; ripr reports only the static shape.
     is a direct, settled pytest parametrize argname of the test with
     recorded cases, rebound nowhere in the test body (no statement binding
     and no `:=`) and not a Hypothesis input (#15310); every other name keeps
-    the assertion smoke. Native Python repo analysis uses this same bare-call
+    the assertion smoke. The same credit applies to `assert recv.m(lit, ..)`
+    when `recv` provably is an instance of the one workspace class that owns
+    the undecorated method `m`: an inline `Cls(..)`, or a local bound exactly
+    once, at the test's top level before the assertion, to `Cls(..)` and
+    used nowhere else in the test function but as the receiver of such
+    assertions on the same method (no alias, container, argument, attribute
+    read or write, or call of another method on it, asserted or not). Every constructor argument must be a
+    literal; no fixture, parameter, attribute or factory receiver qualifies.
+    The class is imported from its owner module and has no keyword, base other
+    than `object`, `__new__` or `__getattribute__`, and the owner module does
+    not replace the method (`X.m = ..`, `del X.m`, `setattr(`) (#18687). A
+    class `__init__` must only store a parameter or a literal in
+    `self.<name>`: a call, control flow or `super()` there refuses. Any
+    attribute write named like the method or a dunder (`X.__new__ = ..`,
+    `X.__init__ = ..`), any attribute write whose target path starts at the
+    class or an alias of it (`X.at = ..`, `X.a.b = ..`; an alias is a plain
+    or annotated `A = X` or an import `as A` of it), an attribute write
+    named like the class (`impl.X = Replacement` rebinds the module's
+    export), and the text
+    `__class__`, `setattr(`, `__setattr__` or `__dict__` refuse when found
+    anywhere in the owner module, the whole test file or an
+    `__init__.py` in any directory above the owner file (a namespace
+    subpackage without one does not end the walk). A
+    known-bool builtin is a `bool` operand unless the owner module binds its
+    name or contains any `:=`, and so is a string-predicate call
+    on a `str` or `bytes` literal. A string predicate on a name or attribute
+    is not read: a parameter holds whatever the assertion passes, so
+    `suffix.startswith("/")` asserted with `123` raises. For the same reason
+    `startswith` / `endswith` take one literal of the receiver's kind or a
+    tuple of them, and the other predicates take no argument. Residual, not
+    established: a custom `__eq__` returning a non-bool, a lying `-> bool`
+    annotation, rewrites from a module other than those three, and
+    writes through an expression that only evaluates to the class
+    (`[X][0].at = ..`, `type(x).at = ..`).
+    Native Python repo analysis uses this same bare-call
     rule when the selected inventory is complete and the source identifies
     the callee. A capped or incomplete inventory cannot establish uniqueness
     for this credit (#10945).

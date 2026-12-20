@@ -89,6 +89,12 @@ pub(super) const PYTHON_REPAIR_CARD_INVENTORY: &[(&str, RepairCardAlignment, usi
     ("python_api_route_decorator_repair_gap", NoStrongOracle, 1),
     ("python_argparse_output_repair_gap", NoStrongOracle, 1),
     ("python_base_exception_sibling_message", Direct, 1),
+    ("python_bool_method_non_bool_weak", NoStrongOracle, 1),
+    (
+        "python_bool_method_unsettled_receiver_weak",
+        NoStrongOracle,
+        5,
+    ),
     (
         "python_bound_receiver_replaced_method_no_exposed_credit",
         Orthogonal,
