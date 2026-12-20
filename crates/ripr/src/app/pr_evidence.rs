@@ -110,7 +110,8 @@ pub(crate) fn execute_pr_evidence(
 pub(crate) const PR_EVIDENCE_HELP: &str = "\
 Write the diff-scoped PR evidence packet for one base and head.
 
-Usage: ripr pr-evidence [--base <rev>] [--head <rev>] [--root <path>] [--check | --canonical-delta]
+Usage: ripr pr-evidence [--base <rev>] [--head <rev>] [--root <path>]
+                        [--check | --canonical-delta]
 
 Options:
   --base <rev>   PR base revision. When omitted, resolved like `ripr check`:
