@@ -395,7 +395,9 @@ exact reviewed head immediately before issuing it:
    accepts a human golden that still carries the entry's exact old text when
    replacing it with the new text reproduces the output, so queued fixture PRs
    with the old wording keep passing in either landing order. JSON surfaces
-   never migrate. A later sweep PR re-blesses the remaining old-wording goldens
+   never migrate. Migration is `goldens check` equivalence only; bless
+   planning still sees the canonical-byte change so an explicit bless can drain
+   old wording. A later sweep PR re-blesses the remaining old-wording goldens
    and deletes the entry. When the old line holds a per-fixture path, add a
    line rule instead (`LINE_MIGRATIONS`, #17605): an old prefix, one path token
    with no whitespace or backtick, an old suffix, and the list of accepted new

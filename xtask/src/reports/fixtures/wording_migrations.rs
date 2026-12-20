@@ -8,7 +8,9 @@
 //! A golden written before the change therefore matches the new output, in
 //! whichever order the wording PR and the queued fixture PRs land, and every
 //! other difference (including output that regresses to `old`) is still drift.
-//! JSON surfaces never migrate: their text is a contract.
+//! JSON surfaces never migrate: their text is a contract. Migration is check
+//! equivalence only; bless planning still sees the canonical-byte change so an
+//! explicit bless can drain old wording without first deleting the entry.
 //!
 //! Draining: once the queue has turned over, a sweep PR re-blesses the goldens
 //! that still carry `old` and deletes the entry. Keep the table short.

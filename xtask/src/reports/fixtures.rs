@@ -731,8 +731,10 @@ struct BlessSurface {
 }
 
 impl BlessSurface {
-    /// Share the gate's equivalence relation, retaining the canonical bytes of
-    /// an existing golden when only a platform projection or masked fact differs.
+    /// Share the gate's platform and masking equivalence, retaining the
+    /// canonical bytes of an existing golden when only a platform projection or
+    /// masked fact differs. Wording migrations stay canonical-byte differences
+    /// here so an explicit bless can drain retired wording.
     /// Read every source during planning, even if its target does not yet exist.
     fn differs(&self, fixture: &str, windows: bool) -> Result<bool, String> {
         fs::read(&self.source)
@@ -1969,11 +1971,20 @@ fn compare_golden(
     expected: &Path,
     actual: &Path,
 ) -> Result<GoldenComparison, String> {
-    compare_golden_with(fixture, surface, expected, actual, cfg!(windows), true)
+    compare_golden_with(
+        fixture,
+        surface,
+        expected,
+        actual,
+        cfg!(windows),
+        true,
+        true,
+    )
 }
 
-/// Bless planning's comparison: shared report lines stay byte-exact, so a
-/// wording change still rewrites every golden that carries it.
+/// Bless planning's comparison: shared report lines stay byte-exact and
+/// wording migrations are not equivalence, so a wording change still rewrites
+/// every golden that carries it.
 fn compare_golden_for_host(
     fixture: &str,
     surface: &'static str,
@@ -1981,7 +1992,7 @@ fn compare_golden_for_host(
     actual: &Path,
     windows: bool,
 ) -> Result<GoldenComparison, String> {
-    compare_golden_with(fixture, surface, expected, actual, windows, false)
+    compare_golden_with(fixture, surface, expected, actual, windows, false, false)
 }
 
 fn compare_golden_with(
@@ -1991,6 +2002,7 @@ fn compare_golden_with(
     actual: &Path,
     windows: bool,
     shared_lines_by_class: bool,
+    allow_wording_migrations: bool,
 ) -> Result<GoldenComparison, String> {
     let expected_text = read_text_lossy(expected)?;
     let expected_text = if surface != "check.json" {
@@ -2034,11 +2046,12 @@ fn compare_golden_with(
         actual: actual.to_path_buf(),
         matches: aliased
             || normalized_expected == normalized_actual
-            || wording_migrations::matches_after_migration(
-                surface,
-                &normalized_expected,
-                &normalized_actual,
-            ),
+            || (allow_wording_migrations
+                && wording_migrations::matches_after_migration(
+                    surface,
+                    &normalized_expected,
+                    &normalized_actual,
+                )),
         first_difference: first_line_difference(&normalized_expected, &normalized_actual),
     })
 }
@@ -4644,6 +4657,56 @@ mod tests {
         assert!(body.contains("CHANGELOG.md"), "{body}");
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn bless_rewrites_a_verify_confidence_migration_instead_of_nooping() -> Result<(), String> {
+        let (dir, expected, run) = parity_bless_fixture("bless-verify-confidence-migration")?;
+        let retired = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let current = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
+        fs::write(expected.join("human.txt"), retired).map_err(|error| error.to_string())?;
+        fs::write(run.actual_dir.join("human.txt"), current).map_err(|error| error.to_string())?;
+        assert!(
+            compare_golden_with(
+                "py",
+                "human.txt",
+                &expected.join("human.txt"),
+                &run.actual_dir.join("human.txt"),
+                false,
+                true,
+                true,
+            )?
+            .matches,
+            "the gate accepts the retired wording through the active migration"
+        );
+        assert!(
+            !compare_golden_with(
+                "py",
+                "human.txt",
+                &expected.join("human.txt"),
+                &run.actual_dir.join("human.txt"),
+                false,
+                false,
+                false,
+            )?
+            .matches,
+            "bless planning must still see the canonical-byte change"
+        );
+
+        let applied =
+            apply_bless_outputs_for_host(&expected, &run, &run.name, "verify confidence", false)?;
+        assert_eq!(applied.changed, vec![expected.join("human.txt")]);
+        assert_eq!(
+            fs::read_to_string(expected.join("human.txt")).map_err(|error| error.to_string())?,
+            current
+        );
+        let changelog =
+            fs::read_to_string(&applied.changelog).map_err(|error| error.to_string())?;
+        assert!(changelog.contains("- `expected/human.txt`"), "{changelog}");
+        fs::remove_dir_all(dir).map_err(|error| error.to_string())
     }
 
     // Both host branches execute on every host; this is not native Windows
