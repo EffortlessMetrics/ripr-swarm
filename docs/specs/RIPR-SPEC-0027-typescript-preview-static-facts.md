@@ -539,8 +539,12 @@ assertion's observed expression (`expect(<expr>)`) calls the owner at the
 changed boundary: an argument carries the literal operand (`total >= 50` needs
 a call such as `shippingFee(50)`), or, when neither operand is a literal, the
 call passes two identical arguments or an object-literal argument binds both
-operands to the same value. Numeric literal matching preserves the JavaScript
-numeric kind only for strict equality: under `===` or `!==`, a numeric
+operands to the same value. Object pins read only plain effective `key: value`
+fields: a spread, duplicate key, computed key, method or shorthand member can
+make the earlier spelling differ from the runtime object, so the pin fails
+closed rather than reading an overridden value (#19508). Numeric literal
+matching preserves the JavaScript numeric kind only for strict equality: under
+`===` or `!==`, a numeric
 boundary literal and a standalone or object-pinned call argument must both be
 Numbers or both be BigInts as well as compare equal in numeric value. A
 numeric literal reached through the adapter's single-immutable-constant

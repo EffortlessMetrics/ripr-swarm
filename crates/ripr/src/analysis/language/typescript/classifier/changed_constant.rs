@@ -232,7 +232,7 @@ fn changed_constant_kind(
         // BigInt spelling, so a successful pair is already two Numbers.
         if let (Some(old_value), Some(new_value)) =
             (ordered_number(&old_constant), ordered_number(&new_constant))
-            && old_value == new_value
+            && javascript_number_values_equal(old_value, new_value)
         {
             return Some(TsChangedConstant::Underived);
         }

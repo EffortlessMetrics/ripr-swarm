@@ -447,6 +447,46 @@ fn a_generator_loop_bound_reads_a_bigint_constant_by_numeric_value() -> Result<(
 }
 
 #[test]
+fn unsafe_bigint_loop_bounds_do_not_reach_skipped_binary64_steps() -> Result<(), String> {
+    let countdown = "export function* countdown(n: number | bigint): Generator<number> {\n  for (let i = 9007199254740994; i >= n; i--) {\n    yield i;\n  }\n}\n";
+    let countdown_test = vitest(
+        "import { countdown } from \"../src/down\";",
+        "it(\"counts down\", () => {\n  expect([...countdown(9007199254740993n)]).toEqual([9007199254740994]);\n});",
+    );
+    let finding = finding_for_edit(
+        "loop-bound-unsafe-down",
+        "down",
+        countdown,
+        2,
+        "  for (let i = 9007199254740994; i > n; i--) {",
+        &countdown_test,
+    )?;
+    assert_not_credited(
+        &finding,
+        "the first decrement rounds past the exact unsafe BigInt bound",
+    );
+
+    let ascending = "export function* ascending(n: number | bigint): Generator<number> {\n  for (let i = -9007199254740994; i <= n; i++) {\n    yield i;\n  }\n}\n";
+    let ascending_test = vitest(
+        "import { ascending } from \"../src/up\";",
+        "it(\"counts up\", () => {\n  expect([...ascending(-9007199254740993n)]).toEqual([-9007199254740994]);\n});",
+    );
+    let finding = finding_for_edit(
+        "loop-bound-unsafe-up",
+        "up",
+        ascending,
+        2,
+        "  for (let i = -9007199254740994; i < n; i++) {",
+        &ascending_test,
+    )?;
+    assert_not_credited(
+        &finding,
+        "the negative ascending counter also skips the exact unsafe BigInt bound",
+    );
+    Ok(())
+}
+
+#[test]
 fn a_generator_loop_bound_keeps_its_fallbacks() -> Result<(), String> {
     let old = "  for (let i = 0; i < n; i++) {";
     // Only the first element is observed.

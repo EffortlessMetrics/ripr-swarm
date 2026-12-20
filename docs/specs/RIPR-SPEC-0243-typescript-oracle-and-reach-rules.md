@@ -2337,7 +2337,11 @@ prove its condition costs an abstention or a gap, never a credit.
    iteration yields one more element when the counter reaches the bound,
    so an exact assertion on the whole drained sequence (`[...gen(3)]` or
    `Array.from(gen(3))`) from a call whose literal argument satisfies
-   `init <= n` (`init >= n` descending) sees it. An assertion on a prefix
+   `init <= n` (`init >= n` descending) sees it. The counter is a binary64
+   Number stepped by one, so that exact integer reachability applies only
+   while the initializer and bound stay inside the contiguously represented
+   safe-integer range; outside it a step can round past an exact BigInt
+   bound, and the witness fails closed (#19508). An assertion on a prefix
    (`gen(3).next().value`), a call whose counter cannot reach the bound,
    a conditional `yield` and a non-generator owner keep the old reading:
    an extra iteration of a search or accumulation need not change the

@@ -1028,8 +1028,49 @@ fn mixed_numeric_boundary_shape_uses_javascript_numeric_values() -> Result<(), S
         "the non-discriminating BigInt input must fail the packet closed"
     );
 
+    let mut strict = boundary_finding("login(4n)", "'session'", "x == 4");
+    strict
+        .evidence
+        .push("typescript_boundary_operator: ===".to_string());
+    let record = typescript_gap_record_for(&strict)
+        .ok_or_else(|| "strict record must project".to_string())?;
+    assert_eq!(
+        record
+            .repair_route
+            .as_ref()
+            .and_then(|route| route.assertion_shape.as_deref()),
+        Some("expect(login(/* boundary input for x == 4 */)).toBe(expected)"),
+        "an unpinned strict boundary cannot reuse a mixed BigInt input"
+    );
+    assert!(
+        validate_agent_gap_record_packet(&record).is_err(),
+        "the strict wrong-kind input must fail the packet closed"
+    );
+
+    let mut reverse_strict = boundary_finding("login(4)", "'session'", "x == 4n");
+    reverse_strict
+        .evidence
+        .push("typescript_boundary_operator: ===".to_string());
+    let record = typescript_gap_record_for(&reverse_strict)
+        .ok_or_else(|| "reverse strict record must project".to_string())?;
+    assert_eq!(
+        record
+            .repair_route
+            .as_ref()
+            .and_then(|route| route.assertion_shape.as_deref()),
+        Some("expect(login(/* boundary input for x == 4n */)).toBe(expected)"),
+        "an unpinned strict BigInt boundary cannot reuse a Number input"
+    );
+    assert!(
+        validate_agent_gap_record_packet(&record).is_err(),
+        "the reverse strict wrong-kind input must fail the packet closed"
+    );
+
     let mut pinned = boundary_finding("login(4n)", "'session'", "x == 4");
     pinned.evidence.push(boundary_input_fact("x", 0, "4", 4));
+    pinned
+        .evidence
+        .push("typescript_boundary_operator: ===".to_string());
     let record = typescript_gap_record_for(&pinned)
         .ok_or_else(|| "pinned record must project".to_string())?;
     assert_eq!(
@@ -1041,12 +1082,19 @@ fn mixed_numeric_boundary_shape_uses_javascript_numeric_values() -> Result<(), S
         "a pinned Number boundary must replace even a numerically equal BigInt input"
     );
 
-    for (observed, discriminator) in [
-        ("login(4n)", "x == 4"),
-        ("login(9007199254740992n)", "x == 9007199254740992"),
-        ("login(9007199254740993)", "x == 9007199254740992"),
+    for (observed, discriminator, operator) in [
+        ("login(4n)", "x == 4", None),
+        ("login(4n)", "x == 4n", Some("===")),
+        ("login(4)", "x == 4n", None),
+        ("login(9007199254740992n)", "x == 9007199254740992", None),
+        ("login(9007199254740993)", "x == 9007199254740992", None),
     ] {
-        let finding = boundary_finding(observed, "'session'", discriminator);
+        let mut finding = boundary_finding(observed, "'session'", discriminator);
+        if let Some(operator) = operator {
+            finding
+                .evidence
+                .push(format!("typescript_boundary_operator: {operator}"));
+        }
         let record = typescript_gap_record_for(&finding)
             .ok_or_else(|| format!("{observed}: record must project"))?;
         let shape = record
@@ -2032,9 +2080,10 @@ fn parameter_pair_shape(
         observed,
         Some(discriminator),
         Some("discount"),
-        None,
-        fact,
-        None,
+        super::TypeScriptBoundaryEvidence {
+            parameters: fact,
+            ..super::TypeScriptBoundaryEvidence::default()
+        },
     )
 }
 

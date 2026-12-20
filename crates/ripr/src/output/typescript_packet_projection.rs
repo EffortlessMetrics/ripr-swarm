@@ -541,10 +541,25 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_input(
         observed,
         missing_discriminator,
         owner_name,
-        boundary_input,
-        None,
-        None,
+        TypeScriptBoundaryEvidence {
+            input: boundary_input,
+            ..TypeScriptBoundaryEvidence::default()
+        },
     )
+}
+
+/// Analysis-side numeric boundary facts and operator context consumed while
+/// shaping a repair packet.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TypeScriptBoundaryEvidence<'a> {
+    /// The pinned call input for a literal or module-constant boundary.
+    pub(crate) input: Option<&'a TypeScriptBoundaryInputFact>,
+    /// The positional facts for a boundary between two owner parameters.
+    pub(crate) parameters: Option<&'a TypeScriptBoundaryParametersFact>,
+    /// The nested callee selected by analysis, when one owns the observation.
+    pub(crate) selected_nested_callee: Option<&'a str>,
+    /// The source comparison operator when analysis knows it.
+    pub(crate) operator: Option<&'a str>,
 }
 
 /// [`typescript_target_assertion_shape`] with the analysis-side boundary
@@ -568,10 +583,12 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
     observed: &str,
     missing_discriminator: Option<&str>,
     owner_name: Option<&str>,
-    boundary_input: Option<&TypeScriptBoundaryInputFact>,
-    boundary_parameters: Option<&TypeScriptBoundaryParametersFact>,
-    selected_nested_callee: Option<&str>,
+    boundary_evidence: TypeScriptBoundaryEvidence<'_>,
 ) -> TargetAssertionShape {
+    let boundary_input = boundary_evidence.input;
+    let boundary_parameters = boundary_evidence.parameters;
+    let selected_nested_callee = boundary_evidence.selected_nested_callee;
+    let boundary_operator = boundary_evidence.operator;
     let expected_clause = match family {
         crate::domain::ProbeFamily::ErrorPath => ".toThrow(expected)",
         _ => ".toBe(expected)",
@@ -676,7 +693,12 @@ pub(crate) fn typescript_target_assertion_shape_with_boundary_facts(
             call.callee
         )
     };
-    let reach = static_argument_reaches_boundary(&call, &comparison, boundary_parameters);
+    let reach = static_argument_reaches_boundary(
+        &call,
+        &comparison,
+        boundary_parameters,
+        boundary_operator,
+    );
     if matches!(reach, BoundaryReach::Misses)
         && let Some((boundary_call, value)) =
             derived_parameter_boundary_call(&call, &comparison, boundary_parameters)
@@ -1008,6 +1030,9 @@ impl StaticComparisonOp {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum StaticBoundary {
     Int(i64),
+    /// A BigInt integer literal (`4n`), exact rather than rounded as a
+    /// binary64 Number spelling is.
+    BigInt(i64),
     Str(String),
     /// A constant-shaped operand (`DISCOUNT_THRESHOLD`) with no value in the
     /// finding evidence.
@@ -1228,6 +1253,9 @@ fn parse_static_literal(raw: &str) -> Option<StaticBoundary> {
     if let Some(value) = parse_integer_literal(raw) {
         return Some(StaticBoundary::Int(value));
     }
+    if let Some(value) = raw.strip_suffix('n').and_then(parse_integer_literal) {
+        return Some(StaticBoundary::BigInt(value));
+    }
     parse_plain_string_literal(raw).map(StaticBoundary::Str)
 }
 
@@ -1337,6 +1365,7 @@ fn static_argument_reaches_boundary(
     call: &StaticCall,
     comparison: &StaticComparison,
     boundary_parameters: Option<&TypeScriptBoundaryParametersFact>,
+    boundary_operator: Option<&str>,
 ) -> BoundaryReach {
     if let StaticBoundary::Constant(name) = &comparison.boundary {
         if call.args.iter().any(|argument| argument.trim() == name) {
@@ -1356,7 +1385,7 @@ fn static_argument_reaches_boundary(
             None => BoundaryReach::UnboundOperand(name.clone()),
         };
     }
-    match static_literal_argument_reaches_boundary(call, comparison) {
+    match static_literal_argument_reaches_boundary(call, comparison, boundary_operator) {
         Some(true) => BoundaryReach::Hits,
         Some(false) => BoundaryReach::Misses,
         None => BoundaryReach::Undecided,
@@ -1397,7 +1426,7 @@ fn derived_boundary_call(
         StaticBoundary::Int(value) => {
             *value == fact.value && parse_integer_literal(&fact.operand) == Some(*value)
         }
-        StaticBoundary::Str(_) | StaticBoundary::Parameter(_) => false,
+        StaticBoundary::BigInt(_) | StaticBoundary::Str(_) | StaticBoundary::Parameter(_) => false,
     };
     if !operand_matches || fact.index >= call.args.len() || !call_positions_are_stable(call) {
         return None;
@@ -1480,6 +1509,7 @@ fn derived_parameter_boundary_call(
 fn static_literal_argument_reaches_boundary(
     call: &StaticCall,
     comparison: &StaticComparison,
+    boundary_operator: Option<&str>,
 ) -> Option<bool> {
     if call.args.len() != 1 {
         return None;
@@ -1499,6 +1529,19 @@ fn static_literal_argument_reaches_boundary(
         StaticBoundary::Int(boundary) => {
             let boundary_value = javascript_integer_number_value(*boundary);
             if let Some(bigint) = parse_bigint_literal(argument) {
+                // The discriminator is canonicalized as equality, but the
+                // analysis-side operator fact preserves whether the source
+                // comparison was strict. Strict equality never equates a
+                // BigInt with this Number boundary, even when their numeric
+                // values compare equal for ordering or loose equality.
+                if matches!(boundary_operator, Some("===" | "!=="))
+                    && matches!(
+                        comparison.op,
+                        StaticComparisonOp::Equal | StaticComparisonOp::NotEqual
+                    )
+                {
+                    return Some(false);
+                }
                 return Some(apply_static_integer_comparison(
                     comparison.op,
                     bigint as i128,
@@ -1506,6 +1549,34 @@ fn static_literal_argument_reaches_boundary(
                 ));
             }
             let value = parse_integer_literal(argument)?;
+            Some(apply_static_integer_comparison(
+                comparison.op,
+                javascript_integer_number_value(value),
+                boundary_value,
+            ))
+        }
+        StaticBoundary::BigInt(boundary) => {
+            let boundary_value = *boundary as i128;
+            if let Some(bigint) = parse_bigint_literal(argument) {
+                return Some(apply_static_integer_comparison(
+                    comparison.op,
+                    bigint as i128,
+                    boundary_value,
+                ));
+            }
+            let value = parse_integer_literal(argument)?;
+            // The same strict-kind gate applies with the literal kinds
+            // reversed: a Number input never hits strict equality with this
+            // exact BigInt boundary. Ordering and loose equality still use
+            // the input's already-rounded numeric value.
+            if matches!(boundary_operator, Some("===" | "!=="))
+                && matches!(
+                    comparison.op,
+                    StaticComparisonOp::Equal | StaticComparisonOp::NotEqual
+                )
+            {
+                return Some(false);
+            }
             Some(apply_static_integer_comparison(
                 comparison.op,
                 javascript_integer_number_value(value),
@@ -1831,9 +1902,15 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         observed,
         missing_discriminator.as_deref(),
         callable,
-        boundary_input.as_ref(),
-        boundary_parameters.as_ref(),
-        evidence_value(finding, "typescript_oracle_nested_owner_call: "),
+        TypeScriptBoundaryEvidence {
+            input: boundary_input.as_ref(),
+            parameters: boundary_parameters.as_ref(),
+            selected_nested_callee: evidence_value(
+                finding,
+                "typescript_oracle_nested_owner_call: ",
+            ),
+            operator: single_evidence_value(finding, "typescript_boundary_operator: "),
+        },
     );
     if unresolved_owner
         && !matches!(

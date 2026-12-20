@@ -184,7 +184,25 @@ fn comparison_finding_at(
     new_line: &str,
     test: &str,
 ) -> Result<Finding, String> {
+    comparison_finding_at_with_runner(label, source, line, old_line, new_line, test, false)
+}
+
+fn comparison_finding_at_with_runner(
+    label: &str,
+    source: &str,
+    line: usize,
+    old_line: &str,
+    new_line: &str,
+    test: &str,
+    with_runner: bool,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
+    if with_runner {
+        ts_write_file(
+            &root.join("package.json"),
+            r#"{"type":"module","devDependencies":{"vitest":"*"}}"#,
+        )?;
+    }
     ts_write_file(&root.join("src/subject.ts"), source)?;
     ts_write_file(&root.join("tests/subject.test.ts"), test)?;
     let changed = ChangedFile {
@@ -283,6 +301,41 @@ fn an_unsafe_mixed_bigint_input_does_not_witness_an_ordering_constant_edit() -> 
 }
 
 #[test]
+fn an_overridden_object_property_does_not_witness_an_ordering_edit() -> Result<(), String> {
+    let source = "export function comparePair(p: { a: number | bigint; b: number }): string {\n  if (p.a >= p.b) {\n    return \"a\";\n  }\n  return \"b\";\n}\n";
+    for (label, argument) in [
+        ("bigint-override", "{ a: 4n, b: 4, ...{ a: 0n } }"),
+        (
+            "rounded-number-override",
+            "{ a: 4.0000000000000001, b: 4, ...{ a: 0 } }",
+        ),
+    ] {
+        let test = format!(
+            "import {{ expect, it }} from \"vitest\";\nimport {{ comparePair }} from \"../src/subject\";\n\nit(\"compares\", () => {{\n  expect(comparePair({argument})).toBe(\"b\");\n}});\n"
+        );
+        let finding = comparison_finding(
+            label,
+            source,
+            "  if (p.a > p.b) {",
+            "  if (p.a >= p.b) {",
+            &test,
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+    }
+
+    let safe = "import { expect, it } from \"vitest\";\nimport { comparePair } from \"../src/subject\";\n\nit(\"compares\", () => {\n  expect(comparePair({ a: 4n, b: 4 })).toBe(\"a\");\n});\n";
+    let finding = comparison_finding(
+        "bigint-object-control",
+        source,
+        "  if (p.a > p.b) {",
+        "  if (p.a >= p.b) {",
+        safe,
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
 fn signed_zero_spellings_name_no_equality_boundary_input() -> Result<(), String> {
     let source = "export function pickZero(x: number | bigint): string {\n  if (x === 0) {\n    return \"a\";\n  }\n  return \"b\";\n}\n";
     let test = "import { expect, it } from \"vitest\";\nimport { pickZero } from \"../src/subject\";\n\nit(\"uses zero\", () => {\n  expect(pickZero(0)).toBe(\"a\");\n});\n";
@@ -298,6 +351,49 @@ fn signed_zero_spellings_name_no_equality_boundary_input() -> Result<(), String>
         finding.activation.missing_discriminators.is_empty(),
         "{:?}",
         finding.activation.missing_discriminators
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unpinned_nested_strict_boundary_does_not_reuse_a_bigint_packet_input() -> Result<(), String> {
+    let source = "export function pickStrict(x: number | bigint): string {\n  if (x > 0) {\n    if (x === 4) {\n      return \"a\";\n    }\n  }\n  return \"b\";\n}\n";
+    let test = "import { expect, it } from \"vitest\";\nimport { pickStrict } from \"../src/subject\";\n\nit(\"uses a mixed bigint\", () => {\n  expect(pickStrict(4n)).toBe(\"b\");\n});\n";
+    let finding = comparison_finding_at_with_runner(
+        "nested-strict-bigint-packet",
+        source,
+        3,
+        "    if (x === 5) {",
+        "    if (x === 4) {",
+        test,
+        true,
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|line| line == "typescript_boundary_operator: ==="),
+        "{:?}",
+        finding.evidence
+    );
+    let record = crate::output::typescript_packet_projection::typescript_gap_record_for(&finding)
+        .ok_or_else(|| {
+            format!(
+                "the weak finding must still project a gap record; evidence={:?}; missing={:?}; related={:?}",
+                finding.evidence, finding.missing, finding.related_tests
+            )
+        })?;
+    assert_eq!(
+        record
+            .repair_route
+            .as_ref()
+            .and_then(|route| route.assertion_shape.as_deref()),
+        Some("expect(pickStrict(/* boundary input for x == 4 */)).toBe(expected)")
+    );
+    assert!(
+        crate::output::agent_seam_packets::validate_agent_gap_record_packet(&record).is_err(),
+        "the non-discriminating BigInt input must not produce a ready packet"
     );
     Ok(())
 }

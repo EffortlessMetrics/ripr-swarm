@@ -8885,6 +8885,49 @@ pub(crate) fn call_has_identical_arguments(
         && matches!((read(left), read(right)), (Some(a), Some(b)) if input_values_match_for_operator(a, b, operator))
 }
 
+/// The plain fields of an object literal in evaluation order, or `None` when
+/// the literal may not mean the fields its text appears to name. A spread can
+/// overwrite every earlier key, a duplicate replaces its predecessor, and a
+/// computed or non-`key: value` member has semantics this small reader cannot
+/// establish. Failing closed is conservative for object pins; do not rescue a
+/// merely earlier spelling of a key as the runtime value.
+fn plain_object_literal_fields(argument: &str) -> Option<Vec<(String, String)>> {
+    let body = argument
+        .trim()
+        .strip_prefix('{')
+        .and_then(|rest| rest.strip_suffix('}'))?;
+    let fields = balanced_call_arguments(&format!("{body})"))?;
+    let mut seen = std::collections::HashSet::new();
+    let mut effective = Vec::new();
+    for field in fields {
+        let field = field.trim();
+        if field.is_empty() {
+            continue;
+        }
+        if field.starts_with("...") {
+            return None;
+        }
+        let (name, value) = field.split_once(':')?;
+        let name = name.trim();
+        if name.starts_with('[') {
+            return None;
+        }
+        let key = if name.len() >= 2
+            && ((name.starts_with('"') && name.ends_with('"'))
+                || (name.starts_with('\'') && name.ends_with('\'')))
+        {
+            &name[1..name.len() - 1]
+        } else {
+            name
+        };
+        if key.is_empty() || !seen.insert(key.to_string()) {
+            return None;
+        }
+        effective.push((key.to_string(), value.trim().to_string()));
+    }
+    Some(effective)
+}
+
 /// `true` when an object-literal argument binds both comparison operands
 /// (matched by their last member segment, e.g. `props.amount` → `amount`) to
 /// the same non-empty value text. Object arguments in dead positions (past
@@ -8912,21 +8955,13 @@ fn object_argument_pins_operands_equal(
         if !reads_field(left) || !reads_field(right) {
             return false;
         }
-        let Some(body) = argument
-            .trim()
-            .strip_prefix('{')
-            .and_then(|rest| rest.strip_suffix('}'))
-        else {
-            return false;
-        };
-        let Some(fields) = balanced_call_arguments(&format!("{body})")) else {
+        let Some(fields) = plain_object_literal_fields(argument) else {
             return false;
         };
         let value_of = |key: &str| {
-            fields.iter().find_map(|field| {
-                let (name, value) = field.split_once(':')?;
-                (name.trim().trim_matches(['"', '\'']) == key).then(|| value.trim().to_string())
-            })
+            fields
+                .iter()
+                .find_map(|(name, value)| (name == key).then(|| value.clone()))
         };
         matches!(
             (value_of(&left_key), value_of(&right_key)),
@@ -9333,6 +9368,18 @@ fn decimal_numeric_literal_parts(token: &str) -> Option<(String, bool)> {
     Some((value, bigint))
 }
 
+/// JavaScript numeric equality for finite binary64 values. Every nonzero
+/// numeric value has one binary64 representation, while `0` and `-0` compare
+/// equal even though their bits differ. Decimal literal parsing never produces
+/// NaN here.
+fn javascript_number_values_equal(left: f64, right: f64) -> bool {
+    if left.is_nan() || right.is_nan() {
+        return false;
+    }
+    left.to_bits() == right.to_bits()
+        || (left.abs().to_bits() == 0.0f64.to_bits() && right.abs().to_bits() == 0.0f64.to_bits())
+}
+
 /// Whether an exact BigInt integer is the same value as a Number literal.
 /// The Number literal has already undergone JavaScript rounding, so comparing
 /// decimal spellings overcredits unsafe integers: `9007199254740993` evaluates
@@ -9348,9 +9395,13 @@ fn bigint_matches_number_literal(bigint_digits: &str, number_decimal: &str) -> b
     if !number.is_finite() || number.fract() != 0.0 || number < 0.0 || number >= 2f64.powi(128) {
         return false;
     }
-    // The integer-valued f64 is exact when read back as a u128. Comparing that
-    // integer with the BigInt avoids rounding the exact BigInt a second time.
-    number as u128 == bigint
+    // The integer-valued f64 formats as its exact integer decimal. Comparing
+    // that integer with the BigInt avoids rounding the exact BigInt a second
+    // time or casting a floating-point value across the integer conversion.
+    match format!("{number:.0}").parse::<u128>() {
+        Ok(number) => number == bigint,
+        Err(_) => false,
+    }
 }
 
 /// Whether two plain decimal input spellings carry the same value for this
@@ -9371,7 +9422,7 @@ fn numeric_literals_match_for_operator(argument: &str, literal: &str, operator: 
         (true, false) => bigint_matches_number_literal(&argument_value, &literal_value),
         (false, true) => bigint_matches_number_literal(&literal_value, &argument_value),
         (false, false) => match (argument_value.parse::<f64>(), literal_value.parse::<f64>()) {
-            (Ok(argument), Ok(literal)) => argument == literal,
+            (Ok(argument), Ok(literal)) => javascript_number_values_equal(argument, literal),
             _ => false,
         },
     }
@@ -9430,22 +9481,11 @@ fn object_argument_pins_literal(
     if key.is_empty() {
         return false;
     }
-    let Some(body) = argument
-        .trim()
-        .strip_prefix('{')
-        .and_then(|rest| rest.strip_suffix('}'))
-    else {
+    let Some(fields) = plain_object_literal_fields(argument) else {
         return false;
     };
-    let Some(fields) = balanced_call_arguments(&format!("{body})")) else {
-        return false;
-    };
-    fields.iter().any(|field| {
-        let Some((name, value)) = field.split_once(':') else {
-            return false;
-        };
-        name.trim().trim_matches(['"', '\'']) == key
-            && argument_stands_alone_as_literal(value.trim(), literal, operator)
+    fields.iter().any(|(name, value)| {
+        name == key && argument_stands_alone_as_literal(value.trim(), literal, operator)
     })
 }
 
@@ -13536,6 +13576,28 @@ fn classify_resolved_owner_once(
     }
     for discriminator in &missing_discriminators {
         evidence.push(format!("missing_discriminator: {}", discriminator.value));
+    }
+    // A missing discriminator is canonically spelled `left == right` even
+    // when the source predicate used strict equality. Numeric repair-packet
+    // reachability still needs that distinction: mixed BigInt/Number values
+    // can compare equal loosely or in ordering, but never under `===`.
+    if !missing_discriminators.is_empty()
+        && let TsPredicateBoundary::Parsed {
+            left,
+            right,
+            operator,
+            ..
+        } = &predicate_boundary
+        && matches!(*operator, "===" | "!==")
+        && [left, right].iter().any(|operand| {
+            decimal_numeric_literal_parts(operand).is_some()
+                || operand
+                    .strip_prefix('-')
+                    .or_else(|| operand.strip_prefix('+'))
+                    .is_some_and(|unsigned| decimal_numeric_literal_parts(unsigned).is_some())
+        })
+    {
+        evidence.push(format!("typescript_boundary_operator: {operator}"));
     }
     // #13827: the literal message a bare `toThrow()` repair may pin, read
     // from both sides of the changed throw. The packet projection offers a

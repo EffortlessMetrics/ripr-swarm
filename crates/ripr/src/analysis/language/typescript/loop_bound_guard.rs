@@ -57,6 +57,16 @@ impl LoopBoundChange {
                 value
             }
         };
+        // The counter is a binary64 Number stepped by one. Outside the
+        // contiguously representable integer range that step can round past
+        // an exact BigInt bound (or a Number argument's spelled value), so
+        // exact integer interval logic is unsound. Stay conservative there;
+        // within the safe range every unit step is exact in either direction.
+        if !boundary_input::is_safe_number_integer(self.init)
+            || !boundary_input::is_safe_number_integer(bound)
+        {
+            return false;
+        }
         match self.direction {
             LoopDirection::Up => self.init <= bound,
             LoopDirection::Down => self.init >= bound,

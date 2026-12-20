@@ -9,6 +9,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/rounding_mode_tests.rs::unsafe_mixed_numeric_spellings_compare_their_javascript_values",
   "crates/ripr/src/analysis/language/typescript/tests/comparison_edit_tests.rs::an_unsafe_mixed_bigint_input_does_not_witness_an_ordering_constant_edit",
   "crates/ripr/src/analysis/language/typescript/tests/comparison_edit_tests.rs::signed_zero_spellings_name_no_equality_boundary_input",
+  "crates/ripr/src/analysis/language/typescript/tests/comparison_edit_tests.rs::an_overridden_object_property_does_not_witness_an_ordering_edit",
 ]
 fixtures = [
   "fixtures/typescript_bigint_strict_boundary",
@@ -29,9 +30,19 @@ code = [
 id = "RIPR-SPEC-0087"
 tests = [
   "crates/ripr/src/output/typescript_packet_projection/tests.rs::mixed_numeric_boundary_shape_uses_javascript_numeric_values",
+  "crates/ripr/src/analysis/language/typescript/tests/comparison_edit_tests.rs::an_unpinned_nested_strict_boundary_does_not_reuse_a_bigint_packet_input",
 ]
 code = [
   "crates/ripr/src/output/typescript_packet_projection.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/returned_dataflow_tests.rs::unsafe_bigint_loop_bounds_do_not_reach_skipped_binary64_steps",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/loop_bound_guard.rs",
 ]
 
 [[extend]]

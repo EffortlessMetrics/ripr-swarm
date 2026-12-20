@@ -260,9 +260,15 @@ that ineligibility and remains the sole packet-readiness authority.
   Plain integer numeric reachability reads each Number spelling as the integer
   value produced by JavaScript binary64 rounding while a BigInt spelling stays
   exact, so matching decimal source text does not make an unsafe mixed
-  Number/BigInt input hit the boundary. When the analysis side pins a Number
-  boundary input, the packet substitutes that pinned Number rather than reusing
-  a numerically equal BigInt spelling, which strict equality cannot witness.
+  Number/BigInt input hit the boundary. Because the discriminator is
+  canonically spelled with `==` even for a strict source comparison, a strict
+  comparison against a plain decimal numeric literal carries additive
+  `typescript_boundary_operator` evidence; when that operator is `===` or
+  `!==`, a mixed BigInt/Number input never hits the equality boundary in
+  either numeric direction and cannot be reused in the packet. When the analysis
+  side pins a Number boundary input, the packet substitutes that pinned Number
+  rather than reusing a numerically equal BigInt spelling, which strict
+  equality cannot witness.
   A plain-identifier boundary (`amount == threshold`, #4759) is judged only
   through `typescript_boundary_parameters` evidence naming both sides: the
   observed integer-literal arguments at those positions decide hit or miss,
