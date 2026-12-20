@@ -270,11 +270,11 @@ reason = "Tests discriminate the change but ripr abstains at two stages (#12771,
 
 [[entry]]
 case = "semver-op-ge-reads-greater"
-reason = "Tests discriminate the change but ripr abstains because callee name not unique in workspace (#12776; parent #12766). Delete this entry when the row credits."
+reason = "Tests discriminate the change but ripr abstains because the test reaches the owner only through a path ripr cannot bind statically (no test path found, or tests share only a name token or file with the owner) (#12769; parent #12766). Delete this entry when the row credits."
 
 [[entry]]
 case = "semver-op-greater-eq"
-reason = "Tests discriminate the change but ripr abstains because callee name not unique in workspace (#12776; parent #12766). Delete this entry when the row credits."
+reason = "Tests discriminate the change but ripr abstains because the test reaches the owner only through a path ripr cannot bind statically (no test path found, or tests share only a name token or file with the owner) (#12769; parent #12766). Delete this entry when the row credits."
 
 [[entry]]
 case = "semver-req-separator"
