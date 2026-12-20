@@ -2834,6 +2834,127 @@ fn mentions_owner_call_sees_a_turbofish_owner_call() {
 }
 
 #[test]
+fn byte_string_arguments_are_whole_scalar_literals() {
+    for literal in ["b\"ab\"", "br\"ab\"", "br#\"a\"b\"#", "b'a'"] {
+        assert!(argument_is_whole_byte_string_literal(literal), "{literal}");
+    }
+    for refused in [
+        "ab\"ab\"",
+        "x + b\"1\"",
+        "b\"a\" + b\"b\"",
+        "decode(b\"ab\")",
+    ] {
+        assert!(!argument_is_whole_byte_string_literal(refused), "{refused}");
+    }
+}
+
+#[test]
+fn multiline_owner_call_arguments_parse_for_pairing() {
+    let inner = "decode_to_slice(b\"6\", &mut output_3),\n            Err(FromHexError::OddLength)";
+    let args = super::super::activation::call_arguments(inner, "decode_to_slice");
+    assert!(args.is_some(), "multiline call arguments");
+    assert_eq!(args.unwrap_or_default().len(), 2);
+}
+
+#[test]
+fn wrapped_owner_call_assertions_pair_with_boundary_facts_on_continuation_lines() {
+    let probe = predicate_probe("data.len() % 2 != 0");
+    let mut owner = gate_owner();
+    owner.body = "pub fn decode<T: AsRef<[u8]>>(data: T) -> Result<usize, u8> {\n    let data = data.as_ref();\n    if data.len() % 2 != 0 { return Err(1); }\n    Ok(data.len() / 2)\n}\n".into();
+    owner.name = "decode".into();
+    let wrapped =
+        "assert_eq!(decode(\"6b\"), Ok(1));\nassert_eq!(\n    decode(b\"6\"),\n    Err(1)\n);";
+    let mut odd_call = call("decode", "decode(b\"6\")");
+    odd_call.line = 4;
+    let mut even_call = call("decode", "assert_eq!(decode(\"6b\"), Ok(1));");
+    even_call.line = 2;
+    let mut oracle = exact("assert_eq!(\n    decode(b\"6\"),\n    Err(1)\n);");
+    oracle.line = 3;
+    let mut test = test_summary(
+        "wrapped_byte_row",
+        wrapped,
+        vec![even_call, odd_call],
+        vec![exact("assert_eq!(decode(\"6b\"), Ok(1));"), oracle],
+        &["6b", "6"],
+    );
+    test.assertions[0].line = 2;
+    test.end_line = 6;
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 4,
+            text: "decode(b\"6\")".to_string(),
+            value: "data == b\"6\"".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation,),
+        "wrapped byte-string row must pair"
+    );
+}
+
+#[test]
+fn wrapped_assertion_without_owner_result_pin_stays_unpaired() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let body = "assert_eq!(gate(10), true);\nassert_eq!(\n    gate(9),\n    gate(10)\n);";
+    let mut test = test_summary(
+        "both_calls",
+        body,
+        vec![
+            call("gate", "assert_eq!(gate(10), true);"),
+            call("gate", "gate(9)"),
+        ],
+        vec![
+            exact("assert_eq!(gate(10), true);"),
+            exact("assert_eq!(\n    gate(9),\n    gate(10)\n);"),
+        ],
+        &["9", "10"],
+    );
+    test.assertions[1].line = 3;
+    test.end_line = 6;
+    assert!(
+        !pairing_with_admitted_oracles(
+            &probe,
+            Some(&owner),
+            &[&test],
+            &ActivationEvidence::default(),
+        ),
+        "comparing two owner calls must not pair a boundary input with a discriminating oracle"
+    );
+}
+
+#[test]
+fn wrapped_assertions_on_a_different_call_stay_unpaired() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let body = "assert_eq!(gate(10), true);\nassert_eq!(\n    other(9),\n    true\n);";
+    let mut test = test_summary(
+        "other_call",
+        body,
+        vec![call("gate", "assert_eq!(gate(10), true);")],
+        vec![
+            exact("assert_eq!(gate(10), true);"),
+            exact("assert_eq!(\n    other(9),\n    true\n);"),
+        ],
+        &["10"],
+    );
+    test.assertions[1].line = 3;
+    test.end_line = 6;
+    assert!(
+        !pairing_with_admitted_oracles(
+            &probe,
+            Some(&owner),
+            &[&test],
+            &ActivationEvidence::default(),
+        ),
+        "a wrapped assertion on another call must not pair with gate's boundary"
+    );
+}
+
+#[test]
 fn a_turbofish_block_tail_meets_the_local_binding_refusal() {
     // #15277: `gate::<u8>(5)` is the same bare call as `gate(5)`, so a
     // test-local `gate` that could capture it refuses the block tail. A
