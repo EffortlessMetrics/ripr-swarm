@@ -824,6 +824,113 @@ fn an_expandable_owner_macro_edit_pinned_exactly_is_credited() -> Result<(), Str
     Ok(())
 }
 
+/// #19550: a qualified `super::` call of the generated owner credits the edit.
+#[test]
+fn a_generated_owner_called_through_super_is_credited() -> Result<(), String> {
+    let lib = "macro_rules! def_add {
+    ($name:ident, $n:expr) => {
+        pub fn $name(x: u32) -> u32 {
+            x + $n
+        }
+    };
+}
+
+def_add!(add_five, 5);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn five_is_added() {
+        assert_eq!(super::add_five(1), 6);
+    }
+}
+";
+    credited(
+        lib,
+        "def_add!(add_five, 5);",
+        "def_add!(add_five, 2 + 3);",
+        "super:: call",
+    )
+}
+
+/// #19550: when the macro template spells the owner's name, the transcriber
+/// is not a rival definition.
+#[test]
+fn a_generated_owner_whose_template_spells_the_name_is_credited() -> Result<(), String> {
+    let lib = "macro_rules! def_add {
+    ($n:expr) => {
+        pub fn add_five(x: u32) -> u32 {
+            x + $n
+        }
+    };
+}
+
+def_add!(5);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_is_added() {
+        assert_eq!(add_five(1), 6);
+    }
+}
+";
+    credited(lib, "def_add!(5);", "def_add!(2 + 3);", "name in template")
+}
+
+/// #19550: bare calls from an `r#` module match the owner's nesting.
+#[test]
+fn a_generated_owner_inside_an_r_module_is_credited() -> Result<(), String> {
+    let lib = "mod r#type {
+    macro_rules! def_add {
+        ($name:ident, $n:expr) => {
+            pub fn $name(x: u32) -> u32 {
+                x + $n
+            }
+        };
+    }
+
+    def_add!(add_five, 5);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::r#type::*;
+
+    #[test]
+    fn five_is_added() {
+        assert_eq!(add_five(1), 6);
+    }
+}
+";
+    credited(
+        lib,
+        "    def_add!(add_five, 5);",
+        "    def_add!(add_five, 2 + 3);",
+        "r# module",
+    )
+}
+
+/// #19550: a rival macro that may bind the owner name still withholds credit.
+#[test]
+fn a_generated_owner_beside_a_rival_macro_stays_withheld() -> Result<(), String> {
+    let lib = MACRO_OWNER.replace(
+        "def_add!(add_five, 5);",
+        "macro_rules! twin { ($n:expr) => { pub fn add_five(x: u32) -> u32 { x } } }\n\
+         twin!(1);\n\
+         def_add!(add_five, 5);",
+    );
+    not_credited(
+        &lib,
+        "def_add!(add_five, 5);",
+        "def_add!(add_five, 2 + 3);",
+        "rival macro",
+    )
+}
+
 /// #9478: without an assertion that pins the generated function's return,
 /// the expanded owner stays withheld and its advice says ripr read it.
 #[test]

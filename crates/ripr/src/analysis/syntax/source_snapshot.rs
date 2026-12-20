@@ -764,6 +764,7 @@ impl SourceSnapshot {
         if expansion.owner_name != name {
             return None;
         }
+        let base = |text: String| text.strip_prefix("r#").map_or(text.clone(), str::to_string);
         let call = root
             .syntax()
             .descendants()
@@ -781,7 +782,7 @@ impl SourceSnapshot {
             if let Some(module) = ast::Module::cast(ancestor.clone()) {
                 cfg_gated |= has_cfg_attr(&module)
                     || module.item_list().is_some_and(|items| has_cfg_attr(&items));
-                modules.push(module.name()?.text().to_string());
+                modules.push(base(module.name()?.text().to_string()));
             } else if !(ast::ItemList::can_cast(ancestor.kind())
                 || ast::SourceFile::can_cast(ancestor.kind()))
             {
