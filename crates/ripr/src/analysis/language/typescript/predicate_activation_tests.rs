@@ -1151,6 +1151,22 @@ fn mixed_kind_constant_pair_witnesses_an_ordering_boundary() -> Result<(), Strin
     Ok(())
 }
 
+/// Above the contiguous-integer precision boundary, matching decimal text is
+/// not numeric equality: the Number literal rounds while the BigInt remains
+/// exact, so the mixed pair must not witness the ordering boundary.
+#[test]
+fn unsafe_mixed_kind_constant_pair_does_not_witness_an_ordering_boundary() -> Result<(), String> {
+    let source = format!(
+        "{}\ntest('unsafe mixed pair', () => {{\n  const AMOUNT = 9007199254740993n;\n  const LIMIT = 9007199254740993;\n  expect(inRange(AMOUNT, LIMIT)).toBe(true);\n}});\n",
+        "import { inRange } from '../src/pricing';"
+    );
+    let evaluated = evaluate(&RANGE, &source, true)?;
+    assert_eq!(evaluated.row("unsafe mixed pair")?.1, R::DirectOwnerCall);
+    assert_eq!(evaluated.activation("unsafe mixed pair")?, A::Unresolved);
+    assert!(!evaluated.witnessed);
+    Ok(())
+}
+
 /// Controls 10 and 11: in one finding, the row at the boundary witnesses
 /// and the off-boundary row misses; neither donates to the other, and
 /// permuting the test order keeps every row's own result.

@@ -9333,6 +9333,27 @@ fn decimal_numeric_literal_parts(token: &str) -> Option<(String, bool)> {
     Some((value, bigint))
 }
 
+/// Whether an exact BigInt integer is the same value as a Number literal.
+/// The Number literal has already undergone JavaScript rounding, so comparing
+/// decimal spellings overcredits unsafe integers: `9007199254740993` evaluates
+/// as the neighboring even Number, while `9007199254740993n` remains exact.
+/// Integers outside `u128` fail closed rather than approximating the BigInt.
+fn bigint_matches_number_literal(bigint_digits: &str, number_decimal: &str) -> bool {
+    let Ok(bigint) = bigint_digits.parse::<u128>() else {
+        return false;
+    };
+    let Ok(number) = number_decimal.parse::<f64>() else {
+        return false;
+    };
+    if !number.is_finite() || number.fract() != 0.0 || number < 0.0 || number >= 2f64.powi(128) {
+        return false;
+    }
+    // A BigInt compares equal only when that integer is exactly representable
+    // as the Number. The round trip rejects 2^53+1 and its odd successors
+    // while retaining exact values such as 2^53.
+    (bigint as f64) as u128 == bigint && number == bigint as f64
+}
+
 /// Whether two plain decimal input spellings carry the same value for this
 /// comparison. Ordering and loose equality compare Number/BigInt by numeric
 /// value; strict equality also requires the same numeric kind.
@@ -9343,8 +9364,18 @@ fn numeric_literals_match_for_operator(argument: &str, literal: &str, operator: 
     let Some((literal_value, literal_bigint)) = decimal_numeric_literal_parts(literal) else {
         return false;
     };
-    argument_value == literal_value
-        && (!matches!(operator, "===" | "!==") || argument_bigint == literal_bigint)
+    if matches!(operator, "===" | "!==") && argument_bigint != literal_bigint {
+        return false;
+    }
+    match (argument_bigint, literal_bigint) {
+        (true, true) => argument_value == literal_value,
+        (true, false) => bigint_matches_number_literal(&argument_value, &literal_value),
+        (false, true) => bigint_matches_number_literal(&literal_value, &argument_value),
+        (false, false) => match (argument_value.parse::<f64>(), literal_value.parse::<f64>()) {
+            (Ok(argument), Ok(literal)) => argument == literal,
+            _ => false,
+        },
+    }
 }
 
 /// Whether two input spellings carry the same comparison value. Numeric

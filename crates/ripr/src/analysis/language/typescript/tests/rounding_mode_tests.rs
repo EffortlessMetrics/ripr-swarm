@@ -465,6 +465,64 @@ fn equal_mixed_numeric_kinds_witness_ordering_but_not_strict_equality() {
 }
 
 #[test]
+fn unsafe_mixed_numeric_spellings_compare_their_javascript_values() {
+    let params = vec!["count".to_string(), "limit".to_string()];
+    // The Number spelling rounds down to 9007199254740992 while the BigInt
+    // remains exactly 9007199254740993, so the inputs are not equal even
+    // though their canonical decimal text matches.
+    let unsafe_pair = vec![
+        "9007199254740993n".to_string(),
+        "9007199254740993".to_string(),
+    ];
+    for operator in [">=", "==", "==="] {
+        assert!(!call_has_identical_arguments(
+            &unsafe_pair,
+            &params,
+            "count",
+            "limit",
+            operator
+        ));
+    }
+
+    // 2^53 is exactly representable as a Number, so this mixed pair still
+    // witnesses ordering and loose equality but not strict equality.
+    let exact_pair = vec![
+        "9007199254740992n".to_string(),
+        "9007199254740992".to_string(),
+    ];
+    for operator in [">=", "=="] {
+        assert!(call_has_identical_arguments(
+            &exact_pair,
+            &params,
+            "count",
+            "limit",
+            operator
+        ));
+    }
+    assert!(!call_has_identical_arguments(
+        &exact_pair,
+        &params,
+        "count",
+        "limit",
+        "==="
+    ));
+
+    // Two Number spellings compare after the same rounding, even when their
+    // decimal texts differ above the contiguous-integer precision boundary.
+    let rounded_number_pair = vec![
+        "9007199254740993".to_string(),
+        "9007199254740992".to_string(),
+    ];
+    assert!(call_has_identical_arguments(
+        &rounded_number_pair,
+        &params,
+        "count",
+        "limit",
+        "==="
+    ));
+}
+
+#[test]
 fn unreadable_spread_positions_never_witness_equal_arguments() {
     // `isAllowed(...xs)` may pass any values, so no two of its positions are
     // known to be equal (#10476 review); a real duplicate before the spread is.
