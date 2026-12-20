@@ -3810,31 +3810,68 @@ impl RustAdapter {
                 // changed file's declarations on both sides, for the shared
                 // base-owner identity. #14952: also every file that may hold
                 // a gated `use`, an `include!` or a module-emitting macro.
-                .with_module_declarations(crate::analysis::diff::ModuleDeclarations::read(
-                    index
+                .with_module_declarations({
+                    let indexed_paths = index
                         .files()
                         .iter()
-                        .filter(|(_, facts)| {
-                            // The facts list every parsed declaration; the
-                            // lexical test keeps a file the index could not
-                            // parse, which then reads as unreadable. A gate
-                            // outside a declaration has its own lexical
-                            // superset, owned beside the scanner.
-                            !facts.module_declarations.is_empty()
-                                || crate::analysis::diff::may_declare_module(&facts.source)
-                                || crate::analysis::diff::ModuleDeclarations::may_hold_outside_gate(
-                                    &facts.source,
-                                )
-                        })
-                        .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
-                    changed_files.iter().map(|changed| {
-                        (
-                            changed,
-                            crate::analysis::rust_index::find_file_facts(&index, &changed.path)
-                                .map(|facts| facts.data().source.as_ref()),
-                        )
-                    }),
-                ));
+                        .map(|(path, _)| path.clone())
+                        .collect::<std::collections::BTreeSet<_>>();
+                    let (omitted_sources, omitted_budget_exhausted) =
+                        crate::analysis::diff::omitted_gate_declaration_sources(
+                            &options.root,
+                            &indexed_paths,
+                            &index_files,
+                            &analyzable_rust_files,
+                        );
+                    let unindexed_macro_transcribers =
+                        crate::analysis::diff::unindexed_macro_transcriber_sources(
+                            &options.root,
+                            &indexed_paths,
+                            &index_files,
+                            &analyzable_rust_files,
+                        );
+                    let mut declarations = crate::analysis::diff::ModuleDeclarations::read_with_transcribers(
+                        index
+                            .files()
+                            .iter()
+                            .filter(|(_, facts)| {
+                                // The facts list every parsed declaration; the
+                                // lexical test keeps a file the index could not
+                                // parse, which then reads as unreadable. A gate
+                                // outside a declaration has its own lexical
+                                // superset, owned beside the scanner.
+                                !facts.module_declarations.is_empty()
+                                    || crate::analysis::diff::may_declare_module(&facts.source)
+                                    || crate::analysis::diff::ModuleDeclarations::may_hold_outside_gate(
+                                        &facts.source,
+                                    )
+                                    // #15037: macro transcribers may live in
+                                    // files with no out-of-line `mod` item.
+                                    || facts.source.contains("macro_rules")
+                            })
+                            .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref()))
+                            .chain(
+                                omitted_sources
+                                    .iter()
+                                    .map(|(path, source)| (path.as_path(), source.as_str())),
+                            ),
+                        changed_files.iter().map(|changed| {
+                            (
+                                changed,
+                                crate::analysis::rust_index::find_file_facts(&index, &changed.path)
+                                    .map(|facts| facts.data().source.as_ref()),
+                            )
+                        }),
+                        unindexed_macro_transcribers
+                            .iter()
+                            .map(|(path, source)| (path.as_path(), source.as_str())),
+                    );
+                    if omitted_budget_exhausted {
+                        declarations = declarations
+                            .with_omitted_gate_declaration_budget_exhausted();
+                    }
+                    declarations
+                });
             let token = cancellation::current_token();
             let overlay = committed_source::current_overlay();
             let graph_counter = classify::InheritedGraphCounter::capture();

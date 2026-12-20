@@ -339,24 +339,18 @@ names, and a touched module-emitting macro does not refuse a crate-root owner
 (#15035). Names approximate the module chain, so a name can only gate more
 owners than the exact chain would, except for these name-coincidence limits:
 a module of the same name in another directory satisfies the declaration
-check for a file reached only through a renamed `include!`, or only through a
-`mod` inside a macro call the reading cannot expand (`cfg_if::cfg_if!`); and
-a package scope is read from the path layout (a non-exported macro reaches
-every target of its package, no other). Not read: a module or
-re-export emitted by a procedural macro; a private `use` gated only through
-its enclosing module; a gated `use` a macro's tokens emit (a
-`cfg_if::cfg_if!` block, a `macro_rules!` emitting a gated `pub use`, an
-import a macro emits in the test module); and a
-gated alias of a module that only re-exports the owner (`#[cfg(not(test))]
-use api as imp;`), since only the owner's own chain is matched (#15037);
-a gated glob of such a re-export facade module (#15037); an `include!` whose
+check for a file reached only through a renamed `include!`); and a package
+scope is read from the path layout (a non-exported macro reaches every target
+of its package, no other). The reading also walks multi-branch `cfg_if::cfg_if!`
+blocks, `macro_rules!` / `macro` transcribers and their item-position
+invocations, gated aliases of inline re-export facades, and—when Instant mode
+does not semantically index a package file—a bounded declaration-only scan of
+that file's gates (#15037). Not read: a module or re-export emitted by a
+procedural macro; a private `use` gated only through its enclosing module; an
+`include!` whose
 path a forwarding macro passes through its arguments (a macro-emitted item);
 and an `include!` through a renamed macro (`use core::include as inc;`),
-whose owner file is still gated when no `mod` declares it. These limits can
-credit on either tail path: the unary-tail reading's own refusals catch some
-(a `cfg_if!` block beside a stand-in) but not, for example, a
-`macro_rules!`-emitted gated `pub use` beside a stand-in that is not a
-function.
+whose owner file is still gated when no `mod` declares it.
 
 ## Required Evidence
 

@@ -1361,8 +1361,8 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
             .map(|(path, source)| (path.as_path(), source.as_str()))
     };
     let changed_files = || [(&touched, Some("mod plain;\nmod added;\n"))];
-    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), false);
-    let parallel = ModuleDeclarations::read_with(declaring(), changed_files(), true);
+    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), false, []);
+    let parallel = ModuleDeclarations::read_with(declaring(), changed_files(), true, []);
     assert!(
         serial.unreadable,
         "fixture premise: the broken file is read"
@@ -1398,7 +1398,7 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     // Reordering the inputs does not change the reading either.
     let reversed: Vec<(&Path, &str)> = declaring().rev().collect();
     assert_eq!(
-        ModuleDeclarations::read_with(reversed, changed_files(), true),
+        ModuleDeclarations::read_with(reversed, changed_files(), true, []),
         serial
     );
     Ok(())

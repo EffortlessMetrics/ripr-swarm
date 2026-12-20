@@ -33,7 +33,7 @@ impl TempRepo {
             .map_err(|error| format!("create source directory failed: {error}"))?;
         std::fs::write(
             root.join("Cargo.toml"),
-            "[package]\nname = \"cfg-gates\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+            "[package]\nname = \"cfg-gates\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[dependencies]\ncfg-if = \"1.0\"\n\n[workspace]\n",
         )
         .map_err(|error| format!("write Cargo.toml failed: {error}"))?;
         for (path, text) in files {
@@ -49,12 +49,12 @@ impl TempRepo {
         Ok(Self { root })
     }
 
-    fn findings(&self) -> Result<Vec<Finding>, String> {
+    fn findings_with_mode(&self, mode: Mode) -> Result<Vec<Finding>, String> {
         let output = check_workspace(CheckInput {
             root: self.root.clone(),
             base: None,
             diff_file: Some(self.root.join("diff.patch")),
-            mode: Mode::Ready,
+            mode,
             format: OutputFormat::Json,
             include_unchanged_tests: true,
             ..CheckInput::default()
@@ -164,7 +164,18 @@ fn class_at(
     file: &str,
     line: usize,
 ) -> Result<(ExposureClass, Finding), String> {
-    let findings = TempRepo::create(files, patch)?.findings()?;
+    class_at_mode(path, files, patch, file, line, &Mode::Ready)
+}
+
+fn class_at_mode(
+    path: TailPath,
+    files: &[(&str, String)],
+    patch: &str,
+    file: &str,
+    line: usize,
+    mode: &Mode,
+) -> Result<(ExposureClass, Finding), String> {
+    let findings = TempRepo::create(files, patch)?.findings_with_mode(mode.clone())?;
     let tail = path.new_tail();
     let mut matching = findings.iter().filter(|finding| {
         finding.probe.family == ProbeFamily::ReturnValue
@@ -1043,5 +1054,107 @@ fn a_shadowed_concat_include_path_is_opaque() -> Result<(), String> {
             files.push(("src/other.rs", "type core = u8;\npub fn cast(x: u16) -> u8 {\n    x as core\n}\n".into()));
             files
         }), [W, PU]),
+    })
+}
+
+const CFG_IF_USE: &str = "mod real;\nmod fake;\ncfg_if::cfg_if! {\n    if #[cfg(not(test))] { pub use real::ready; }\n    else { pub use fake::stub as ready; }\n}\n";
+
+const API_IMPORT: &str = "use super::api::ready;";
+
+fn cfg_if_tail(items: &'static str, import: &'static str) -> Run {
+    lib("src/real.rs", items, import, none)
+}
+
+/// #15037: macro-emitted and cfg_if outside gates read as gates on both tail paths.
+#[test]
+fn macro_emitted_cfg_gates_read_propagation_unknown() -> Result<(), String> {
+    const PICK: &str = "macro_rules! pick {\n    () => {\n        #[cfg(not(test))] pub use crate::real::ready;\n        #[cfg(test)] pub use crate::fake::stub as ready;\n    };\n}\n";
+    const TEST_IMPORTS: &str = "macro_rules! test_imports {\n    () => {\n        #[cfg(not(unix))] use crate::fake::stub as ready;\n    };\n}\n";
+    const FACADE: &str = "mod real;\nmod fake;\nmod real_api { pub use crate::real::ready; }\nmod fake_api { pub use crate::fake::stub as ready; }\n#[cfg(not(test))] use real_api as api;\n#[cfg(test)] use fake_api as api;\n";
+    let pick_lib = |extra: &str| {
+        lib(
+            "src/real.rs",
+            format!("mod real;\nmod fake;\n#[macro_use] mod macros;\npick!();\n{extra}"),
+            GLOB,
+            |_| vec![("src/macros.rs", PICK.to_string())],
+        )
+    };
+    let test_macro_lib = lib(
+        "src/real.rs",
+        format!("mod real;\nmod fake;\npub use real::ready;\n{TEST_IMPORTS}"),
+        "use super::*;\n    test_imports!();",
+        none,
+    );
+    check(rows! {
+        gap("cfg_if use-only", cfg_if_tail(CFG_IF_USE, GLOB)),
+        gap("cfg_if module alias", cfg_if_tail(
+            "mod real;\nmod fake;\nmod alt;\ncfg_if::cfg_if! {\n    if #[cfg(not(test))] { use real as imp; }\n    else { use alt as imp; }\n}\n",
+            "use super::imp::ready;",
+        )),
+        gap("macro in another file", pick_lib("")),
+        gap("macro in the test module", test_macro_lib),
+        gap("gated re-export facade alias", cfg_if_tail(FACADE, API_IMPORT)),
+    })
+}
+
+/// #15037: the same gated shapes read `propagation_unknown` in Instant and Ready.
+#[test]
+fn macro_emitted_cfg_gates_read_propagation_unknown_in_every_mode() -> Result<(), String> {
+    let files = vec![
+        ("src/lib.rs", lib_with(CFG_IF_USE, GLOB, TailPath::Constant)),
+        ("src/real.rs", TailPath::Constant.owner()),
+        ("src/fake.rs", TailPath::Constant.stub()),
+    ];
+    let patch = TailPath::Constant.patch("src/real.rs");
+    for mode in [Mode::Instant, Mode::Draft, Mode::Ready] {
+        let (class, finding) =
+            class_at_mode(TailPath::Constant, &files, &patch, "src/real.rs", 2, &mode)?;
+        if class != PU || finding.ripr.propagate.state == StageState::Yes {
+            return Err(format!("{mode:?}: {class:?} {:?}", finding.ripr.propagate));
+        }
+    }
+    Ok(())
+}
+
+/// #15037: Instant mode reads cfg gates in unindexed sibling wiring modules.
+#[test]
+fn instant_mode_reads_cfg_gates_in_unindexed_sibling_modules() -> Result<(), String> {
+    let path = TailPath::Constant;
+    let lib = format!(
+        "mod real;\nmod fake;\nmod wiring;\n{}",
+        tests_module("use crate::wiring::ready;", &path.pin())
+    );
+    let wiring = "#[cfg(not(test))]\npub use crate::real::ready;\n#[cfg(test)]\npub use crate::fake::stub as ready;\n";
+    let files = [
+        ("src/lib.rs", lib),
+        ("src/wiring.rs", wiring.into()),
+        ("src/real.rs", path.owner()),
+        ("src/fake.rs", path.stub()),
+    ];
+    let patch = path.patch("src/real.rs");
+    let (class, finding) = class_at_mode(path, &files, &patch, "src/real.rs", 2, &Mode::Instant)?;
+    if class != PU || finding.ripr.propagate.state == StageState::Yes {
+        return Err(format!("instant: {class:?} {:?}", finding.ripr.propagate));
+    }
+    let (control, control_finding) =
+        class_at_mode(path, &files, &patch, "src/real.rs", 2, &Mode::Ready)?;
+    if control != PU || control_finding.ripr.propagate.state == StageState::Yes {
+        return Err(format!(
+            "ready control: {control:?} {:?}",
+            control_finding.ripr.propagate
+        ));
+    }
+    Ok(())
+}
+
+/// Controls beside #15037 gaps keep their credit (cfg_if without a stand-in twin).
+#[test]
+fn macro_emitted_cfg_gate_controls_keep_credit() -> Result<(), String> {
+    check(rows! {
+        row(
+            "ungated re-export without a stand-in twin",
+            lib("src/real.rs", "mod real;\npub use real::ready;\n", GLOB, none),
+            [W, W],
+        ),
     })
 }

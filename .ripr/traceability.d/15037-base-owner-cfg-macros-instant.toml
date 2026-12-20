@@ -1,0 +1,13 @@
+# Base-owner cfg gates inside macros and omitted Instant files (#15037).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/base_owner_cfg_gates.rs::macro_emitted_cfg_gates_read_propagation_unknown",
+  "crates/ripr/tests/base_owner_cfg_gates.rs::macro_emitted_cfg_gates_read_propagation_unknown_in_every_mode",
+  "crates/ripr/tests/base_owner_cfg_gates.rs::instant_mode_reads_cfg_gates_in_unindexed_sibling_modules",
+  "crates/ripr/tests/base_owner_cfg_gates.rs::macro_emitted_cfg_gate_controls_keep_credit",
+]
+code = [
+  "crates/ripr/src/analysis/diff/base_owner.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+]
