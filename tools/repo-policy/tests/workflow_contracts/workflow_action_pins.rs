@@ -370,10 +370,11 @@ fn source(name: &str) -> Result<String, String> {
 /// cannot see it. These command spellings are the install/select operations
 /// that create such a setup; `rustup which` and env selectors only consume a
 /// toolchain the pinned action already installed.
-const RAW_RUSTUP_SETUP_COMMANDS: [&str; 3] = [
+const RAW_RUSTUP_SETUP_COMMANDS: [&str; 4] = [
     "rustup toolchain install",
     "rustup default",
     "rustup override",
+    "rustup update",
 ];
 
 fn raw_rustup_setup_commands(text: &str) -> Vec<&'static str> {
@@ -584,6 +585,7 @@ fn pin_contract_rejects_raw_rustup_compiler_setup() {
         "          rustup toolchain install 1.100.0 --profile minimal\n",
         "          rustup default 1.100.0\n",
         "          rustup override set 1.100.0\n",
+        "          rustup update 1.100.0\n",
     ] {
         let text = format!("{pinned}      - run: |\n{spelling}");
         assert_eq!(raw_rustup_setup_commands(&text).len(), 1, "{spelling}");
