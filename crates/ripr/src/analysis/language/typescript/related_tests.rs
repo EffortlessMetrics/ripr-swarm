@@ -10410,6 +10410,90 @@ fn declaration_line_declares_identifier(line: &str, identifier: &str) -> bool {
 /// per-body shadow index (#10925) reads it once per line instead of once per
 /// candidate identifier. The offset keeps a declarator's own name from
 /// counting as a use of itself, including a non-first declarator.
+/// Initializer text for one plain `local` on a declaration line, bounded to
+/// that declarator (and for `function local`, through the function body's
+/// closing `}` before any later same-line statement).
+pub(super) fn declaration_line_local_initializer<'a>(
+    line: &'a str,
+    local: &str,
+) -> Option<&'a str> {
+    if let Some(rest) = line.strip_prefix("function ") {
+        let rest = rest.trim_start().strip_prefix(local)?;
+        return function_local_initializer_suffix(rest);
+    }
+    let after = ["const ", "let ", "var "]
+        .into_iter()
+        .find_map(|keyword| line.strip_prefix(keyword))?;
+    let after = &after[..top_level_semicolon(after)];
+    for declarator in split_top_level_declarators(after) {
+        if declarator_plain_name(declarator)? != local {
+            continue;
+        }
+        return initializer_from_plain_declarator(declarator);
+    }
+    None
+}
+
+fn declarator_plain_name(declarator: &str) -> Option<&str> {
+    let masked = super::tests_extract::byte_preserving_code_mask(declarator)?;
+    let is_separator = |ch: char| {
+        ch == ':' || ch == '=' || ch == '(' || ch == '<' || ch == ';' || ch.is_whitespace()
+    };
+    let name_start = masked.find(|ch: char| !is_separator(ch))?;
+    let name_len = masked[name_start..]
+        .find(is_separator)
+        .unwrap_or(masked.len() - name_start);
+    declarator.get(name_start..name_start + name_len)
+}
+
+fn initializer_from_plain_declarator(declarator: &str) -> Option<&str> {
+    let name = declarator_plain_name(declarator)?;
+    let after_name = declarator[name.len()..].trim_start();
+    if let Some(annotated) = after_name.strip_prefix(':') {
+        return initializer_after_type_annotation(annotated);
+    }
+    let rest = after_name.strip_prefix('=')?.trim_start();
+    (!rest.starts_with('=')).then_some(rest)
+}
+
+fn initializer_after_type_annotation(annotated: &str) -> Option<&str> {
+    let bytes = annotated.as_bytes();
+    bytes.iter().enumerate().find_map(|(index, byte)| {
+        let previous = index.checked_sub(1).map(|at| bytes[at]);
+        let next = bytes.get(index + 1).copied();
+        (*byte == b'='
+            && !matches!(next, Some(b'>' | b'='))
+            && !matches!(previous, Some(b'=' | b'!' | b'<' | b'>')))
+        .then(|| annotated[index + 1..].trim_start())
+    })
+}
+
+fn function_local_initializer_suffix(rest: &str) -> Option<&str> {
+    let rest = rest.trim_start();
+    rest.starts_with('(').then_some(())?;
+    let open_brace = rest.find('{')?;
+    let close = matching_close_brace(rest, open_brace)?;
+    rest.get(..=close)
+}
+
+fn matching_close_brace(text: &str, open: usize) -> Option<usize> {
+    let masked = super::tests_extract::byte_preserving_code_mask(text)?;
+    let mut depth = 0usize;
+    for (offset, ch) in masked[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + offset);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 pub(super) fn declaration_line_declarators(line: &str) -> Vec<(&str, usize)> {
     // #7507: every PLAIN declarator of the list counts, not just the first:
     // `const x = 1, cost = (a) => 140` rebinds `cost` exactly like a

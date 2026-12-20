@@ -10362,11 +10362,14 @@ pub(crate) fn strongest_family_matching_oracle(
                 (Some(payload), _)
                     if matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
                         && (!error_payload_credits(payload, error_facts)
-                            || !payload_call_may_reach_owner(
-                                &candidate.test.body_text,
-                                assertion.observed_expression.as_deref(),
-                                owner_name,
-                                &owner_aliases,
+                            || matches!(
+                                super::error_payload_guard::payload_call_reach_owner(
+                                    &candidate.test.body_text,
+                                    assertion.observed_expression.as_deref(),
+                                    owner_name,
+                                    &owner_aliases,
+                                ),
+                                super::error_payload_guard::PayloadCallReach::ConfirmedMiss
                             )) =>
                 {
                     (OracleKind::BroadError, OracleStrength::Weak)
@@ -10509,11 +10512,14 @@ fn project_error_payload_guard_rows(
         };
         if matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
             && (!error_payload_credits(payload, error_facts)
-                || !payload_call_may_reach_owner(
-                    &candidate.test.body_text,
-                    assertion.observed_expression.as_deref(),
-                    &owner.name,
-                    &owner_aliases,
+                || matches!(
+                    super::error_payload_guard::payload_call_reach_owner(
+                        &candidate.test.body_text,
+                        assertion.observed_expression.as_deref(),
+                        &owner.name,
+                        &owner_aliases,
+                    ),
+                    super::error_payload_guard::PayloadCallReach::ConfirmedMiss
                 ))
         {
             row.oracle_kind = OracleKind::BroadError;

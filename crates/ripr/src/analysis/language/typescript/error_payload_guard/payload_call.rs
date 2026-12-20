@@ -10,8 +10,21 @@
 //! (or rejected promise) must name it too; otherwise the payload reads
 //! `broad_error` / weak for this change.
 
-use super::super::related_tests::{BodyWalkEvent, declaration_line_declarators, walk_body_lexical};
+use super::super::related_tests::{
+    BodyWalkEvent, declaration_line_declarators, declaration_line_local_initializer,
+    declaration_scope_binds, scan_body_lexical_facts, walk_body_lexical,
+};
 use super::*;
+
+/// Whether an error-payload assertion may observe the edited owner's throw.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PayloadCallReach {
+    Reaches,
+    /// The payload's callback was read and does not call the edited owner.
+    ConfirmedMiss,
+    /// The callback or its binding could not be read (multiline, duplicate, …).
+    Unresolved,
+}
 
 /// Whether an error-payload assertion whose actual argument is `observed`
 /// may observe `owner_name`'s thrown error in a test whose body is
@@ -29,21 +42,21 @@ use super::*;
 /// calls that forward its rejection. A string-literal member key
 /// (`lib['parse']`) names the owner too. Anything else, including an
 /// unread `observed`, is `false`.
-pub(crate) fn payload_call_may_reach_owner(
+pub(crate) fn payload_call_reach_owner(
     test_body: &str,
     observed: Option<&str>,
     owner_name: &str,
     owner_aliases: &[&str],
-) -> bool {
+) -> PayloadCallReach {
     let body = ts_mask_literals_and_comments(test_body);
     if !names_word(&body, owner_name) {
-        return true;
+        return PayloadCallReach::Reaches;
     }
     let Some(raw_observed) = observed else {
-        return false;
+        return PayloadCallReach::Unresolved;
     };
     if names_bracket_key(raw_observed, owner_name) {
-        return true;
+        return PayloadCallReach::Reaches;
     }
     // An import alias is a local binding, so only a bare occurrence names
     // it: `other.parseHeader(...)` reads another object's member.
@@ -55,10 +68,29 @@ pub(crate) fn payload_call_may_reach_owner(
     };
     let observed = ts_mask_literals_and_comments(raw_observed);
     if names_owner(&observed) {
-        return true;
+        return PayloadCallReach::Reaches;
     }
     let local = strip_rejection_forwarding(observed.trim());
-    is_plain_identifier(local) && binding_line(&body, local).is_some_and(names_owner)
+    if is_plain_identifier(local) {
+        return match local_binding_initializer(test_body, local) {
+            Some(initializer) if names_owner(initializer) => PayloadCallReach::Reaches,
+            Some(_) => PayloadCallReach::ConfirmedMiss,
+            None => PayloadCallReach::Unresolved,
+        };
+    }
+    PayloadCallReach::ConfirmedMiss
+}
+
+pub(crate) fn payload_call_may_reach_owner(
+    test_body: &str,
+    observed: Option<&str>,
+    owner_name: &str,
+    owner_aliases: &[&str],
+) -> bool {
+    matches!(
+        payload_call_reach_owner(test_body, observed, owner_name, owner_aliases),
+        PayloadCallReach::Reaches
+    )
 }
 
 /// `observed` without trailing calls that settle with the receiver's
@@ -155,57 +187,70 @@ fn is_plain_identifier(text: &str) -> bool {
             .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
-/// The text after `=` of the one statement-position `const` / `let` / `var`
-/// line that binds `local` in `body`, or the one `function local(` line.
-/// `None` when there is no such binding or more than one. Uses the same
-/// statement-position declaration walk as related-test shadowing, so a
-/// binding on the callback's opening line (`() => { const bad = ...`) is
-/// read too (#19535).
-fn binding_line<'a>(body: &'a str, local: &str) -> Option<&'a str> {
-    let mut found = None;
-    walk_body_lexical(body, |event| {
-        let BodyWalkEvent::DeclarationLine { line, .. } = event else {
-            return;
-        };
-        let Some(initializer) = binding_initializer_on_declaration_line(line, local) else {
-            return;
-        };
-        if found.is_some() {
-            found = Some(None);
-            return;
-        }
-        found = Some(Some(initializer));
-    });
-    match found {
-        Some(Some(initializer)) => Some(initializer),
-        _ => None,
-    }
+struct LocalBinding<'a> {
+    scope: Option<usize>,
+    initializer: Option<&'a str>,
 }
 
-/// Initializer text for `local` on one declaration line.
-fn binding_initializer_on_declaration_line<'a>(line: &'a str, local: &str) -> Option<&'a str> {
-    if let Some(rest) = line.strip_prefix("function ") {
-        let rest = rest.trim_start().strip_prefix(local)?;
-        return rest.trim_start().starts_with('(').then_some(rest);
-    }
-    if !declaration_line_declarators(line)
-        .iter()
-        .any(|(name, _)| *name == local)
-    {
+/// The initializer for `local` at the assertion's bare reference sites, using
+/// the same scope rules as the #4117 shadow walk (#19535).
+fn local_binding_initializer<'a>(body: &'a str, local: &str) -> Option<&'a str> {
+    let bindings = local_bindings(body, local);
+    let scan = scan_body_lexical_facts(body, local);
+    if bindings.is_empty() || scan.uses.is_empty() {
         return None;
     }
-    if let Some(rest) = ["const ", "let ", "var "]
-        .iter()
-        .find_map(|keyword| line.strip_prefix(keyword))
-    {
-        let rest = rest.trim_start().strip_prefix(local)?.trim_start();
-        if let Some(annotated) = rest.strip_prefix(':') {
-            return initializer_after_annotation(annotated);
+    let mut resolved: Option<&str> = None;
+    for use_offset in &scan.uses {
+        let mut applicable = bindings
+            .iter()
+            .filter(|binding| {
+                let scope = binding.scope.map(|index| scan.scopes[index]);
+                declaration_scope_binds(scope, *use_offset)
+            })
+            .collect::<Vec<_>>();
+        if applicable.is_empty() {
+            return None;
         }
-        let rest = rest.strip_prefix('=')?;
-        return (!rest.starts_with('=')).then_some(rest);
+        applicable.sort_by_key(|binding| binding.scope.map(|index| scan.scopes[index].0));
+        let binding = applicable.last()?;
+        if applicable
+            .iter()
+            .filter(|candidate| candidate.scope == binding.scope)
+            .count()
+            > 1
+        {
+            return None;
+        }
+        let initializer = binding.initializer?;
+        if let Some(previous) = resolved
+            && previous != initializer
+        {
+            return None;
+        }
+        resolved = Some(initializer);
     }
-    None
+    resolved
+}
+
+fn local_bindings<'a>(body: &'a str, local: &str) -> Vec<LocalBinding<'a>> {
+    let mut bindings = Vec::new();
+    walk_body_lexical(body, |event| {
+        let BodyWalkEvent::DeclarationLine { line, scope, .. } = event else {
+            return;
+        };
+        if !declaration_line_declarators(line)
+            .iter()
+            .any(|(name, _)| *name == local)
+        {
+            return;
+        }
+        bindings.push(LocalBinding {
+            scope,
+            initializer: declaration_line_local_initializer(line, local),
+        });
+    });
+    bindings
 }
 
 /// Whether `observed` selects `word` through a string-literal member key
@@ -224,21 +269,6 @@ fn names_bracket_key(observed: &str, word: &str) -> bool {
                     .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']'))
             })
         })
-}
-
-/// The initializer after a type annotation (`bad: () => void = () => ...`):
-/// the text after the first assignment `=` of `annotated`, skipping `=>`,
-/// `==` and comparison operators. `None` when there is none.
-fn initializer_after_annotation(annotated: &str) -> Option<&str> {
-    let bytes = annotated.as_bytes();
-    bytes.iter().enumerate().find_map(|(index, byte)| {
-        let previous = index.checked_sub(1).map(|at| bytes[at]);
-        let next = bytes.get(index + 1).copied();
-        (*byte == b'='
-            && !matches!(next, Some(b'>' | b'='))
-            && !matches!(previous, Some(b'=' | b'!' | b'<' | b'>')))
-        .then(|| &annotated[index + 1..])
-    })
 }
 
 #[cfg(test)]

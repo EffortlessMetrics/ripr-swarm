@@ -1017,3 +1017,87 @@ fn a_class_only_change_needs_the_same_other_tokens_and_built_in_classes() {
     // A pure addition has no old side.
     assert!(!ErrorChangeFacts::read(None, r#"throw new TypeError("x");"#).builtin_class_only);
 }
+
+#[test]
+fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
+    use super::super::{
+        OracleConfidence, OracleKind, OracleStrength, TypeScriptAssertion, TypeScriptErrorPayload,
+        TypeScriptErrorPayloadKind, TypeScriptTest, admission::TypeScriptAssertionAdmission,
+    };
+    use std::path::PathBuf;
+
+    let throws_local = |body: &str| TypeScriptTest {
+        name: "errors".into(),
+        local_name: "errors".into(),
+        describe_names: Vec::new(),
+        file: PathBuf::from("test/index.test.js"),
+        line: 4,
+        body_text: body.into(),
+        assertion_admission: TypeScriptAssertionAdmission::Recognized,
+        assertions: vec![TypeScriptAssertion {
+            matcher: "throws".into(),
+            argument_count: 2,
+            line: 5,
+            oracle_kind: OracleKind::ExactErrorVariant,
+            oracle_strength: OracleStrength::Strong,
+            mock_payload: None,
+            error_payload: Some(TypeScriptErrorPayload {
+                expected: "{ message: 'x' }".into(),
+                kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
+            }),
+            observed_start: None,
+            observed_expression: Some("bad".into()),
+            expected_value_or_variant: Some("{ message: 'x' }".into()),
+            has_dynamic_matcher_arg: false,
+            dynamic_expected_text: None,
+            oracle_confidence: OracleConfidence::High,
+            rendered_call: None,
+            loose_number_expected: false,
+            loose_literal_pin: false,
+            expected_object_const: None,
+            compares_reference_identity: false,
+        }],
+        reach_body_text: None,
+        type_only_import_locals: Default::default(),
+        mocks_in_file: Default::default(),
+        unstable_member_roots_in_file: Default::default(),
+        stable_static_class_imports: Default::default(),
+        scope_bindings: Default::default(),
+        identity_helpers_in_file: Default::default(),
+        default_member_only_locals_in_file: Default::default(),
+        barrel_namespace_members_in_file: Default::default(),
+        barrel_reached_modules_in_file: Default::default(),
+        written_locals_in_file: Default::default(),
+        member_replacements_in_file: Default::default(),
+        function_replacements_in_file: Default::default(),
+        require_rebound_in_file: false,
+        testing_module_receivers: Vec::new(),
+        dynamic_load_specifiers_in_file: Default::default(),
+        mock_factories_in_file: Default::default(),
+        mock_spread_sources_in_file: Default::default(),
+        conditional_registration: None,
+        factory_call_line: None,
+        setup_hook_bodies: Vec::new(),
+        imports_in_file: Default::default(),
+    };
+
+    assert!(!test_error_payload_callback_mismatch_owner(
+        &throws_local(concat!(
+            "parse('a')\n",
+            "const bad = () =>\n",
+            "  parse('')\n",
+            "assert.throws(bad, { message: 'x' })"
+        )),
+        "parse",
+        &[],
+    ));
+    assert!(test_error_payload_callback_mismatch_owner(
+        &throws_local(concat!(
+            "parse('a')\n",
+            "const bad = () => parseStrict('')\n",
+            "assert.throws(bad, { message: 'x' })"
+        )),
+        "parse",
+        &[],
+    ));
+}

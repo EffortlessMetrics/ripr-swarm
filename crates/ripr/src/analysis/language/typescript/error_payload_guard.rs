@@ -18,7 +18,9 @@ use super::*;
 
 mod payload_call;
 
-pub(crate) use payload_call::payload_call_may_reach_owner;
+pub(crate) use payload_call::{
+    PayloadCallReach, payload_call_may_reach_owner, payload_call_reach_owner,
+};
 
 /// One lexical token of a changed line, as far as rule 4 needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1437,11 +1439,14 @@ pub(crate) fn test_error_payload_callback_mismatch_owner(
     test.assertions.iter().any(|assertion| {
         assertion.error_payload.is_some()
             && assertion.observed_expression.is_some()
-            && !payload_call_may_reach_owner(
-                &test.body_text,
-                assertion.observed_expression.as_deref(),
-                owner_name,
-                owner_aliases,
+            && matches!(
+                payload_call_reach_owner(
+                    &test.body_text,
+                    assertion.observed_expression.as_deref(),
+                    owner_name,
+                    owner_aliases,
+                ),
+                PayloadCallReach::ConfirmedMiss
             )
     })
 }

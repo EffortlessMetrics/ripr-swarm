@@ -1,4 +1,4 @@
-use super::*;
+use super::{PayloadCallReach::*, *};
 
 fn test_with_body(body: &str) -> String {
     body.to_string()
@@ -239,4 +239,53 @@ fn a_rejection_forwarding_chain_keeps_the_bound_owner_call() {
         "parse",
         &[]
     ));
+}
+
+#[test]
+fn a_same_line_trailing_statement_does_not_pollute_the_local_initializer() {
+    let reaches =
+        |body: &str| payload_call_reach_owner(&test_with_body(body), Some("bad"), "parse", &[]);
+    assert!(matches!(
+        reaches(
+            "parse('a/b')\ntest('errors', () => { const bad = () => parseStrict(''); assert.throws(() => parse('')); assert.throws(bad, { message: 'empty' }); });"
+        ),
+        ConfirmedMiss
+    ));
+    assert!(matches!(
+        reaches(
+            "parse('a/b')\ntest('errors', () => { const bad = () => parse(''); assert.throws(() => parseStrict('')); assert.throws(bad, { message: 'empty' }); });"
+        ),
+        Reaches
+    ));
+}
+
+#[test]
+fn a_nested_binding_does_not_shadow_an_outer_local_used_outside_the_block() {
+    let reaches =
+        |body: &str| payload_call_reach_owner(&test_with_body(body), Some("bad"), "parse", &[]);
+    assert!(matches!(
+        reaches(
+            "parse('a/b')\nconst bad = () => parse('')\n{ const bad = () => parseStrict('') }\nassert.throws(bad, { message: 'x' })"
+        ),
+        Reaches
+    ));
+    assert!(matches!(
+        reaches(
+            "parse('a/b')\nconst bad = () => parseStrict('')\n{ const bad = () => parse('') }\nassert.throws(bad, { message: 'x' })"
+        ),
+        ConfirmedMiss
+    ));
+}
+
+#[test]
+fn a_multiline_local_initializer_is_unresolved_not_a_confirmed_miss() {
+    let reach = payload_call_reach_owner(
+        &test_with_body(
+            "parse('a/b')\nconst bad = () =>\n  parse('')\nassert.throws(bad, { message: 'x' })",
+        ),
+        Some("bad"),
+        "parse",
+        &[],
+    );
+    assert!(matches!(reach, Unresolved));
 }
