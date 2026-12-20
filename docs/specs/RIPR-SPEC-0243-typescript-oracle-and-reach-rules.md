@@ -2219,13 +2219,25 @@ StaticUnknown families always pass it.
   one of the root's methods, the root handed to other code, the root's name
   anywhere in literal text or a comment (a module specifier such as
   `node:console` reaches it under another name), a backslash escape in code,
-  an indirect route (`eval`, `Function`, `constructor`, `prototype`,
+  a word of indirect access (`eval`, `Function`, `constructor`, `prototype`,
   `__proto__`, `this`, `Reflect`, `Proxy`, `globalThis`, `window`, `global`,
   `self`, `document`, `top`, `parent`, `frames`, `require`, `module`,
-  `setTimeout`, `setInterval`, `stubGlobal`, a dynamic `import(..)` or
-  `import.meta`, and `process` anywhere but as a called name or in a static
-  import), a local declaration named like a spy framework (`vi`, `jest`,
-  `sinon`, `mock`, `spyOn`), or non-ASCII literal text keeps the reading. So
+  `setTimeout`, `setInterval`, `stubGlobal`, `defineProperty`,
+  `getPrototypeOf` and their siblings, `importActual`, `requireActual`,
+  `createRequire`, `extend`, `toSatisfy`), a dynamic `import(..)` or
+  `import.meta`, a local declaration named like a spy framework (`vi`,
+  `jest`, `sinon`, `mock`, `spyOn`), or non-ASCII literal text keeps the
+  reading. The parsed file must also pass a name allow-list: every identifier
+  it reads is bound in an enclosing scope of the file (an import that is not
+  type-only, a declaration, a parameter) or is a test-runner or value global
+  (`describe`, `it`, `test`, `expect`, `assert`, `vi`, `jest`, `sinon`,
+  `mock`, the hook names, `console`, `undefined`, `NaN`, `Infinity`, `Math`,
+  `JSON`, `Number`, `String`, `Boolean`, `Array`, `Error`, `Promise`); every
+  module it loads is a relative path or `vitest`, `@jest/globals`, `sinon`,
+  `chai`, `node:test` or an assert module; and it holds no `this`, `super`,
+  `with`, ambient `declare`, namespace, re-export, `import =`, computed
+  property key, or member access whose key is not a number literal. A name
+  the file does not bind could be the global object under another name. So
   does an observed local that leaves the assertions: each of its mentions in
   the file must be its one `const` declaration or a read inside an `expect`
   or `assert` call. The same holds for a test file

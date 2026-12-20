@@ -452,6 +452,9 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
             "process(2);",
             "expect(warn.mock.calls.length).toBe(1);",
             "});",
+            // Bound here so each row below is refused for its own reason.
+            "function fwd() {} function forward() {} function keep(x: unknown) {}",
+            "function rewire(x: unknown) {} const target: any = {};",
             "beforeEach(() => {",
             hook,
         ]
@@ -476,7 +479,15 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "cons\\u006fle.log = fwd;",
         "import cc from 'node:console'; cc.log = fwd;",
         "(() => {}).constructor('return this')().log = fwd;",
-        "process.stdout.write = fwd;",
+        "stdout.write = fwd;",
+        // Names the file does not bind, and keys known only at run time,
+        // can reach the receiver through the global object.
+        "gg.log = fwd;",
+        "{ const gg = 1; } gg.log = fwd;",
+        "Object.keys(target);",
+        "target['lo' + 'g'] = fwd;",
+        "const { ['log']: picked } = target;",
+        "import('node:vm').then(keep);",
         "// console.log = console.warn",
     ] {
         assert_eq!(
@@ -511,6 +522,8 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "vi.spyOn(console, 'error');",
         "vi.spyOn(console, 'log').mockRestore();",
         "vi.spyOn(console, 'log').mockReturnValue(undefined);",
+        "keep(target.log); fwd();",
+        "const first = [1, 2][0]; keep(first);",
     ] {
         assert_eq!(
             class("", "console.log('x');", "", &with_hook(hook))?,

@@ -1366,6 +1366,25 @@ const INDIRECT_ACCESS_WORDS: &[&str] = &[
     "this",
     "require",
     "module",
+    "defineProperty",
+    "defineProperties",
+    "getPrototypeOf",
+    "setPrototypeOf",
+    "getOwnPropertyDescriptor",
+    "getOwnPropertyDescriptors",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "prepareStackTrace",
+    "createRequire",
+    "importActual",
+    "importMock",
+    "requireActual",
+    "requireMock",
+    "extend",
+    "toSatisfy",
+    "satisfy",
     "document",
     "top",
     "parent",
@@ -1469,19 +1488,6 @@ pub(super) fn receiver_is_only_spied_in_test_file(
     }) {
         return false;
     }
-    // Node's `process` reaches builtin modules and the output streams. A
-    // test file may name it only as a call (an owner function of that
-    // name) or in a static import.
-    if masked.match_indices("process").any(|(at, word)| {
-        let before = masked.get(..at).unwrap_or_default();
-        let after = masked.get(at + word.len()..).unwrap_or_default();
-        let line = before.rsplit('\n').next().unwrap_or_default().trim_start();
-        !(before.ends_with(ident_char) || after.starts_with(ident_char))
-            && (before.trim_end().ends_with('.')
-                || !(after.trim_start().starts_with('(') || line.starts_with("import ")))
-    }) {
-        return false;
-    }
     if !own_spy_stays_in_assertions(&masked, own_local) {
         return false;
     }
@@ -1554,10 +1560,7 @@ pub(super) fn receiver_is_only_spied_in_test_file(
             continue;
         }
         // Any other spy is a whole expression statement.
-        if !(before_factory.is_empty()
-            || before_factory.ends_with([';', '{', '}'])
-            || before_factory.ends_with("=>"))
-        {
+        if !(before_factory.is_empty() || before_factory.ends_with([';', '{', '}'])) {
             return false;
         }
         let tail = after.get(close + 1..).unwrap_or_default();

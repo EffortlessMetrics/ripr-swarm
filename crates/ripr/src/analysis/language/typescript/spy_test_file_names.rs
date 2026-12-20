@@ -1,0 +1,307 @@
+//! Which names a test file may use before a spy on one method is read as
+//! blind to a sibling method (#18782, RIPR-SPEC-0243 "Spied method").
+//!
+//! The textual scan in [`super::effect_target`] accounts for every spelling
+//! of the spied receiver. This gate closes the routes that never spell it:
+//! a value reached through the global object, a builtin module, `this`, or a
+//! key computed at run time. It is an allow-list: every identifier the file
+//! reads must be bound in an enclosing scope of the file or be one of a few
+//! test-runner and value globals, and every module it loads must be a
+//! relative path or a known test framework.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use oxc_ast::ast::{
+    AssignmentTargetPropertyProperty, BindingIdentifier, BindingProperty, Class,
+    ComputedMemberExpression, ExportAllDeclaration, ExportNamedDeclaration, Expression, Function,
+    IdentifierReference, ImportDeclaration, ImportDeclarationSpecifier, ImportExpression,
+    MetaProperty, ObjectProperty, Super, TSClassImplements, TSEnumDeclaration,
+    TSImportEqualsDeclaration, TSInterfaceDeclaration, TSModuleDeclaration, TSType,
+    TSTypeAliasDeclaration, TSTypeAnnotation, TSTypeParameterDeclaration,
+    TSTypeParameterInstantiation, ThisExpression, VariableDeclaration, WithStatement,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::scope::{ScopeFlags, ScopeId};
+
+/// Globals a test file may read without binding them.
+const KNOWN_GLOBALS: &[&str] = &[
+    "describe",
+    "it",
+    "test",
+    "suite",
+    "expect",
+    "assert",
+    "vi",
+    "jest",
+    "sinon",
+    "mock",
+    "beforeEach",
+    "afterEach",
+    "beforeAll",
+    "afterAll",
+    "before",
+    "after",
+    "console",
+    "undefined",
+    "NaN",
+    "Infinity",
+    "Math",
+    "JSON",
+    "Number",
+    "String",
+    "Boolean",
+    "Array",
+    "Error",
+    "Promise",
+];
+
+/// Packages a test file may load besides relative paths.
+const KNOWN_PACKAGES: &[&str] = &[
+    "vitest",
+    "@jest/globals",
+    "sinon",
+    "node:test",
+    "node:assert",
+    "node:assert/strict",
+    "assert",
+    "chai",
+];
+
+/// `true` when every name `source` reads is bound in the file or is a known
+/// global, every module it loads is relative or a known framework, and it
+/// holds no `this`, `super`, `with`, dynamic import, `import.meta`, ambient
+/// declaration, namespace, or member access with a run-time key. A file that
+/// does not parse is not known.
+pub(super) fn test_file_names_are_known(source: &str, file: &Path) -> bool {
+    let allocator = oxc_allocator::Allocator::default();
+    let ret = oxc_parser::Parser::new(&allocator, source, super::source_type_for(file)).parse();
+    if ret.panicked || !ret.errors.is_empty() {
+        return false;
+    }
+    let mut names = Names::default();
+    names.visit_program(&ret.program);
+    !names.refused
+        && names.scopes.is_empty()
+        && names
+            .free
+            .iter()
+            .all(|name| KNOWN_GLOBALS.contains(&name.as_str()))
+}
+
+#[derive(Default)]
+struct Scope {
+    bound: BTreeSet<String>,
+    read: Vec<String>,
+}
+
+#[derive(Default)]
+struct Names {
+    scopes: Vec<Scope>,
+    free: BTreeSet<String>,
+    refused: bool,
+}
+
+impl Names {
+    fn bind(&mut self, name: &str) {
+        match self.scopes.last_mut() {
+            Some(scope) => {
+                scope.bound.insert(name.to_string());
+            }
+            None => self.refused = true,
+        }
+    }
+
+    fn close_scope(&mut self) {
+        let Some(scope) = self.scopes.pop() else {
+            self.refused = true;
+            return;
+        };
+        let unresolved = scope
+            .read
+            .into_iter()
+            .filter(|name| !scope.bound.contains(name));
+        match self.scopes.last_mut() {
+            Some(parent) => parent.read.extend(unresolved),
+            None => self.free.extend(unresolved),
+        }
+    }
+
+    fn check_module(&mut self, source: &str) {
+        let relative = source.starts_with("./") || source.starts_with("../");
+        if !(relative || KNOWN_PACKAGES.contains(&source)) {
+            self.refused = true;
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Names {
+    fn enter_scope(&mut self, _flags: ScopeFlags, _scope_id: &std::cell::Cell<Option<ScopeId>>) {
+        self.scopes.push(Scope::default());
+    }
+
+    fn leave_scope(&mut self) {
+        self.close_scope();
+    }
+
+    fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
+        self.bind(it.name.as_str());
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        match self.scopes.last_mut() {
+            Some(scope) => scope.read.push(it.name.to_string()),
+            None => self.refused = true,
+        }
+    }
+
+    fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
+        if it.declare {
+            self.refused = true;
+        }
+        // The walk binds the name inside the function's own scope; a
+        // declaration also binds it in the scope that holds it.
+        if it.is_declaration()
+            && let Some(id) = &it.id
+        {
+            self.bind(id.name.as_str());
+        }
+        walk::walk_function(self, it, flags);
+    }
+
+    fn visit_class(&mut self, it: &Class<'a>) {
+        if it.declare {
+            self.refused = true;
+        }
+        // The walk binds the name before it opens the class scope; a class
+        // expression's name is visible only inside the class.
+        if it.is_expression() {
+            self.scopes.push(Scope::default());
+            walk::walk_class(self, it);
+            self.close_scope();
+        } else {
+            walk::walk_class(self, it);
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
+        if it.declare {
+            self.refused = true;
+        }
+        walk::walk_variable_declaration(self, it);
+    }
+
+    fn visit_ts_enum_declaration(&mut self, it: &TSEnumDeclaration<'a>) {
+        if it.declare {
+            self.refused = true;
+        }
+        walk::walk_ts_enum_declaration(self, it);
+    }
+
+    fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
+        self.check_module(it.source.value.as_str());
+        if it.phase.is_some() {
+            self.refused = true;
+        }
+        // A type-only import binds no value: the name would still read a
+        // global at run time.
+        if it.import_kind.is_type() {
+            return;
+        }
+        for specifier in it.specifiers.iter().flatten() {
+            match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(named)
+                    if named.import_kind.is_type() => {}
+                ImportDeclarationSpecifier::ImportSpecifier(named) => {
+                    self.bind(named.local.name.as_str());
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(default) => {
+                    self.bind(default.local.name.as_str());
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(namespace) => {
+                    self.bind(namespace.local.name.as_str());
+                }
+            }
+        }
+    }
+
+    fn visit_export_named_declaration(&mut self, it: &ExportNamedDeclaration<'a>) {
+        if it.source.is_some() {
+            self.refused = true;
+            return;
+        }
+        walk::walk_export_named_declaration(self, it);
+    }
+
+    fn visit_export_all_declaration(&mut self, _it: &ExportAllDeclaration<'a>) {
+        self.refused = true;
+    }
+
+    fn visit_ts_import_equals_declaration(&mut self, _it: &TSImportEqualsDeclaration<'a>) {
+        self.refused = true;
+    }
+
+    fn visit_ts_module_declaration(&mut self, _it: &TSModuleDeclaration<'a>) {
+        self.refused = true;
+    }
+
+    fn visit_this_expression(&mut self, _it: &ThisExpression) {
+        self.refused = true;
+    }
+
+    fn visit_super(&mut self, _it: &Super) {
+        self.refused = true;
+    }
+
+    fn visit_meta_property(&mut self, _it: &MetaProperty<'a>) {
+        self.refused = true;
+    }
+
+    fn visit_import_expression(&mut self, _it: &ImportExpression<'a>) {
+        self.refused = true;
+    }
+
+    fn visit_with_statement(&mut self, _it: &WithStatement<'a>) {
+        self.refused = true;
+    }
+
+    fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
+        if !matches!(it.expression, Expression::NumericLiteral(_)) {
+            self.refused = true;
+        }
+        walk::walk_computed_member_expression(self, it);
+    }
+
+    fn visit_binding_property(&mut self, it: &BindingProperty<'a>) {
+        if it.computed {
+            self.refused = true;
+        }
+        walk::walk_binding_property(self, it);
+    }
+
+    fn visit_assignment_target_property_property(
+        &mut self,
+        it: &AssignmentTargetPropertyProperty<'a>,
+    ) {
+        if it.computed {
+            self.refused = true;
+        }
+        walk::walk_assignment_target_property_property(self, it);
+    }
+
+    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+        if it.computed {
+            self.refused = true;
+        }
+        walk::walk_object_property(self, it);
+    }
+
+    // Types name nothing at run time.
+    fn visit_ts_type(&mut self, _it: &TSType<'a>) {}
+    fn visit_ts_type_annotation(&mut self, _it: &TSTypeAnnotation<'a>) {}
+    fn visit_ts_type_parameter_instantiation(&mut self, _it: &TSTypeParameterInstantiation<'a>) {}
+    fn visit_ts_type_parameter_declaration(&mut self, _it: &TSTypeParameterDeclaration<'a>) {}
+    fn visit_ts_type_alias_declaration(&mut self, _it: &TSTypeAliasDeclaration<'a>) {}
+    fn visit_ts_interface_declaration(&mut self, _it: &TSInterfaceDeclaration<'a>) {}
+    fn visit_ts_class_implements(&mut self, _it: &TSClassImplements<'a>) {}
+}
