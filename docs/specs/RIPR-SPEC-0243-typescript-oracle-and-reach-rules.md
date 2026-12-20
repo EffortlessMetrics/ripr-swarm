@@ -2262,27 +2262,30 @@ StaticUnknown families always pass it.
   method name, is ASCII, holds no flow or loop word (`throw`, `await`,
   `yield`, `delete`, `break`, `continue`, `for`, `while`, `do`, `of`, `in`,
   `with`), assignment, update, template or generic, non-null or tagged call,
-  keeps each callee and its `(` on one line, and every call on it resolves: a `console.log`, `info`,
+  keeps the callee and its `(` on one line, and is a `console.log`, `info`,
   `debug`, `warn` or `error` call while the spy is on another `console`
-  method and the owner's file uses `console` only as the receiver of direct
-  calls; a value-only global (`String(..)`, `Number(..)` and the like); or a
-  bare callee declared exactly once in the owner's file as a `function` with
-  no parameter default, named there only by that declaration and by calls,
-  whose body, and the bodies of the helpers it calls one level down, meet the
-  same conditions (a `const name =` declaration is the one allowed write). So
-  a helper that may throw, or that writes state later code reads, keeps the
+  method, with arguments that are only literals and plain names, in an owner
+  file that uses `console` only as the receiver of direct calls and spells no
+  stack word (`stack`, `trace`, `captureStackTrace`, `prepareStackTrace`: a
+  deleted line shifts later line numbers). An argument with a member read,
+  an operator, a spread or a nested call can throw on the test's input, and
+  so can a helper or a global conversion (`BigInt('x')`), so each keeps the
   reading. A computed or call-result callee, a `new`, a method on any other
   receiver (including `this` and `super`), any other `console` method
   (`trace`, `assert`, `table` and the timers write through `error`, `warn` or
-  `log`), an imported, shadowed or twice-declared callee, an unreadable file,
+  `log`), any bare callee, an unreadable file,
   an assertion that combines two records, a spy declared outside the test
   body (a hook or module scope), and a spy whose target is not one literal
-  method keep the reading above, as does a helper that calls itself. A
+  method keep the reading above. A
   chain after the factory call (`.mockImplementation(..)`) does not change
-  the target. Helper bodies are read from the changed file as it now is.
-  Getters, `toString` conversions, proxies
-  and member reads that throw while arguments are evaluated are outside the
-  static model, and so is a file other than the owner's and the test's (a
+  the target. The assertion reads the spy itself or its call record
+  (`mock`, `calls`, `callCount`, `called`, `notCalled`, `calledOnce`,
+  `calledTwice`, `calledThrice`, `args`); a test file that spells an order
+  or stack member (`invocationCallOrder`, `callId`, `calledBefore`, `stack`
+  and the like) keeps the reading, because a silenced sibling spy shares
+  that counter. Getters, `toString` conversions and proxies on a plain-name
+  argument are outside the static model, and so is a file other than the
+  owner's and the test's (a
   setup file, a module either one imports) that forwards one method of the
   receiver to another. Only
   credit is withdrawn: `expect(warn.mock.calls.length)` after

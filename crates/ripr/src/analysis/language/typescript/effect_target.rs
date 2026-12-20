@@ -1153,139 +1153,46 @@ fn console_is_only_called(source: &str) -> bool {
     true
 }
 
-/// `true` when every `name` in `source` (masked) is directly followed by
-/// `(`: a declaration `function name(` or a call. No parameter, local or
-/// property of that name can shadow or alias the one declaration.
-fn name_is_only_declared_and_called(source: &str, name: &str) -> bool {
-    let mut rest = source;
-    let mut previous = None;
-    let mut declarations = 0usize;
-    while let Some(at) = rest.find(name) {
-        let before = rest
-            .get(..at)
-            .and_then(|head| head.chars().next_back())
-            .or(previous);
-        let after = rest.get(at + name.len()..).unwrap_or_default();
-        previous = name.chars().next_back();
-        rest = after;
-        if before.is_some_and(ident_char) || after.starts_with(ident_char) {
-            continue;
-        }
-        let group = after.trim_start();
-        if before == Some('.') || !group.starts_with('(') {
-            return false;
-        }
-        // A parameter default runs code the body scan never reads.
-        let declares = rest_before_is_function_keyword(source, after, name);
-        if declares {
-            declarations += 1;
-            let params: Vec<char> = group.chars().collect();
-            let Some(close) = matching_close(&params, 0) else {
-                return false;
-            };
-            if params.get(..close).is_some_and(|list| list.contains(&'=')) {
-                return false;
-            }
-        }
-    }
-    // A second `function name` anywhere (even mid-line) may shadow the first.
-    declarations == 1
+/// `true` only when `call` affirmatively cannot run the spied `method`,
+/// change what later code does, or throw: a sibling writer on the spied
+/// `console` itself. A helper or a global callee may throw on the test's
+/// input (`BigInt('x')`), which the test would notice, so it keeps the
+/// reading.
+fn call_cannot_run_spied(call: &Call, source: &str, spied_receiver: &str, method: &str) -> bool {
+    !(call.dynamic || call.is_new)
+        && call.receiver.as_deref().map(str::trim) == Some("console")
+        && spied_receiver == "console"
+        && call.name != method
+        && CONSOLE_WRITERS.contains(&call.name.as_str())
+        && console_is_only_called(source)
 }
 
-/// `true` when the `name` occurrence that ends where `after` begins in
-/// `source` follows the `function` keyword.
-fn rest_before_is_function_keyword(source: &str, after: &str, name: &str) -> bool {
-    source
-        .len()
-        .checked_sub(after.len() + name.len())
-        .and_then(|at| source.get(..at))
-        .map(str::trim_end)
-        .and_then(|head| head.strip_suffix("function"))
-        .is_some_and(|head| !head.ends_with(ident_char))
+/// `true` when the argument list `arguments` (masked) holds only literals
+/// and plain names: evaluating it cannot throw for any input the test
+/// passes. A member read, an operator, a spread or a nested call can
+/// (`s.length` on `undefined`, `s + 1n`).
+fn arguments_cannot_throw(arguments: &str) -> bool {
+    arguments
+        .chars()
+        .all(|ch| ident_char(ch) || ch.is_whitespace() || matches!(ch, ',' | '\'' | '"'))
+        && identifiers(arguments)
+            .iter()
+            .all(|word| !KEYWORDS.contains(word) && !FLOW_WORDS.contains(word))
 }
 
-/// `true` when no occurrence of the global `name` in `source` (masked) follows
-/// a declaring keyword, so the file does not rebind it.
-fn name_is_never_bound(source: &str, name: &str) -> bool {
-    let mut previous = "";
-    for token in identifiers(source) {
-        if token == name
-            && matches!(
-                previous,
-                "function" | "const" | "let" | "var" | "class" | "import" | "as"
-            )
-        {
-            return false;
-        }
-        previous = token;
-    }
-    true
-}
-
-/// `true` only when `call` affirmatively cannot run the spied `method` or
-/// change what later code does.
-fn call_cannot_run_spied(
-    call: &Call,
-    source: &str,
-    spied_receiver: &str,
-    method: &str,
-    visited: &mut BTreeSet<String>,
-    depth: usize,
-) -> bool {
-    if call.dynamic || call.is_new {
-        return false;
-    }
-    match call.receiver.as_deref().map(str::trim) {
-        // A sibling writer on the spied `console` itself.
-        Some("console") => {
-            spied_receiver == "console"
-                && call.name != method
-                && CONSOLE_WRITERS.contains(&call.name.as_str())
-                && console_is_only_called(source)
-        }
-        // Any other receiver may be the spied object, call into it, or
-        // write state later code reads.
-        Some(_) => false,
-        None => {
-            // An imported, shadowed or ambiguous callee may do anything.
-            let bodies = declaration_bodies(source, &call.name);
-            if bodies.is_empty() && GLOBAL_CALLEES.contains(&call.name.as_str()) {
-                return name_is_never_bound(source, &call.name);
-            }
-            let [body] = bodies.as_slice() else {
-                return false;
-            };
-            if !name_is_only_declared_and_called(source, &call.name) {
-                return false;
-            }
-            // A helper met twice recurses; keep the reading.
-            if !visited.insert(call.name.clone()) {
-                return false;
-            }
-            if identifiers(body).contains(&method)
-                || depth + 1 >= MAX_CALLEE_DEPTH
-                || !only_plain_calls(body)
-            {
-                return false;
-            }
-            callees(body).iter().all(|inner| {
-                call_cannot_run_spied(inner, source, spied_receiver, method, visited, depth + 1)
-            })
-        }
-    }
-}
+/// Words in the owner's file that read the call stack: a deleted line shifts
+/// every later line number, which such code can print.
+const STACK_WORDS: &[&str] = &["stack", "trace", "captureStackTrace", "prepareStackTrace"];
 
 /// `true` when the changed statement may move the call record of a spy made
 /// by `spyOn(receiver, 'method')` (#18782). Such a spy records only calls of
 /// that one method.
 ///
 /// `false` only when the changed line is one whole call statement that can
-/// neither call the method nor change what later code does: a `console`
-/// writer other than the spied `console` method, a value-only global, or a
-/// function declared once in the owner's file whose body (a few levels deep)
-/// does not spell the method name, makes only calls that resolve the same
-/// way, and holds no flow word, write or template. Anything else keeps the
-/// reading.
+/// neither call the method, change what later code does, nor throw: a
+/// `console` writer other than the spied `console` method whose arguments
+/// are literals and plain names, in an owner file that never reads a call
+/// stack. Anything else keeps the reading.
 pub(super) fn changed_statement_may_call_spied_method(
     spied_receiver: &str,
     method: &str,
@@ -1313,18 +1220,22 @@ pub(super) fn changed_statement_may_call_spied_method(
     {
         return true;
     }
+    let arguments: String = chars
+        .get(open + 1..chars.len() - 1)
+        .unwrap_or_default()
+        .iter()
+        .collect();
     let masked_source = ts_mask_literals_and_comments(source);
-    let mut visited = BTreeSet::new();
-    !callees(changed).iter().all(|call| {
-        call_cannot_run_spied(
-            call,
-            &masked_source,
-            spied_receiver.trim(),
-            method,
-            &mut visited,
-            0,
-        )
-    })
+    if !arguments_cannot_throw(&arguments)
+        || identifiers(&masked_source)
+            .iter()
+            .any(|word| STACK_WORDS.contains(word))
+    {
+        return true;
+    }
+    !callees(changed)
+        .iter()
+        .all(|call| call_cannot_run_spied(call, &masked_source, spied_receiver.trim(), method))
 }
 
 /// Tails allowed after another in-place spy of the test file: they leave
@@ -1385,6 +1296,19 @@ const INDIRECT_ACCESS_WORDS: &[&str] = &[
     "extend",
     "toSatisfy",
     "satisfy",
+    "invocationCallOrder",
+    "callId",
+    "callOrder",
+    "stack",
+    "calledBefore",
+    "calledAfter",
+    "calledImmediatelyBefore",
+    "calledImmediatelyAfter",
+    "toHaveBeenCalledBefore",
+    "toHaveBeenCalledAfter",
+    "contexts",
+    "instances",
+    "thisValues",
     "document",
     "top",
     "parent",
@@ -1395,6 +1319,21 @@ const INDIRECT_ACCESS_WORDS: &[&str] = &[
 
 /// Framework names a test file must not declare for itself.
 const FRAMEWORK_WORDS: &[&str] = &["vi", "jest", "sinon", "mock", "spyOn"];
+
+/// The members of the own spy an assertion may read: its call record. Other
+/// members order it against sibling spies (`invocationCallOrder`, `callId`)
+/// or hand it on (`call`, `bind`).
+const OWN_SPY_RECORD_MEMBERS: &[&str] = &[
+    "mock",
+    "calls",
+    "callCount",
+    "called",
+    "notCalled",
+    "calledOnce",
+    "calledTwice",
+    "calledThrice",
+    "args",
+];
 
 /// `true` when the test file never hands the assertion's own spy to other
 /// code (#18782): each mention of `own_local` is its one declaration, a read
@@ -1442,8 +1381,7 @@ fn own_spy_stays_in_assertions(masked: &str, own_local: &str) -> bool {
             .chars()
             .take_while(|ch| ident_char(*ch))
             .collect();
-        let reads = after.starts_with(')')
-            || (!member.is_empty() && !["call", "apply", "bind"].contains(&member.as_str()));
+        let reads = after.starts_with(')') || OWN_SPY_RECORD_MEMBERS.contains(&member.as_str());
         if !(in_assertion && reads) {
             return false;
         }

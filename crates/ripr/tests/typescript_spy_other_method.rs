@@ -183,13 +183,44 @@ fn a_spy_on_the_deleted_call_method_still_observes_it() -> Result<(), String> {
 }
 
 #[test]
-fn a_same_file_helper_is_followed_to_the_method_it_calls() -> Result<(), String> {
+fn a_helper_or_a_call_that_can_throw_keeps_the_reading() -> Result<(), String> {
     let test = [WARN_SPY, "process(2);", WARN_COUNT];
+    // A helper may throw on the test's input, which the test would notice.
+    assert_eq!(class("", "note('x');", LOG_HELPER, &test)?, "exposed");
+    // So may a global conversion, or an argument that is more than a
+    // literal or a plain name.
+    for statement in [
+        "BigInt(n);",
+        "String(n);",
+        "console.log(n.length);",
+        "console.log(n + 1);",
+        "console.log(...n);",
+        "console.log(-n);",
+    ] {
+        assert_eq!(class("", statement, "", &test)?, "exposed", "{statement}");
+    }
     assert_eq!(
-        class("", "note('x');", LOG_HELPER, &test)?,
+        class("", "console.log('x', n, 1);", "", &test)?,
         "weakly_exposed"
     );
-    // Control: the helper calls the spied method, directly or one call down.
+    // An owner file that reads a call stack can print a shifted line number.
+    let reads_stack = "function where(): string {\n  return String(new Error().stack);\n}\n";
+    assert_eq!(
+        class("", "console.log('x');", reads_stack, &test)?,
+        "exposed"
+    );
+    // The spy's order against other spies moves when a sibling call goes.
+    for read in [
+        "expect(warn.mock.invocationCallOrder[0]).toBe(2);",
+        "expect(warn.firstCall.callId).toBe(1);",
+    ] {
+        let ordered = [WARN_SPY, "process(2);", read];
+        assert_eq!(
+            class("", "console.log('x');", "", &ordered)?,
+            "exposed",
+            "{read}"
+        );
+    }
     assert_eq!(class("", "note('x');", WARN_HELPER, &test)?, "exposed");
     let nested = "function note(m: string): void {\n  emit(m);\n}\nfunction emit(m: string): void {\n  console.warn(m);\n}\n";
     assert_eq!(class("", "note('x');", nested, &test)?, "exposed");
