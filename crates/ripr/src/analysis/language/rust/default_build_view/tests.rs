@@ -1,0 +1,289 @@
+use super::{declared_and_never_set, default_build_text, under_tests_directory};
+use std::collections::BTreeSet;
+use std::path::Path;
+
+fn names(list: &[&str]) -> BTreeSet<String> {
+    list.iter().map(|name| name.to_string()).collect()
+}
+
+const DECLARES: &str = "fn main() {\n    println!(\"cargo:rustc-check-cfg=cfg(test_node)\");\n}\n";
+
+#[test]
+fn a_declared_name_the_script_never_sets_is_off() {
+    assert_eq!(declared_and_never_set(DECLARES), names(&["test_node"]));
+    // Another literal name printed beside it does not turn it on.
+    let other = format!("{DECLARES}fn more() {{ println!(\"cargo:rustc-cfg=no_alloc\"); }}\n");
+    assert_eq!(declared_and_never_set(&other), names(&["test_node"]));
+    // The two-colon directive form declares as well.
+    assert_eq!(
+        declared_and_never_set("fn main() { println!(\"cargo::rustc-check-cfg=cfg(extra)\"); }"),
+        names(&["extra"])
+    );
+}
+
+#[test]
+fn a_script_that_is_not_a_list_of_literal_directives_decides_nothing() {
+    let with = |body: &str| format!("{DECLARES}fn more(n: &str) {{\n    {body}\n}}\n");
+    for (label, script) in [
+        (
+            "printed as a literal",
+            with("println!(\"cargo:rustc-cfg=test_node\");"),
+        ),
+        (
+            "two-colon literal",
+            with("println!(\"cargo::rustc-cfg=test_node\");"),
+        ),
+        (
+            "computed value",
+            with("println!(\"cargo:rustc-cfg={}\", n);"),
+        ),
+        (
+            "inline placeholder",
+            with("println!(\"cargo:rustc-cfg={n}\");"),
+        ),
+        (
+            "directive name passed as an argument",
+            with("println!(\"cargo:{}={}\", \"rustc-cfg\", n);"),
+        ),
+        (
+            "name split over two prints",
+            with("print!(\"cargo:rustc-cfg=test_\"); println!(\"node\");"),
+        ),
+        (
+            "escape in the directive",
+            with("println!(\"cargo:\\x72ustc-cfg=test_node\");"),
+        ),
+        (
+            "concat in the argument",
+            with("println!(concat!(\"cargo:rustc-cfg=test_\", \"node\"));"),
+        ),
+        (
+            "text read from a file",
+            with("println!(\"cargo:{}\", std::fs::read_to_string(n).unwrap());"),
+        ),
+        (
+            "raw string",
+            with("println!(r\"cargo:rustc-cfg=test_node\");"),
+        ),
+        ("standard output handle", with("let _ = std::io::stdout();")),
+        (
+            "child told to write to standard output",
+            with(
+                "let _ = std::process::Command::new(n).stdout(std::process::Stdio::inherit()).output();",
+            ),
+        ),
+        (
+            "standard output by path",
+            with("use std::process::Stdio; let _ = stdout;"),
+        ),
+        (
+            "inherited child output",
+            with("let _ = std::process::Command::new(n).status();"),
+        ),
+        (
+            "println inside another macro",
+            with("if true { vec![println!(\"cargo:rustc-cfg=test_node\")]; }"),
+        ),
+        (
+            "a second way to print",
+            with("eprint!(\"x\"); write!(out, \"x\");"),
+        ),
+        ("another module", format!("mod helper;\n{DECLARES}")),
+        (
+            "included text",
+            format!("{DECLARES}include!(\"more.rs\");\n"),
+        ),
+        (
+            "local macro",
+            format!("macro_rules! p {{ () => {{}} }}\n{DECLARES}"),
+        ),
+        (
+            "declaration with values",
+            "fn main() { println!(\"cargo:rustc-check-cfg=cfg(test_node, values(\\\"a\\\"))\"); }"
+                .to_string(),
+        ),
+        (
+            "compiler-set name",
+            "fn main() { println!(\"cargo:rustc-check-cfg=cfg(miri)\"); }".to_string(),
+        ),
+        ("no declaration", "fn main() {}".to_string()),
+        ("does not parse", format!("{DECLARES}fn broken( {{")),
+    ] {
+        assert_eq!(declared_and_never_set(&script), names(&[]), "{label}");
+    }
+    // Routes to standard output that need no printing macro.
+    for (label, body) in [
+        (
+            "file copy to the output device",
+            "std::fs::copy(\"cfg.txt\", \"/dev/stdout\").unwrap();",
+        ),
+        (
+            "shell child writing to the parent",
+            "let x = std::process::Command::new(\"sh\").arg(\"-c\").arg(\"cat cfg.txt > /proc/$PPID/fd/1\").output();",
+        ),
+        (
+            "probe of another program",
+            "let sh = std::env::var_os(\"SHELL\").unwrap(); let x = std::process::Command::new(sh).arg(\"--version\").output();",
+        ),
+        (
+            "probe with a script argument",
+            "let rustc = std::env::var_os(\"RUSTC\").unwrap(); let x = std::process::Command::new(rustc).arg(\"run.rs\").output();",
+        ),
+        (
+            "program name rebound",
+            "let rustc = std::env::var_os(\"RUSTC\").unwrap(); { let rustc = n; let x = std::process::Command::new(rustc).arg(\"--version\").output(); }",
+        ),
+        (
+            "a const of the program name in another scope",
+            "const P: &str = \"./gen.sh\"; let x = std::process::Command::new(P).arg(\"--version\").output(); } fn other() { let P = std::env::var_os(\"RUSTC\").unwrap();",
+        ),
+        (
+            "environment override on the probe",
+            "let rustc = std::env::var_os(\"RUSTC\").unwrap(); let x = std::process::Command::new(rustc).env(\"LD_PRELOAD\", \"./libx.so\").arg(\"-V\").output();",
+        ),
+        (
+            "constructor passed by name",
+            "let make = std::process::Command::new; let x = make(n);",
+        ),
+        ("a name outside the vocabulary", "let x = n.to_uppercase();"),
+        ("a cast", "let x = 47u8 as char;"),
+        ("another macro", "let x = format!(\"x\");"),
+        ("an attribute", "#[allow(unused)] let x = 1;"),
+    ] {
+        assert_eq!(declared_and_never_set(&with(body)), names(&[]), "{label}");
+    }
+    // The same helper body with the plain probe is read, so each case above
+    // is refused for its own reason.
+    let plain = with(
+        "let rustc = std::env::var_os(\"RUSTC\").unwrap(); let x = std::process::Command::new(rustc).arg(\"--version\").output();",
+    );
+    assert_eq!(declared_and_never_set(&plain), names(&["test_node"]));
+    // The compiler version probe real crates use is read.
+    let probing = "use std::env;
+use std::process::Command;
+use std::str;
+
+fn main() {
+    println!(\"cargo:rerun-if-changed=build.rs\");
+    let Some(compiler) = rustc_minor_version() else {
+        return;
+    };
+    if compiler >= 80 {
+        println!(\"cargo:rustc-check-cfg=cfg(test_node)\");
+    }
+}
+
+fn rustc_minor_version() -> Option<u32> {
+    let rustc = env::var_os(\"RUSTC\")?;
+    let output = Command::new(rustc).arg(\"--version\").output().ok()?;
+    let version = str::from_utf8(&output.stdout).ok()?;
+    let mut pieces = version.split('.');
+    if pieces.next() != Some(\"rustc 1\") {
+        return None;
+    }
+    pieces.next()?.parse().ok()
+}
+";
+    assert_eq!(declared_and_never_set(probing), names(&["test_node"]));
+}
+
+#[test]
+fn only_files_below_tests_and_outside_src_are_read() {
+    assert!(under_tests_directory(Path::new("tests/node/mod.rs")));
+    assert!(under_tests_directory(Path::new("crates/a/tests/t.rs")));
+    assert!(!under_tests_directory(Path::new("src/tests/t.rs")));
+    assert!(!under_tests_directory(Path::new("src/lib.rs")));
+    assert!(!under_tests_directory(Path::new("benches/b.rs")));
+}
+
+#[test]
+fn a_file_gated_off_becomes_blank_and_keeps_its_lines() {
+    let text = "#![cfg(test_node)]\n\npub struct VersionReq;\n";
+    let view = default_build_text(text, &names(&["test_node"]));
+    assert_eq!(
+        view.as_deref(),
+        Some("                  \n\n                      \n")
+    );
+}
+
+#[test]
+fn gated_imports_follow_the_default_build() {
+    let off = names(&["test_node"]);
+    let text = "mod node;\n#[cfg(test_node)]\nuse node::{req, VersionReq};\n#[cfg(not(test_node))]\nuse semver::VersionReq;\n";
+    let view = default_build_text(text, &off).unwrap_or_default();
+    assert_eq!(view.len(), text.len());
+    assert_eq!(
+        view.lines().map(str::trim).collect::<Vec<_>>(),
+        ["mod node;", "", "", "", "use semver::VersionReq;"]
+    );
+    // A wider character in a blanked region is not rewritten.
+    let wide = "#[cfg(test_node)]\nuse node::Größe;\nfn after() {}\n";
+    assert_eq!(default_build_text(wide, &off), None);
+}
+
+#[test]
+fn gated_items_follow_the_default_build() {
+    let off = names(&["test_node"]);
+    for (text, kept) in [
+        (
+            "#[cfg(test_node)]\nstruct Twin;\nstruct Kept;\n",
+            "struct Kept;",
+        ),
+        (
+            "#[cfg(test_node)]\nmod node;\nfn kept() {}\n",
+            "fn kept() {}",
+        ),
+        (
+            "#[cfg(test_node)]\n#[test]\nfn only_with_node() {}\nfn kept() {}\n",
+            "fn kept() {}",
+        ),
+        (
+            "mod inner {\n    #[cfg(test_node)]\n    use a::B;\n}\n",
+            "mod inner {\n\n\n}",
+        ),
+        (
+            "impl T {\n    #[cfg(test_node)]\n    fn twin(&self) {}\n    #[cfg(not(test_node))]\n    fn real(&self) {}\n}\n",
+            "impl T {\n\n\n\n    fn real(&self) {}\n}",
+        ),
+        // A gate that all atoms decide.
+        (
+            "#[cfg(all(test_node, unix))]\nuse a::B;\nfn kept() {}\n",
+            "fn kept() {}",
+        ),
+    ] {
+        let view = default_build_text(text, &off).unwrap_or_default();
+        assert_eq!(view.len(), text.len(), "{text}");
+        let squeezed = view
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(squeezed.trim(), kept, "{text}");
+    }
+}
+
+#[test]
+fn everything_else_is_left_as_written() {
+    let off = names(&["test_node"]);
+    for text in [
+        // Another atom keeps the gate undecided.
+        "#![cfg(any(test_node, unix))]\npub struct A;\n",
+        "#[cfg(all(not(test_node), feature = \"x\"))]\nuse a::B;\n",
+        // A name outside the set.
+        "#![cfg(other)]\npub struct A;\n",
+        // `cfg_attr` is not a plain gate.
+        "#![cfg_attr(test_node, allow(unused))]\npub struct A;\n",
+        // The name as a key is not the bare atom.
+        "#[cfg(test_node = \"1\")]\nuse a::B;\n",
+        // Removing a field, a statement or an arm is not attempted.
+        "struct S {\n    #[cfg(test_node)]\n    twin: u8,\n    real: u8,\n}\n",
+        "fn f() {\n    #[cfg(test_node)]\n    let twin = 1;\n}\n",
+        // A decided inner attribute below the file level.
+        "mod inner {\n    #![cfg(test_node)]\n    pub struct A;\n}\n",
+    ] {
+        assert_eq!(default_build_text(text, &off), None, "{text}");
+    }
+    // A decided-off gate beside an undecided one still removes the import.
+    let both = "#[cfg(unix)]\n#[cfg(test_node)]\nuse a::B;\n";
+    assert!(default_build_text(both, &off).is_some_and(|view| view.trim().is_empty()));
+}

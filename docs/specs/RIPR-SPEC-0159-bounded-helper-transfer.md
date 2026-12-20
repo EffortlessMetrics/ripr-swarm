@@ -895,9 +895,64 @@ remap, an `include!`, a module mounted from outside its directory or a
 remapped test module, and the first also when the test file's own ancestry is
 unresolved.
 
-Not covered (#19134 row 6): a type of the entry type's name in a module that a
-custom `cfg` disables in a plain `cargo test`, with imports gated on the same
-`cfg`, still declines.
+Default-build view of test sources (#19134 row 6). A crate can keep a second
+type of the entry type's name in a test module that only a custom `cfg`
+compiles (`#![cfg(test_node_semver)]` in `tests/node/mod.rs`), with the test
+file's imports switched on the same `cfg`. Read as text that is two types and
+two methods of one name, and every identity check above declines. Before the
+index is built, the diff analysis therefore rewrites the sources under `tests/`
+(never under `src/`) to what a plain `cargo test` compiles, for the `cfg` names
+it can show are off there:
+
+- The name is declared by the package's own `build.rs` with the literal
+  `rustc-check-cfg=cfg(NAME)`, and is not a name rustc or common tooling sets
+  (`test`, `miri`, `docsrs`, `loom`, `fuzzing` and the like).
+- Nothing in the checkout can set it. A build script is a program, so it is
+  read only when all of it is readable, by an allow-list: it parses; every
+  identifier it spells is a name it declares or one of a short vocabulary
+  (control flow, `Option`/`Result`, integer and string types, `env::var`,
+  `env::var_os`, `Command::new`, `.arg`, `.output`, string splitting and
+  parsing); it has no attribute, no cast, and no macro but `println!`; every
+  `println!` takes exactly one plain string literal (no escape, no `{}`
+  placeholder, no line break, not a raw string); and the only child process
+  is the compiler version probe, `Command::new(NAME)` where `NAME` is
+  declared once in the whole script, by `let NAME = env::var_os("RUSTC")..`
+  (no `const`, `static`, parameter or second binding of that name), with
+  `.arg("--version")` (or `-V`, `-vV`, `--verbose`), no `.env(..)`, and
+  captured output. What such a script prints is
+  then the list of its literals: none of them is `rustc-cfg=NAME`, and each
+  `rustc-cfg` or `rustc-check-cfg` directive has the plain one-name form. A
+  script that touches a file, starts another program, builds a string to
+  print, or uses any name outside the vocabulary decides nothing. The
+  manifest parses, names no `build` path, has no build dependencies and no
+  `rustflags`. No `.cargo/config.toml` or `.cargo/config`, and no
+  `rust-toolchain` or `rust-toolchain.toml` that names a `path` (a checked-in
+  compiler can add `--cfg` itself; a channel pin cannot), sits at the package
+  directory or above it inside the analysis root.
+- The name is read nowhere the view does not cover. No library, binary, bench
+  or example source of the package spells it, and every test source that
+  spells it is rewritten completely: after the rewrite the name appears in no
+  code text. A `cfg_attr`, a `cfg!(..)`, a gate another atom still decides, a
+  decided-off gate on a field, variant, statement or match arm, or a decided
+  inner attribute below the file level each drop the name for the whole
+  package.
+
+With such a name off, a file whose inner `#![cfg(..)]` is false becomes blank,
+an item under an outer `#[cfg(..)]` that is false becomes blank, and a
+`#[cfg(..)]` that is true is removed from its item. Only spaces replace ASCII
+text, so every remaining line and column keeps its position; a region holding
+a wider character is not rewritten, which drops the name. Every later reading
+(type and method uniqueness, imports, test discovery) then sees one build.
+
+This is a reading of the default build and says so here: a build that passes
+`--cfg NAME` through `RUSTFLAGS`, a cargo config above the analysis root or an
+environment variable compiles the other code, where these tests call the twin
+type and do not reach the owner. That configuration is outside what the
+analysis describes, as a non-default feature set already is. Not covered: a
+declaration in `[lints.rust] unexpected_cfgs`, names declared with values, and
+a gate that sits only on the module declaration (`#[cfg(NAME)] mod node;`):
+the declaration is removed but the module file's text is kept, so its twin
+type still counts and the route declines.
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop
