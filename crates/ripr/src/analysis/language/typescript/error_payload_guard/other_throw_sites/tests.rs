@@ -317,6 +317,26 @@ fn two_throws_on_the_changed_line_fail_closed_when_mapped_by_position() {
 }
 
 #[test]
+fn unicode_throw_line_mapping_does_not_panic() {
+    let owner = "function parse(supplied) {\n  if (a) throw erreurÉ\n  throw new Error('new')\n}";
+    let changed = "export function parse(supplied) { if (a) throw erreurÉ";
+    assert!(
+        other_throw_sites_with_line(owner, &[], changed, 1, 1).is_some(),
+        "expected readable owner line mapping"
+    );
+}
+
+#[test]
+fn a_throw_continuing_past_the_changed_line_fails_closed_by_position() {
+    let owner = "function parse(supplied) {\n  throw new Error('new')\n    && supplied;\n}";
+    let changed = "export function parse(supplied) { throw new Error('new')";
+    assert_eq!(
+        other_throw_sites_with_line(owner, &[], changed, 1, 1),
+        None
+    );
+}
+
+#[test]
 fn another_line_still_carries_the_pinned_message() {
     let owner =
         "function parse(a) {\n  if (a) throw new Error('old');\n  throw new Error('new');\n}";

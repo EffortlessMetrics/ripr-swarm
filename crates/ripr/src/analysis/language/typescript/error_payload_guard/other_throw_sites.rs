@@ -47,9 +47,7 @@ pub(super) fn other_throw_sites(
     let mut skipped_changed = false;
     let mut sites = Vec::new();
     for start in starts {
-        let Some((end, text)) = throw_site_text(owner_source, &masked, start) else {
-            continue;
-        };
+        let (end, text) = throw_site_text(owner_source, &masked, start)?;
         let skip_this = match skip {
             ChangedSiteSkip::ByOffset(changed_start) => start == changed_start,
             ChangedSiteSkip::ByText => {
@@ -100,9 +98,30 @@ fn changed_site_skip(
         .collect::<Vec<_>>();
     match matching.len() {
         0 => Some(ChangedSiteSkip::ByText),
-        1 => Some(ChangedSiteSkip::ByOffset(matching[0])),
+        1 => throw_site_span(owner_source, masked, matching[0]).and_then(|(start, end, _)| {
+            let (_, last_line) = throw_file_line_range(owner_source, origin_line, start, end);
+            // A throw that continues past the changed line can pass on both versions
+            // without reaching the edited literal; the owner is unread for this guard.
+            (last_line <= target_line).then_some(ChangedSiteSkip::ByOffset(start))
+        }),
         _ => None,
     }
+}
+
+/// 1-based first and last file lines a throw span covers.
+fn throw_file_line_range(
+    owner_source: &str,
+    origin_line: usize,
+    start: usize,
+    end: usize,
+) -> (usize, usize) {
+    let first_line = origin_line + owner_source[..start].matches('\n').count();
+    let stmt = owner_source.get(start..end).unwrap_or("");
+    let mut extra_lines = stmt.matches('\n').count();
+    if stmt.ends_with('\n') {
+        extra_lines = extra_lines.saturating_sub(1);
+    }
+    (first_line, first_line + extra_lines)
 }
 
 fn throw_site_text(owner_source: &str, masked: &str, start: usize) -> Option<(usize, String)> {
@@ -137,9 +156,7 @@ fn throw_span_covers_file_line(
     end: usize,
     target_line: usize,
 ) -> bool {
-    let first_line = origin_line + owner_source[..start].matches('\n').count();
-    let last_index = end.saturating_sub(1).max(start);
-    let last_line = origin_line + owner_source[..last_index].matches('\n').count();
+    let (first_line, last_line) = throw_file_line_range(owner_source, origin_line, start, end);
     first_line <= target_line && target_line <= last_line
 }
 
