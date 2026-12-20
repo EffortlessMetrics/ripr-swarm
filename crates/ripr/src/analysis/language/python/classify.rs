@@ -190,6 +190,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// module that can replace the imported pytest framework. Only the bounded
     /// class-only exception reading consumes this positive admission fact.
     pub(super) pytest_import_unshadowed: bool,
+    /// Only the tests that execute this exact module entry line as main.
+    pub(super) entry_test_indices: &'a [usize],
     /// The changed line raises a class its module imports plainly, and the
     /// workspace scan found that class defined once as a plain exception in
     /// one unshadowed source and named by no other production source
@@ -699,6 +701,23 @@ fn classify_change_for_owner_inner<'a>(
         Some(memo) => memo.candidates(owner, all_tests),
         None => related_test_candidates(owner, all_tests),
     };
+    if owner.is_module_owner() {
+        for &index in no_behavior.entry_test_indices {
+            if let Some(test) = all_tests.get(index)
+                && !related_candidates
+                    .iter()
+                    .any(|candidate| std::ptr::eq(candidate.test, test))
+            {
+                related_candidates.push(PythonRelatedCandidate {
+                    test,
+                    relation: PythonRelationKind::RunModuleAsMain,
+                    // The test runs the module as `__main__`; it calls no
+                    // forwarder of the owner.
+                    forwarder: None,
+                });
+            }
+        }
+    }
     // Only when no test relates to the owner itself: a test that calls a
     // same-module caller of the owner earns a weak `helper_owner_call` row
     // (#4568), never an oracle. A related candidate whose relation is already
@@ -1332,6 +1351,40 @@ fn classify_change_for_owner_inner<'a>(
                 test_file: credit.test.file.clone(),
                 text: credit.assertion.text.clone(),
                 kind: OracleKind::ExactErrorVariant,
+            }),
+        },
+        None => alignment,
+    };
+    // A constructor store, or the constructor default it reads, whose value
+    // a strong literal comparison of the built instance's attribute pins on
+    // exactly one side of the edit (#17857).
+    let constructor_store = (module_value.is_empty() && !alignment.observes())
+        .then(|| {
+            owner_source.and_then(|source| {
+                super::constructor_store::constructor_store_credit(
+                    owner,
+                    source,
+                    line,
+                    line_text,
+                    old_line_text,
+                    &focus,
+                    &related_candidates,
+                )
+            })
+        })
+        .flatten();
+    let alignment = match constructor_store {
+        Some(credit) => SinkAlignment {
+            changed_sink: alignment.changed_sink,
+            observed_sink: Some(credit.assertion.text.clone()),
+            oracle_alignment: "direct".to_string(),
+            alignment_reason: "strong_oracle_observes_constructor_store".to_string(),
+            superseded_alignment_reason: None,
+            credited: Some(CreditedAssertion {
+                test_name: credit.test.name.clone(),
+                test_file: credit.test.file.clone(),
+                text: credit.assertion.text.clone(),
+                kind: OracleKind::ExactValue,
             }),
         },
         None => alignment,

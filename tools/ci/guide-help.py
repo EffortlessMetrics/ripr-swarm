@@ -6,6 +6,8 @@ This protocol consumes the successful workspace test preparation, not a second
 producer or a cross-job cache. Every help-test process checks current source
 contents, compiler/context, selected artifact and private executable bytes.
 An absent handoff retains Cargo; an invalid configured handoff refuses reuse.
+A check that runs out of time has observed neither: `verify` reports it as
+unobserved (exit 3) and its caller retains Cargo, as for an absent handoff.
 """
 
 import argparse
@@ -46,6 +48,20 @@ class Refusal(ValueError):
     pass
 
 
+class Unobserved(Refusal):
+    """A custody check ran out of time before it could observe anything (#19637).
+
+    Every help-test process repeats the whole check (every tracked file and
+    the private product) beside the rest of its shard, so a loaded runner can
+    hold one git call past its budget. That is no evidence of a changed
+    source or product, and none that they are unchanged: the prepared copy
+    stays unused and Cargo, the normal authority, selects the binary.
+    """
+
+
+UNOBSERVED_EXIT = 3
+
+
 def require(condition, reason):
     if not condition:
         raise Refusal(reason)
@@ -67,8 +83,8 @@ def command(root, *args):
         # git call from a hang elsewhere (#19637). Arguments are fixed tokens.
         name = " ".join(arg for arg in args[:3] if not arg.startswith("-"))
         elapsed = time.monotonic() - started
-        raise Refusal(f"{name} exceeded {COMMAND_TIMEOUT}s (observed {elapsed:.1f}s); "
-                      "rerun the shard, or time this command on the runner if it repeats")
+        raise Unobserved(f"{name} exceeded {COMMAND_TIMEOUT}s (observed {elapsed:.1f}s); "
+                         "time this command on the runner if it repeats")
 
 
 def sha256(path):
@@ -142,7 +158,8 @@ def source_context(root):
     deadline = time.monotonic() + 30
     count = 0
     for entry in entries.rstrip(b"\0").split(b"\0"):
-        require(time.monotonic() < deadline, "source validation deadline")
+        if time.monotonic() >= deadline:
+            raise Unobserved(f"source validation exceeded 30s after {count} of the tracked files")
         header, encoded_path = entry.split(b"\t", 1)
         mode, kind, expected = header.split()
         require(kind == b"blob" and mode in (b"100644", b"100755"),
@@ -327,6 +344,9 @@ def main():
         # No raw child stderr or environment values. Optional production does
         # not change native Cargo's exit; configured invalid consumption refuses.
         reason = str(error) if isinstance(error, Refusal) else type(error).__name__
+        if args.operation == "verify" and isinstance(error, Unobserved):
+            print(f"guide_help=verify_unobserved reason={reason}", file=sys.stderr)
+            return UNOBSERVED_EXIT
         print(f"guide_help={args.operation}_refused reason={reason}", file=sys.stderr)
         return 2 if args.operation == "verify" else 0
 

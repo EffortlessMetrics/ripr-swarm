@@ -1134,6 +1134,9 @@ fn every_index_mutation_resets_the_blanket_proxy_map() {
             "owner".to_string(),
             vec!["entry".to_string()],
         )]));
+        let _ = index
+            .verified_polling_helpers_memo
+            .set(BTreeSet::from(["block_on".to_string()]));
         index
     };
     let clone = populated().clone();
@@ -1141,11 +1144,19 @@ fn every_index_mutation_resets_the_blanket_proxy_map() {
         clone.blanket_proxy_call_names.get().is_some(),
         "a clone copies the populated map"
     );
+    assert!(
+        clone.verified_polling_helpers_memo.get().is_some(),
+        "a clone copies the populated polling-helper memo"
+    );
     let mut index = populated();
     index.insert_file(PathBuf::from("src/a.rs"), FileFacts::default(), false);
     assert!(
         index.blanket_proxy_call_names.get().is_none(),
         "insert_file"
+    );
+    assert!(
+        index.verified_polling_helpers_memo.get().is_none(),
+        "insert_file clears polling-helper memo"
     );
     let mut index = populated();
     index.insert_file_only(PathBuf::from("src/b.rs"), FileFacts::default());

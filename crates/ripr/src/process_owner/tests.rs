@@ -1265,3 +1265,339 @@ fn unix_public_spawn_preserves_the_callers_group() -> Result<(), String> {
     assert_eq!(owned.test_group_kills, 0);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn ps_listing_rows_parse_to_parent_links_and_skip_malformed_rows() {
+    // macOS right-aligns both columns; procps pads differently. Rows that are
+    // not exactly two decimal numbers (a header, a third column, a negative
+    // or oversized value) must not become a link.
+    let listing = b"    1     0\n  412     1\n 8131   412\n\nPID PPID\n 77 1 extra\n -4 1\n 99999999999 1\n 12\n";
+    assert_eq!(
+        parse_ps_parent_links(listing),
+        vec![(1, 0), (412, 1), (8131, 412)]
+    );
+    assert_eq!(parse_ps_parent_links(b""), Vec::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn sweep_rounds_target_only_children_of_already_stopped_parents() {
+    use std::collections::BTreeSet;
+    // 10 -> 11 -> 12 -> 13 is the tree; 20 -> 21 is a sibling tree; 30 and
+    // 31 form a cycle away from the root; 40 names itself; 1 is the root's
+    // own parent and 5 is this owner.
+    let links = [
+        (13, 12),
+        (12, 11),
+        (11, 10),
+        (10, 5),
+        (5, 1),
+        (21, 20),
+        (20, 1),
+        (30, 31),
+        (31, 30),
+        (40, 40),
+    ];
+    // Round one: only the root's direct child. 12's parent was still running
+    // when this snapshot was taken, so 12 could be reaped and its PID
+    // recycled before a signal arrived; it must wait.
+    let mut stopped = BTreeSet::new();
+    assert_eq!(
+        sweep_targets(10, 5, &stopped, &links),
+        Some(BTreeSet::from([11]))
+    );
+    stopped.insert(11);
+    assert_eq!(
+        sweep_targets(10, 5, &stopped, &links),
+        Some(BTreeSet::from([12]))
+    );
+    stopped.insert(12);
+    assert_eq!(
+        sweep_targets(10, 5, &stopped, &links),
+        Some(BTreeSet::from([13]))
+    );
+    stopped.insert(13);
+    assert_eq!(
+        sweep_targets(10, 5, &stopped, &links),
+        Some(BTreeSet::new())
+    );
+    assert_eq!(
+        sweep_targets(13, 5, &BTreeSet::new(), &links),
+        Some(BTreeSet::new())
+    );
+    assert_eq!(
+        sweep_targets(10, 5, &BTreeSet::new(), &[]),
+        Some(BTreeSet::new())
+    );
+    // A row naming the root as its own child is not a target.
+    assert_eq!(
+        sweep_targets(10, 5, &BTreeSet::new(), &[(10, 10), (11, 10)]),
+        Some(BTreeSet::from([11]))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn sweep_refuses_a_snapshot_that_places_its_own_owner_under_the_root() {
+    use std::collections::BTreeSet;
+    // Reversed columns turn "children of the child" into "parent of the
+    // child": this process, then its launcher and init. Such a snapshot must
+    // yield no signal targets at all, not a filtered subset.
+    let owner = 500;
+    let none = BTreeSet::new();
+    let reversed = [(500, 600), (601, 600), (400, 500), (1, 400), (0, 1)];
+    assert_eq!(sweep_targets(600, owner, &none, &reversed), None);
+    assert_eq!(sweep_targets(600, owner, &none, &[(1, 600)]), None);
+    assert_eq!(sweep_targets(600, owner, &none, &[(0, 600)]), None);
+    // The same refusal applies below a stopped level.
+    assert_eq!(
+        sweep_targets(600, owner, &BTreeSet::from([601]), &[(601, 600), (1, 601)]),
+        None
+    );
+    let ordinary = [(600, 500), (601, 600), (500, 400), (400, 1)];
+    assert_eq!(
+        sweep_targets(600, owner, &none, &ordinary),
+        Some(BTreeSet::from([601]))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ps_route_sweep_reaches_a_grandchild_level_by_level() -> Result<(), String> {
+    // sh -> sh -> sleep: the `sleep` is two levels below the owned primary,
+    // so it is found only in the round after its parent was stopped.
+    let (mut owned, grandchild) = wrapper_chain_with_descendant(1)?;
+    let mut rounds = 0_usize;
+    stop_and_kill_descendants(owned.id(), || {
+        rounds += 1;
+        ps_parent_links()
+    });
+    let terminated = owned.terminate_tree();
+    let stopped = descendant_stops_running(grandchild);
+    if !matches!(stopped, Ok(true)) {
+        end_descendant(grandchild);
+    }
+    terminated?;
+    assert!(
+        stopped?,
+        "grandchild {grandchild} kept running after the ps-route sweep"
+    );
+    // One round per level, then the round that finds nothing new.
+    assert!(rounds >= 3, "two levels were swept in {rounds} rounds");
+    Ok(())
+}
+
+/// A wrapper-style child: `sh` starts a `sleep` that would outlive a kill of
+/// `sh` alone, prints the `sleep`'s PID, then waits on it. Returns the owner
+/// and that descendant PID.
+#[cfg(unix)]
+fn wrapper_with_descendant() -> Result<(OwnedProcess, u32), String> {
+    wrapper_chain_with_descendant(0)
+}
+
+/// The same wrapper behind `extra_shells` more nested `sh` levels, each
+/// waiting on the next: the `sleep` sits `extra_shells + 1` levels below the
+/// owned primary.
+#[cfg(unix)]
+fn wrapper_chain_with_descendant(extra_shells: u32) -> Result<(OwnedProcess, u32), String> {
+    use std::io::BufRead as _;
+    let script = r#"if [ "$D" -gt 0 ]; then D=$((D-1)) sh -c "$S" & wait; else sleep 60 & echo $!; wait; fi"#;
+    let mut command = Command::new("sh");
+    command
+        .args(["-c", script])
+        .env("S", script)
+        .env("D", extra_shells.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut owned = OwnedProcess::spawn(command).map_err(|error| error.to_string())?;
+    let stdout = owned
+        .stdout_pipe()
+        .take()
+        .ok_or_else(|| "wrapper stdout was not captured".to_string())?;
+    let mut line = String::new();
+    std::io::BufReader::new(stdout)
+        .read_line(&mut line)
+        .map_err(|error| format!("read the wrapper's descendant PID: {error}"))?;
+    let descendant = line
+        .trim()
+        .parse::<u32>()
+        .map_err(|error| format!("invalid descendant PID `{}`: {error}", line.trim()))?;
+    Ok((owned, descendant))
+}
+
+#[cfg(unix)]
+#[test]
+fn sweep_reaches_a_descendant_twenty_levels_down() -> Result<(), String> {
+    // One level per round: a fixed 16-round limit left the deepest levels of
+    // such a chain running. Discovery now continues while a round finds a
+    // new process, inside a time budget.
+    let (mut owned, deepest) = wrapper_chain_with_descendant(19)?;
+    let mut rounds = 0_usize;
+    stop_and_kill_descendants(owned.id(), || {
+        rounds += 1;
+        platform_parent_links()
+    });
+    let terminated = owned.terminate_tree();
+    let stopped = descendant_stops_running(deepest);
+    if !matches!(stopped, Ok(true)) {
+        end_descendant(deepest);
+    }
+    terminated?;
+    assert!(
+        stopped?,
+        "descendant {deepest}, twenty levels down, kept running after {rounds} rounds"
+    );
+    assert!(rounds >= 21, "twenty levels were swept in {rounds} rounds");
+    Ok(())
+}
+
+/// Whether `pid` is still running. Gone and zombie both read `false`: an
+/// orphan terminated in a container may stay a zombie until init reaps it.
+#[cfg(unix)]
+fn descendant_running(pid: u32) -> Result<bool, String> {
+    #[cfg(target_os = "linux")]
+    {
+        match std::fs::read(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                let state = linux_stat_tail(&stat)
+                    .map_err(|error| error.to_string())?
+                    .split_whitespace()
+                    .next()
+                    .ok_or_else(|| format!("malformed /proc/{pid}/stat"))?
+                    .to_string();
+                Ok(state != "Z" && state != "X")
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(format!("observe descendant {pid}: {error}")),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // No `/proc`: the orphan is re-parented to launchd/init, which reaps
+        // it, so a terminated descendant stops answering the null signal.
+        let pid = i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .ok_or_else(|| format!("descendant PID {pid} is out of range"))?;
+        match rustix::process::test_kill_process(pid) {
+            Ok(()) => Ok(true),
+            Err(rustix::io::Errno::SRCH) => Ok(false),
+            Err(error) => Err(format!("observe descendant {pid:?}: {error}")),
+        }
+    }
+}
+
+/// Wait up to five seconds for `pid` to stop running.
+#[cfg(unix)]
+fn descendant_stops_running(pid: u32) -> Result<bool, String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while descendant_running(pid)? {
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(true)
+}
+
+/// End a test descendant the code under test left running.
+#[cfg(unix)]
+fn end_descendant(pid: u32) {
+    if let Some(pid) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ps_listing_reports_this_process_as_the_parent_of_its_child() -> Result<(), String> {
+    // The real `ps` on this platform (macOS, the BSDs, and procps on Linux)
+    // must answer the exact invocation the non-Linux sweep relies on.
+    let mut owned =
+        OwnedProcess::spawn(platform_sleep_command(60)).map_err(|error| error.to_string())?;
+    let links = ps_parent_links();
+    owned.terminate_tree()?;
+    let child = (owned.id(), std::process::id());
+    assert!(
+        links.contains(&child),
+        "`ps -A -o pid=,ppid=` did not list {child:?} among {} rows",
+        links.len()
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn ps_route_sweep_terminates_a_wrappers_descendant() -> Result<(), String> {
+    // #19417: the non-Linux production route (`ps` snapshot plus the shared
+    // freeze-walk), driven directly so Linux runners prove it too.
+    let (mut owned, descendant) = wrapper_with_descendant()?;
+    stop_and_kill_descendants(owned.id(), ps_parent_links);
+    // End the wrapper first: off Linux a terminated descendant is observable
+    // only once its stopped parent is gone and init has reaped it.
+    let terminated = owned.terminate_tree();
+    let stopped = descendant_stops_running(descendant);
+    if !matches!(stopped, Ok(true)) {
+        end_descendant(descendant);
+    }
+    terminated?;
+    assert!(
+        stopped?,
+        "descendant {descendant} kept running after the ps-route sweep"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn sweep_without_a_process_snapshot_leaves_the_descendant_running() -> Result<(), String> {
+    // Control for the test above: with no parent links the sweep finds
+    // nothing, so the descendant's end there comes from the `ps` snapshot.
+    let (mut owned, descendant) = wrapper_with_descendant()?;
+    stop_and_kill_descendants(owned.id(), Vec::new);
+    let terminated = owned.terminate_tree();
+    let running = descendant_running(descendant);
+    end_descendant(descendant);
+    terminated?;
+    assert!(
+        running?,
+        "descendant {descendant} ended without a process snapshot"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn terminate_tree_sweeps_descendants_only_for_an_opted_in_owner() -> Result<(), String> {
+    // The production dispatch: `/proc` on Linux, `ps` on macOS and the other
+    // Unix platforms (#19412, #19417).
+    let (owned, descendant) = wrapper_with_descendant()?;
+    let mut owned = owned.sweep_descendants_on_terminate();
+    let terminated = owned.terminate_tree();
+    let stopped = descendant_stops_running(descendant);
+    if !matches!(stopped, Ok(true)) {
+        end_descendant(descendant);
+    }
+    terminated?;
+    assert!(
+        stopped?,
+        "descendant {descendant} outlived an opted-in owner's termination"
+    );
+
+    // Without the opt-in the direct kill reaches only the primary.
+    let (mut owned, descendant) = wrapper_with_descendant()?;
+    let terminated = owned.terminate_tree();
+    let running = descendant_running(descendant);
+    end_descendant(descendant);
+    terminated?;
+    assert!(
+        running?,
+        "descendant {descendant} ended although the owner had not opted in"
+    );
+    Ok(())
+}
