@@ -1,6 +1,142 @@
-use super::*;
+use super::other_throw_sites as other_throw_sites_at;
+use super::site_may_carry;
+
+fn other_throw_sites(
+    owner_source: &str,
+    owner_params: &[String],
+    changed_line: &str,
+) -> Option<Vec<String>> {
+    other_throw_sites_at(owner_source, owner_params, changed_line, None, None)
+}
+
+fn other_throw_sites_with_line(
+    owner_source: &str,
+    owner_params: &[String],
+    changed_line: &str,
+    changed_file_line: usize,
+    owner_source_start_line: usize,
+) -> Option<Vec<String>> {
+    other_throw_sites_at(
+        owner_source,
+        owner_params,
+        changed_line,
+        Some(changed_file_line),
+        Some(owner_source_start_line),
+    )
+}
 
 const OWNER: &str = "function parse (header) {\n  if (header.length === 0) {\n    throw new TypeError('invalid media type')\n  }\n  if (!header.includes('/')) {\n    throw new TypeError('invalid media-type')\n  }\n  return header\n}";
+
+const OWNER_HELPER_DUPLICATE: &str = "function parse (header) {\n  if (header.length === 0) {\n    fail('invalid media type')\n  }\n  if (!header.includes('/')) {\n    throw new TypeError('invalid media-type')\n  }\n  return header.toLowerCase()\n}";
+
+#[test]
+fn a_helper_call_with_the_pinned_literal_is_another_site() {
+    let sites = other_throw_sites(
+        OWNER_HELPER_DUPLICATE,
+        &[],
+        "throw new TypeError('invalid media-type')",
+    );
+    assert_eq!(sites, Some(vec!["fail('invalid media type')".to_string()]));
+    assert!(site_may_carry(
+        "fail('invalid media type')",
+        "invalid media type"
+    ));
+    assert!(!site_may_carry(
+        "fail('invalid media type')",
+        "invalid media-type"
+    ));
+}
+
+#[test]
+fn a_helper_call_with_a_distinct_literal_does_not_carry_the_pin() {
+    let owner = "function parse (header) {\n  if (header.length === 0) {\n    fail('empty header')\n  }\n  if (!header.includes('/')) {\n    throw new TypeError('invalid media-type')\n  }\n  return header\n}";
+    let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')")
+        .unwrap_or_default();
+    assert_eq!(sites, vec!["fail('empty header')".to_string()]);
+    assert!(!site_may_carry(&sites[0], "invalid media type"));
+}
+
+#[test]
+fn a_template_or_unknown_helper_argument_may_carry_the_pin() {
+    assert!(site_may_carry(
+        "fail(`invalid ${kind}`)",
+        "invalid media type"
+    ));
+    assert!(site_may_carry("fail(kind)", "invalid media type"));
+}
+
+#[test]
+fn custom_or_factory_throw_sites_fail_closed_under_site_may_carry() {
+    for site in [
+        "throw new CustomError('other')",
+        "throw makeError('other')",
+        "reject(new CustomError('other'))",
+    ] {
+        assert!(site_may_carry(site, "other"), "{site}");
+    }
+}
+
+#[test]
+fn a_zero_argument_helper_call_fails_closed() {
+    assert!(site_may_carry("fail()", "invalid media type"));
+}
+
+#[test]
+fn a_helper_after_a_nested_control_block_in_the_outer_arm_is_still_a_site() {
+    let owner = "function parse (header, a, b) {\n  if (a) {\n    if (b) { return header }\n    fail('invalid media type')\n  }\n  throw new TypeError('invalid media-type')\n}";
+    let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')")
+        .unwrap_or_default();
+    assert!(
+        sites
+            .iter()
+            .any(|site| site == "fail('invalid media type')"),
+        "sites: {sites:?}"
+    );
+}
+
+#[test]
+fn a_braceless_else_helper_call_on_the_same_line_is_a_site() {
+    let owner = "function parse (header) {\n  if (header.length) {\n    return header\n  } else fail('invalid media type');\n  throw new TypeError('invalid media-type')\n}";
+    let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')")
+        .unwrap_or_default();
+    assert_eq!(sites, vec!["fail('invalid media type')".to_string()]);
+}
+
+#[test]
+fn else_if_condition_calls_are_not_misclassified_as_arm_calls() {
+    let condition_only = "function f (a) {\n  if (a) throw new TypeError('skip')\n  else if (check('invalid media type')) throw new Error('new')\n}";
+    let sites =
+        other_throw_sites(condition_only, &[], "throw new Error('new')").unwrap_or_default();
+    assert!(
+        !sites.iter().any(|site| site.contains("check(")),
+        "sites: {sites:?}"
+    );
+    let with_arm = "function f (a) {\n  if (a) { return a }\n  else fail('invalid media type')\n  throw new Error('new')\n}";
+    let sites = other_throw_sites(with_arm, &[], "throw new Error('new')").unwrap_or_default();
+    assert_eq!(sites, vec!["fail('invalid media type')".to_string()]);
+}
+
+#[test]
+fn utf8_before_a_helper_call_keeps_the_site_on_owner_source_bytes() {
+    let owner = "function parse (header) {\n  // note 🎬\n  const label = '🎬'\n  if (header.length === 0) {\n    fail('invalid media type')\n  }\n  throw new TypeError('invalid media-type')\n}";
+    let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')");
+    assert!(
+        sites.as_ref().is_some_and(|sites| {
+            sites
+                .iter()
+                .any(|site| site == "fail('invalid media type')")
+        }),
+        "sites: {sites:?}"
+    );
+}
+
+#[test]
+fn pure_math_calls_are_not_other_throw_sites() {
+    let owner = "function parse (n) {\n  if (n < 0) {\n    Math.floor(n)\n  }\n  throw new TypeError('invalid media-type')\n}";
+    let sites = other_throw_sites(owner, &[], "throw new TypeError('invalid media-type')")
+        .unwrap_or_default();
+    assert!(sites.is_empty());
+}
 
 #[test]
 fn the_changed_throw_is_left_out_and_the_other_kept() {
@@ -258,4 +394,62 @@ fn an_owner_that_rebinds_a_builtin_error_class_is_unread() {
         other_throw_sites(control, &["a".to_string()], changed),
         Some(vec!["throw new Error('fallback')".to_string()])
     );
+}
+
+#[test]
+fn a_one_line_exported_owner_skips_the_changed_throw_by_file_line() {
+    let owner = "function parse() { throw new Error('new'); }";
+    let changed_full = "export function parse() { throw new Error('new'); }";
+    assert_eq!(
+        other_throw_sites_with_line(owner, &[], changed_full, 1, 1),
+        Some(Vec::new())
+    );
+    for owner in [
+        "default function parse() { throw new Error('new'); }",
+        "const parse = () => { throw new Error('new'); }",
+    ] {
+        assert_eq!(
+            other_throw_sites_with_line(owner, &[], changed_full, 1, 1),
+            Some(Vec::new()),
+            "{owner}"
+        );
+    }
+}
+
+#[test]
+fn two_throws_on_the_changed_line_fail_closed_when_mapped_by_position() {
+    let owner = "function parse(a) { if (a) throw new Error('old'); throw new Error('new'); }";
+    let changed_full =
+        "export function parse(a) { if (a) throw new Error('old'); throw new Error('new'); }";
+    assert_eq!(
+        other_throw_sites_with_line(owner, &[], changed_full, 1, 1),
+        None
+    );
+}
+
+#[test]
+fn unicode_throw_line_mapping_does_not_panic() {
+    let owner = "function parse(supplied) {\n  if (a) throw erreurÉ\n  throw new Error('new')\n}";
+    let changed = "export function parse(supplied) { if (a) throw erreurÉ";
+    assert!(
+        other_throw_sites_with_line(owner, &[], changed, 1, 1).is_some(),
+        "expected readable owner line mapping"
+    );
+}
+
+#[test]
+fn a_throw_continuing_past_the_changed_line_fails_closed_by_position() {
+    let owner = "function parse(supplied) { throw new Error('new')\n    && supplied; }";
+    let changed = "export function parse(supplied) { throw new Error('new')";
+    assert_eq!(other_throw_sites_with_line(owner, &[], changed, 1, 1), None);
+}
+
+#[test]
+fn another_line_still_carries_the_pinned_message() {
+    let owner =
+        "function parse(a) {\n  if (a) throw new Error('old');\n  throw new Error('new');\n}";
+    let changed = "  throw new Error('new');";
+    let sites = other_throw_sites_with_line(owner, &[], changed, 3, 1).unwrap_or_default();
+    assert_eq!(sites.len(), 1);
+    assert!(site_may_carry(&sites[0], "old"));
 }

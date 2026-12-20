@@ -599,8 +599,9 @@ mod hash_reader_tests {
 
 /// Distinguishes directories that one process names in the same clock tick.
 /// Windows clocks tick coarsely, so parallel callers can read the same
-/// nanosecond value; pid plus time alone collided there (#19917). Every
-/// release-server staging or test directory name goes through here.
+/// nanosecond value; pid plus time alone collided there (#19917). Used by
+/// the npm, package-family and payload staging/test directories;
+/// `wheel_native` keeps its own equivalent sequence from #19924.
 static UNIQUE_DIR_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) fn unique_dir_suffix() -> Result<String, String> {
