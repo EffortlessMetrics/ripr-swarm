@@ -64,7 +64,7 @@ pub(super) fn apply(
     mut loaded_files: Vec<(PathBuf, Vec<u8>)>,
 ) -> Vec<(PathBuf, Vec<u8>)> {
     let gated_tests = |path: &Path, bytes: &[u8]| {
-        under_tests_directory(path) && super::contains_bytes(bytes, b"cfg(")
+        under_tests_directory(path) && super::contains_bytes(bytes, b"cfg")
     };
     if !loaded_files
         .iter()
@@ -212,59 +212,41 @@ fn names_off_by_default(
     loaded_build_script: Option<&Vec<u8>>,
 ) -> BTreeSet<String> {
     let none = BTreeSet::new();
-    let directory = root.join(package);
-    let Ok(manifest) = crate::bounded_input::read_metadata_toml(directory.join("Cargo.toml"))
-    else {
+    // Cargo authority is read both as the analysed snapshot holds it and as
+    // the working tree holds it: a local edit to a manifest, config or
+    // toolchain file must not decide what the committed build compiles, and
+    // an untracked one still steers a local `cargo test`.
+    let Some(manifests) = authority_views(root, &package.join("Cargo.toml")) else {
         return none;
     };
-    let Ok(table) = manifest.parse::<toml::Table>() else {
-        return none;
-    };
-    let names_build_script = table
-        .get("package")
-        .and_then(toml::Value::as_table)
-        .is_some_and(|package| package.contains_key("build"));
-    let has_build_dependencies = |table: &toml::Table| {
-        ["build-dependencies", "build_dependencies"]
-            .iter()
-            .any(|key| table.contains_key(*key))
-    };
-    let target_build_dependencies = table
-        .get("target")
-        .and_then(toml::Value::as_table)
-        .is_some_and(|targets| {
-            targets
-                .values()
-                .any(|target| target.as_table().is_none_or(has_build_dependencies))
-        });
-    if names_build_script
-        || has_build_dependencies(&table)
-        || target_build_dependencies
-        || manifest.contains("rustflags")
-        || table_has_key(&table, "rustflags")
-    {
+    if manifests.is_empty() || !manifests.iter().all(|text| package_manifest_allows(text)) {
         return none;
     }
-    for ancestor in directory.ancestors() {
-        if !ancestor.starts_with(root) {
-            break;
+    for (depth, ancestor) in package.ancestors().enumerate() {
+        // A workspace root above the package owns the profiles Cargo uses.
+        if depth > 0 {
+            let Some(above) = authority_views(root, &ancestor.join("Cargo.toml")) else {
+                return none;
+            };
+            if !above.iter().all(|text| manifest_has_no_rustflags(text)) {
+                return none;
+            }
         }
-        // `symlink_metadata` so a dangling link refuses too.
-        let config = ancestor.join(".cargo");
-        if ["config.toml", "config"]
-            .iter()
-            .any(|name| config.join(name).symlink_metadata().is_ok())
-        {
-            return none;
+        for config in [".cargo/config.toml", ".cargo/config"] {
+            if authority_views(root, &ancestor.join(config)).is_none_or(|views| !views.is_empty()) {
+                return none;
+            }
         }
         // A toolchain file can run whatever compiler the checkout points at,
         // which can add `--cfg` on its own. Only a channel pin is accepted;
         // the file is parsed, since a key can be spelled with escapes.
         for (toolchain, legacy) in [("rust-toolchain.toml", false), ("rust-toolchain", true)] {
-            let file = ancestor.join(toolchain);
-            if file.symlink_metadata().is_ok()
-                && !crate::bounded_input::read_metadata_toml(&file)
-                    .is_ok_and(|text| toolchain_file_only_pins_a_channel(&text, legacy))
+            let Some(views) = authority_views(root, &ancestor.join(toolchain)) else {
+                return none;
+            };
+            if !views
+                .iter()
+                .all(|text| toolchain_file_only_pins_a_channel(text, legacy))
             {
                 return none;
             }
@@ -288,6 +270,70 @@ fn names_off_by_default(
         return none;
     };
     declared_and_never_set(script)
+}
+
+/// The texts of one Cargo authority file: its content at the analysed
+/// snapshot and its content in the working tree, each when present. `None`
+/// when either cannot be read as a regular UTF-8 file (a link, a directory,
+/// an unreadable or oversized file), which decides nothing. An absent file
+/// answers no text.
+fn authority_views(root: &Path, relative: &Path) -> Option<Vec<String>> {
+    let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let mut views = Vec::new();
+    match crate::analysis::committed_source::read_cargo_manifest(root, relative) {
+        Ok(Some(bytes)) => views.push(String::from_utf8(bytes).ok()?),
+        Ok(None) => {}
+        Err(error) if absent(&error) => {}
+        Err(_) => return None,
+    }
+    let path = root.join(relative);
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() => {
+            let text = crate::bounded_input::read_metadata_toml(&path).ok()?;
+            if !views.contains(&text) {
+                views.push(text);
+            }
+        }
+        Ok(_) => return None,
+        Err(error) if absent(&error) => {}
+        Err(_) => return None,
+    }
+    Some(views)
+}
+
+/// A manifest that parses and spells no `rustflags` key.
+fn manifest_has_no_rustflags(manifest: &str) -> bool {
+    manifest
+        .parse::<toml::Table>()
+        .is_ok_and(|table| !manifest.contains("rustflags") && !table_has_key(&table, "rustflags"))
+}
+
+/// The package manifest conditions of [`names_off_by_default`].
+fn package_manifest_allows(manifest: &str) -> bool {
+    let Ok(table) = manifest.parse::<toml::Table>() else {
+        return false;
+    };
+    let names_build_script = table
+        .get("package")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|package| package.contains_key("build"));
+    let has_build_dependencies = |table: &toml::Table| {
+        ["build-dependencies", "build_dependencies"]
+            .iter()
+            .any(|key| table.contains_key(*key))
+    };
+    let target_build_dependencies = table
+        .get("target")
+        .and_then(toml::Value::as_table)
+        .is_some_and(|targets| {
+            targets
+                .values()
+                .any(|target| target.as_table().is_none_or(has_build_dependencies))
+        });
+    !names_build_script
+        && !has_build_dependencies(&table)
+        && !target_build_dependencies
+        && manifest_has_no_rustflags(manifest)
 }
 
 /// Whether a parsed TOML table spells `key` at any depth. The text check
@@ -700,7 +746,13 @@ fn declared_and_never_set(script: &str) -> BTreeSet<String> {
     if printlns_read != printlns_spelled {
         return none;
     }
-    declared.retain(|name| !set.contains(name) && !COMPILER_SET_ATOMS.contains(&name.as_str()));
+    declared.retain(|name| {
+        !set.contains(name)
+            && !COMPILER_SET_ATOMS.contains(&name.as_str())
+            // The compiler owns the whole `target_` family, bare forms
+            // included (`target_has_atomic`, `target_thread_local`).
+            && !name.starts_with("target_")
+    });
     declared
 }
 

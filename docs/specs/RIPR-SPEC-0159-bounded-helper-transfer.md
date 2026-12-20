@@ -933,6 +933,13 @@ it can show are off there:
   or, for the legacy file name, it is one bare release name. A `path` key in
   any spelling, a bare compiler directory, another key or a file that does
   not parse decides nothing (a checked-in compiler can add `--cfg` itself).
+  A `Cargo.toml` above the package inside the analysis root (a workspace
+  root, whose profiles Cargo uses) parses and spells no `rustflags` key.
+  Each of these files is read both as the analysed snapshot holds it and as
+  the working tree holds it, and every reading must pass, so a local edit
+  cannot decide what the committed build compiles; a link or a directory in
+  place of one of them decides nothing. A name in the compiler's `target_`
+  family is never custom, whatever the build script declares.
   Named limit: files above the analysis root (a narrowed `--root` below the
   checkout top), a cargo run from a subdirectory holding its own
   `.cargo/config.toml`, the user's own cargo configuration and an exported

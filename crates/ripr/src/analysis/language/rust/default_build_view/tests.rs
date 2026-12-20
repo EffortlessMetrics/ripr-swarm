@@ -1,6 +1,6 @@
 use super::{
-    declared_and_never_set, default_build_text, table_has_key, toolchain_file_only_pins_a_channel,
-    under_tests_directory,
+    declared_and_never_set, default_build_text, manifest_has_no_rustflags, package_manifest_allows,
+    table_has_key, toolchain_file_only_pins_a_channel, under_tests_directory,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -345,4 +345,38 @@ fn a_manifest_key_is_found_in_any_spelling_and_depth() {
         &parse("[package]\nname = \"rustflags\"\n"),
         "rustflags"
     ));
+}
+
+#[test]
+fn manifests_are_read_for_what_can_pass_flags_or_run_code() {
+    let plain = "[package]\nname = \"p\"\nversion = \"0.1.0\"\n";
+    assert!(package_manifest_allows(plain));
+    assert!(manifest_has_no_rustflags(
+        "[workspace]\nmembers = [\"p\"]\n"
+    ));
+    for refused in [
+        "[workspace]\n[profile.test]\nrustflags = [\"--cfg\", \"test_node\"]\n",
+        "[workspace]\n[profile.test]\n\"rust\\u0066lags\" = []\n",
+        "[workspace\n",
+    ] {
+        assert!(!manifest_has_no_rustflags(refused), "{refused:?}");
+        assert!(!package_manifest_allows(refused), "{refused:?}");
+    }
+    for refused in [
+        format!("{plain}build = \"scripts/build.rs\"\n"),
+        format!("{plain}[build-dependencies]\nautocfg = \"1\"\n"),
+        format!("{plain}[target.'cfg(unix)'.build-dependencies]\nautocfg = \"1\"\n"),
+    ] {
+        assert!(!package_manifest_allows(&refused), "{refused:?}");
+    }
+}
+
+#[test]
+fn a_declaration_cannot_claim_the_compilers_target_family() {
+    assert_eq!(
+        declared_and_never_set(
+            "fn main() {\n    println!(\"cargo:rustc-check-cfg=cfg(target_has_atomic)\");\n    println!(\"cargo:rustc-check-cfg=cfg(test_node)\");\n}\n"
+        ),
+        names(&["test_node"])
+    );
 }

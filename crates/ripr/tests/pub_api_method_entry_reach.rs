@@ -1648,7 +1648,15 @@ fn rustc_minor_version() -> Option<u32> {
     assert_related(&repo, "toolchain channel pin")?;
     let repo = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?
         .with_file("rust-toolchain", "nightly-2026-01-01\n")?;
-    assert_related(&repo, "legacy toolchain file naming a release")
+    assert_related(&repo, "legacy toolchain file naming a release")?;
+    // A space before the parenthesis is the same gate.
+    let spaced = twin_tests("#[cfg (test_node)]", "#[cfg (not (test_node))]");
+    let repo = twin_repo(
+        &spaced,
+        &TWIN_MODULE.replace("cfg(test_node)", "cfg (test_node)"),
+        DECLARING_BUILD_SCRIPT,
+    )?;
+    assert_related(&repo, "gates written with a space")
 }
 
 /// The same crate, each time with one fact that leaves the name undecided:
@@ -1712,6 +1720,14 @@ fn a_twin_type_behind_a_cfg_that_may_be_on_stays_unrelated() -> Result<(), Strin
             twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.with_file(file, &text)?;
         assert_still_unrelated(&repo, label)?;
     }
+    // A declaration cannot make a compiler-owned `target_` name a custom one.
+    let owned = twin_tests("#[cfg(target_node)]", "#[cfg(not(target_node))]");
+    let repo = twin_repo(
+        &owned,
+        &TWIN_MODULE.replace("test_node", "target_node"),
+        &DECLARING_BUILD_SCRIPT.replace("test_node", "target_node"),
+    )?;
+    assert_still_unrelated(&repo, "declared name in the compiler's target family")?;
     // The gate also needs an atom this reading does not decide.
     let mixed = twin_tests(
         "#[cfg(any(test_node, unix))]",
