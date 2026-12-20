@@ -3158,18 +3158,23 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     // #19864: when the rows abstain, the finding names the unread
     // constructor inputs instead of rows that miss the boundary. Read
     // anywhere else, an unmatched cap is a defect of these pins.
-    let unmatched_only_as_abstention = |finding: crate::domain::Finding| {
-        let abstained = finding
-            .missing
-            .iter()
-            .any(|text| text.contains("cannot read the inputs those builds pass"));
-        !reading(finding).2 || abstained
-    };
+    // #19864: these rows abstain, so the finding also fails closed on the
+    // unread constructor inputs (the third field), and names them.
     let different_sink = (
         ExposureClass::WeaklyExposed,
         Some("strong_oracle_observes_different_sink".to_string()),
-        false,
+        true,
     );
+    let names_unread_inputs = |finding: &crate::domain::Finding| {
+        finding
+            .missing
+            .iter()
+            .any(|text| text.contains("cannot read the inputs those builds pass"))
+    };
+    let unmatched_only_as_abstention = |finding: crate::domain::Finding| {
+        let abstained = names_unread_inputs(&finding);
+        !reading(finding).2 || abstained
+    };
     let plain = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let replaced: [(&str, usize, &str, bool); 3] = [
         (
@@ -3203,18 +3208,16 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         } else {
             different_sink.clone()
         };
-        assert_eq!(
-            reading(classify_finding_with_source(
-                owner,
-                line,
-                old,
-                &test_module(imports, test),
-                false,
-                Some(owner),
-            )?),
-            expected,
-            "{owner}"
-        );
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, test),
+            false,
+            Some(owner),
+        )?;
+        assert!(names_unread_inputs(&finding), "{owner}");
+        assert_eq!(reading(finding), expected, "{owner}");
     }
     for test in [
         "def make(n):\n    return Config(n)\n\n\ndef test_factory():\n    c = Config(2)\n    assert c.retries == 2\n    assert make(0).retries == 0\n",
@@ -3225,18 +3228,16 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         "@pytest.fixture\ndef cfg():\n    return Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b(cfg):\n    assert cfg.retries == 0\n",
         "CFG = Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b():\n    assert CFG.retries == 0\n",
     ] {
-        assert_eq!(
-            reading(classify_finding_with_source(
-                plain,
-                4,
-                old,
-                &test_module(imports, test),
-                false,
-                Some(plain),
-            )?),
-            different_sink,
-            "{test}"
-        );
+        let finding = classify_finding_with_source(
+            plain,
+            4,
+            old,
+            &test_module(imports, test),
+            false,
+            Some(plain),
+        )?;
+        assert!(names_unread_inputs(&finding), "{test}");
+        assert_eq!(reading(finding), different_sink, "{test}");
     }
     // #18123 review: a `__new__` may skip `__init__`, and a dataclass's own
     // `__init__` may not pass its fields to `__post_init__`, so a call's
@@ -3403,13 +3404,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         )?;
         // #19864: an abstention no longer keeps the oracle verdict; the
         // finding fails closed and names the unread constructor inputs.
-        assert!(
-            finding
-                .missing
-                .iter()
-                .any(|text| text.contains("cannot read the inputs those builds pass")),
-            "{owner}"
-        );
+        assert!(names_unread_inputs(&finding), "{owner}");
         assert_eq!(
             reading(finding),
             (
