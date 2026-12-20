@@ -1944,14 +1944,6 @@ fn an_unread_multiplier_input_stays_weak_without_claiming_equal_values() -> Resu
             "",
             "for (i, want) in [(0, 0), #[cfg(any())] (4, 8)] { assert_eq!(f(i), want); }",
         ),
-        (
-            "macro_rules! put { ($n:ident) => { let $n = 4; } }",
-            "let i=0; put!(i); assert_eq!(f(i), 8);",
-        ),
-        (
-            "macro_rules! put { ($n:ident) => { let $n = 4; } }",
-            "for i in [0] { put!(i); assert_eq!(f(i), 8); }",
-        ),
     ] {
         let finding = multiplier_finding_with_items(items, body)?;
         assert_eq!(finding.ripr.infect.state, StageState::Weak, "{body}");
@@ -2303,5 +2295,59 @@ fn closure_tables_supply_multiplier_inputs_like_a_for_table() -> Result<(), Stri
     )?;
     assert_eq!(unread.ripr.infect.state, StageState::Weak);
     assert_eq!(unread.ripr.infect.confidence, Confidence::Low);
+    Ok(())
+}
+
+#[test]
+fn an_unread_input_asserted_against_a_nonzero_product_keeps_credit() -> Result<(), String> {
+    // A nonzero expected product cannot hold at both factors, so an input
+    // the reader does not evaluate still separates the two versions.
+    for (items, body) in [
+        ("const Z: u32 = 4;", "assert_eq!(f(Z), 8);"),
+        ("", "let (i, want) = (4, 8); assert_eq!(f(i), want);"),
+        ("", "let i = if true { 4 } else { 0 }; assert_eq!(f(i), 8);"),
+        ("", "let i = 0; let i = 4; assert_eq!(f(i), 8);"),
+        ("", "let i = 0; { let i = 4; assert_eq!(f(i), 8); }"),
+        ("", "let mut i = 0; i = 4; assert_eq!(f(i), 8);"),
+        ("", "let mut i = 0; i += 4; assert_eq!(f(i), 8);"),
+        ("", "let i = 0; let j = i + 4; assert_eq!(f(j), 8);"),
+        (
+            "fn four() -> u32 { 4 }",
+            "let i = four(); assert_eq!(f(i), 8);",
+        ),
+        ("fn four() -> u32 { 4 }", "assert_eq!(8, f(four()));"),
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{body}: {:?}",
+            finding.ripr
+        );
+    }
+    // A macro that may rebind the input leaves it unread, and the nonzero
+    // product still separates the versions.
+    for body in [
+        "let i=0; put!(i); assert_eq!(f(i), 8);",
+        "for i in [0] { put!(i); assert_eq!(f(i), 8); }",
+    ] {
+        let finding = multiplier_finding_with_items(
+            "macro_rules! put { ($n:ident) => { let $n = 4; } }",
+            body,
+        )?;
+        assert_eq!(finding.ripr.infect.state, StageState::Yes, "{body}");
+    }
+    // Zero reaches the call through a binding the reader does not evaluate:
+    // the asserted zero product places it there.
+    for (items, body) in [
+        ("const Z: u32 = 0;", "assert_eq!(f(Z), 0);"),
+        ("", "let mut i = 4; i = 0; assert_eq!(f(i), 0);"),
+        ("", "let i = zero(); let want = 0; assert_eq!(f(i), want);"),
+    ] {
+        let finding =
+            multiplier_finding_with_items(&format!("fn zero() -> u32 {{ 0 }}\n{items}"), body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert_eq!(finding.ripr.infect.state, StageState::Weak, "{body}");
+    }
     Ok(())
 }

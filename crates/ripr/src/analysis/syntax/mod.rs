@@ -46,6 +46,7 @@ pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::earlier_macro_takes_binding;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
+pub(crate) use owner_pin::table_binds_input_around;
 pub(crate) use owner_pin::table_input_column_around;
 #[cfg(test)]
 pub(crate) use owner_pin::take_binding_free_index_count;

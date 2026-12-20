@@ -9144,6 +9144,13 @@ pub(crate) fn table_input_column_around<'a>(
     column.body.contains(&at).then_some(column.cells)
 }
 
+/// Whether a table's row pattern binds `name` around byte offset `at`,
+/// whatever its rows hold. Such an input comes from the rows even when
+/// they are not readable, so no other binding of the name supplies it.
+pub(crate) fn table_binds_input_around(fn_text: &str, name: &str, at: usize) -> bool {
+    table_column(fn_text, name, None, |_| true).is_some_and(|column| column.body.contains(&at))
+}
+
 /// A bare nullary helper may supply an unread input, but its call cannot
 /// hide a diverging array initializer when the sole sibling definition has
 /// only a literal tail. A plain local holding a tuple can supply a row too.

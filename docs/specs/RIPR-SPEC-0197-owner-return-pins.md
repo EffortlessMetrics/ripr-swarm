@@ -4924,9 +4924,13 @@ factor, an exact equality assertion may supply its input through an immutable
 local literal, unsuffixed integer arithmetic within the parameter's width,
 or a constant scalar or tuple table. When all the
 asserted inputs are zero, both versions return zero. An unread input such as
-a call to a test helper receives weak infection credit when no other asserted
-input distinguishes the versions. Its evidence names the missing input rather
-than claiming the versions returned equal values. A known nonzero local or a
+a call to a test helper receives weak infection credit when its assertion
+expects a literal zero and no other asserted input distinguishes the
+versions. Its evidence names the missing input rather than claiming the
+versions returned equal values. An unread input asserted against any other
+expected value keeps its existing reading, because a nonzero product cannot
+hold at both factors. A table row that is not read stays weak whatever its
+expected column holds. A known nonzero local or a
 table containing a nonzero input keeps its existing reading, including when
 another row supplies an unread input. The whole array must reach the loop. A
 call in a row is admitted only when its same-scope helper takes no arguments

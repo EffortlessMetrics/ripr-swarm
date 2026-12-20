@@ -978,19 +978,38 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 };
                 let inputs = match tokens.as_slice() {
                     [Token::Ident(name)] => {
-                        bound_multiplier_inputs_are_zero(test, name, actual, oracle.line, ty, index)
+                        bound_multiplier_inputs(test, name, actual, oracle.line, ty, index)
                     }
-                    [Token::Ident(_), Token::Symbol("("), Token::Symbol(")")] => None,
+                    [Token::Ident(_), Token::Symbol("("), Token::Symbol(")")] => {
+                        BoundInputs::Unread
+                    }
                     // A block such as `{ return; 4 }` can skip the call
                     // itself. Execution has its own evidence for that shape.
                     _ => return false,
                 };
+                // An input that is not read says nothing by itself: a `const`,
+                // a reassigned local or a destructured tuple may hold any
+                // value. Only an asserted product of zero places a zero at the
+                // call, because a nonzero expected value cannot hold at both
+                // factors. Table rows carry their own expected column.
+                let expects_zero = || {
+                    let mut expected = operands
+                        .iter()
+                        .map(|operand| operand.text.as_str())
+                        .filter(|operand| count_name_tokens(operand, &owner.name) == 0);
+                    let (Some(expected), None) = (expected.next(), expected.next()) else {
+                        return false;
+                    };
+                    multiplier_literal(expected, ty) == Some(0)
+                };
                 match inputs {
-                    Some(all_zero) => {
+                    BoundInputs::Zero => {
                         bound_inputs_zero.get_or_insert(true);
-                        return all_zero;
+                        return true;
                     }
-                    None => {
+                    BoundInputs::Separated => return false,
+                    BoundInputs::Unread if !expects_zero() => return false,
+                    BoundInputs::Unread | BoundInputs::UnreadRow => {
                         bound_inputs_zero = Some(false);
                         return true;
                     }
@@ -1066,16 +1085,39 @@ fn changed_multiplier_type(owner: &FunctionSummary, before: &str, after: &str) -
     (factor(before)? != factor(after)?).then_some(ty)
 }
 
-/// Whether every value supplied to the named argument is zero. A single
-/// known nonzero suffices for `Some(false)`, even beside an unread row.
-fn bound_multiplier_inputs_are_zero(
+/// What the values supplied to a multiplier's argument establish.
+enum BoundInputs {
+    /// Every supplied value is zero.
+    Zero,
+    /// At least one supplied value is a known nonzero, even beside an
+    /// unread row.
+    Separated,
+    /// A table supplies the input and a row's cell is not read.
+    UnreadRow,
+    /// No binding of the input is read.
+    Unread,
+}
+
+/// The values supplied to the named argument at `call`.
+fn bound_multiplier_inputs(
     test: &TestSummary,
     name: &str,
     call: &str,
     line: usize,
     ty: &str,
     index: Option<&RustIndex>,
-) -> Option<bool> {
+) -> BoundInputs {
+    bound_multiplier_inputs_at(test, name, call, line, ty, index).unwrap_or(BoundInputs::Unread)
+}
+
+fn bound_multiplier_inputs_at(
+    test: &TestSummary,
+    name: &str,
+    call: &str,
+    line: usize,
+    ty: &str,
+    index: Option<&RustIndex>,
+) -> Option<BoundInputs> {
     let at = single_occurrence(&test.body, call).or_else(|| {
         // Repeated calls may sit in different scopes. Use the assertion's
         // source line only when it identifies a single occurrence.
@@ -1095,18 +1137,23 @@ fn bound_multiplier_inputs_are_zero(
     if let Some(column) =
         crate::analysis::syntax::table_input_column_around(&test.body, name, at, source)
     {
-        let mut all_zero = Some(true);
+        let mut inputs = BoundInputs::Zero;
         for cell in column {
             match cell
                 .as_deref()
                 .and_then(|text| multiplier_literal(text, ty))
             {
                 Some(0) => {}
-                Some(_) => return Some(false),
-                None => all_zero = None,
+                Some(_) => return Some(BoundInputs::Separated),
+                None => inputs = BoundInputs::UnreadRow,
             }
         }
-        return all_zero;
+        return Some(inputs);
+    }
+    // Rows that are not readable still supply the input: an array that
+    // may exit while it is built never reaches the assertion.
+    if crate::analysis::syntax::table_binds_input_around(&test.body, name, at) {
+        return Some(BoundInputs::UnreadRow);
     }
     // The let reader checks sole immutable ownership, while the anchored
     // initializer also checks source order, scope and intervening writes.
@@ -1127,7 +1174,11 @@ fn bound_multiplier_inputs_are_zero(
             Some(declared_integer_range(ty)?),
         )
     })?;
-    Some(value == 0)
+    Some(if value == 0 {
+        BoundInputs::Zero
+    } else {
+        BoundInputs::Separated
+    })
 }
 
 /// Read a single Rust integer literal with its radix, suffix and sign.
