@@ -1754,7 +1754,8 @@ impl<T: Render> ToText for &T {{
     }}
 }}
 
-impl ToText for f64 {{}}
+impl ToText
+    for f64 {{}}
 
 impl Render for f64 {{
     fn render(&self) -> String {{

@@ -4896,13 +4896,19 @@ fn bare_trait_identity_unique<'f>(
     declaring_modules.len() == 1
 }
 
-/// Whether the blanket impl `entry` provably dispatches to `owner`'s impl:
-/// the bound on the blanket's type parameter is the owner's trait written the
-/// same bare way (so a module-qualified bound, a different type argument, or a
-/// second trait of that name all refuse), both traits are unique in the
-/// index, and no unrelated function shares the entry method's name, because the
-/// test's call is matched by spelling and could be that function. Fail-closed:
-/// anything not established is `false`.
+/// Collapse whitespace in an impl header so `impl ToText\n    for f64` reads
+/// like `impl ToText for f64` to the header parsers below.
+fn normalize_impl_header_text(header: &str) -> String {
+    header.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `header` (text after the `impl` keyword) names a trait impl.
+fn impl_header_names_trait(header: &str) -> bool {
+    normalize_impl_header_text(header)
+        .split_whitespace()
+        .any(|word| word == "for")
+}
+
 /// Headers of trait `impl` blocks in `masked` source (`impl Trait for Type`).
 fn trait_impl_headers_in_source(masked: &str) -> Vec<String> {
     let mut headers = Vec::new();
@@ -4913,11 +4919,15 @@ fn trait_impl_headers_in_source(masked: &str) -> Vec<String> {
             break;
         };
         let at = search + relative;
-        if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes.get(at - 1) == Some(&b'_')) {
+        let after_impl = at + 4;
+        let left_boundary_ok =
+            at == 0 || (!bytes[at - 1].is_ascii_alphanumeric() && bytes.get(at - 1) != Some(&b'_'));
+        let right_boundary_ok = after_impl >= bytes.len()
+            || (!bytes[after_impl].is_ascii_alphanumeric() && bytes[after_impl] != b'_');
+        if !left_boundary_ok || !right_boundary_ok {
             search = at + 4;
             continue;
         }
-        let after_impl = at + 4;
         let rest = &masked[after_impl..];
         let mut depth = 0usize;
         let mut header_end = None;
@@ -4937,17 +4947,18 @@ fn trait_impl_headers_in_source(masked: &str) -> Vec<String> {
             continue;
         };
         let header = rest[..end].trim();
-        if header.contains(" for ") {
-            headers.push(format!("impl {header}"));
+        if impl_header_names_trait(header) {
+            let normalized = normalize_impl_header_text(header);
+            headers.push(format!("impl {normalized}"));
         }
         search = after_impl + end + 1;
     }
     headers
 }
 
-/// Whether indexed source spells a concrete (non-blanket) `impl entry_trait for ..`.
-fn concrete_entry_trait_impl_in_file(index: &RustIndex, entry_trait: &str, file: &Path) -> bool {
-    index.files().get(file).is_some_and(|file_facts| {
+/// Whether any indexed file spells a concrete (non-blanket) `impl entry_trait for ..`.
+fn concrete_entry_trait_impl_in_index(index: &RustIndex, entry_trait: &str) -> bool {
+    index.files().values().any(|file_facts| {
         let masked = crate::analysis::extract::mask_comments_and_strings(&file_facts.source);
         trait_impl_headers_in_source(&masked)
             .into_iter()
@@ -4961,6 +4972,13 @@ fn concrete_entry_trait_impl_in_file(index: &RustIndex, entry_trait: &str, file:
     })
 }
 
+/// Whether the blanket impl `entry` provably dispatches to `owner`'s impl:
+/// the bound on the blanket's type parameter is the owner's trait written the
+/// same bare way (so a module-qualified bound, a different type argument, or a
+/// second trait of that name all refuse), both traits are unique in the
+/// index, and no unrelated function shares the entry method's name, because the
+/// test's call is matched by spelling and could be that function. Fail-closed:
+/// anything not established is `false`.
 fn blanket_trait_binding_established<'f>(
     entry: &FunctionSummary,
     owner: &FunctionSummary,
@@ -5015,7 +5033,7 @@ fn blanket_trait_binding_established<'f>(
     }
     // A concrete `impl ToText for f64 {}` that inherits a trait default emits
     // no function fact, so the rival scan below would miss it (#19033).
-    if concrete_entry_trait_impl_in_file(index, entry_trait, &entry.file) {
+    if concrete_entry_trait_impl_in_index(index, entry_trait) {
         return false;
     }
     // Any other function with the entry method's name may be what the test's
