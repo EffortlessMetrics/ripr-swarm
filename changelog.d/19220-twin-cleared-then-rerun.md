@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a field-collection twin comparison (`assert_eq!(c.items, d.items)`) no longer reads `exposed` when the other side clears the compared field and then runs the owner again. Each side's history now starts at its last unconditional full rewrite of the field (`clear()`, `d.items = ..`, `d = ..`) when everything that rewrite erases touched only that field: an owner that also changes other state, another method, a rewrite inside an `if`, loop or closure, or a constructor not shown to start the field empty keeps the full history (#19220).

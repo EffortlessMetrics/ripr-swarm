@@ -66,10 +66,12 @@ const TYPESCRIPT_BOUNDS: [Bound; 2] = [
     ("typescript_parse_workers_started", 1, 6),
 ];
 
-/// Measured 123: Python has no module-parse memo, so this is mostly repeated
-/// parses of the same two files. A memo would lower it; lower the bounds then.
+/// Measured 52 with the per-thread module parse memo (#17677): each distinct
+/// text once per thread: the two source files and the empty `__init__.py`
+/// on two threads, plus 46 snippets.
+/// With the memo bypassed it was 123, well over the ceiling.
 #[cfg(feature = "lang-python")]
-const PYTHON_BOUNDS: [Bound; 1] = [("python_module_parses", 60, 154)];
+const PYTHON_BOUNDS: [Bound; 1] = [("python_module_parses", 26, 65)];
 
 /// The single `ripr_work_counts` line on `stderr`, as field values in
 /// [`FIELDS`] order. A missing, repeated or malformed line is an error: a

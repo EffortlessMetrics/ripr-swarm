@@ -16,6 +16,10 @@
 
 use super::*;
 
+mod payload_call;
+
+pub(crate) use payload_call::payload_call_may_reach_owner;
+
 /// One lexical token of a changed line, as far as rule 4 needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LineToken {
@@ -509,6 +513,13 @@ pub(crate) struct ErrorChangeFacts {
     /// The old line calls something that may throw its own error: any call
     /// but a pure `Math` method or a built-in construction (#13827).
     old_line_calls_unknown: bool,
+    /// The owner's other `throw` statements and `reject` calls, read from the
+    /// owner source after the change; `None` when the owner is unread
+    /// (#18868).
+    other_throw_sites: Option<Vec<String>>,
+    /// Both sides throw and the text before the throw site is the same, so
+    /// the change lies inside the thrown expression (#17576).
+    throw_prefix_unchanged: bool,
 }
 
 impl ErrorChangeFacts {
@@ -624,10 +635,15 @@ impl ErrorChangeFacts {
             new_shape,
             old_line_read: old_line.is_some(),
             sole_throw_site_allowing_pure_math: false,
+            throw_prefix_unchanged: matches!(
+                (old_split, new_split),
+                (Some((old_prefix, _)), Some((new_prefix, _))) if old_prefix == new_prefix
+            ),
             old_line_calls_unknown: old_line.is_some_and(|line| {
                 let masked = ts_mask_literals_and_comments(line);
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
             }),
+            other_throw_sites: None,
         }
     }
 
@@ -697,11 +713,18 @@ impl ErrorChangeFacts {
 
     /// On a class-only change, whether an anchored regex source spells the
     /// old or the new class name right after its `^`. `String(err)` starts
-    /// with the class name, so such a regex matches one version at most.
+    /// with the class name, so such a regex matches one version at most. A
+    /// source with a `|` anywhere is refused: another branch may match the
+    /// other class.
     fn regex_names_changed_class(&self, regex: &str) -> bool {
         let Some(rest) = regex.trim().strip_prefix("/^") else {
             return false;
         };
+        // An alternation can match the other class through a later branch
+        // (`/^TypeError:|^RangeError:/`), so the leading name proves nothing.
+        if rest.contains('|') {
+            return false;
+        }
         [&self.old_builtin_class, &self.new_builtin_class]
             .into_iter()
             .flatten()
@@ -761,7 +784,22 @@ impl ErrorChangeFacts {
             one_throw && !calls_unknown_function(&masked, owner_params)
         });
         self.sole_throw_site_allowing_pure_math = pure_math_sole;
+        self.other_throw_sites = owner_source.and_then(|source| {
+            other_throw_sites::other_throw_sites(source, owner_params, changed_line)
+        });
         self
+    }
+
+    /// Whether another throw or reject site of the owner may throw
+    /// `message` (#18868): a test that pins it can then pass on both
+    /// versions by reaching that site instead of the changed one. An unread
+    /// owner may.
+    fn another_site_may_throw(&self, message: &str) -> bool {
+        self.other_throw_sites.as_ref().is_none_or(|sites| {
+            sites
+                .iter()
+                .any(|site| other_throw_sites::site_may_carry(site, message))
+        })
     }
 
     /// On a message-only change, whether a payload that `matches` a message
@@ -1100,7 +1138,7 @@ fn has_top_level_comma(tokens: &[LineToken]) -> bool {
 }
 
 /// Built-in error classes whose `name` is their class name.
-const BUILTIN_ERROR_CLASSES: &[&str] = &[
+pub(super) const BUILTIN_ERROR_CLASSES: &[&str] = &[
     "Error",
     "TypeError",
     "RangeError",
@@ -1207,18 +1245,7 @@ pub(crate) fn error_payload_credits(
         | Kind::AssertRejectsObject
         | Kind::AvaThrowsObject
         | Kind::AvaThrowsAsyncObject => {
-            // An object that checks no `name` reads the same on both
-            // versions of a class-only change (#17989).
-            if facts.builtin_class_only {
-                return object_has_top_level_key(&payload.expected, "name");
-            }
-            if !facts.message_only {
-                return true;
-            }
-            let Some(message) = object_message_value(&payload.expected) else {
-                return false;
-            };
-            facts.separates(|candidate| candidate == message)
+            exact_message::exact_message_payload_credits(&payload.expected, facts)
         }
         Kind::AssertThrowsContainsRegex | Kind::AssertRejectsContainsRegex => {
             let Some(literal) = plain_unanchored_regex_text(&payload.expected) else {
@@ -1391,6 +1418,9 @@ pub(crate) fn plain_anchored_regex_text(text: &str) -> Option<String> {
     }
     Some(literal)
 }
+
+mod exact_message;
+mod other_throw_sites;
 
 #[cfg(test)]
 mod tests;

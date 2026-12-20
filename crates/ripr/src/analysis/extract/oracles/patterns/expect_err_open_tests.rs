@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::{ExpectErrForm, ExpectErrOpen, next_expect_err_open};
 
 #[test]

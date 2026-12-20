@@ -1,0 +1,10 @@
+diff --git a/src/shop.py b/src/shop.py
+index 8cbd375..e706d9d 100644
+--- a/src/shop.py
++++ b/src/shop.py
+@@ -1,4 +1,4 @@
+ def check(retries):
+     if retries < 0:
+-        raise ValueError("retries must be non-negative")
++        raise ValueError("retries must not be negative")
+     return retries
