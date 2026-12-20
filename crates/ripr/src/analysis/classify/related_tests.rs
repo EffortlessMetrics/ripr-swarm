@@ -10177,15 +10177,16 @@ fn library_child_module(
     let (Some(module), None) = (named.next(), named.next()) else {
         return None;
     };
-    // Any attribute that can remove or remap the module is not followed.
+    // Any attribute that can remove or remap the module is not followed;
+    // documentation that merely mentions `path` does neither.
     if ast::HasAttrs::attrs(&module).any(|attr| {
-        let text: String = attr
-            .syntax()
-            .text()
-            .to_string()
-            .split_whitespace()
-            .collect();
-        text.starts_with("#[cfg") || text.contains("path")
+        let Some(path) = attr.path() else {
+            return true;
+        };
+        matches!(
+            path.syntax().text().to_string().as_str(),
+            "cfg" | "cfg_attr" | "path"
+        )
     }) {
         return None;
     }

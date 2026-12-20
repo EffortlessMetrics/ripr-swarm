@@ -2024,6 +2024,37 @@ fn an_unrelated_brace_only_import_does_not_block_a_trait_reexport() -> Result<()
     Ok(())
 }
 
+/// Documentation may mention the word `path`; only the actual `path`
+/// attribute remaps an out-of-line module.
+#[test]
+fn module_documentation_does_not_remap_an_out_of_line_module() -> Result<(), String> {
+    let lib = concrete_store_all_fixture();
+    let trait_decl = "pub trait BufMut {\nfn advance_mut(&mut self, cnt: usize);\nfn writer(self) -> Writer<Self> where Self: Sized { Writer { buf: self } }\n}\n";
+    let bufmut_impl = "impl BufMut for BytesMut {\nfn advance_mut(&mut self, cnt: usize) { self.len += cnt; }\n}\n";
+    let moved = lib.replacen(trait_decl, "", 1).replacen(bufmut_impl, "", 1);
+    assert_eq!(
+        moved.len() + trait_decl.len() + bufmut_impl.len(),
+        lib.len()
+    );
+    let by_path = moved.replace("BufMut", "buf::BufMut");
+    let module = format!("use super::{{BytesMut, Writer}};\n{trait_decl}{bufmut_impl}");
+    let root =
+        format!("#[doc = \"A buffer path\"]\npub mod buf;\npub use crate::buf::BufMut;\n{by_path}");
+    let test = integration_test("use bytes::{BufMut, BytesMut, StoreAll};");
+    assert!(direct_in(
+        &parsed_package(
+            &[
+                ("src/lib.rs", &root),
+                ("src/buf.rs", &module),
+                ("tests/test_writer.rs", &test),
+            ],
+            "bytes",
+        )?,
+        CONCRETE_STORE_OWNER,
+    )?);
+    Ok(())
+}
+
 /// Repair-required review on #19557: the real factory is
 /// `#[cfg(feature = "std")] fn writer` and its test file is
 /// `#![cfg(feature = "std")]`. A test that states the same single feature
