@@ -1181,10 +1181,17 @@ fn owner_call_line_in_assertion(assertion: &OracleFact, test: &TestSummary, owne
     }
     // A rustfmt-wrapped macro can be stored with only its opening line; the
     // owner call may live on a continuation line of the test body (#19887).
+    // Only consider lines inside this assertion's physical span so an
+    // unrelated later owner call is never attributed to this assertion.
     let start = file_line_to_test_body_index(test, assertion.line);
+    let span = assertion_physical_span(test, assertion);
     for (offset, line) in test.body.lines().enumerate().skip(start).take(24) {
+        let file_line = test_body_line_to_file(test, offset);
+        if !span.contains(&file_line) {
+            break;
+        }
         if line.contains(&owner_call) {
-            return test_body_line_to_file(test, offset);
+            return file_line;
         }
     }
     assertion.line

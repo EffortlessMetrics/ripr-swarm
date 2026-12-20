@@ -3137,6 +3137,36 @@ fn wrapped_assertion_without_owner_result_pin_stays_unpaired() {
 }
 
 #[test]
+fn later_owner_call_outside_assertion_span_does_not_attach_to_opening_oracle() {
+    let probe = predicate_probe("input >= 10");
+    let owner = gate_owner();
+    let body = "assert_eq!(&out, b\"kiwi\");\n    gate(10);";
+    let mut test = test_summary(
+        "later_call",
+        body,
+        vec![call("gate", "gate(10);")],
+        vec![exact("assert_eq!(&out, b\"kiwi\");")],
+        &["10"],
+    );
+    test.assertions[0].line = 2;
+    test.end_line = 4;
+    let activation = ActivationEvidence {
+        observed_values: vec![ValueFact {
+            file: None,
+            line: 3,
+            text: String::new(),
+            value: "input == 10".to_string(),
+            context: ValueContext::FunctionArgument,
+        }],
+        missing_discriminators: Vec::new(),
+    };
+    assert!(
+        !pairing_with_admitted_oracles(&probe, Some(&owner), &[&test], &activation),
+        "an oracle without the owner call must not pair via a later gate call outside the assertion span"
+    );
+}
+
+#[test]
 fn wrapped_assertions_on_a_different_call_stay_unpaired() {
     let probe = predicate_probe("input >= 10");
     let owner = gate_owner();
