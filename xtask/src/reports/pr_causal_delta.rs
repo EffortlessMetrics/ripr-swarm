@@ -244,9 +244,9 @@ fn snapshot_root(repo: &Path, worktree: &Path, root: &str) -> Result<String, Str
     let relative = canonical(root_path)
         .strip_prefix(canonical(repo))
         .map(Path::to_path_buf)
-        .map_err(|_| {
+        .map_err(|err| {
             format!(
-                "root {root} is outside the repository {}, so its snapshot cannot be pinned to a commit",
+                "root {root} is outside the repository {}, so its snapshot cannot be pinned to a commit: {err}",
                 repo.display()
             )
         })?;
