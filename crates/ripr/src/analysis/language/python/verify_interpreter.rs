@@ -50,6 +50,7 @@
 
 mod django_settings;
 mod import_scan;
+mod related_routes;
 mod uv_workspace;
 use crate::analysis::python_env::{
     VenvPytest, project_venv_pytest, project_venv_python, project_venv_site_packages,
@@ -126,28 +127,36 @@ fn nested_project_dir(root: &Path, test_file: &str) -> Option<String> {
 ///
 /// The cwd and the interpreter always come from the same directory: a finding
 /// whose commands cannot be moved into its nested project keeps the root
-/// decision and the root-relative route. A `test_verify_command:` line for a
-/// test outside the nested project stays root-relative with PATH `python`,
-/// never this project's venv. When the nested project has no venv but the root
-/// has one, PATH `python` may not hold pytest, so the route drops to `medium`.
+/// decision and the root-relative route. A related pytest test with its own
+/// nested project venv can run from that project even without a suggested
+/// repair. Other foreign tests keep their root-relative PATH commands.
+/// When the nested project has no venv but the root has one, PATH `python`
+/// may not hold pytest, so the route drops to `medium` unless the project
+/// runs in the root venv as a uv workspace member.
 ///
 /// Windows keeps the root-relative route, because the rooted
 /// `(cd -- <dir> && ...)` form every surface prints is POSIX shell syntax.
 /// Run from the root, pytest may not import the nested project's own package,
 /// so that route is not `high` there (#14230): the same checkout reads the
 /// same nested project on every platform, and only the route differs.
-pub(super) fn apply_at(root: &Path, findings: &mut [Finding]) {
-    apply_at_on(root, findings, cfg!(windows));
+pub(super) fn apply_at(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest]) {
+    apply_at_on(root, findings, tests, cfg!(windows));
 }
 
-fn apply_at_on(root: &Path, findings: &mut [Finding], windows: bool) {
+fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest], windows: bool) {
     let mut decisions: BTreeMap<Option<String>, PytestVerifyInterpreter> = BTreeMap::new();
     let root_decision = PytestVerifyInterpreter::at(root);
     let mut uv_members: BTreeMap<String, bool> = BTreeMap::new();
+    let mut related = (!windows && !tests.is_empty() && !findings.is_empty())
+        .then(|| related_routes::Resolver::new(tests));
     for finding in findings
         .iter_mut()
         .filter(|finding| finding.language == Some(LanguageId::Python))
     {
+        let plan = related
+            .as_mut()
+            .map(|resolver| resolver.plan(root, finding))
+            .unwrap_or_default();
         let nested = finding
             .evidence
             .iter()
@@ -167,6 +176,22 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], windows: bool) {
         // the root, below `high`, and gets the root route's other caps.
         let kept_at_root = windows && nested.is_some();
         let nested = if kept_at_root {
+            if let Some((dir, _, _)) = &nested
+                && finding.evidence.iter().any(|line| {
+                    line.strip_prefix(SUGGESTED)
+                        .is_some_and(|cmd| cmd.starts_with(PATH_PYTEST))
+                })
+                && crate::analysis::confined_path::confined_nested_directory(root, dir).is_some()
+                && !finding
+                    .evidence
+                    .iter()
+                    .any(|line| line.starts_with(crate::domain::WINDOWS_PYTEST_PROJECT_CWD))
+            {
+                finding.evidence.push(format!(
+                    "{}{dir}",
+                    crate::domain::WINDOWS_PYTEST_PROJECT_CWD
+                ));
+            }
             None
         } else {
             nested.map(|(dir, moved, foreign)| {
@@ -174,6 +199,11 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], windows: bool) {
                 (dir, foreign)
             })
         };
+        related_routes::apply(
+            &mut finding.evidence,
+            plan,
+            nested.as_ref().map(|(dir, _)| dir.as_str()),
+        );
         let Some((dir, foreign)) = nested else {
             root_decision.rewrite_evidence(&mut finding.evidence, &[]);
             if kept_at_root {

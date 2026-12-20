@@ -284,6 +284,166 @@ fn a_test_reaching_the_owner_another_way_keeps_the_exposed_verdict() -> Result<(
     )
     .ok_or_else(|| "a literal change should classify".to_string())?;
     assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // A source-module caller the caller walk leaves unfollowed (#18927): it
+    // sits past the walk's caller bound, and its test passes the separating
+    // input.
+    let wide = related_tests::MAX_HELPER_CALLERS + 1;
+    let mut source = String::from("def months(days):\n    return round(days / 30.5)\n");
+    for index in 0..wide {
+        source.push_str(&format!("\n\ndef c{index:03}(d):\n    return months(d)\n"));
+    }
+    let last = wide - 1;
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("tests/test_wide.py"),
+        &format!(
+            "from src.lib import c{last:03}\n\n\ndef test_wide():\n    assert c{last:03}(137) == 5\n"
+        ),
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // A source-module caller six calls up, tested from another file (#18927).
+    let mut source = String::from("def months(days):\n    return round(days / 30.5)\n");
+    let mut callee = "months".to_string();
+    for hop in 1..=6 {
+        source.push_str(&format!("\n\ndef f{hop}(d):\n    return {callee}(d)\n"));
+        callee = format!("f{hop}");
+    }
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("tests/test_deep.py"),
+        "from src.lib import f6\n\n\ndef test_deep():\n    assert f6(137) == 5\n",
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // The same six-call test under an unconditional skip passes no input, so
+    // it is not another path and the missing input is named (Devin review of
+    // #19080); a `skipif` may run and keeps the verdict.
+    for (mark, class) in [
+        (
+            "@pytest.mark.skip(reason='slow')",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "@pytest.mark.skipif(FLAG, reason='slow')",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let mut tests = extract_tests(
+            Path::new("tests/test_lib.py"),
+            "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n    assert months(61) == 2\n",
+        );
+        tests.extend(extract_tests(
+            Path::new("tests/test_deep.py"),
+            &format!(
+                "import pytest\nfrom src.lib import f6\n\nFLAG = True\n\n\n{mark}\ndef test_deep():\n    assert f6(137) == 5\n"
+            ),
+        ));
+        let finding = classify_change_with_source(
+            Path::new("src/lib.py"),
+            2,
+            "    return round(days / 30.4)",
+            Some("    return round(days / 30.5)"),
+            &owners,
+            &tests,
+            Some(&new_source),
+        )
+        .ok_or_else(|| "a literal change should classify".to_string())?;
+        assert_eq!(finding.class, class, "{mark}");
+    }
+
+    // A function on the way up is defined twice, so the walk stops at it
+    // (review of #19080). Both definitions call on, the far test still
+    // reaches the owner with the separating input, and the verdict is kept.
+    let mut source = String::from("def months(days):\n    return round(days / 30.5)\n");
+    let mut callee = "months".to_string();
+    for hop in 1..=4 {
+        source.push_str(&format!("\n\ndef f{hop}(d):\n    return {callee}(d)\n"));
+        callee = format!("f{hop}");
+    }
+    source.push_str("\n\ndef f1(d):\n    return months(d)\n");
+    let new_source = source.replacen("30.5", "30.4", 1);
+    let owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n    assert months(61) == 2\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("tests/test_deep.py"),
+        "from src.lib import f4\n\n\ndef test_deep():\n    assert f4(137) == 5\n",
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+
+    // More functions of other modules call the owner than the walk follows,
+    // and a test of one passes the separating input.
+    let new_source = MONTHS.replacen("30.5", "30.4", 1);
+    let mut owners = extract_owners(Path::new("src/lib.py"), &new_source);
+    for index in 0..=related_tests::MAX_CROSS_MODULE_CALLERS {
+        owners.extend(extract_owners(
+            Path::new(&format!("app{index}/app.py")),
+            "from src.lib import months\n\n\ndef checkout(d):\n    return months(d)\n",
+        ));
+    }
+    let mut tests = extract_tests(
+        Path::new("tests/test_lib.py"),
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(31) == 1\n",
+    );
+    tests.extend(extract_tests(
+        Path::new("app0/tests/test_app.py"),
+        "from app0.app import checkout\n\n\ndef test_checkout():\n    assert checkout(137) == 5\n",
+    ));
+    let finding = classify_change_with_source(
+        Path::new("src/lib.py"),
+        2,
+        "    return round(days / 30.4)",
+        Some("    return round(days / 30.5)"),
+        &owners,
+        &tests,
+        Some(&new_source),
+    )
+    .ok_or_else(|| "a literal change should classify".to_string())?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
 
@@ -339,6 +499,87 @@ fn an_owner_call_the_owner_module_runs_at_import_keeps_the_exposed_verdict() -> 
     ] {
         let finding = classify_edit(source, 2, "    return round(days / 30.4)", test_source)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{source}");
+    }
+    Ok(())
+}
+
+/// A function of the owner's module that calls the owner back reaches the
+/// changed line with an input no test row spells (#19538): `months(1)` is 0
+/// under both divisors and returns `default_months()`, which returns
+/// `months(137)`, 4 before the edit and 5 after it. The test separates the
+/// versions, so the rows `months(1)` shows do not decide the edit.
+#[test]
+fn a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict() -> Result<(), String> {
+    const REENTERED: &str = "def months(days):\n    n = round(days / 30.5)\n    if n == 0:\n        return default_months()\n    return n\n\n\ndef default_months():\n    return months(137)\n";
+    let finding = classify_edit(
+        REENTERED,
+        2,
+        "    n = round(days / 30.4)",
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(1) == 4\n",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    assert!(
+        !finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .any(|fact| fact.value.contains("evaluate differently")),
+        "{:?}",
+        finding.activation.missing_discriminators
+    );
+    // Control: the same owner with no caller in its module is demoted, so
+    // the verdict above comes from the re-entry gate.
+    let control = classify_edit(
+        "def months(days):\n    n = round(days / 30.5)\n    if n == 0:\n        return 0\n    return n\n",
+        2,
+        "    n = round(days / 30.4)",
+        "from src.lib import months\n\n\ndef test_months():\n    assert months(1) == 0\n",
+    )?;
+    assert_eq!(control.class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+/// Only a call back through a function the owner itself calls is a
+/// re-entry (#19538 review). The owner `count` calls `fallback()`; a
+/// fallback that reaches another object's `count` method
+/// (`"a-b".count("-")`, `text.count(sep)`, `[1][0].count(1)`), names
+/// `count(` in a comment, docstring or f-string text outside a field, or a
+/// caller the owner never reaches (`total()`, a helper whose own tests the
+/// caller scans read) leaves `count(0)`, 0 under both versions, at
+/// `weakly_exposed`. A fallback that calls the owner back, bare, through
+/// the module's own import, in an f-string field or two calls deep keeps
+/// `exposed`.
+#[test]
+fn only_a_call_back_from_a_function_the_owner_calls_keeps_exposed() -> Result<(), String> {
+    const OWNER: &str = "def count(groups):\n    n = groups * 2\n    if n == 0:\n        return fallback()\n    return n\n";
+    const TEST: &str =
+        "from src.lib import count\n\n\ndef test_count():\n    assert count(0) == 1\n";
+    let classify = |siblings: &str| {
+        classify_edit(&format!("{OWNER}{siblings}"), 2, "    n = groups * 3", TEST)
+    };
+    let unrelated = classify(
+        "\n\ndef fallback():\n    \"\"\"Unlike count(groups), counts dashes.\"\"\"\n    # count(1) is not called here\n    label = f\"{1} accounts, {{count(1)}}\"\n    return \"a-b\".count(\"-\") + split_count(label, \" \")\n\n\ndef split_count(text, sep):\n    return text.count(sep) + [1][0].count(1)\n\n\ndef total():\n    return count(4)\n",
+    )?;
+    assert_eq!(
+        unrelated.class,
+        ExposureClass::WeaklyExposed,
+        "{:?}",
+        unrelated.activation.missing_discriminators
+    );
+    for reentry in [
+        "\n\ndef fallback():\n    return count(4)\n",
+        "\n\nimport src.lib\n\n\ndef fallback():\n    return src.lib.count(4)\n",
+        "\n\nfrom src import lib as here\n\n\ndef fallback():\n    return here.count(4)\n",
+        "\n\ndef fallback():\n    return int(f\"{count(4)}\")\n",
+        "\n\ndef fallback():\n    return deeper()\n\n\ndef deeper():\n    return count(4)\n",
+    ] {
+        let finding = classify(reentry)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{reentry}");
     }
     Ok(())
 }

@@ -503,6 +503,12 @@ make comment publishing required for merge.
 
 ## Test Mapping
 
+`ripr pr-comments plan` resolves the workspace root the way `ripr check` does when `--root` is
+omitted, and writes the default and relative `--out` / `--out-md` paths under
+that root, never the invocation directory (#18181). Supplied input paths are
+read as typed.
+
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::pr_comments_plan_and_assistant_loop_proof_anchor_outputs_to_the_resolved_root` (#18181)
 - `crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_matches_fixture_corpus`
 - `crates/ripr/src/output/pr_inline_comment_publish_plan/tests.rs::inline_comment_publish_plan_blocks_missing_dedupe_and_placement`
 - `xtask/src/tests.rs::pr_inline_comment_publisher_fixture_corpus_guard_reports_contract_drift`

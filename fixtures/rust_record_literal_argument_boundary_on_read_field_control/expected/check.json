@@ -3,7 +3,7 @@
   "tool": "ripr",
   "mode": "fast",
   "root": "fixtures/rust_record_literal_argument_boundary_on_read_field_control/input",
-  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":1,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"conflicting_expressions":1,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":2,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:5ac2592a38cf592ad88c45260e2d9381e8712b54dac31052d8d81b4aad9d5964","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -23,9 +23,9 @@
         "normalized_discriminator": "p.age==18"
 
       },
-      "classification": "weakly_exposed",
-      "severity": "warning",
-      "confidence": 0.92,
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
       "probe": {
         "id": "probe:src_lib.rs:predicate:b4ba1947",
         "family": "predicate",
@@ -39,21 +39,21 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: p.age >= 18"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing"}
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: whole-object equality assertion"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
         {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"weak","confidence":"medium"}
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach adult: boundary_value_sits_on_the_field_the_owner_reads", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: p.age >= 18", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "local flow reaches returned value: p.age >= 18 (line 7)", "related test tests/check.rs:4 boundary_value_sits_on_the_field_the_owner_reads uses strong whole object equality oracle: assert_eq!(adult(&P { age: 18, score: 7 }), true);", "source assertion argument value true at line 5", "source function argument value p = 18 at line 5", "source function argument value p.age == 18 at line 5"],
+      "evidence_path": ["reach yes: Related tests appear to reach adult: boundary_value_sits_on_the_field_the_owner_reads", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: p.age >= 18", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: whole-object equality assertion", "local flow reaches returned value: p.age >= 18 (line 7)", "related test tests/check.rs:4 boundary_value_sits_on_the_field_the_owner_reads uses strong whole object equality oracle: assert_eq!(adult(&P { age: 18, score: 7 }), true);", "source assertion argument value true at line 5", "source function argument value p = 18 at line 5", "source function argument value p.age == 18 at line 5"],
       "flow_sinks": [
         {"kind":"return_value","text":"p.age >= 18","line":7}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: p.age >= 18", "Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing", "Detected related test input at the changed boundary", "Related tests appear to reach adult: boundary_value_sits_on_the_field_the_owner_reads"],
-      "missing": ["Check unconfirmed: no supported assertion that distinguishes the changed behavior is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a separate exact assertion do not establish that pairing"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: p.age >= 18", "Detected related test input at the changed boundary", "Related tests appear to reach adult: boundary_value_sits_on_the_field_the_owner_reads", "Strong oracle found: whole-object equality assertion"],
+      "missing": [],
       "assertion_texts": {
         "5": "assert_eq!(adult(&P { age: 18, score: 7 }), true);"
       },
@@ -113,8 +113,8 @@
       "stop_reasons": [],
       "oracle_kind": "whole_object_equality",
       "oracle_strength": "strong",
-      "recommended_next_step": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
-      "suggested_next_action": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
       "language": "rust",
       "source_currentness": "candidate_current"
     },

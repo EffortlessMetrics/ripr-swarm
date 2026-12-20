@@ -5,6 +5,7 @@ mod classification_properties;
 mod classifier;
 mod classify;
 pub(crate) mod committed_source;
+pub(crate) mod confined_path;
 pub(crate) mod consumed_source;
 pub(crate) mod diagnostic_origin;
 mod diff;
@@ -205,9 +206,6 @@ pub(crate) use seam_inventory::evaluation_probe;
 pub(crate) use seam_inventory::file_fact_store_failure_rows;
 #[cfg(test)]
 pub(crate) use seam_inventory::hold_seam_limit_mutators;
-#[cfg(test)]
-pub(crate) use seam_inventory::inventory_compact_classified_seams_at_with_config;
-#[cfg(test)]
 #[cfg(test)]
 pub(crate) use seam_inventory::inventory_seams_from_index;
 pub(crate) use seam_inventory::{

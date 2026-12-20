@@ -71,6 +71,7 @@ fn index_with(fns: Vec<FunctionSummary>, tests: Vec<TestFact>) -> RustIndex {
 }
 
 fn index_with_source(fns: Vec<FunctionSummary>, tests: Vec<TestFact>, source: String) -> RustIndex {
+    let functions = fns.clone();
     let mut files: BTreeMap<std::path::PathBuf, FileFacts> = BTreeMap::new();
     let path = PathBuf::from("src/lib.rs");
     files.insert(
@@ -97,7 +98,7 @@ fn index_with_source(fns: Vec<FunctionSummary>, tests: Vec<TestFact>, source: St
     RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
         files,
         tests,
-        functions: Vec::new(),
+        functions,
         workspace_authority: None,
         ..Default::default()
     })
@@ -2106,6 +2107,7 @@ fn test_may_reach_owner_by_name_unknown_call_or_implicit_dispatch() {
     trait_fmt.item.container = FunctionContainer::TraitImpl {
         trait_path: "fmt::Display".to_string(),
         self_ty: "Unit".to_string(),
+        impl_generics: None,
     };
     let trait_only = index_with(vec![make_fn("seconds", vec![]), trait_fmt], Vec::new());
     assert!(
@@ -2124,11 +2126,41 @@ fn test_may_reach_owner_by_name_unknown_call_or_implicit_dispatch() {
 }
 
 #[test]
+fn unindexed_call_reaches_only_a_trait_reachable_owner() {
+    // #17469: std code (`iter`, `sum`, a derived `default`) never names an
+    // inherent crate function, so an unindexed call may run the owner only
+    // when a trait method leads to it.
+    let mut eb = make_fn("eb", vec![]);
+    eb.item.container = FunctionContainer::Inherent {
+        self_ty: "Size".to_string(),
+    };
+    let inherent = index_with(vec![eb.clone()], Vec::new());
+    let inherent_reach = TransitiveReachIndex::new(&inherent);
+    let reach = inherent_reach.owner_reach("eb");
+    assert!(!reach.test_may_reach(&make_test("t", vec!["iter", "default", "to_string"])));
+    assert!(reach.test_may_reach(&make_test("t", vec!["eb"])));
+
+    let mut sum = make_fn("sum", vec!["eb"]);
+    sum.item.container = FunctionContainer::TraitImpl {
+        trait_path: "iter::Sum<Size>".to_string(),
+        self_ty: "Size".to_string(),
+        impl_generics: None,
+    };
+    let via_trait = index_with(vec![eb, sum], Vec::new());
+    assert!(
+        TransitiveReachIndex::new(&via_trait)
+            .owner_reach("eb")
+            .test_may_reach(&make_test("t", vec!["iter"]))
+    );
+}
+
+#[test]
 fn known_implicit_dispatch_requires_this_tests_receiver() {
     let mut next = make_fn("next", vec!["record"]);
     next.item.container = FunctionContainer::TraitImpl {
         trait_path: "Iterator".to_string(),
         self_ty: "Counter".to_string(),
+        impl_generics: None,
     };
     let owner = make_fn("record", vec![]);
     let index = index_with(vec![owner.clone(), next.clone()], Vec::new());

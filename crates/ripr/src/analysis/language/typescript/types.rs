@@ -75,7 +75,9 @@ pub(crate) struct TypeScriptOwner {
     /// `k.f`) is a property of the function, never the owner. Also set on the
     /// other top-level functions of a module whose whole export is one
     /// identifier and that adds no named property (#16366): a named import
-    /// or member reads a property of that export, never the sibling.
+    /// or member reads a property of that export, never the sibling. Also
+    /// set on a top-level declaration whose export name the module binds to
+    /// another value (#17992, `module.exports = { price: flat }`).
     pub(crate) commonjs_whole_function: bool,
     /// `true` for a `ModuleFunction` owner whose declarator initializer is a
     /// call with a function-valued argument (`export const X =
@@ -235,6 +237,9 @@ pub(crate) struct TypeScriptTest {
     /// Imported roots whose whole-file uses can rebind, mutate or escape
     /// their member value. Rule 15 cannot infer enum identity through them.
     pub(crate) unstable_member_roots_in_file: Shared<String>,
+    /// Named value imports whose uses preserve the identity of static methods.
+    #[serde(default)]
+    pub(crate) stable_static_class_imports: Shared<String>,
     /// Names the enclosing scopes bind for this test (declarations,
     /// `beforeEach`/`beforeAll` assignments, callback parameters), each
     /// resolved to its innermost scope. Used only to find receivers built
@@ -258,6 +263,8 @@ pub(crate) struct TypeScriptTest {
     /// per directly called member (#15923); read those through
     /// [`TypeScriptTest::namespace_member_calls_in_file`].
     /// Populated once per file by `extract_tests`.
+    /// Named imports whose namespace object retains its identity also carry
+    /// the `(local, member)` pairs they call directly (#18443).
     pub(crate) default_member_only_locals_in_file: Shared<(String, String)>,
     /// What each member the file calls on an ES namespace import of a BARREL
     /// (`import * as lib from '../src'; lib.f()`) resolves to through the
@@ -301,6 +308,19 @@ pub(crate) struct TypeScriptTest {
     /// file by `extract_tests`.
     #[serde(default)]
     pub(crate) function_replacements_in_file: Shared<String>,
+    /// Whether the containing test file binds or writes the `require`
+    /// identifier itself (see `inline_require::file_binds_require`), so a
+    /// literal `require("...")` there may not reach the module system.
+    /// Populated once per file by `extract_tests`.
+    #[serde(default)]
+    pub(crate) require_rebound_in_file: bool,
+    /// Locals the test body declares as `const name = <module>.get(X)` (or
+    /// `await <module>.resolve(X)`) from a NestJS testing module the same
+    /// body compiles, each paired with `X` (#18085 body form; read by
+    /// `nest_testing_module::body_receivers`). Each name is bound once in
+    /// the callback and written only at its declaration.
+    #[serde(default)]
+    pub(crate) testing_module_receivers: Vec<(String, String)>,
     /// Literal specifiers of every `import("...")`, `require("...")`,
     /// `requireActual("...")` or `importActual("...")` anywhere in the
     /// containing test file (hooks, describe bodies, top level and sibling
@@ -613,6 +633,8 @@ pub(crate) fn reshare_file_lists(tests: &mut [TypeScriptTest]) {
             .share_with(&previous.type_only_import_locals);
         test.unstable_member_roots_in_file
             .share_with(&previous.unstable_member_roots_in_file);
+        test.stable_static_class_imports
+            .share_with(&previous.stable_static_class_imports);
         test.identity_helpers_in_file
             .share_with(&previous.identity_helpers_in_file);
         test.default_member_only_locals_in_file
@@ -847,6 +869,11 @@ pub(crate) struct TypeScriptCreditSite {
     /// Start lines of the calls enclosing the branch, outermost first. A
     /// registered test reports its call's start line as its own line.
     pub(crate) enclosing_call_lines: Vec<usize>,
+    /// #17987: the assertions under this site were withheld from credit (an
+    /// environment condition or a loop over an empty array literal,
+    /// `environment_gate`). `false` for a site that keeps its credit.
+    #[serde(default)]
+    pub(crate) withheld: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

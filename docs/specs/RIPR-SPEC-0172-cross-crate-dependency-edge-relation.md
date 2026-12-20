@@ -185,12 +185,17 @@ share one rule in `analysis/classify/call_identity.rs`:
   not related to the owner through that call. A qualified call beside it, the
   owner passed as a value, or a formatting or method entry of a helper chain
   keeps the test's relation. The initializer is not read, so a `const` that
-  aliases the owner itself is withheld as well; an item inside a nested
-  block stays unsettled as above;
+  aliases the owner itself is withheld as well. Such an item inside a
+  nested block settles the bare calls the same way when every unqualified
+  mention of the name in the test sits in a block whose innermost item of
+  that name is such a value item, with no macro there that may emit the
+  name, no `cfg` on the item and no glob in a nearer block; an item of an
+  `impl` or `trait` in the block does not count. Anything else stays
+  unsettled as above;
 - scopes record every name without its raw prefix: `use crate::b::r#render;`
   binds `render`, as do a raw rename, a raw path segment and a raw item or
-  module name (#14087). A call spelled `r#render(..)` in the test body is
-  still not read and stays unsettled;
+  module name (#14087). A call spelled `r#render(..)`, or through a raw path
+  segment (`crate::r#a::render(..)`), reads as the plain spelling;
 - an item-position macro invocation (an item, or a statement in a test body)
   in a scope the bare name can see may emit a `fn` or a `use` of that name,
   so a bare call of it no longer names the owner by the name-only admission
@@ -231,6 +236,17 @@ share one rule in `analysis/classify/call_identity.rs`:
 - a test whose every call of the name settles on another definition is not
   related to the owner through any signal (direct call, file, module or
   name affinity), so it supplies neither reach nor confirming tokens;
+- same-name rivals are also counted without the raw prefix (#7021): a
+  sibling `fn r#render` is a rival of the changed owner `render` in the
+  rival count, the related-test candidate index and the helper-transfer
+  uniqueness check. A test whose `use` imports that sibling is not credited
+  with a call of the owner, and a test importing the owner keeps it. These
+  further places that count or refuse on a same-named function read it the
+  same way (#19605): a raw sibling in the test file's own module, beside a
+  renaming import, in a masked-cast pointer pin, in a returned binding, and
+  in a tuple-match arm read directly or through a derived value withholds
+  credit as a plain sibling does. A sibling a `macro_rules!` body defines and
+  the method rival check are not covered;
 - the owner-return pin resolves the asserted call operand itself; another
   call in the same test that names the owner lends it nothing;
 - a call settles on the owner only when its path matches the owner and
@@ -265,6 +281,26 @@ are two packages whose same-named `fn`s are no rivals of each other, and
 so one workspace's test never relates to the other's owner. Reading the
 nested workspace from the repository root gives the same relation as reading
 it with `--root w2`.
+
+An associated function or method shares its name and its type's name with
+another impl in another module (`a::C::check` and `b::C::check`, #19641).
+A test whose every call of the name is spelled `path::C::check(..)` is not
+related to the owner `a::C::check` through a direct call when each path
+resolves, through the anchors above, to the module of such a rival impl.
+Examples are `demo::b::C::check(..)` from an integration test and
+`crate::b::C::check(..)` from a unit test. The test keeps a name-only
+relation. A path that resolves to a module re-exporting the owner's type
+(`pub use super::a::C;` in `b`) is not a rival's module, so it keeps the
+direct relation, as do a bare `C::check` (even when a `use` binds `C`), a
+method call, and an unanchored or unreadable path. Only an impl in the owner's
+own package and crate is a rival, so a same-named module in another workspace
+package does not count. A package with any `#[path]` remap keeps the relation,
+because a remapped file may not sit at the module path its layout spells.
+A call through a module that re-exports the owner's type also supplies the
+owner's boundary input, as the owner's own path does (#19763): the module's
+top-level `pub use` must bind the type unrenamed and resolve to the module
+that holds the owner's `impl`. A module that re-exports the rival's type, and
+any package with a `#[path]` remap, keep the boundary input withheld.
 
 ## Non-Goals
 

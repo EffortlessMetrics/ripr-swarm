@@ -751,7 +751,7 @@ class DocsGateBaseTests(unittest.TestCase):
         job = source.split('  docs-gate:\n', 1)[1].split('\n  result:', 1)[0]
         self.assertIn('BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}', job)
         self.assertIn('EXPECTED_G: ${{ github.sha }}', job)
-        self.assertIn('timeout-minutes: 45', job)
+        self.assertIn('timeout-minutes: 90', job)
         self.assertLess(job.index('Freeze docs qualification identities'), job.index('cargo fetch'))
         self.assertEqual(job.count('RIPR_DOCS_QUALIFICATION_SCOPE: target/ripr/reports/docs-qualification-scope.nul'), 4)
         for binding in ('RIPR_DOCS_PROTECTED_MAIN: ${{ steps.docs-scope.outputs.protected_main }}',

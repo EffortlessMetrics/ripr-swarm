@@ -559,9 +559,45 @@ fn a_line_inside_a_longer_statement_keeps_the_side_channel_reading() -> Result<(
     // A changed call argument on its own line is written by the call around
     // it (`log.push(` on the line above), which a one-line reading does not
     // see, so main's reading stands (queue clash with #18612's query rows).
-    let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  log.push(\n    n > 1 ? 'big' : 'small',\n  );\n  return n * 2;\n}\n";
-    let new = old.replace("n > 1 ? 'big' : 'small',", "true ? 'big' : 'small',");
-    let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual(['big']);\n});";
+    let old = "export const log: string[] = [];\nexport function process(n: number): number {\n  log.push(\n    'n=' + n,\n  );\n  return n * 2;\n}\n";
+    let new = old.replace("'n=' + n,", "'n=' + (n + 1),");
+    let test = "import { log, process } from '../src/m';\ntest('p', () => {\n  process(2);\n  expect(log).toEqual(['n=2']);\n});";
+    assert_eq!(class(old, &new, test)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_renamed_import_keeps_the_side_channel_reading() -> Result<(), String> {
+    // #18766 Graphite review: an aliased or namespace import names the
+    // owner's state differently, so the `record(..)` call, whose body writes `log[0]`, cannot be
+    // matched by the test's name for it. Main's reading stands.
+    let old = "export const log: string[] = [];\nfunction record(v: string): void {\n  log[0] = v;\n}\nexport function bump(n: number): number {\n  record('x');\n  return n;\n}\n";
+    let new = old.replace("  record('x');\n", "  ;\n");
+    for (import, read) in [
+        ("import { bump, log as seen } from '../src/m';", "seen"),
+        (
+            "import { bump } from '../src/m';\nimport * as m from '../src/m';",
+            "m.log",
+        ),
+    ] {
+        let test = format!(
+            "{import}\ntest('p', () => {{\n  bump(1);\n  expect({read}).toEqual(['x']);\n}});"
+        );
+        assert_eq!(class(old, &new, &test)?, "exposed", "{import}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_built_instance_written_under_another_name_is_still_observed() -> Result<(), String> {
+    // #18766 Graphite review: owner code reaches a test-built instance
+    // through its own name (`store.items` in the called method), not the
+    // test's `s`. The control
+    // that still withdraws (a method writing another member) is
+    // `a_method_on_an_instance_that_writes_other_state_is_not_observed`.
+    let old = "export class Store {\n  items: string[] = [];\n  put(v: string): void {\n    const store = this;\n    store.items = [v];\n  }\n  add(v: string): string {\n    this.put(v);\n    return v;\n  }\n}\n";
+    let new = old.replace("    this.put(v);\n", "    ;\n");
+    let test = "import { Store } from '../src/m';\ntest('p', () => {\n  const s = new Store();\n  s.add('x');\n  expect(s.items).toEqual(['x']);\n});";
     assert_eq!(class(old, &new, test)?, "exposed");
     Ok(())
 }
