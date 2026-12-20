@@ -3154,18 +3154,17 @@ fn self_ignored_contents(root: &Path, pathspec: &str) -> Option<bool> {
 /// guidance, then `ripr pilot` leaves a `target/` tree their VCS flags, one
 /// `git add .` from being committed. Python/TypeScript templates never ignore
 /// Cargo-conventional `target/`, so probe the would-be root anyway and warn
-/// before the first write. Cargo projects keep the historical first-run
-/// silence: Rust behavior is identical. A probe that cannot establish
-/// coverage (not a git repository, git unavailable, deadline) stays
-/// `NotChecked`-quiet like the existing verdict.
+/// before the first write. A Cargo project keeps first-run silence for the
+/// default `target/ripr` tree only — the whole-`target/` convention and
+/// self-ignore cover that path — while relocated in-repository bases stay
+/// warned the same as in non-Cargo projects (#12100). A probe that cannot
+/// establish coverage (not a git repository, git unavailable, deadline)
+/// stays `NotChecked`-quiet like the existing verdict.
 fn preemptive_artifact_ignore(
     root: &Path,
     artifact_roots: &[PathBuf],
 ) -> output::doctor::DoctorArtifactIgnore {
     use output::doctor::DoctorArtifactIgnore;
-    if root.join("Cargo.toml").is_file() {
-        return DoctorArtifactIgnore::NoArtifacts;
-    }
     // The default `target/ripr` tree ignores itself the moment a command
     // first writes there (`atomic_file::write_self_ignore_file`), so
     // only a relocated in-repository writer base still needs a user rule.
