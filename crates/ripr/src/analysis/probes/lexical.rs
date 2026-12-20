@@ -904,23 +904,46 @@ fn has_field_shape(text: &str) -> bool {
     scan.contains(':') && !scan.contains("::") && !is_function_signature(text)
 }
 
+/// Whether a wildcard-discard `let` statement's initializer is a deletable call.
+fn wildcard_discard_initializer_has_call(text: &str) -> bool {
+    let Some(Some(ref initializer)) = let_binding_initializer(text) else {
+        return false;
+    };
+    let scan = mask_comments_and_strings(initializer.trim());
+    scan.contains('(')
+        && scan.contains(')')
+        && !is_assertion_macro(scan.trim())
+        && !has_return_shape(scan.trim())
+        && call_prefix_is_named(scan.trim())
+}
+
+/// A promoted wildcard-discard `let _ = call()` must not suppress an adjacent
+/// removed `call_deletion` for a different callee merely because an argument
+/// identifier overlaps (#16126).
+pub(in crate::analysis::probes) fn wildcard_discard_call_may_cover_removed_call(
+    added: &str,
+    removed: &str,
+) -> bool {
+    if !(crate::analysis::classify::is_wildcard_discard_binding(added.trim())
+        && wildcard_discard_initializer_has_call(added))
+    {
+        return true;
+    }
+    let removed_callees = callee_paths(removed);
+    if removed_callees.is_empty() {
+        return false;
+    }
+    callee_paths(added).iter().any(|candidate| {
+        removed_callees
+            .iter()
+            .any(|removed_callee| removed_callee == candidate)
+    })
+}
+
 /// For a `let` statement line, the comment/string-masked initializer after
 /// its top-level `=` (`Some(Some(..))`), or `Some(None)` when the line
 /// declares without an initializer. `None` when the line is not a `let`
 /// statement.
-/// Whether a wildcard-discard `let` statement's initializer is a deletable call.
-fn wildcard_discard_initializer_has_call(text: &str) -> bool {
-    let Some(Some(initializer)) = let_binding_initializer(text) else {
-        return false;
-    };
-    let scan = initializer.trim();
-    scan.contains('(')
-        && scan.contains(')')
-        && !scan.contains("assert")
-        && !has_return_shape(scan)
-        && call_prefix_is_named(scan)
-}
-
 fn let_binding_initializer(text: &str) -> Option<Option<String>> {
     // Masked first: a comment between `let` and the pattern
     // (`let/* note */value`) separates the tokens like whitespace.
