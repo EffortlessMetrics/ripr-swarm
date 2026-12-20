@@ -1055,13 +1055,16 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
             && names_patch_api(&callee)
         {
             // #19495 item 3: `patch.multiple(c, add=...)` names the method as
-            // a keyword, and `setattr(c, name, f)` hides it behind a name ripr
-            // cannot read.
-            replaced |= call
-                .keywords
-                .iter()
-                .any(|keyword| keyword.arg.as_deref() == Some(method))
-                || unreadable_setattr_name(&callee, &call.args);
+            // a keyword (other patch keywords such as `patch.dict(d,
+            // clear=True)` are options), and `setattr(c, name, f)` hides it
+            // behind a name ripr cannot read.
+            let multiple = callee.rsplit('.').next() == Some("multiple");
+            replaced |= (multiple
+                && call
+                    .keywords
+                    .iter()
+                    .any(|keyword| keyword.arg.as_deref() == Some(method)))
+                || unreadable_setattr_name(&callee, &call.args, &call.keywords);
             for argument in call
                 .args
                 .iter()
@@ -1085,15 +1088,22 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
 /// is not a string constant, so the attribute it replaces cannot be read.
 /// `monkeypatch.setattr("pkg.Ledger.add", f)` names a dotted target in its
 /// first argument and is read by the string-constant scan.
-fn unreadable_setattr_name(callee: &str, args: &[Expr]) -> bool {
+fn unreadable_setattr_name(callee: &str, args: &[Expr], keywords: &[ast::Keyword]) -> bool {
     let last = callee.rsplit('.').next().unwrap_or(callee);
     if !matches!(last, "setattr" | "__setattr__") {
         return false;
     }
     let is_str = |expr: &Expr| matches!(expr, Expr::Constant(constant) if matches!(constant.value, Constant::Str(_)));
-    match args {
-        [first, ..] if is_str(first) && args.len() <= 2 => false,
-        [_, name, ..] => !is_str(name),
+    // `monkeypatch.setattr(c, name="offset", value=2)` passes the name as a
+    // keyword; the string-constant scan reads it.
+    let keyword_name = keywords
+        .iter()
+        .find(|keyword| keyword.arg.as_deref() == Some("name"))
+        .map(|keyword| &keyword.value);
+    match (args, keyword_name) {
+        (_, Some(name)) => !is_str(name),
+        ([first, ..], None) if is_str(first) && args.len() <= 2 => false,
+        ([_, name, ..], None) => !is_str(name),
         _ => true,
     }
 }

@@ -288,6 +288,16 @@ fn replacement_is_read_from_the_test_body() -> Result<(), String> {
     assert!(!replaces("    vars(c, d)['bump'] = 1", "bump")?);
     assert!(!replaces("    patch.multiple(c, other=f)", "bump")?);
     assert!(!replaces("    build(c, bump=1)", "bump")?);
+    assert!(!replaces("    patch.dict(settings, bump=True)", "bump")?);
+    assert!(!replaces(
+        "    mp.setattr(c, name=\"offset\", value=2)",
+        "bump"
+    )?);
+    assert!(replaces(
+        "    mp.setattr(c, name=\"bump\", value=2)",
+        "bump"
+    )?);
+    assert!(replaces("    mp.setattr(c, name=attr, value=2)", "bump")?);
     assert!(!replaces("    setattr(c, 'other', f)", "bump")?);
     assert!(!replaces(
         "    monkeypatch.setattr('pkg.Counter.other', f)",
