@@ -110,7 +110,9 @@ impl MacroSites {
                 .map(|tree| mask_comments_and_strings(&tree.syntax().text().to_string()))
                 .unwrap_or_default();
             let item_position = node.parent().is_some_and(|parent| {
-                ast::SourceFile::can_cast(parent.kind()) || ast::ItemList::can_cast(parent.kind())
+                ast::SourceFile::can_cast(parent.kind())
+                    || ast::ItemList::can_cast(parent.kind())
+                    || ast::MacroItems::can_cast(parent.kind())
             });
             let statement_position = node.parent().is_some_and(|parent| {
                 ast::MacroStmts::can_cast(parent.kind())
@@ -155,6 +157,31 @@ impl MacroSites {
                         !qualified && definitions.iter().any(|(defined, _)| defined == macro_name);
                     !local_for_unqualified && !STD_EXPRESSION_MACROS.contains(&macro_name.as_str())
                 }),
+        }
+    }
+
+    /// Whether an item- or statement-position macro invocation may splice an
+    /// item the scan does not read. Standard expression macros keep ordinary
+    /// assertions and formatting from closing the read, unless the file itself
+    /// may have rebound that macro name; every other macro in either position
+    /// is unknown because its expansion can contain a `use` item.
+    pub(in crate::analysis) fn may_splice_items(&self) -> bool {
+        match self {
+            Self::Unparsed { has_macro_rules } => *has_macro_rules,
+            Self::Parsed {
+                definitions,
+                invocations,
+            } => invocations.iter().any(
+                |(macro_name, _, item_position, statement_position, qualified)| {
+                    if !item_position && !statement_position {
+                        return false;
+                    }
+                    let trusted_unqualified_std = !qualified
+                        && STD_EXPRESSION_MACROS.contains(&macro_name.as_str())
+                        && !definitions.iter().any(|(defined, _)| defined == macro_name);
+                    !trusted_unqualified_std
+                },
+            ),
         }
     }
 

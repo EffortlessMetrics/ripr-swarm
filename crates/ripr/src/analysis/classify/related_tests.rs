@@ -28,7 +28,7 @@ use crate::analysis::workspace::{PathDependencyAdjacency, PathDependencyGraphSta
 use crate::domain::{Probe, RelationConfidence, RelationReason};
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
-    ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasName},
+    ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasModuleItem, HasName},
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -9693,11 +9693,97 @@ fn text_mentions_identifier(text: &str, ident: &str) -> bool {
     })
 }
 
+/// Whether any indexed `use` renames `trait_leaf` itself. A blanket trait can
+/// then be in scope under a name the bounded test-scope read never mentions.
+fn package_use_may_rename_trait(index: &RustIndex, trait_leaf: &str) -> bool {
+    let trait_leaf = unraw_identifier(trait_leaf);
+    index.files().values().any(|facts| {
+        super::reveal::flattened_use_paths(&facts.source)
+            .iter()
+            .any(|import| {
+                import.alias.is_some()
+                    && import
+                        .path
+                        .rsplit("::")
+                        .next()
+                        .is_some_and(|leaf| unraw_identifier(leaf) == trait_leaf)
+            })
+    })
+}
+
+/// Whether `container` directly binds `name` as an item or import.
+fn item_container_binds_name(container: &SyntaxNode, name: &str) -> bool {
+    let items: Vec<ast::Item> = if let Some(file) = ast::SourceFile::cast(container.clone()) {
+        file.items().collect()
+    } else if let Some(list) = ast::ItemList::cast(container.clone()) {
+        list.items().collect()
+    } else {
+        return false;
+    };
+    let scope = crate::analysis::syntax::name_scope_for_items(&items);
+    let name = unraw_identifier(name);
+    scope.defines.contains(name)
+        || scope.child_modules.contains(name)
+        || scope.imports_of(name).next().is_some()
+}
+
+/// The item scope `ups` module levels above `home`.
+fn item_scope_above(home: &SyntaxNode, ups: usize) -> Option<SyntaxNode> {
+    let mut scope = home.clone();
+    for _ in 0..ups {
+        if ast::SourceFile::can_cast(scope.kind()) {
+            return None;
+        }
+        scope = enclosing_item_container(&scope.parent()?)?;
+    }
+    Some(scope)
+}
+
+/// Whether a `use` in the test scope has a package-local leaf this bounded
+/// read cannot place. External crate paths are not evidence about a package
+/// trait; an unresolvable relative or crate-local leaf may be a renamed
+/// re-export of it, so it keeps scope unknown.
+fn scope_has_unplaceable_local_use(home: &SyntaxNode, scope_text: &str) -> bool {
+    super::reveal::flattened_use_paths(scope_text)
+        .iter()
+        .any(|import| {
+            if import.path.ends_with('*') {
+                return false;
+            }
+            let segments: Vec<&str> = import
+                .path
+                .trim_start_matches("::")
+                .split("::")
+                .filter(|segment| !segment.is_empty())
+                .collect();
+            let (ups, rest) = match segments.first().copied() {
+                Some("self") => (0, &segments[1..]),
+                Some("super") => {
+                    let ups = segments
+                        .iter()
+                        .take_while(|segment| **segment == "super")
+                        .count();
+                    (ups, &segments[ups..])
+                }
+                Some("crate") => return true,
+                Some(_) if segments.len() == 1 => return true,
+                Some(_) => return false,
+                None => return false,
+            };
+            let [leaf] = rest else {
+                return true;
+            };
+            item_scope_above(home, ups).is_none_or(|scope| !item_container_binds_name(&scope, leaf))
+        })
+}
+
 /// Whether the bounded scope read can rule out `trait_leaf` at the test's
 /// call. Only the test's innermost item scope is read: Rust modules do not
 /// inherit their parent module's items, so production declarations outside
 /// that scope are not evidence that the trait is in scope. A mention of the
-/// trait, or any wildcard use inside that scope, keeps the answer unknown.
+/// trait, any wildcard use, a macro that may splice an import, a package
+/// rename of the trait, or an unplaceable local use leaf keeps the answer
+/// unknown.
 fn factory_trait_definitely_not_in_scope(
     index: &RustIndex,
     test: &TestSummary,
@@ -9709,10 +9795,19 @@ fn factory_trait_definitely_not_in_scope(
     let Some(home) = enclosing_item_container(function.syntax()) else {
         return false;
     };
-    if text_mentions_identifier(
-        &home.text().to_string(),
-        trait_leaf.trim_start_matches("r#"),
-    ) {
+    let Some(facts) = index.files().get(&test.file) else {
+        return false;
+    };
+    if package_use_may_rename_trait(index, trait_leaf)
+        || super::macro_item_names::MacroSites::scan(&facts.source).may_splice_items()
+    {
+        return false;
+    }
+    let scope_text = mask_comments_and_strings(&home.text().to_string());
+    if text_mentions_identifier(&scope_text, unraw_identifier(trait_leaf)) {
+        return false;
+    }
+    if scope_has_unplaceable_local_use(&home, &scope_text) {
         return false;
     }
     !home

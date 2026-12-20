@@ -1388,7 +1388,7 @@ impl<T> Alt for T {
 "#;
     let test = |imports: &str| {
         format!(
-            "#![cfg(feature = \"std\")]\nuse std::io::Write;\nuse bytes::{{{imports}}};\n\n#[test]\nfn write_all() {{\n    let mut buf = BytesMut::new();\n    let mut w = buf.writer();\n    w.write_all(b\"hi\").unwrap();\n}}\n"
+            "#![cfg(feature = \"std\")]\nuse std::io::Write;\nuse bytes::{{{imports}}};\n\n#[test]\nfn write_all() {{\n    let mut buf = BytesMut::new();\n    let mut w = buf.writer();\n    w.write_all(b\"hi\").unwrap();\n    assert!(true);\n}}\n"
         )
     };
     let without_alt = parsed_package(
@@ -1420,7 +1420,7 @@ impl<T> Alt for T {
     // the test explicitly imports `Alt`.
     let unit = |imports: &str| {
         format!(
-            "{production}\n#[cfg(test)]\nmod tests {{\n    use std::io::Write;\n    use super::{{{imports}}};\n\n    #[test]\n    fn write_all() {{\n        let mut buf = BytesMut::new();\n        let mut w = buf.writer();\n        w.write_all(b\"hi\").unwrap();\n    }}\n}}\n"
+            "{production}\n#[cfg(test)]\nmod tests {{\n    use std::io::Write;\n    use super::{{{imports}}};\n\n    #[test]\n    fn write_all() {{\n        let mut buf = BytesMut::new();\n        let mut w = buf.writer();\n        w.write_all(b\"hi\").unwrap();\n        assert!(true);\n    }}\n}}\n"
         )
     };
     let unit_without_alt = parsed_source(&unit("BufMut, BytesMut"))?;
@@ -1431,6 +1431,56 @@ impl<T> Alt for T {
     let unit_with_alt = parsed_source(&unit("Alt, BufMut, BytesMut"))?;
     assert!(!direct_in(
         &unit_with_alt,
+        "impl std::io::Write for Writer::write_all"
+    )?);
+
+    // A renamed re-export brings the same blanket trait into scope without
+    // spelling its name in the test module. The bounded absence proof cannot
+    // rule that rival out merely because `Alt` is absent from the module text.
+    let unit_renamed = unit("BufMut, BytesMut, Hidden").replacen(
+        "#[cfg(test)]",
+        "pub use crate::Alt as Hidden;\n#[cfg(test)]",
+        1,
+    );
+    assert_ne!(unit_renamed, unit("BufMut, BytesMut, Hidden"));
+    let unit_renamed = parsed_source(&unit_renamed)?;
+    assert!(!direct_in(
+        &unit_renamed,
+        "impl std::io::Write for Writer::write_all"
+    )?);
+
+    // An item-position macro can splice the import into the test module. The
+    // resolver need not expand the macro, but it must leave scope unknown.
+    let unit_macro = unit("BufMut, BytesMut")
+        .replacen(
+            "#[cfg(test)]",
+            "#[macro_export]\nmacro_rules! bring {\n    () => { use super::Alt; };\n}\n#[cfg(test)]",
+            1,
+        )
+        .replacen(
+            "\n    #[test]\n    fn write_all()",
+            "\n    crate::bring!();\n\n    #[test]\n    fn write_all()",
+            1,
+        );
+    assert!(unit_macro.contains("crate::bring!();"));
+    let unit_macro_index = parsed_source(&unit_macro)?;
+    assert!(!direct_in(
+        &unit_macro_index,
+        "impl std::io::Write for Writer::write_all"
+    )?);
+
+    // The same import can be spliced by a statement-position macro inside
+    // the test body. Trusted standard assertions remain readable, but an
+    // unknown statement macro leaves trait scope unknown.
+    let unit_statement_macro = unit_macro.replacen(
+        "fn write_all() {\n        let mut buf",
+        "fn write_all() {\n        crate::bring!();\n        let mut buf",
+        1,
+    );
+    assert_ne!(unit_statement_macro, unit_macro);
+    let unit_statement_macro = parsed_source(&unit_statement_macro)?;
+    assert!(!direct_in(
+        &unit_statement_macro,
         "impl std::io::Write for Writer::write_all"
     )?);
     Ok(())
