@@ -324,6 +324,99 @@ fn a_closed_same_line_store_does_not_borrow_another_selectors_continuation() -> 
     Ok(())
 }
 
+/// #19558 Devin: a wrapped dict value must not borrow a sibling entry on the
+/// continuation lines that close only the wrapped value's brackets.
+#[test]
+fn a_wrapped_dict_value_does_not_borrow_sibling_reads() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        return {\"policy\": (\n            \"fixed\"\n        ),\n            \"other\": mode}\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["other".to_string()])
+    );
+    Ok(())
+}
+
+/// #19558 Devin: continuation lines append quote-masked text, so a string
+/// literal spelling the changed name does not credit the store.
+#[test]
+fn a_continued_store_value_does_not_read_a_quoted_name_literal() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            \"mode\"\n        )\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        None
+    );
+    Ok(())
+}
+
+/// #19558 Devin: a header uses `lambda` as an identifier only when it is a
+/// standalone keyword outside string literals.
+#[test]
+fn a_lambda_identifier_in_a_condition_header_is_not_the_lambda_keyword() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self, lambda_count):\n        out = {\"stable\": 1}\n        if lambda_count >= 500:\n            out[\"tier\"] = \"hot\"\n        else:\n            out[\"cold\"] = 2\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            4,
+            OWNER.lines().nth(3).ok_or("line")?,
+            Some("        if lambda_count > 500:")
+        ),
+        Some(vec!["tier".to_string(), "cold".to_string()])
+    );
+    Ok(())
+}
+
+/// #19558 Devin: a later overwrite removes a selector that a wrapped store had
+/// credited before the result is returned.
+#[test]
+fn a_later_overwrite_drops_a_wrapped_store_selector_credited_from_a_changed_name()
+-> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            mode\n        )\n        out[\"policy\"] = \"fixed\"\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        None
+    );
+    Ok(())
+}
+
 #[test]
 fn line_selectors_read_stores_keys_and_keywords() {
     assert_eq!(line_selectors("    out[\"a\"] = 1"), vec!["a"]);

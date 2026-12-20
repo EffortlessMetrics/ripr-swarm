@@ -148,6 +148,10 @@ pub(super) fn changed_result_selectors(
                 {
                     break;
                 }
+                if indentation(text) == depth && !is_condition_line(text) {
+                    let overwritten = line_selectors_in(text, at_start);
+                    selectors.retain(|selector| !overwritten.contains(selector));
+                }
                 if is_condition_line(text)
                     && super::module_constants::mentions_identifier(text, name)
                 {
@@ -519,7 +523,7 @@ fn scan_compound_header_line(line: &str, mut depth: usize) -> Option<CompoundHea
             '\'' | '"' => quote = Some(ch),
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ':' if depth == 0 && !line[..at].contains("lambda") => {
+            ':' if depth == 0 && !line_has_standalone_lambda_before(line, at) => {
                 return Some(CompoundHeaderLine::Suite(&line[at + 1..]));
             }
             '#' => return None,
@@ -541,9 +545,7 @@ fn selectors_whose_value_reads_name(
     let mut found = Vec::new();
     for (selector, value) in writes {
         if !stored_value_continues_on_next_line(&value) {
-            if super::module_constants::mentions_identifier(&value, name)
-                && !found.contains(&selector)
-            {
+            if value_text_mentions_identifier(&value, name) && !found.contains(&selector) {
                 found.push(selector);
             }
             continue;
@@ -551,21 +553,22 @@ fn selectors_whose_value_reads_name(
         let mut value = value;
         let mut nesting = after_line.clone();
         let mut rest = following;
-        while nesting.len() > at_start.len() {
+        let mut value_depth = value_bracket_depth(&value);
+        while value_depth > 0 {
             let Some((next, next_at)) = rest.first() else {
                 break;
             };
             if next_at != &nesting {
                 break;
             }
-            let (code, _) = code_and_blank(next);
+            let (_, blank) = code_and_blank(next);
             value.push(' ');
-            value.push_str(code.trim());
+            value.push_str(blank.trim());
             nesting = scan_line(next, &nesting).1;
             rest = &rest[1..];
+            value_depth = value_bracket_depth(&value);
         }
-        if super::module_constants::mentions_identifier(&value, name) && !found.contains(&selector)
-        {
+        if value_text_mentions_identifier(&value, name) && !found.contains(&selector) {
             found.push(selector);
         }
     }
@@ -574,6 +577,11 @@ fn selectors_whose_value_reads_name(
 
 /// Whether a stored value's text leaves brackets open on the same line.
 fn stored_value_continues_on_next_line(value: &str) -> bool {
+    value_bracket_depth(value) > 0
+}
+
+/// Open bracket depth at the end of a stored value's text (quotes honored).
+fn value_bracket_depth(value: &str) -> usize {
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -595,7 +603,51 @@ fn stored_value_continues_on_next_line(value: &str) -> bool {
             _ => {}
         }
     }
-    depth > 0
+    depth
+}
+
+/// Whether `value` names `identifier` outside quoted string literals.
+fn value_text_mentions_identifier(value: &str, identifier: &str) -> bool {
+    let blank = blank_quoted_strings(value);
+    super::module_constants::mentions_identifier(&blank, identifier)
+}
+
+/// Whether `line[..end]` contains the `lambda` keyword outside string literals.
+fn line_has_standalone_lambda_before(line: &str, end: usize) -> bool {
+    let end = end.min(line.len());
+    let prefix = &line[..end];
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (at, ch) in prefix.char_indices() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        if ch == '\'' || ch == '"' {
+            quote = Some(ch);
+            continue;
+        }
+        if ch == 'l'
+            && prefix[at..].starts_with("lambda")
+            && !prefix[..at]
+                .chars()
+                .last()
+                .is_some_and(is_python_identifier_char)
+            && prefix
+                .get(at + "lambda".len()..)
+                .and_then(|rest| rest.chars().next())
+                .is_none_or(|next| !is_python_identifier_char(next))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The single name a plain `name = value` line binds.
