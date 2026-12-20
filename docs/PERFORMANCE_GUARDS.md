@@ -12,6 +12,7 @@ one says nothing about workloads it does not measure (#12906).
 | Run time, classifier work | `cli_smoke::check_work_budget` | the same five-gap Rust diff, one worker | indexed reads the classifier reports per probe (`RIPR_PROBE_READ_TRACE`), summed (#15049) | with the `ripr` test suite |
 | Run time, parse work | `cli_smoke::parse_work_budget` | one five-gap diff each in Rust, TypeScript and Python, one worker | real (memo-missing) parses per language and TypeScript parse workers started, from the `ripr_work_counts` trace line (#17484) | with the `ripr` test suite |
 | Run time, agent loop | `cli_smoke::agent_loop_work_budget` | the five-gap Rust diff through check, warm check, `explain` and `context`; the repair-route fixture through `agent card`, `agent repair --phase before` and `ripr continue`; one worker | real Rust parses per step; classifier calls and indexed reads of each single-gap step against the whole check (#17612) | with the `ripr` test suite |
+| Run time, MCP refresh work | `mcp_refresh_work_budget` | one `ripr_refresh` after one edit, in a repository of 10,406 seams (inside the default-cut widen band), one worker | seams handed to evidence passes and to the compact path (`evidence_seams_evaluated`, `compact_evidence_seams_evaluated`) from the `ripr_work_counts` trace line (#18584) | with the `ripr` test suite |
 | Run time, growth | [Size scaling gate](SIZE_SCALING.md) | generated Rust, Python and TypeScript files at 1x, 2x, 4x | cost ratio per doubling | nightly `size-scaling.yml` |
 | Run time, this repository | [warm-ab](SIZE_SCALING.md#warm-check-ab-on-riprs-own-diffs-10639) | pinned diffs, baseline build against candidate build on one runner | candidate over baseline ratio | nightly `size-scaling.yml` |
 | Run time, consumers | [dx-scoreboard](METRICS.md) | pinned external repositories | warm-check ceilings | nightly `dx-scoreboard.yml` |
@@ -164,6 +165,62 @@ Limits:
 `cargo test -p ripr --test cli_smoke -- parse_work_budget --nocapture` prints
 one `parse-work-budget` line per language.
 
+## MCP refresh work budget
+
+#17051 stopped `ripr_refresh` from running a repo-wide reclassification per
+edit (tokio: 170 s to 5 s). The removed rerun fired when the default seam cut
+(10,000) was lifted for a repository up to the repair ceiling (20,000 seams):
+it classified every seam again and discarded the result. Nothing guarded that
+end to end, and wall time cannot be judged per change, so this guard counts the
+seams handed to evidence passes instead.
+
+The test builds a temporary git repository with a small `src/pricing.rs` and
+its tests, and `src/unrelated.rs` with 5,200 generated one-comparison
+functions, which puts the repository at 10,406 seams inside that band. It edits
+only `src/pricing.rs` in the worktree, serves one `ripr_refresh` with
+`source: worktree` over `ripr mcp --stdio` (trace set, one rayon thread, cold
+`RIPR_CACHE_DIR`, no `RIPR_REPO_EXPOSURE_SEAM_LIMIT`), closes stdin, and reads
+the single `ripr_work_counts` line. `evidence_seams_evaluated` is a relaxed
+process-wide atomic bumped beside the test-only per-thread counter in
+`analysis/test_grip_evidence.rs`. `compact_evidence_seams_evaluated` counts
+seams classified by the compact (badge/count) path, which runs without an
+evidence pass. The MCP route emits the line from
+`mcp::run`, because it does not pass through `cli::run_with_policy`.
+
+It fails when `evidence_seams_evaluated` is under its floor (the counter
+stopped counting or the refresh stopped analyzing the edit), when the two
+counts together are over the ceiling (a repo-wide pass through either
+path), or when the line is
+missing, repeated or malformed. It also fails unless the same line shows the
+subject inside the band, from the producer: `repo_seam_cuts_lifted`, set where
+the seam-limit fact lifts the built-in default cut, must be at least 1 and
+`repo_seam_total_max` must be over the default limit. A change to seam
+counting, the default limit or the repair ceiling that moves the subject out
+of the band therefore fails instead of passing without exercising the path.
+
+| Subject | Count | Measured | Floor | Ceiling |
+| --- | --- | ---: | ---: | ---: |
+| One edit, 10,406 seams | `evidence_seams_evaluated` | 6 | 3 | 100 (both counts) |
+| One edit, 10,406 seams | `compact_evidence_seams_evaluated` | 0 | none | 100 (both counts) |
+
+Measured on 2026-12-08 (Linux x86_64, dev profile, cold cache): 6 in every
+run, in about 2 s. Negative experiment, red: with the lifted-cut widening in
+`repo_seam_limit_from_index` disabled, so `repair_card::gather_seam_inventory`
+takes the `inventory_for_repair` rerun again, the count was 10,412 and the run
+took about 150 s (and the band premise also fails, since no cut is lifted).
+
+Limits:
+
+- A rerun added only inside the `widen` arm of `repair_card.rs` (reached when
+  the cut is NOT lifted upstream) is not exercised by this subject: upstream
+  lifting returns no limit fact for it. An unconditional rerun, or one on the
+  no-index fallback, is caught.
+- Only the evidence passes and the compact path are counted. Time in indexing, parsing or any other
+  work is not, and repositories outside the widen band are not covered.
+
+`cargo test -p ripr --test mcp_refresh_work_budget -- --nocapture` prints one
+`mcp-refresh-work-budget` line.
+
 ## Agent loop work budget
 
 The guards above judge one `ripr check`. An agent keeps going after it, and
@@ -204,8 +261,8 @@ an aim.
 
 Limits:
 
-- Rust only. TypeScript and Python agent loops, MCP and LSP sessions are not
-  covered.
+- Rust only. TypeScript and Python agent loops, LSP sessions and MCP tools
+  other than the refresh guarded above are not covered.
 - Probe-read relations cover the diff steps only; the repair-route steps go
   through seam analysis and report no probe-read rows.
 - Small fixtures. Costs that appear only with many gaps or many tests are left
@@ -213,3 +270,79 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- agent_loop_work_budget --nocapture`
 prints one `agent-loop-work-budget` line per step.
+
+## Local Cargo edit measurements
+
+Use the `repo-policy` example `cargo_edit_report` to compare two observed Linux
+builds under one experimental plan (#16837). Each accepted report contains the
+native Cargo command, rebuilt artifact identities, fresh counts and time or
+space deltas (right minus left). A matched inventory describes Cargo's emitted
+packages, targets, profiles, features and output paths. Recursive dependency
+equivalence, exact linker identity, compiler-self memory and hosted savings
+require separate evidence.
+
+Start with an isolated clean Git worktree, the pinned Rust toolchain, downloaded
+dependency sources and an absent or empty product target. Keep one writer on
+that worktree and target throughout the experiment. Put evidence and the
+reporter's final and intermediate outputs outside the worktree. Charge the
+following bootstrap separately. Run it in the reporter checkout, then change
+to the isolated measurement worktree before invoking the reporter.
+
+```bash
+evidence=$(mktemp -d)
+CARGO_BUILD_BUILD_DIR="$evidence/tool-build" CARGO_TARGET_DIR="$evidence/tool-target" \
+  cargo build --offline --locked -p repo-policy --example cargo_edit_report
+reporter="$evidence/tool-target/debug/examples/cargo_edit_report"
+```
+
+Declare the package, target, edits and command order before executing. For a
+short control on RIPR, select `ripr-contract --lib` and change the closure
+parameter from `entry` to `row` at the binary search in
+`crates/ripr-contract/src/path_unicode.rs`. Apply the edit only in the owned
+worktree between the warm and edited captures.
+
+```bash
+jq -n '["cargo","build","--offline","--locked","-j","1","--timings",
+        "--message-format=json","-p","ripr-contract","--lib"] as $argv
+       | ["cold","warm","edit"] | map([.,$argv])' > "$evidence/slots.json"
+"$reporter" init "$evidence/run" "$evidence/slots.json" > "$evidence/plan-pin"
+pin=$(jq -er .plan_sha256 "$evidence/plan-pin")
+"$reporter" record "$evidence/run" "$pin" cold > "$evidence/cold-pin"
+"$reporter" record "$evidence/run" "$pin" warm > "$evidence/warm-pin"
+# Apply the declared source edit here. Verify its Git diff against the intended patch.
+"$reporter" record "$evidence/run" "$pin" edit > "$evidence/edit-pin"
+jq -n --arg pin "$pin" --slurpfile warm "$evidence/warm-pin" \
+  --slurpfile edit "$evidence/edit-pin" \
+  '{schema:1, plan_sha256:$pin, left:$warm[0], right:$edit[0]}' > "$evidence/request.json"
+"$reporter" "$evidence/run" "$evidence/request.json"
+```
+
+Keep the request and its pinned head, tree, changed-input and receipt digests
+with the experiment record, independently of files subsequently offered for
+import. Verify the recorded sources against the declared experiment. Reusing
+these pins checks the same observations offline. Generating new pins from
+replacement input gives that input a new identity.
+
+The producer fixes one native job, disabled incremental compilation, default
+Cargo build directories and an offline lockfile. It accepts a library or named
+binary and an optional feature or profile selection. It also accepts the same
+fixed Cargo options with `run -p repo-policy -- check-agent-skills` or
+`preflight`, and `test -p PACKAGE --lib -- TEST_NAME --exact`. An exact
+test comparison requires one named passing test. It reports the effective
+tool environment in `plan.json` and rejects unsupported Cargo configuration.
+The first slot must be `cold`. A failed command retains its receipt and yields
+a nonzero exit. Optional CPU, memory, time diagnostics and byte measures appear
+as null when unavailable. If Cargo creates one new bounded timing HTML file, the recorder retains it
+as a human diagnostic and records its digest. A missing or ambiguous report
+leaves the optional digest unavailable.
+The producer's disk observation is the allocated size of the retained target
+after the command. Reporter wall time brackets the native process and stdout
+drain. All observations apply to the recorded Linux worker, cache and profile.
+
+For existing native captures, compare retained receipts with the same plan and
+pin format. The reader accepts a separately observed successful `cargo build`,
+`cargo run` or `cargo test` command and checks the native exit independently
+of Cargo's terminal JSON. A request for a different source, an incomplete
+capture or a different unit inventory yields `unavailable` and a nonzero exit.
+The protected workflow's two-phase dependency-seed report has its own producer
+and context. Its aggregate counters alone cannot supply this comparison.

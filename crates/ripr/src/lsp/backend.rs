@@ -1005,6 +1005,11 @@ impl Backend {
     }
 
     #[cfg(test)]
+    pub(super) fn set_analysis_config_for_test(&self, config: LspAnalysisConfig) {
+        self.set_analysis_config(config);
+    }
+
+    #[cfg(test)]
     pub(super) fn last_requested_config_for_test(&self) -> Option<LspAnalysisConfig> {
         self.last_requested_config
             .lock()
@@ -4340,7 +4345,7 @@ impl Backend {
                 .collect();
             // A line-level diagnostic covers its whole line, so it must not
             // shadow a column-precise one the cursor is on.
-            overlapping.sort_by_key(|d| super::hover::is_line_level_range(&d.range));
+            overlapping.sort_by_key(|d| super::hover::is_line_level_diagnostic(d));
             for diagnostic in &overlapping {
                 if let Some(seam) = snapshot.classified_seam_for_diagnostic(diagnostic) {
                     return Some(with_status(
@@ -4711,7 +4716,9 @@ fn root_relative_components_on(
             continue;
         }
         if name == ".." {
-            relative.pop();
+            // A `..` with nothing left to pop climbs above the root (for a
+            // relative root such as `..` or ``): not under it (#19173).
+            relative.pop()?;
             continue;
         }
         relative.push(name.clone());
@@ -7534,6 +7541,9 @@ impl Backend {
                     std::slice::from_ref(seam),
                     None,
                     causal_projection.as_ref(),
+                    self.analysis_config()
+                        .as_ref()
+                        .map(|config| config.repo_config()),
                 );
             return serde_json::from_str(&packet).ok();
         }
@@ -7601,7 +7611,12 @@ impl Backend {
             return Some(self.stale_seam_evidence_response(args, reason));
         }
         let seam = snapshot.classified_seam_by_id(seam_id)?;
-        Some(evidence_context_packet(snapshot, seam))
+        let config = self.analysis_config();
+        Some(evidence_context_packet(
+            snapshot,
+            seam,
+            config.as_ref().map(|config| config.repo_config()),
+        ))
     }
 
     fn seam_command_stale_reason(

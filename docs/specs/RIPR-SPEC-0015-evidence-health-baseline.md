@@ -47,6 +47,10 @@ The contract is:
 
 ## Behavior
 
+Without `--root`, `ripr evidence-health` resolves the workspace root the way
+`ripr check` does (#17768), and its default and relative `--out` / `--out-md`
+paths are written under that root, never the invocation directory.
+
 ```text
 ripr evidence-health \
   --root . \
@@ -223,6 +227,8 @@ diagnostic only and does not claim user test debt from missing health counts.
 
 ## Test Mapping
 
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::evidence_health_anchors_reports_to_the_resolved_root`
+  pins root-anchored report paths from a foreign directory and a subdirectory (#17768).
 - `crates/ripr/src/output/evidence_health.rs::tests::evidence_health_counts_core_metrics`
   pins core JSON metric counting and evidence-quality audit fields.
 - `crates/ripr/src/output/evidence_health.rs::tests::evidence_health_markdown_names_calibration_and_limitations`

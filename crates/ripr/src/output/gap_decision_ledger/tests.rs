@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use std::fs;
 use std::path::Path;
@@ -5,7 +6,8 @@ use std::path::Path;
 mod python_repair_card_inventory;
 use python_repair_card_inventory::PYTHON_REPAIR_CARD_INVENTORY;
 use python_repair_card_inventory::RepairCardAlignment::{
-    self, Direct, DirectThroughModule, FamilySelection, NoStrongOracle, Orthogonal,
+    self, ChangedSinkToken, Direct, DirectThroughModule, FamilySelection, NoStrongOracle,
+    Orthogonal,
 };
 
 fn corpus() -> String {
@@ -2093,7 +2095,7 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                     }
                 }
                 (_, Some("no_family_relevant_assertion"))
-                | (Some("unknown"), Some("other_behavior_assertion_passed_over")) => {
+                | (Some("unknown" | "direct"), Some("other_behavior_assertion_passed_over")) => {
                     *observed.entry((name.clone(), FamilySelection)).or_default() += 1;
                     if eligible {
                         return Err(format!("no-family-relevant fixture eligible: {name}"));
@@ -2103,6 +2105,17 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                     *observed.entry((name.clone(), Orthogonal)).or_default() += 1;
                     if eligible {
                         return Err(format!("orthogonal fixture eligible: {name}"));
+                    }
+                }
+                // #19864: the strong oracle observes the changed sink token
+                // but no call places the boundary input; the ledger has no
+                // delegatable route for this pair (fail-closed).
+                (Some("changed_sink_token"), Some("strong_oracle_observes_changed_sink_token")) => {
+                    *observed
+                        .entry((name.clone(), ChangedSinkToken))
+                        .or_default() += 1;
+                    if eligible {
+                        return Err(format!("changed-sink-token fixture eligible: {name}"));
                     }
                 }
                 (Some("orthogonal"), Some("other_behavior_assertion_passed_over")) => {
@@ -2743,7 +2756,7 @@ fn check_output_python_no_repair_card_finding_is_never_delegatable() -> Result<(
     assert_eq!(
         record.static_limit_detail.as_deref(),
         Some(
-            "this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+            "this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
         )
     );
     assert!(record.repair_route.is_none());
@@ -2772,6 +2785,42 @@ fn check_output_python_no_repair_card_finding_is_never_delegatable() -> Result<(
     Ok(())
 }
 
+#[test]
+fn python_computed_operand_ledger_reads_the_typed_limit_and_keeps_the_refusal() -> Result<(), String>
+{
+    let mut finding = serde_json::json!({
+        "language": "python",
+        "classification": "weakly_exposed",
+        "missing": ["arbitrary localized text"],
+        "confidence_basis": [{
+            "code": "boundary_input_not_established",
+            "summary": "arbitrary localized summary"
+        }]
+    });
+    let record = gap_record_from_python_no_repair_card_finding(&finding, 0)
+        .ok_or("computed operand did not produce a no-card refusal")?;
+    assert!(
+        record
+            .static_limit_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("inspect the related test inputs")
+                && !detail.contains("add or strengthen"))
+    );
+    assert!(record.repair_route.is_none() && !projection_eligible(&record, "agent_packet"));
+    // Same prose without the typed cap cannot manufacture this explanation.
+    finding["confidence_basis"] = serde_json::json!([]);
+    finding["missing"] = serde_json::json!(["boundary_input_not_established"]);
+    let control = gap_record_from_python_no_repair_card_finding(&finding, 0)
+        .ok_or("untyped control did not produce a no-card refusal")?;
+    assert!(
+        control
+            .static_limit_detail
+            .as_deref()
+            .is_some_and(|detail| !detail.contains("inspect the related test inputs"))
+    );
+    Ok(())
+}
+
 // The other reason branch: a finding that names a missing discriminator
 // but still has no card is held by incomplete placement or related-test
 // evidence, and says so. Scoped to a non-boundary discriminator so the
@@ -2790,6 +2839,7 @@ fn check_output_python_no_repair_card_with_discriminator_names_incomplete_eviden
     {
         finding["missing_discriminators"] =
             serde_json::json!([{"value": "amount == discount_threshold"}]);
+        finding["confidence_basis"] = serde_json::json!([]);
         // Drop the unresolved-operand boundary shape so this case
         // exercises the placement-reason branch, not #11103.
         if let Some(missing) = finding["missing"].as_array_mut() {
@@ -2823,6 +2873,7 @@ fn check_output_python_no_repair_card_names_a_multi_comparison_predicate() -> Re
         .filter(|finding| finding["classification"] == "weakly_exposed")
     {
         finding["missing_discriminators"] = serde_json::json!([]);
+        finding["confidence_basis"] = serde_json::json!([]);
         finding["missing"] = serde_json::json!([
             "A strong Python oracle reaches `discount`, but static evidence does not place a related test input at the changed predicate boundary. The changed predicate `rate < 0 or rate >= 1` holds 2 relational comparisons; static evidence cannot establish which boundary a related test call pins."
         ]);
@@ -2870,7 +2921,7 @@ fn check_output_python_no_repair_card_repo_scope_names_scope_not_placement() -> 
         assert_eq!(
             records[0].static_limit_detail.as_deref(),
             Some(
-                "this Python preview finding has no repair card (repo-mode findings have no repair routing (python/any/repo/repair_routing is not_proven)), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+                "this Python preview finding has no repair card (repo-mode findings have no repair routing (python/any/repo/repair_routing is not_proven)), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
             )
         );
         assert!(records[0].repair_route.is_none());
@@ -3304,7 +3355,7 @@ fn embedded_perl_preview_gap_record_rejects_each_smuggled_operational_field() ->
     // every rejection below is caused by its single mutation.
     assert_eq!(records_for(&embedded)?.len(), 1, "unmutated round-trip");
 
-    let record_mutations: [(&str, Mutation); 11] = [
+    let record_mutations: [(&str, Mutation); 12] = [
         ("seam_id", |record| {
             record.seam_id = Some("seam:smuggled".to_string());
         }),
@@ -3328,6 +3379,14 @@ fn embedded_perl_preview_gap_record_rejects_each_smuggled_operational_field() ->
         }),
         ("verify_cwd", |record| {
             record.verify_cwd = Some("nested".to_string());
+        }),
+        ("project_verify", |record| {
+            record.project_verify = serde_json::from_value(serde_json::json!({
+                "cwd": "nested",
+                "program": "python",
+                "args": ["-m", "pytest", "tests/test_x.py::test_x"],
+            }))
+            .ok();
         }),
         ("scope", |record| {
             record.scope = "repo".to_string();
@@ -3984,6 +4043,62 @@ fn validate_record_no_warnings_for_clean_record() {
     assert!(warnings.is_empty());
 }
 
+#[test]
+fn validate_record_warns_on_unknown_receipt_movement() {
+    let record = GapRecord {
+        gap_id: "gap:unknown-receipt-movement".to_string(),
+        source_currentness: Some("candidate_current".to_string()),
+        kind: "NoActionAlreadyObserved".to_string(),
+        repairability: "no_action".to_string(),
+        receipt: Some(GapReceipt {
+            movement: Some("unrecognized_movement".to_string()),
+            ..GapReceipt::default()
+        }),
+        ..GapRecord::default()
+    };
+    let mut warnings = Vec::new();
+    validate_record(&record, &mut warnings);
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("unknown receipt movement")
+                && warning.contains("unrecognized_movement")),
+        "expected unknown receipt movement warning, got {warnings:?}"
+    );
+}
+
+#[test]
+fn validate_record_accepts_recognized_receipt_movements() {
+    for movement in [
+        "improved",
+        "unchanged",
+        "missing_receipt",
+        "not_applicable",
+        "changed",
+        "resolved",
+        "unknown",
+        "worsened",
+    ] {
+        let record = GapRecord {
+            gap_id: format!("gap:receipt-{movement}"),
+            source_currentness: Some("candidate_current".to_string()),
+            kind: "NoActionAlreadyObserved".to_string(),
+            repairability: "no_action".to_string(),
+            receipt: Some(GapReceipt {
+                movement: Some(movement.to_string()),
+                ..GapReceipt::default()
+            }),
+            ..GapRecord::default()
+        };
+        let mut warnings = Vec::new();
+        validate_record(&record, &mut warnings);
+        assert!(
+            warnings.is_empty(),
+            "recognized movement {movement} warned: {warnings:?}"
+        );
+    }
+}
+
 // ── summarize_records counters ───────────────────────────────────────────
 
 #[test]
@@ -4066,7 +4181,7 @@ fn summarize_records_counts_all_categories() {
             kind: "MissingValueAssertion".to_string(),
             repairability: "no_action".to_string(),
             receipt: Some(GapReceipt {
-                movement: Some("unchanged_after_attempt".to_string()),
+                movement: Some("unchanged".to_string()),
                 ..GapReceipt::default()
             }),
             ..GapRecord::default()
@@ -5798,5 +5913,37 @@ fn rust_repo_exposure_carries_only_one_complete_drafted_boundary() -> Result<(),
             "{label}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn stamped_gap_ledger_schema_version_is_validated() -> Result<(), String> {
+    let future = serde_json::json!({
+        "schema_version": "0.2",
+        "kind": "gap_decision_ledger",
+        "records": [{"gap_id": "gap:future"}]
+    });
+    let error = parse_gap_records_json(&future.to_string())
+        .err()
+        .ok_or("a future ledger schema must be refused")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+    assert!(error.contains("0.2"), "{error}");
+    assert!(error.contains("0.1"), "{error}");
+
+    let missing = serde_json::json!({
+        "kind": "gap_decision_ledger",
+        "records": [{"gap_id": "gap:missing"}]
+    });
+    let error = parse_gap_records_json(&missing.to_string())
+        .err()
+        .ok_or("a ledger without its schema version must be refused")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+
+    // Bare records envelopes and fixture cases are legacy inputs to this
+    // parser, not stamped ledgers; they remain accepted.
+    let legacy = serde_json::json!({"records": [{"gap_id": "gap:legacy"}]});
+    let records = parse_gap_records_json(&legacy.to_string())
+        .map_err(|error| format!("legacy records envelope rejected: {error}"))?;
+    assert_eq!(records.len(), 1);
     Ok(())
 }

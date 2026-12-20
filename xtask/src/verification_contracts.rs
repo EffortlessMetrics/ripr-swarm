@@ -413,6 +413,37 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
             1,
         )],
     ),
+    (
+        // `ripr check --format repo-seams-json`, the repository seam
+        // inventory, and its refusal form.
+        "repo-seams",
+        &[producer(
+            "crates/ripr/src/output/repo_seams.rs",
+            "pub(crate) const REPO_SEAMS_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // `ripr check --format repo-exposure-json`, the `repo-exposure.json`
+        // that `ripr pilot` writes, and the refusal form.
+        "repo-exposure",
+        &[producer(
+            "crates/ripr/src/output/repo_exposure.rs",
+            "pub(crate) const REPO_EXPOSURE_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
+        // `ripr reports gap-ledger` from records, a repo-exposure ledger or
+        // check output, the ledger `ripr first-pr` writes, and the blocked
+        // forms.
+        "gap-decision-ledger",
+        &[producer(
+            "crates/ripr/src/output/gap_decision_ledger.rs",
+            "const SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
 ];
 
 /// Which value inside `fixture_path` a contract validates.
@@ -1146,6 +1177,41 @@ const CONTRACTS: &[VerificationContract] = &[
             "non_claims",
         ],
     },
+    // `ripr check --format repo-seams-json` (#17458, #17932). The fixture is
+    // a real capture with a portable root: every seam kind, span-less `match`
+    // keyword seam and an owner opt-out disclosure. The producer-byte authority is
+    // `repo_seams_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/repo-seams.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/repo-seams.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["required_discriminator.kind", "expected_sink.kind"],
+    },
+    // `ripr check --format repo-exposure-json` and `ripr pilot`'s
+    // `repo-exposure.json` (#17458, #17932). The fixture is a real capture
+    // with a portable root; the producer-byte authority is
+    // `repo_exposure_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/repo-exposure.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/repo-exposure.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["metrics.headline_eligible", "seams[].evidence_record"],
+    },
+    // `ripr reports gap-ledger` and the ledger `ripr first-pr` writes
+    // (#17458). The fixture is a real capture with a portable root; the
+    // producer-byte authority is `gap_decision_ledger_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/gap-decision-ledger.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/gap-decision-ledger.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["inputs.source_kind", "records[].projection_eligibility"],
+    },
 ];
 
 /// Counts reported by the corpus-derived producer pass (#3919).
@@ -1802,6 +1868,21 @@ fn supported_numeric_input(value: &ExactValue, remaining: &mut usize) -> bool {
 const MAX_SCHEMA_DEPTH: usize = 128;
 const MAX_SCHEMA_STEPS: usize = 50_000;
 const MAX_INPUT_NODES: usize = crate::exact_schema_json::MAX_JSON_NODES;
+/// Evaluation steps allowed per input node once a document outgrows
+/// [`MAX_SCHEMA_STEPS`] (#19520). The fixed budget stops a runaway schema; it
+/// should not refuse a large valid document. The committed producer corpora
+/// and a 2,000-seam `repo-seams` inventory use about 12 steps a node, so 32
+/// leaves headroom, and [`MAX_INPUT_NODES`] keeps the total bounded
+/// (3.2 million steps at most).
+const SCHEMA_STEPS_PER_INPUT_NODE: usize = 32;
+
+/// The evaluation budget for a document of `input_nodes` nodes: the fixed
+/// floor for ordinary documents, growing with size for large ones, so a schema
+/// that does more than [`SCHEMA_STEPS_PER_INPUT_NODE`] steps a node still runs
+/// out on any input.
+fn schema_steps_for_input(input_nodes: usize) -> usize {
+    MAX_SCHEMA_STEPS.max(input_nodes.saturating_mul(SCHEMA_STEPS_PER_INPUT_NODE))
+}
 
 /// Reference state for the numeric-bounds preflight. Recursion that descends
 /// into the instance (through `properties`, `items`, `additionalProperties` or
@@ -2083,7 +2164,7 @@ pub(crate) fn validate_exact_value_against_schema(
         return;
     }
     let mut budget = ValidationBudget {
-        remaining: MAX_SCHEMA_STEPS,
+        remaining: schema_steps_for_input(MAX_INPUT_NODES - input_remaining),
         depth: 0,
         exhausted: false,
     };
@@ -2893,6 +2974,9 @@ fn compact_json(value: &Value) -> String {
 }
 
 #[cfg(test)]
+mod large_document_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -3540,7 +3624,12 @@ mod tests {
 
     #[test]
     fn evaluation_budget_exhaustion_cannot_be_inverted() -> Result<(), String> {
-        let schema = parse_exact_text(r#"{"not":{"items":{}}}"#)?;
+        // #19520: the budget grows with the input, so the schema does more
+        // than `SCHEMA_STEPS_PER_INPUT_NODE` steps for every item.
+        let schema = parse_exact_text(&format!(
+            r#"{{"not":{{"items":{{"allOf":[{}{{}}]}}}}}}"#,
+            "{},".repeat(2 * SCHEMA_STEPS_PER_INPUT_NODE)
+        ))?;
         let input = format!("[{}1]", "1,".repeat(MAX_SCHEMA_STEPS));
         let value = parse_exact_text(&input)?;
         let mut violations = Vec::new();

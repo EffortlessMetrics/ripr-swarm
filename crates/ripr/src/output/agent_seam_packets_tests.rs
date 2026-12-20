@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 /// #11023: the hint beside "candidate value: 5 (equality boundary)" must
@@ -3886,6 +3887,7 @@ fn pilot_packets_withhold_repairs_beside_an_unreadable_skipped_path() -> Result<
         &[],
         None,
         &[limitation],
+        None,
     );
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     assert_eq!(doc["run_status"], "limited_seam_evidence", "{text}");
@@ -4732,6 +4734,7 @@ fn diff_packet_copies_complete_zero_outcome_and_digest() -> Result<(), String> {
         None,
         Some(&outcome),
         true,
+        None,
     ))?;
     assert_eq!(value["analysis_outcome_status"], "complete");
     assert_eq!(value["analysis_outcome"]["analysis_complete"], true);
@@ -4756,6 +4759,7 @@ fn diff_packet_preserves_unsupported_outcome_as_incomplete() -> Result<(), Strin
         None,
         Some(&outcome),
         true,
+        None,
     ))?;
     assert_eq!(value["analysis_outcome_status"], "incomplete");
     assert_eq!(value["analysis_outcome"]["analysis_complete"], false);
@@ -4778,6 +4782,7 @@ fn diff_packet_marks_missing_producer_outcome_incomplete() -> Result<(), String>
         None,
         None,
         true,
+        None,
     ))?;
     assert_eq!(value["analysis_outcome_status"], "missing");
     assert_eq!(value["analysis_outcome"], Value::Null);

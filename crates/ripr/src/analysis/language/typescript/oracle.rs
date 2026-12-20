@@ -86,11 +86,22 @@ pub(crate) fn oracle_for_ava_assertion(method: &str) -> (OracleKind, OracleStren
     }
 }
 
+/// Whether an assertion is written as a Jest-style matcher call
+/// (`expect(x).toBe(y)`), so advice may name `toBe` / `toEqual`. `node:assert`,
+/// chai and AVA assertions render their own call and are not (#17786).
+pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) -> bool {
+    match &assertion.rendered_call {
+        Some(rendered) => rendered.starts_with("expect(...).rejects."),
+        None => !is_execution_context_assertion_matcher(&assertion.matcher),
+    }
+}
+
 pub(crate) fn weak_oracle_missing_summary(
     owner_name: &str,
     oracle_kind: &OracleKind,
     probe_family: &ProbeFamily,
     mock_payload_oracle: Option<&str>,
+    jest_matcher_form: bool,
 ) -> String {
     match oracle_kind {
         OracleKind::Snapshot => format!(
@@ -111,6 +122,11 @@ pub(crate) fn weak_oracle_missing_summary(
         }
         OracleKind::BroadError => format!(
             "Related test reaches `{owner_name}` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet."
+        ),
+        // #17786: a `node:assert`, chai or AVA test has no `toBe`.
+        _ if !jest_matcher_form => format!(
+            "Related test reaches `{owner_name}` but the strongest extracted oracle is `{}`; upgrade by adding an exact-value equality assertion from the test's own assertion library, or an error assertion with an exact payload (string, object, or class reference).",
+            oracle_kind.as_str()
         ),
         _ => format!(
             "Related test reaches `{owner_name}` but the strongest extracted oracle is `{}`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference).",
@@ -271,7 +287,9 @@ pub(crate) fn collect_callback_assertions(
     let mut out = Vec::new();
     for stmt in statements {
         collect_expect_assertions_in_statement(stmt, source, &context, &mut out);
-        if statement_completes_abruptly(stmt) {
+        if statement_completes_abruptly(stmt)
+            || super::environment_gate::exits_on_environment(stmt, source.text())
+        {
             break;
         }
     }
@@ -402,10 +420,23 @@ pub(crate) fn statements_collect_assertion_probe(
     statements: &[Statement<'_>],
     source: &SourceText<'_>,
 ) -> bool {
-    let bindings = TypeScriptAssertionBindings::default();
+    statements_collect_assertion_probe_with(
+        statements,
+        source,
+        &TypeScriptAssertionBindings::default(),
+    )
+}
+
+/// [`statements_collect_assertion_probe`] under the file's own assertion
+/// bindings, so a `node:assert` or chai body is probed too (#17987).
+pub(crate) fn statements_collect_assertion_probe_with(
+    statements: &[Statement<'_>],
+    source: &SourceText<'_>,
+    bindings: &TypeScriptAssertionBindings,
+) -> bool {
     let context = AssertionContext {
         receiver: None,
-        bindings: &bindings,
+        bindings,
         returns_to_runner: false,
         literal_consts: &[],
         match_object_consts: &[],
@@ -418,7 +449,10 @@ pub(crate) fn statements_collect_assertion_probe(
     let mut probe = Vec::new();
     for stmt in statements {
         collect_expect_assertions_in_statement(stmt, source, &context, &mut probe);
-        if statement_completes_abruptly(stmt) && probe.is_empty() {
+        if (statement_completes_abruptly(stmt)
+            || super::environment_gate::exits_on_environment(stmt, source.text()))
+            && probe.is_empty()
+        {
             return false;
         }
         if !probe.is_empty() {
@@ -625,6 +659,11 @@ pub(crate) fn collect_expect_assertions_in_statement(
                 // An unevaluated condition keeps the deliberate setup-branch
                 // recursion; `detect_conditional_assertion_credit` discloses
                 // the caveat at the analysis level (#8714).
+                // #17987: a condition on the process environment withholds
+                // a one-armed assertion (`environment_gate`).
+                None if super::environment_gate::collect_environment_if(
+                    if_stmt, source, &nested, out,
+                ) => {}
                 None => {
                     collect_expect_assertions_in_statement(
                         &if_stmt.consequent,
@@ -658,6 +697,9 @@ pub(crate) fn collect_expect_assertions_in_statement(
         Statement::ForInStatement(for_in) => {
             collect_expect_assertions_in_statement(&for_in.body, source, &nested, out);
         }
+        // #17987: a loop over an empty array literal never runs its body.
+        Statement::ForOfStatement(for_of)
+            if super::environment_gate::is_empty_array_literal(&for_of.right) => {}
         Statement::ForOfStatement(for_of) => {
             if let Some(rows) = table_loop_assertions(
                 for_of,
@@ -674,6 +716,13 @@ pub(crate) fn collect_expect_assertions_in_statement(
         Statement::LabeledStatement(labeled) => {
             collect_expect_assertions_in_statement(&labeled.body, source, &nested, out);
         }
+        Statement::SwitchStatement(switch_stmt)
+            if super::environment_gate::collect_environment_switch(
+                switch_stmt,
+                source,
+                &nested,
+                out,
+            ) => {}
         Statement::SwitchStatement(switch_stmt) => {
             for case in &switch_stmt.cases {
                 collect_expect_assertions_from_statement_vec(
@@ -1488,7 +1537,9 @@ pub(crate) fn collect_expect_assertions_from_statement_vec(
 ) {
     for stmt in statements {
         collect_expect_assertions_in_statement(stmt, source, context, out);
-        if statement_completes_abruptly(stmt) {
+        if statement_completes_abruptly(stmt)
+            || super::environment_gate::exits_on_environment(stmt, source.text())
+        {
             break;
         }
     }
@@ -1655,6 +1706,22 @@ pub(crate) fn expect_assertion_from_expression(
         oracle_kind = OracleKind::RelationalCheck;
         oracle_strength = OracleStrength::Weak;
     }
+    // #17983: an expected object or array literal that holds an asymmetric
+    // matcher or a spread of the observed value below its top level pins only
+    // the keys it writes as scalar literals; the match-object rule reads them.
+    let mut expected_object_const = None;
+    if !negated
+        && matches!(matcher, "toEqual" | "toStrictEqual")
+        && outer_call.arguments.len() == 1
+        && let Some(partial) = outer_call
+            .arguments
+            .first()
+            .and_then(|arg| partial_equal_expected(arg, source, observed_expression.as_deref()))
+    {
+        oracle_kind = OracleKind::RelationalCheck;
+        oracle_strength = OracleStrength::Weak;
+        expected_object_const = partial.pinned_object;
+    }
     // An equality on a derived property of the changed value (`typeof f(x)`,
     // `[f(x)].length`) observes the value's kind or a constant container size,
     // which the changed behavior need not move; it is not an exact value check.
@@ -1766,7 +1833,7 @@ pub(crate) fn expect_assertion_from_expression(
         loose_number_expected: false,
         loose_literal_pin: false,
         compares_reference_identity,
-        expected_object_const: None,
+        expected_object_const,
     })
 }
 
@@ -3570,9 +3637,12 @@ fn bigint_zero_is_falsy(literal: &str) -> bool {
 /// (`expect.any(..)`, `expect.not.stringContaining(..)`, ...): a Jest/Vitest
 /// asymmetric matcher. Parentheses and TS wrappers do not hide it.
 pub(crate) fn is_top_level_asymmetric_matcher_argument(arg: &Argument<'_>) -> bool {
-    let Some(expression) = arg.as_expression() else {
-        return false;
-    };
+    arg.as_expression()
+        .is_some_and(is_asymmetric_matcher_expression)
+}
+
+/// [`is_top_level_asymmetric_matcher_argument`] for any expression.
+pub(crate) fn is_asymmetric_matcher_expression(expression: &Expression<'_>) -> bool {
     let mut current = expression.get_inner_expression();
     let mut descended = false;
     loop {
@@ -4201,8 +4271,20 @@ fn instance_class_argument(
     }
 }
 
+/// A string literal, or a template literal with no `${...}` substitution
+/// (#18987): that template is exactly a string, so the message guards read
+/// it the same way. A template holding a backslash or a line break stays
+/// broad, so no escape or multi-line raw text reaches the text guards.
 pub(crate) fn safe_error_literal_payload_text(arg: &Argument<'_>, source: &str) -> Option<String> {
-    matches!(arg, Argument::StringLiteral(_)).then(|| source_text_for_argument(arg, source))?
+    match arg {
+        Argument::StringLiteral(_) => source_text_for_argument(arg, source),
+        Argument::TemplateLiteral(template) if template.expressions.is_empty() => {
+            let text = source_text_for_argument(arg, source)?;
+            let inner = text.strip_prefix('`')?.strip_suffix('`')?;
+            (!inner.contains(['`', '\\', '\n', '\r'])).then_some(text)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn safe_error_object_payload_text(arg: &Argument<'_>, source: &str) -> Option<String> {
@@ -4417,6 +4499,48 @@ pub(crate) fn is_literal_container_expression(value: &Expression<'_>) -> bool {
         value,
         Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
     ) && literal_container_value(value)
+}
+
+/// A literal on the left alone is insufficient: the matcher argument
+/// itself can read captured state, as in `expect(1).toBe(log.length)`.
+pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Path) -> bool {
+    if assertion.oracle_kind != OracleKind::ExactValue
+        || !matches!(
+            assertion.matcher.as_str(),
+            "toBe" | "toEqual" | "toStrictEqual"
+        )
+        || assertion.has_dynamic_matcher_arg
+        || assertion.dynamic_expected_text.is_some()
+    {
+        return false;
+    }
+    let (Some(actual), Some(expected)) = (
+        assertion.observed_expression.as_deref(),
+        assertion.expected_value_or_variant.as_deref(),
+    ) else {
+        return false;
+    };
+    // Keep ordinary calls and local or member reads off the parser path.
+    let actual = actual.trim();
+    if !matches!(actual, "true" | "false" | "null")
+        && !actual.starts_with(['{', '[', '\'', '"', '+', '-', '.'])
+        && !actual.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return false;
+    }
+    // Parse both operands under the same nesting budget and literal grammar.
+    let pair = format!("[{actual}, {expected}]");
+    parse_on_worker(file, &pair, |file, text, allocator| {
+        let Ok(Expression::ArrayExpression(array)) =
+            Parser::new(allocator, text, source_type_for(file)).parse_expression()
+        else {
+            return false;
+        };
+        array.span.end as usize == text.len()
+            && array.elements.len() == 2
+            && literal_container_array(&array)
+    })
+    .unwrap_or(false)
 }
 
 fn literal_container_array(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {

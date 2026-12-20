@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Positive and negative pins for the Python verdict rules the verdict
 //! corpus found missing (#6599, #6600, #6601; RIPR-SPEC-0238).
 //!
@@ -74,6 +75,8 @@ fn classify_finding_with_source(
         &mut owners,
         |file| (file == Path::new(OWNER_FILE)).then_some(owner),
         &|_| None,
+        None,
+        &[],
     );
     let tests = extract_tests(Path::new(TEST_FILE), test_source);
     let new_line = owner
@@ -3113,6 +3116,743 @@ fn a_shadowed_module_constant_boundary_is_not_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// #17850: a constructor dunder is reached by building its class, so the
+/// boundary gate reads `Config(retries=...)` as the input to `self.retries`.
+#[test]
+fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), String> {
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let old = "        if self.retries < 0:";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let off_boundary = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n\n\ndef test_kept():\n    assert Config(retries=2).retries == 2\n";
+    let on_boundary =
+        format!("{off_boundary}\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n");
+    for (owner, line) in [(dataclass, 9), (init, 4)] {
+        assert_eq!(
+            classify_with_owner_source(owner, line, old, &test_module(imports, off_boundary))?,
+            ExposureClass::WeaklyExposed,
+            "{owner}"
+        );
+        assert_eq!(
+            classify_with_owner_source(owner, line, old, &test_module(imports, &on_boundary))?,
+            ExposureClass::Exposed,
+            "{owner}"
+        );
+    }
+    // #18123 review: the rows are not the input set when the body replaces
+    // the constructed value before the guard, or when the test builds the
+    // class another way. Each test below goes red on the edit, so the rows
+    // must abstain and leave the reading the other rules give. Those rules
+    // read a field taken from the built object as a different sink, so that
+    // reading is weakly_exposed for most of them; each pinned pair is what
+    // the same case gives with the constructor rows disabled.
+    // The third field is whether the finding reports the boundary input
+    // unmatched: rows that should abstain but are read anyway report it
+    // here, while class and alignment can stay the same (#18123 review).
+    let reading = |finding: crate::domain::Finding| {
+        let unmatched = finding
+            .confidence_basis
+            .contains(&crate::domain::ConfidenceCap::BoundaryInputNotMatched);
+        (finding.class, finding.alignment_reason, unmatched)
+    };
+    // #19864: when the rows abstain, the finding names the unread
+    // constructor inputs instead of rows that miss the boundary. Read
+    // anywhere else, an unmatched cap is a defect of these pins.
+    // #19864: these rows abstain, so the finding also fails closed on the
+    // unread constructor inputs (the third field), and names them.
+    let different_sink = (
+        ExposureClass::WeaklyExposed,
+        Some("strong_oracle_observes_different_sink".to_string()),
+        true,
+    );
+    let names_unread_inputs = |finding: &crate::domain::Finding| {
+        finding
+            .missing
+            .iter()
+            .any(|text| text.contains("cannot read the inputs those builds pass"))
+    };
+    // #18123 pinned that abstaining rows report no unmatched input. Since
+    // #19864 an abstention fails closed on the unread constructor inputs,
+    // which carries the same cap, so these pins now check that the finding
+    // is not credited: either no unmatched cap, or a fail-closed reading.
+    let unmatched_only_as_abstention = |finding: crate::domain::Finding| {
+        let (class, _, unmatched) = reading(finding);
+        !unmatched || class != ExposureClass::Exposed
+    };
+    let plain = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let replaced: [(&str, usize, &str, bool); 3] = [
+        (
+            "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        self.retries = self.retries + 1\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
+            10,
+            "def test_bumped():\n    c = Config(retries=-1)\n    assert c.retries == 0\n",
+            true,
+        ),
+        (
+            "class Config:\n    def __init__(self, retries=None):\n        if retries is None: retries = 0\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
+            5,
+            "def test_default():\n    c = Config(None)\n    assert c.retries == 0\n",
+            false,
+        ),
+        (
+            "class Config:\n    def __init__(self, retries=3, extra=0):\n        retries, extra = extra, retries\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n",
+            5,
+            "def test_swapped():\n    c = Config(5, 0)\n    assert c.retries == 0\n",
+            false,
+        ),
+    ];
+    for (owner, line, test, changed_sink) in replaced {
+        // #19864: the rows abstain, so no call is established to reach the
+        // boundary and the changed-sink reading fails closed.
+        let expected = if changed_sink {
+            (
+                ExposureClass::WeaklyExposed,
+                Some("strong_oracle_observes_changed_sink_token".to_string()),
+                true,
+            )
+        } else {
+            different_sink.clone()
+        };
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, test),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(reading(finding), expected, "{owner}");
+    }
+    for test in [
+        "def make(n):\n    return Config(n)\n\n\ndef test_factory():\n    c = Config(2)\n    assert c.retries == 2\n    assert make(0).retries == 0\n",
+        "class Sub(Config):\n    def __init__(self):\n        super().__init__(0)\n\n\ndef test_subclass():\n    assert Config(2).retries == 2\n    assert Sub().retries == 0\n",
+        // #18123 second review: the boundary instance is built outside the
+        // test body, in a setup hook, a fixture or at module level.
+        "import unittest\n\n\nclass TestConfig(unittest.TestCase):\n    def setUp(self):\n        self.cfg = Config(0)\n\n    def test_a(self):\n        self.assertEqual(Config(2).retries, 2)\n\n    def test_b(self):\n        self.assertEqual(self.cfg.retries, 0)\n",
+        "@pytest.fixture\ndef cfg():\n    return Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b(cfg):\n    assert cfg.retries == 0\n",
+        "CFG = Config(0)\n\n\ndef test_a():\n    assert Config(2).retries == 2\n\n\ndef test_b():\n    assert CFG.retries == 0\n",
+    ] {
+        let finding = classify_finding_with_source(
+            plain,
+            4,
+            old,
+            &test_module(imports, test),
+            false,
+            Some(plain),
+        )?;
+        assert_eq!(reading(finding), different_sink, "{test}");
+    }
+    // #18123 review: a `__new__` may skip `__init__`, and a dataclass's own
+    // `__init__` may not pass its fields to `__post_init__`, so a call's
+    // arguments are not the owner's inputs and the rows abstain.
+    let with_new = "class Config:\n    def __new__(cls, *args, **kwargs):\n        return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let own_init = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __init__(self, n):\n        self.retries = n\n        self.__post_init__()\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    // A class-body assignment binds a method as a `def` does: a dataclass
+    // `__init__: Any = helper` is its own initializer (the annotated form;
+    // the field reader already stops at an unannotated line), and a later
+    // `__init__ = other` replaces the owner (#18220 review). Other checks
+    // also stop rows for `assigned_init`; `rebound_init` is the control that
+    // fails without the assignment check.
+    let assigned_init = "from dataclasses import dataclass\n\n\ndef _custom_init(self, n):\n    self.retries = n\n    self.__post_init__()\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n    __init__: object = _custom_init\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let rebound_init = "def _other(self, n):\n    self.retries = n\n\n\nclass Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    __init__ = _other\n";
+    // #18123 review (ef7a994c): a class default read before the store, the
+    // receiver written under another name, a field rebound after a method,
+    // a pseudo-field marker imported under another name, and a class-level
+    // conditional `__init__`/`__new__` each leave the rows unsure of the
+    // value the guard reads, so they abstain.
+    let default_before_store = "class Config:\n    retries = 0\n\n    def __init__(self, retries=3):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n        self.retries = retries\n";
+    let init_alias = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        alias = self\n        alias.retries = 0\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let post_init_alias = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        alias = self\n        alias.retries = 0\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let field_rebound = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    retries = 0\n";
+    let marker_alias = "from dataclasses import dataclass\nfrom typing import ClassVar as CV\n\n\n@dataclass\nclass Config:\n    marker: CV[int] = 1\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let conditional_init = "def _other(self, n):\n    self.retries = n\n\n\nclass Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        __init__ = _other\n";
+    let conditional_new = "class Config:\n    if True:\n        def __new__(cls, *args, **kwargs):\n            return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let field_unpacked = field_rebound.replace("    retries = 0\n", "    retries, other = 0, 1\n");
+    assert_ne!(field_unpacked, field_rebound);
+    // #18123 review (a48180b4): two fields on one line, a pseudo-field
+    // marker module imported under another name across lines, an attribute
+    // hook or base class, and receiver code (a method call, a property) can
+    // each change the value the guard reads, so the rows abstain.
+    let raise = "            raise ValueError(\"retries must be non-negative\")\n";
+    let same_line_fields = format!(
+        "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    a: int; pad: int = 9\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    // Either the import check or the annotation check alone stops
+    // `CV[int]`; either the import check or the literal-binding check alone
+    // stops `f(default=3)`. Each case reads unmatched with both disabled.
+    // `receiver_call` is likewise stopped by the call check and by the
+    // binding check on `normalize`; `same_line_fields` only by the field
+    // cross-check.
+    let multiline_marker = format!(
+        "from dataclasses import dataclass\nfrom typing import (\n    ClassVar as CV,\n)\n\n\n@dataclass\nclass Config:\n    marker: CV[int] = 1\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let multiline_field = format!(
+        "from dataclasses import dataclass\nfrom dataclasses import (\n    field as f,\n)\n\n\n@dataclass\nclass Config:\n    retries: int = f(default=3)\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let setattr_hook = format!(
+        "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n    def __setattr__(self, name, value):\n        object.__setattr__(self, name, max(value, 0))\n"
+    );
+    // A base abstains unless it is `object` or an empty class of this
+    // module that nothing else mentions (#19864): a base method, a patch, a
+    // `global` rebinding or an import can each change what the store writes.
+    let based = format!(
+        "class Base:\n    def normalize(self):\n        return 0\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
+    let patched_base = format!(
+        "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n\nBase.retries = property(lambda s: 0)\n"
+    );
+    let global_base = format!(
+        "class Base:\n    pass\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}\n\ndef swap():\n    global Base\n    Base = int\n"
+    );
+    let imported_base = format!(
+        "from other import Base\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
+    // `object` may name another class: a rebound `object` abstains.
+    let rebound_object = format!(
+        "class Clamp:\n    def __setattr__(self, name, value):\n        super().__setattr__(name, max(value, 0))\n\n\nobject = Clamp\n\n\nclass Config(object):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
+    // An ordinary `object` base and an empty base class keep the rows
+    // (#19864); they are read below.
+    let plain_object = init.replace("class Config:", "class Config(object):");
+    assert_ne!(plain_object, init);
+    let empty_base = format!(
+        "class Base:\n    \"\"\"Marker.\"\"\"\n\n\nclass Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
+    // #18123 review (15e01ded): a module-level `dataclass` wrapper, a
+    // decorated constructor method and a class-level `match` capture can
+    // each change the value the guard reads.
+    let shadowed_dataclass = format!(
+        "import dataclasses\n\n\ndef dataclass(cls):\n    return dataclasses.dataclass(cls)\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    // A relative import can name a local module of the same name.
+    let relative_dataclass = format!(
+        "from .dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let relative_typing = format!(
+        "from dataclasses import dataclass\nfrom .typing import Optional\n\n\n@dataclass\nclass Config:\n    retries: Optional[int] = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let decorated_init = format!(
+        "def wrap(f):\n    return f\n\n\nclass Config:\n    @wrap\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n{raise}"
+    );
+    let decorated_post_init = format!(
+        "from dataclasses import dataclass\n\n\ndef wrap(f):\n    return f\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    @wrap\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let class_match = format!(
+        "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}\n    match 0:\n        case retries:\n            pass\n"
+    );
+    let receiver_call = format!(
+        "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        self.normalize()\n        if self.retries <= 0:\n{raise}\n    def normalize(self):\n        self.retries = max(self.retries, 0)\n"
+    );
+    let receiver_property = format!(
+        "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        audit = self.audit\n        if self.retries <= 0:\n{raise}\n    @property\n    def audit(self):\n        self.retries = 0\n        return True\n"
+    );
+    // #18123 review (8edc78b8): a decorator above a comment line, a
+    // class-scope assignment expression, a wildcard import and a
+    // `dataclass` name with no supporting import can each change the value
+    // the guard reads.
+    let comment_decorator = format!(
+        "from dataclasses import dataclass\n\n\ndef force_zero(cls):\n    return cls\n\n\n@force_zero\n# note\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let class_walrus = format!(
+        "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}\n    if (retries := 0):\n        pass\n"
+    );
+    let wildcard_dataclass = format!(
+        "from dataclasses import dataclass\nfrom local_wrappers import *\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let unimported_dataclass = format!(
+        "@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+    );
+    let conditional_redefinition = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n\n    if True:\n        def __init__(self, retries=3):\n            self.retries = 0\n";
+    for (owner, line) in [
+        (with_new, 7),
+        (own_init, 13),
+        (assigned_init, 15),
+        (rebound_init, 8),
+        (default_before_store, 5),
+        (init_alias, 6),
+        (post_init_alias, 11),
+        (field_rebound, 9),
+        (marker_alias, 11),
+        (conditional_init, 8),
+        (conditional_new, 8),
+        (conditional_redefinition, 4),
+        (field_unpacked.as_str(), 9),
+        (same_line_fields.as_str(), 10),
+        (multiline_marker.as_str(), 13),
+        (multiline_field.as_str(), 12),
+        (setattr_hook.as_str(), 4),
+        (based.as_str(), 9),
+        (patched_base.as_str(), 8),
+        (global_base.as_str(), 8),
+        (imported_base.as_str(), 7),
+        (rebound_object.as_str(), 12),
+        (shadowed_dataclass.as_str(), 13),
+        (relative_dataclass.as_str(), 9),
+        (relative_typing.as_str(), 10),
+        (class_match.as_str(), 9),
+        (receiver_call.as_str(), 5),
+        (receiver_property.as_str(), 5),
+        (comment_decorator.as_str(), 15),
+        (class_walrus.as_str(), 9),
+        (wildcard_dataclass.as_str(), 10),
+        (unimported_dataclass.as_str(), 6),
+    ] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, off_boundary),
+            false,
+            Some(owner),
+        )?;
+        // #19864: an abstention no longer keeps the oracle verdict; the
+        // finding fails closed and names the unread constructor inputs.
+        assert!(names_unread_inputs(&finding), "{owner}");
+        assert_eq!(
+            reading(finding),
+            (
+                ExposureClass::WeaklyExposed,
+                Some("strong_oracle_observes_changed_sink_token".to_string()),
+                true,
+            ),
+            "{owner}"
+        );
+    }
+    // An `object` base and an empty base class of this module keep the rows,
+    // so the off-boundary tests report the boundary input unmatched, as they
+    // do for the same class with no base (#19864; pytest passes on both
+    // versions).
+    for (owner, line) in [(plain_object.as_str(), 4), (empty_base.as_str(), 8)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, off_boundary),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(
+            reading(finding),
+            (
+                ExposureClass::WeaklyExposed,
+                Some("strong_oracle_observes_changed_sink_token".to_string()),
+                true,
+            ),
+            "{owner}"
+        );
+    }
+    // Plain `typing` annotations keep the rows: the off-boundary tests still
+    // report the boundary input unmatched.
+    let optional = "from dataclasses import dataclass\nfrom typing import Optional\n\n\n@dataclass\nclass Config:\n    retries: Optional[int] = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
+    let finding = classify_finding_with_source(
+        optional,
+        10,
+        old,
+        &test_module(imports, off_boundary),
+        false,
+        Some(optional),
+    )?;
+    assert_eq!(
+        reading(finding),
+        (
+            ExposureClass::WeaklyExposed,
+            Some("strong_oracle_observes_changed_sink_token".to_string()),
+            true,
+        ),
+        "Optional[int] field"
+    );
+    // A decorated constructor method may not read the call's arguments. The
+    // rows abstain; today the finding already reads `static_unknown`
+    // (no strong oracle) before the rows run, so this pins that no unmatched
+    // cap appears rather than discriminating the decorator check.
+    for (owner, line) in [
+        (decorated_init.as_str(), 9),
+        (decorated_post_init.as_str(), 14),
+    ] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, off_boundary),
+            false,
+            Some(owner),
+        )?;
+        assert!(unmatched_only_as_abstention(finding), "{owner}");
+    }
+    // #18123 review: `Config()` takes the default that the later
+    // `retries, other = 0, 1` rebinds (0, on the boundary), not the 3 the
+    // field reader saw, so the rows abstain rather than report the boundary
+    // input unmatched for the no-argument call.
+    let no_argument =
+        format!("{off_boundary}\n\ndef test_default():\n    assert Config().retries == 0\n");
+    let finding = classify_finding_with_source(
+        &field_unpacked,
+        9,
+        old,
+        &test_module(imports, &no_argument),
+        false,
+        Some(&field_unpacked),
+    )?;
+    assert!(
+        unmatched_only_as_abstention(finding),
+        "Config() under an unpacked field rebind"
+    );
+    // #18123 review (ef7a994c): a builtin that calls a function it is given
+    // can run an imported factory that is never in callee position, so the
+    // rows abstain rather than report the boundary input unmatched. Each
+    // case reads unmatched without its check; the quoted `")"` case once
+    // hid `key=` from a paren-matching reader (#18123 review).
+    // A factory under a non-ASCII name, or under a builtin's name, is a
+    // call the scanner must count too (#18123 review, a48180b4).
+    let factory_imports = "import pytest\n\nfrom src.shop import Config, build";
+    let renamed_imports = |alias: &str| {
+        format!(
+            "import pytest\n\nfrom src.shop import Config\nfrom src.helpers import build as {alias}"
+        )
+    };
+    let (accented, builtin) = (renamed_imports("fabriqué"), renamed_imports("abs"));
+    for (factory_imports, built) in [
+        (factory_imports, "cfg = next(map(build, [0]))"),
+        (factory_imports, "cfg = min([0], key=build)"),
+        (factory_imports, "cfg = sorted([\")\"], key=build)[0]"),
+        (accented.as_str(), "cfg = fabriqué(0)"),
+        (builtin.as_str(), "cfg = abs(0)"),
+        (factory_imports, "chosen = (abs := build)\n    cfg = abs(0)"),
+        (factory_imports, "cfg = [abs(0) for abs in [build]][0]"),
+        (factory_imports, "cfg = (lambda abs: abs(0))(build)"),
+        (
+            factory_imports,
+            "match build:\n        case abs:\n            cfg = abs(0)",
+        ),
+        (
+            factory_imports,
+            "builders = [build]\n    cfg = builders[0](0)",
+        ),
+        (factory_imports, "cfg = (build)(0)"),
+        (
+            factory_imports,
+            "builders = [build]\n    cfg = (\n        builders[0]\n        (0)\n    )",
+        ),
+        (
+            factory_imports,
+            "builders = [build]\n    cfg = (\n        builders[0]  # pick (\n        (0)\n    )",
+        ),
+        // #18123 review (8edc78b8): a method on a local of unknown origin.
+        (
+            factory_imports,
+            "builder = build\n    cfg = builder.make(0)",
+        ),
+    ] {
+        let test = format!(
+            "{off_boundary}\n\ndef test_built():\n    assert Config(retries=5).retries == 5\n    {built}\n    assert cfg.retries == 0\n"
+        );
+        let finding = classify_finding_with_source(
+            init,
+            4,
+            old,
+            &test_module(factory_imports, &test),
+            false,
+            Some(init),
+        )?;
+        assert!(unmatched_only_as_abstention(finding), "{built}");
+    }
+    // #18123 review: a method call on a non-ASCII receiver reads the whole
+    // name as the receiver (it used to slice inside `é` and panic), the same
+    // as on an ASCII receiver.
+    let listed = |receiver: &str| {
+        format!(
+            "{off_boundary}\n\ndef test_listed():\n    {receiver} = [Config(retries=2)]\n    {receiver}.append(Config(retries=5))\n    assert {receiver}[1].retries == 5\n"
+        )
+    };
+    for receiver in ["données", "items"] {
+        let finding = classify_finding_with_source(
+            init,
+            4,
+            old,
+            &test_module(imports, &listed(receiver)),
+            false,
+            Some(init),
+        )?;
+        assert_eq!(
+            reading(finding),
+            (
+                ExposureClass::WeaklyExposed,
+                Some("strong_oracle_observes_changed_sink_token".to_string()),
+                true,
+            ),
+            "{receiver}"
+        );
+    }
+    // #18123 review (8edc78b8): an attribute read through a name the test
+    // never binds (a module-level instance) abstains with or without a
+    // space before the dot.
+    for root in ["CACHED.retries", "CACHED .retries"] {
+        let test = format!(
+            "{off_boundary}\n\ndef test_cached():\n    assert Config(retries=5).retries == 5\n    assert {root} == 0\n"
+        );
+        let finding = classify_finding_with_source(
+            init,
+            4,
+            old,
+            &test_module(imports, &test),
+            false,
+            Some(init),
+        )?;
+        assert!(unmatched_only_as_abstention(finding), "{root}");
+    }
+    // #18123 review (15e01ded): an alias of the class from another module is
+    // not the owner's class, and a module-level construction under an alias
+    // of the owner's class is outside the test; both abstain. An alias from
+    // the owner's own module keeps the rows. Since #19864 an abstention
+    // fails closed on the unread inputs, so all three report the cap; the
+    // abstaining two name the unread inputs (the third field).
+    let foreign =
+        "import pytest\n\nfrom src.shop import Config\nfrom other import Config as OtherConfig";
+    let own_alias =
+        "import pytest\n\nfrom src.shop import Config\nfrom src.shop import Config as C";
+    for (imports, test, abstains) in [
+        (
+            foreign,
+            format!(
+                "{off_boundary}\n\ndef test_other():\n    assert OtherConfig(retries=5).retries == 5\n"
+            ),
+            true,
+        ),
+        (
+            own_alias,
+            format!(
+                "CACHED = C(0)\n\n\n{off_boundary}\n\ndef test_cached():\n    assert Config(retries=5).retries == 5\n"
+            ),
+            true,
+        ),
+        (
+            own_alias,
+            format!("{off_boundary}\n\ndef test_alias():\n    assert C(retries=5).retries == 5\n"),
+            false,
+        ),
+    ] {
+        let finding = classify_finding_with_source(
+            init,
+            4,
+            old,
+            &test_module(imports, &test),
+            false,
+            Some(init),
+        )?;
+        assert_eq!(names_unread_inputs(&finding), abstains, "{imports}\n{test}");
+        assert!(reading(finding).2, "{imports}\n{test}");
+    }
+
+    Ok(())
+}
+
+/// #17856: a `pytest.raises` body that builds the owner's class runs its
+/// `__init__` or dataclass `__post_init__`, as a body that calls a free
+/// function runs that function.
+#[test]
+fn an_exception_assertion_that_builds_the_class_observes_its_constructor_raise()
+-> Result<(), String> {
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    // Without `@dataclass` nothing calls `__post_init__` on construction.
+    let not_dataclass = "class Config:\n    retries = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    // A base may replace construction.
+    let with_base = "class Config(Base):\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let test = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n";
+    let test = test_module(imports, test);
+    // Both positives must come from this credit, not from another path.
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        let finding = classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+        assert_eq!(finding.class, ExposureClass::Exposed);
+        assert_eq!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call")
+        );
+    }
+    assert_eq!(
+        classify_with_owner_source(not_dataclass, 6, old, &test)?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        classify_with_owner_source(with_base, 5, old, &test)?,
+        ExposureClass::WeaklyExposed
+    );
+    // #18123 review: a decorator above a comment line may replace
+    // construction; the line scan alone sees only `@dataclass`.
+    let hidden_decorator = "from dataclasses import dataclass\n\n\ndef force_zero(cls):\n    return cls\n\n\n@force_zero\n# note\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let finding = classify_finding_with_source(
+        hidden_decorator,
+        16,
+        old,
+        &test,
+        false,
+        Some(hidden_decorator),
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    assert_ne!(
+        finding.alignment_reason.as_deref(),
+        Some("strong_oracle_observes_constructor_call")
+    );
+    // A class built only outside the body does not raise there.
+    let outside = "def test_negative():\n    config = Config(retries=-1)\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        config.check()\n";
+    assert_eq!(
+        classify_with_owner_source(dataclass, 10, old, &test_module(imports, outside))?,
+        ExposureClass::WeaklyExposed
+    );
+    // #18220 review: `int("x")` raises the expected `invalid literal` error
+    // before the class is built, so the constructor raise is not observed.
+    // A pattern that matches the owner's own message keeps the credit with
+    // the same call argument.
+    let foreign = "def test_invalid():\n    with pytest.raises(ValueError, match=\"invalid literal\"):\n        Config(retries=int(\"x\"))\n";
+    let own = "def test_negative():\n    with pytest.raises(ValueError, match=\"must be positive\"):\n        Config(retries=int(\"-1\"))\n";
+    let sibling = "def test_other():\n    Config(retries=2)\n    with pytest.raises(ValueError, match=\"invalid literal\"):\n        int(\"x\")\n";
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, foreign),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{owner}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, own),
+            false,
+            Some(owner),
+        )?;
+        // The pattern names the changed message's own token, so the
+        // changed-sink reading credits it before the constructor credit.
+        assert_eq!(finding.class, ExposureClass::Exposed, "{owner}");
+        // A sibling assertion with no argument call must not cancel the
+        // exclusion for the assertion that would be credited.
+        let finding = classify_finding_with_source(
+            owner,
+            line,
+            old,
+            &test_module(imports, &format!("{foreign}\n\n{sibling}")),
+            false,
+            Some(owner),
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{owner}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+    }
+    Ok(())
+}
+
+/// #19746 item 3: another statement in the `pytest.raises` body can raise
+/// the expected error before the class is built, or after a constructor
+/// that no longer raises, so the assertion passes with either message and
+/// building the class there earns no constructor raise credit. A body that
+/// is the one construction, bare or bound to a name, keeps it.
+#[test]
+fn an_exception_body_with_another_statement_gets_no_constructor_raise_credit() -> Result<(), String>
+{
+    let dataclass = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let init = "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let header = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n";
+    let withheld = [
+        "        check_retries(-1); Config(retries=-1)\n",
+        "        Config(retries=-1); check_retries(-1)\n",
+        "        [check_retries(-1), Config(retries=-1)]\n",
+        "        check_retries(-1) or Config(retries=-1)\n",
+        "        config = Config(retries=-1); config.check()\n",
+        "        Config(retries=-1)()\n",
+        "        config = Config(retries=-1)()\n",
+    ];
+    let credited = [
+        "        Config(retries=-1)\n",
+        "        config = Config(retries=-1)\n",
+        "        Config(\n            retries=-1,\n        )\n",
+    ];
+    for (owner, line) in [(dataclass, 10), (init, 5)] {
+        for body in withheld {
+            let test = test_module(imports, &format!("{header}{body}"));
+            let finding =
+                classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+            assert_ne!(
+                finding.alignment_reason.as_deref(),
+                Some("strong_oracle_observes_constructor_call"),
+                "{body}"
+            );
+        }
+        for body in credited {
+            let test = test_module(imports, &format!("{header}{body}"));
+            let finding =
+                classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+            assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
+            assert_eq!(
+                finding.alignment_reason.as_deref(),
+                Some("strong_oracle_observes_constructor_call"),
+                "{body}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #19746: the generated `__init__` calls `__post_init__`, but an `async def`
+/// or a generator returns unrun, and a module-level `dataclass` wrapper may
+/// pass `init=False`, so no raise runs on construction and none is credited.
+#[test]
+fn a_post_init_that_does_not_run_on_construction_gets_no_raise_credit() -> Result<(), String> {
+    let body = "    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries < 0:\n            raise ValueError(\"retries must be positive\")\n";
+    let header = "from dataclasses import dataclass\n\n\n@dataclass\nclass Config:\n";
+    let plain = format!("{header}{body}");
+    let asynchronous = format!(
+        "{header}{}",
+        body.replace("    def __post_init__", "    async def __post_init__")
+    );
+    let generator = format!("{header}{body}        yield self.retries\n");
+    let delegating = format!("{header}{body}        yield from ()\n");
+    let wrapper = format!(
+        "import dataclasses\n\n\ndef dataclass(cls):\n    return dataclasses.dataclass(init=False)(cls)\n\n\n@dataclass\nclass Config:\n{body}"
+    );
+    let old = "            raise ValueError(\"retries must be non-negative\")";
+    let test = test_module(
+        "import pytest\n\nfrom src.shop import Config",
+        "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n",
+    );
+    // Control: the plain synchronous form keeps the constructor credit.
+    let finding = classify_finding_with_source(&plain, 10, old, &test, false, Some(&plain))?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(
+        finding.alignment_reason.as_deref(),
+        Some("strong_oracle_observes_constructor_call")
+    );
+    for (owner, line) in [
+        (&asynchronous, 10),
+        (&generator, 10),
+        (&delegating, 10),
+        (&wrapper, 14),
+    ] {
+        let finding = classify_finding_with_source(owner, line, old, &test, false, Some(owner))?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{owner}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_constructor_call"),
+            "{owner}"
+        );
+    }
+    Ok(())
+}
+
 /// #17853: the related call already places `now == deadline`; the finding is
 /// weak only because the `self.cache(...)` receiver is not tied to the owner
 /// class, so the next step must not ask for that boundary case again.
@@ -3135,5 +3875,61 @@ fn a_placed_boundary_is_not_prescribed_again() -> Result<(), String> {
         next.contains("already calls `expire` with `now == deadline`"),
         "{next}"
     );
+    Ok(())
+}
+
+/// #19745 (final review of #19807, reading 1): a marker-module alias the
+/// file never spells again binds nothing the class reads, so the constructor
+/// rows stay and report the missing boundary input. An alias the class
+/// does use still abstains.
+#[test]
+fn an_unused_marker_alias_keeps_the_constructor_rows() -> Result<(), String> {
+    let raise = "            raise ValueError(\"retries must be non-negative\")\n";
+    let owner = |imports: &str| {
+        format!(
+            "{imports}\n\n\n@dataclass\nclass Config:\n    retries: int = 3\n\n    def __post_init__(self):\n        if self.retries <= 0:\n{raise}"
+        )
+    };
+    let old = "        if self.retries < 0:";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let off_boundary = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n\n\ndef test_kept():\n    assert Config(retries=2).retries == 2\n";
+    let on_boundary =
+        format!("{off_boundary}\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n");
+    for unused in [
+        "from dataclasses import dataclass, field as f",
+        "from dataclasses import dataclass\nfrom typing import ClassVar as CV",
+        "from dataclasses import dataclass\nimport typing as t",
+    ] {
+        let source = owner(unused);
+        let line = 8 + unused.lines().count();
+        assert_eq!(
+            classify_with_owner_source(&source, line, old, &test_module(imports, off_boundary))?,
+            ExposureClass::WeaklyExposed,
+            "{source}"
+        );
+        assert_eq!(
+            classify_with_owner_source(&source, line, old, &test_module(imports, &on_boundary))?,
+            ExposureClass::Exposed,
+            "{source}"
+        );
+    }
+    // Controls: the alias is spelled again, so the rows abstain and the
+    // reading fails closed (#19864).
+    for used in [
+        "from dataclasses import dataclass, field as f\n\nDEFAULT = f(default=3)",
+        "from dataclasses import dataclass\nfrom typing import ClassVar as CV\n\nLIMIT: \"CV[int]\" = 1",
+    ] {
+        let source = owner(used);
+        assert_eq!(
+            classify_with_owner_source(
+                &source,
+                8 + used.lines().count(),
+                old,
+                &test_module(imports, off_boundary)
+            )?,
+            ExposureClass::WeaklyExposed,
+            "{source}"
+        );
+    }
     Ok(())
 }

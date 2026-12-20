@@ -30,7 +30,7 @@
 //! that another workspace file names in a relative module specifier keeps
 //! its reading too, because a selected file that loads it runs its tests.
 
-use super::bounded_read::read_config_capped;
+use super::bounded_read::{config_regular_file_present, read_config_capped};
 use super::paths::normalized_path;
 use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
 use std::collections::HashMap;
@@ -84,7 +84,7 @@ impl NodeTestSelection {
             let selection = self
                 .manifests
                 .entry(root.join(&directory))
-                .or_insert_with_key(|dir| read_selection(dir));
+                .or_insert_with_key(|dir| read_selection(root, dir));
             let in_package = if directory.is_empty() {
                 normalized.as_str()
             } else {
@@ -239,11 +239,12 @@ fn directory_prefix_matches(positional: &str, in_package: &str) -> bool {
             .all(|(pattern, segment)| segment_glob_matches(pattern, segment))
 }
 
-fn read_selection(directory: &Path) -> Selection {
-    let Ok(text) = read_config_capped(&directory.join("package.json")) else {
+fn read_selection(workspace_root: &Path, directory: &Path) -> Selection {
+    let manifest = directory.join("package.json");
+    let Ok(text) = read_config_capped(workspace_root, &manifest) else {
         // No manifest here (the common case for a source directory), or one
         // that cannot be read: nothing to weigh.
-        return if directory.join("package.json").exists() {
+        return if config_regular_file_present(workspace_root, &manifest) {
             Selection::Unreadable
         } else {
             Selection::NoScript

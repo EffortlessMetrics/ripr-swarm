@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::lsp::diagnostic_budget::{
     DiagnosticBudget, DiagnosticDeliverySelection, DiagnosticDeliveryUnavailableReason,

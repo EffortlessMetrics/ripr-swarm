@@ -1637,6 +1637,7 @@ struct RepairPlacement {
     suggested_test_name: String,
     suggested_test_node_id: Option<String>,
     verify_command: String,
+    project_verify: Option<crate::output::python_repair_card::ProjectPytestRoute>,
     verify_cwd: Option<String>,
     verify_command_confidence: String,
 }
@@ -1658,6 +1659,9 @@ fn repair_placement_from_evidence(finding: &Finding) -> Option<RepairPlacement> 
             "suggested_verify_command_confidence: ",
         )?
         .to_string(),
+        project_verify: crate::output::python_repair_card::ProjectPytestRoute::from_finding(
+            finding,
+        ),
         verify_cwd: evidence_value(finding, "suggested_verify_cwd: ").map(ToString::to_string),
     })
 }
@@ -1700,6 +1704,14 @@ fn repair_placement_json(out: &mut String, placement: &RepairPlacement, indent: 
         &placement.verify_command,
         true,
     );
+    if let Some(project) = placement
+        .project_verify
+        .as_ref()
+        .and_then(|route| route.json())
+    {
+        json_value_field(out, indent + 1, "project_verify", &project);
+        out.push_str(",\n");
+    }
     if let Some(cwd) = &placement.verify_cwd {
         field(out, indent + 1, "verify_cwd", cwd, true);
     }
@@ -1818,6 +1830,10 @@ fn python_repair_card_json(out: &mut String, card: &PythonRepairCard, indent: us
     out.push_str(&format!("{} }},\n", "  ".repeat(indent + 1)));
     out.push_str(&format!("{}\"verify\": {{\n", "  ".repeat(indent + 1)));
     field(out, indent + 2, "command", &card.verify_command, true);
+    if let Some(project) = card.project_verify.as_ref().and_then(|route| route.json()) {
+        json_value_field(out, indent + 2, "project", &project);
+        out.push_str(",\n");
+    }
     if let Some(cwd) = &card.verify_cwd {
         field(out, indent + 2, "cwd", cwd, true);
     }
