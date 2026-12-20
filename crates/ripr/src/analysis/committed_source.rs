@@ -1227,15 +1227,19 @@ fn cargo_authority_input(path: &[u8]) -> bool {
         return false;
     };
     let path = Path::new(path);
-    path.file_name()
-        .is_some_and(|name| name == "Cargo.toml" || name == ".cargo")
-        || (path
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == ".cargo")
-            && path
-                .file_name()
-                .is_some_and(|name| name == "config" || name == "config.toml"))
+    // The toolchain files select the compiler Cargo runs (#19134 row 6).
+    path.file_name().is_some_and(|name| {
+        name == "Cargo.toml"
+            || name == ".cargo"
+            || name == "rust-toolchain.toml"
+            || name == "rust-toolchain"
+    }) || (path
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == ".cargo")
+        && path
+            .file_name()
+            .is_some_and(|name| name == "config" || name == "config.toml"))
 }
 
 /// A file the TypeScript committed-snapshot reading reads (a `.ts` or `.js`
