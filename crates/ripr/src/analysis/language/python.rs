@@ -317,6 +317,7 @@ mod classify;
 mod coarse_projection;
 mod conditional_defs;
 mod conditional_expression;
+mod constructor_store;
 mod dataclass_default;
 mod deleted_lines;
 mod derived_expectation;
@@ -3123,6 +3124,8 @@ mod receiver_attribute_call_tests;
 #[cfg(test)]
 mod same_class_caller_reach_tests;
 
+#[cfg(test)]
+mod constructor_store_tests;
 #[cfg(test)]
 mod imported_literal_tests;
 #[cfg(test)]

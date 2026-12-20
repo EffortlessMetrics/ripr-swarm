@@ -4431,6 +4431,12 @@ id = "RIPR-SPEC-0028"
 name = "Python preview static facts"
 spec = "docs/specs/RIPR-SPEC-0028-python-preview-static-facts.md"
 tests = [
+  "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_changed_constructor_default_read_through_its_store_is_exposed",
+  "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_changed_constructor_store_read_through_the_instance_is_exposed",
+  "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_value_the_assertion_cannot_tell_apart_keeps_the_prior_reading",
+  "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_store_that_may_not_reach_the_instance_keeps_the_prior_reading",
+  "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_test_that_may_change_the_instance_first_keeps_the_prior_reading",
+  "crates/ripr/src/analysis/language/python/constructor_store_tests.rs::a_shape_pytest_reads_alike_on_both_sides_keeps_the_prior_reading",
   "crates/ripr/src/output/human/tests.rs::nested_windows_pytest_adds_a_project_route_and_retains_the_generic_command",
   "crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::windows_project_pytest_diagnostic_confines_the_copy_and_keeps_the_root_command",
   "crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::stored_project_pytest_argv_must_match_the_recorded_root_command",
@@ -5023,6 +5029,7 @@ fixtures = [
   "fixtures/python-real-repo-evals",
 ]
 code = [
+  "crates/ripr/src/analysis/language/python/constructor_store.rs",
   "crates/ripr/src/analysis/language/python/bool_oracle.rs",
   "crates/ripr/src/analysis/language/python/bool_oracle/patch_scope.rs",
   "crates/ripr/src/analysis/language/python/loop_walk.rs",
