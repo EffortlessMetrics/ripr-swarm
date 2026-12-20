@@ -95,16 +95,25 @@ fn equality_constant_change_witnesses_both_values() {
         ))
     );
     assert_eq!(
+        named("  if (x === 4n) {", "  if (x === 4) {"),
+        Some((
+            "x == 4".to_string(),
+            vec!["4".to_string(), "4n".to_string()],
+            Some(4)
+        ))
+    );
+    assert_eq!(
         named("  if (x == 5) {", "  if (x == 4) {").map(|named| named.2),
         Some(None)
     );
+    // Above the contiguous-integer precision boundary both spellings round
+    // to the same Number, so this is another semantic no-op.
     assert_eq!(
-        named(
+        read(
             "  if (x === 9007199254740993) {",
             "  if (x === 9007199254740992) {"
-        )
-        .map(|named| named.2),
-        Some(None)
+        ),
+        Some(TsChangedConstant::Underived)
     );
 }
 
@@ -179,6 +188,13 @@ fn two_spellings_of_one_value_name_no_boundary() {
         read("  if (x > 5) {", "  if (x > 5.0) {"),
         Some(TsChangedConstant::Underived)
     );
+    for (old, new) in [
+        ("  if (x === 5.0) {", "  if (x === 5) {"),
+        ("  if (x !== 5) {", "  if (x !== 5.0) {"),
+        ("  if (x == 5.0) {", "  if (x == 5) {"),
+    ] {
+        assert_eq!(read(old, new), Some(TsChangedConstant::Underived), "{new}");
+    }
 }
 
 #[test]
