@@ -1,0 +1,7 @@
+diff --git a/src/parse.mjs b/src/parse.mjs
+index 1111111..2222222 100644
+--- a/src/parse.mjs
++++ b/src/parse.mjs
+@@ -1 +1 @@
+-export function parse() { throw new Error('old'); }
++export function parse() { throw new Error('new'); }
