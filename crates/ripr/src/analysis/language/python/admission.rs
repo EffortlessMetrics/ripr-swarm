@@ -2106,25 +2106,32 @@ fn module_local_names(statements: &[Stmt]) -> BTreeSet<String> {
 
 /// Names whose presence in a test means it can reach a definition without
 /// spelling it: a namespace or attribute lookup by string.
-const DYNAMIC_LOOKUPS: &[&str] = &[
+pub(super) const DYNAMIC_LOOKUPS: &[&str] = &[
     "__bases__",
+    "__code__",
     "__dict__",
     "__getattribute__",
     "__globals__",
     "__import__",
     "__mro__",
     "__subclasses__",
+    "_getframe",
     "attrgetter",
+    "currentframe",
     "dir",
     "eval",
     "exec",
+    "f_globals",
+    "f_locals",
     "getattr",
     "getmembers",
+    "getmodule",
     "globals",
     "import_module",
     "locals",
     "methodcaller",
     "modules",
+    "reload",
     "vars",
 ];
 

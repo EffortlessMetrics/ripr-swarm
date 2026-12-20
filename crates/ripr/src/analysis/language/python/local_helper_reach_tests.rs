@@ -132,6 +132,42 @@ fn any_route_to_a_local_definition_keeps_the_helper_reach() -> Result<(), String
 }
 
 #[test]
+fn a_helper_the_file_wires_up_reaches_a_test_that_names_nothing_local() -> Result<(), String> {
+    // The test spells no local name; only the module-level mention of the
+    // helper keeps the reach.
+    let wired = format!("{IMPORT}{CHECK}REGISTRY = [check_total]\n\n\n{PLAIN}");
+    assert!(reach_of(&wired, "test_plain")?);
+    let unwired = format!("{IMPORT}{CHECK}REGISTRY = [total]\n\n\n{PLAIN}");
+    assert!(!reach_of(&unwired, "test_plain")?);
+    Ok(())
+}
+
+#[test]
+fn same_named_tests_are_judged_one_by_one() {
+    let source = format!(
+        "{IMPORT}{CHECK}class TestA:\n    def test_same(self):\n        check_total(3)\n\n\nclass TestB:\n    def test_same(self):\n        assert total(2) == 2\n"
+    );
+    let same: Vec<bool> = reach(&source)
+        .into_iter()
+        .filter(|(name, _)| name == "test_same")
+        .map(|(_, reach)| reach)
+        .collect();
+    assert_eq!(same, [true, false], "{source}");
+}
+
+#[test]
+fn every_dynamic_lookup_word_keeps_the_helper_reach() -> Result<(), String> {
+    for word in super::admission::DYNAMIC_LOOKUPS {
+        let source = format!("{IMPORT}{CHECK}def test_a():\n    probe = shop.{word}\n");
+        assert!(reach_of(&source, "test_a")?, "{word}");
+    }
+    // A longer word that only contains one is not a lookup.
+    let source = format!("{IMPORT}{CHECK}def test_a():\n    probe = shop.directory\n");
+    assert!(!reach_of(&source, "test_a")?);
+    Ok(())
+}
+
+#[test]
 fn setup_the_runner_calls_reaches_every_test() -> Result<(), String> {
     // Setup is not gated on what the test names.
     for (label, rest) in [
