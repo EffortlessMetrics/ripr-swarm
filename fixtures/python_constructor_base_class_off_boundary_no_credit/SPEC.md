@@ -6,7 +6,8 @@ Spec: RIPR-SPEC-0108
 ## Given
 
 `Config(Base).__init__` changes its guard from `self.retries < 0` to
-`self.retries <= 0`. `Base` defines a method, so the constructor rows
+`self.retries <= 0`. `Base` defines a dunder method (`__repr__`), and the
+constructor rows read only a base of plain, non-dunder methods, so they
 cannot vouch that building `Config` passes its arguments unchanged to
 `__init__`. The unchanged tests build `Config(retries=-1)` under
 `pytest.raises` and `Config(retries=2)`; neither passes the boundary input
