@@ -9739,11 +9739,17 @@ fn item_scope_above(home: &SyntaxNode, ups: usize) -> Option<SyntaxNode> {
     Some(scope)
 }
 
-/// Whether a `use` in the test scope has a package-local leaf this bounded
-/// read cannot place. External crate paths are not evidence about a package
-/// trait; an unresolvable relative or crate-local leaf may be a renamed
-/// re-export of it, so it keeps scope unknown.
-fn scope_has_unplaceable_local_use(home: &SyntaxNode, scope_text: &str) -> bool {
+/// Whether a `use` in the test scope has a leaf this bounded package read
+/// cannot place. Only the standard library and the package's own library name
+/// are readable external roots here; an unresolvable relative, crate-local or
+/// other external leaf may be a renamed re-export of the trait, so it keeps
+/// scope unknown.
+fn scope_has_unplaceable_local_use(
+    home: &SyntaxNode,
+    scope_text: &str,
+    crate_root_in_this_file: bool,
+    own_library_name: Option<&str>,
+) -> bool {
     super::reveal::flattened_use_paths(scope_text)
         .iter()
         .any(|import| {
@@ -9756,24 +9762,35 @@ fn scope_has_unplaceable_local_use(home: &SyntaxNode, scope_text: &str) -> bool 
                 .split("::")
                 .filter(|segment| !segment.is_empty())
                 .collect();
-            let (ups, rest) = match segments.first().copied() {
-                Some("self") => (0, &segments[1..]),
+            let (scope, rest) = match segments.first().copied() {
+                Some("self") => (Some(home.clone()), &segments[1..]),
                 Some("super") => {
                     let ups = segments
                         .iter()
                         .take_while(|segment| **segment == "super")
                         .count();
-                    (ups, &segments[ups..])
+                    (item_scope_above(home, ups), &segments[ups..])
                 }
+                Some("crate") if crate_root_in_this_file => (
+                    home.ancestors()
+                        .find(|ancestor| ast::SourceFile::can_cast(ancestor.kind())),
+                    &segments[1..],
+                ),
                 Some("crate") => return true,
                 Some(_) if segments.len() == 1 => return true,
-                Some(_) => return false,
+                Some(root)
+                    if matches!(root, "std" | "core" | "alloc")
+                        || Some(root) == own_library_name =>
+                {
+                    return false;
+                }
+                Some(_) => return true,
                 None => return false,
             };
             let [leaf] = rest else {
                 return true;
             };
-            item_scope_above(home, ups).is_none_or(|scope| !item_container_binds_name(&scope, leaf))
+            scope.is_none_or(|scope| !item_container_binds_name(&scope, leaf))
         })
 }
 
@@ -9807,7 +9824,13 @@ fn factory_trait_definitely_not_in_scope(
     if text_mentions_identifier(&scope_text, unraw_identifier(trait_leaf)) {
         return false;
     }
-    if scope_has_unplaceable_local_use(&home, &scope_text) {
+    let crate_root_in_this_file = normalize_path(&test.file).ends_with("src/lib.rs");
+    if scope_has_unplaceable_local_use(
+        &home,
+        &scope_text,
+        crate_root_in_this_file,
+        index.root_library_name.as_deref(),
+    ) {
         return false;
     }
     !home

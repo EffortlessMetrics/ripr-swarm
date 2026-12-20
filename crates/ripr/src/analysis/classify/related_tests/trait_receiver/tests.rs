@@ -1428,6 +1428,14 @@ impl<T> Alt for T {
         &unit_without_alt,
         "impl std::io::Write for Writer::write_all"
     )?);
+    let unit_crate_without_alt = parsed_source(&unit("BufMut, BytesMut").replace(
+        "use super::{BufMut, BytesMut}",
+        "use crate::{BufMut, BytesMut}",
+    ))?;
+    assert!(direct_in(
+        &unit_crate_without_alt,
+        "impl std::io::Write for Writer::write_all"
+    )?);
     let unit_with_alt = parsed_source(&unit("Alt, BufMut, BytesMut"))?;
     assert!(!direct_in(
         &unit_with_alt,
