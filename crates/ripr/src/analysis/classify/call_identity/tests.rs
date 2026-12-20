@@ -104,9 +104,13 @@ pub mod m {
     }
 }
 ";
-    let owner_only = "#[test]\nfn owner_only() {\n    assert_eq!(weight(4), 6);\n}\n";
+    // The fixture package is `modules` (see `index`): the owner test imports
+    // the raw-declared root function by its plain name, the rival test the
+    // same-named function of `m`.
+    let owner_only =
+        "use modules::weight;\n#[test]\nfn owner_only() {\n    assert_eq!(weight(4), 6);\n}\n";
     let with_rival =
-        "use globs::m::weight;\n#[test]\nfn with_rival() {\n    assert_eq!(weight(4), 6);\n}\n";
+        "use modules::m::weight;\n#[test]\nfn with_rival() {\n    assert_eq!(weight(4), 6);\n}\n";
     let index_owner = index(&[("src/lib.rs", lib), ("tests/owner.rs", owner_only)]);
     let index_rival = index(&[("src/lib.rs", lib), ("tests/rival.rs", with_rival)]);
     assert_eq!(
