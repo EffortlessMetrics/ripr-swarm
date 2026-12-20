@@ -770,7 +770,7 @@ fn owner_from_function(
     // A routed handler is followed only through its module's own binding of
     // the helper (#14150), so it records none.
     let local_import_callees = if (transparent_decorators || click_command) && !routed_handler {
-        super::module_callees::own_scope_import_callees(context.file, body, &parameters)
+        super::module_callees::own_scope_import_callees(context.file, args, body)
     } else {
         Vec::new()
     };

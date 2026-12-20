@@ -1,14 +1,12 @@
 from pkg import cached
 
 
-def test_cached_returns_the_stored_value():
-    calls = []
+def square(number):
+    return number * number
 
-    @cached({})
-    def square(number):
-        calls.append(number)
-        return number * number
 
-    assert square(3) == 9
-    assert square(3) == 9
-    assert calls == [3]
+def test_cached_records_info():
+    store = {}
+    decorated = cached(store, info="hits")(square)
+    assert decorated(3) == 9
+    assert store == {"info": "hits"}

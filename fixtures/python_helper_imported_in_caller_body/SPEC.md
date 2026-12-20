@@ -5,11 +5,11 @@ Spec: RIPR-SPEC-0108
 
 ## Given
 
-`pkg/_impl.py` defines `_wrapper`. `pkg/__init__.py` defines `cached`, which does `from ._impl import _wrapper` inside its own body and calls `_wrapper` from its nested `decorator` (the cachetools `cached` shape). The test imports `pkg.cached`, decorates a function with it and asserts on the cached results. No test calls `_wrapper` itself.
+`pkg/_impl.py` defines `_wrapper`. `pkg/__init__.py` defines `cached`, which does `from ._impl import _wrapper` inside its own body and calls `_wrapper` from its nested `decorator` (the cachetools `cached` shape). The test imports `pkg.cached`, decorates `square` with it and asserts on the result and on the cache contents. No test calls `_wrapper` itself.
 
 ## When
 
-`_wrapper`'s cache-hit check changes `if key in cache:` to `if key not in cache:`. The test fails on the edit.
+`_wrapper`'s check changes `if info is not None:` to `if info is None:`. The test fails on the edit.
 
 ## Then
 
@@ -18,7 +18,7 @@ One `static_unknown` finding with the `missing_import_graph` limit, naming `cach
 Expected class (checked against `expected/check.json` by `check-fixture-contracts`):
 
 ```expected-classes
-PLACEHOLDER
+probe:pkg__impl.py:python_preview:4fb70dac -> static_unknown
 ```
 
 ## Must Not

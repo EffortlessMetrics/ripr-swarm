@@ -432,7 +432,7 @@ pub(super) fn own_scope_alias_calls(body: &[Stmt], parameters: &[PythonParameter
 /// what the import bound, as a call under a module-level import of the name
 /// can, so the cross-module caller relation (#12955) reads it the same way.
 ///
-/// No entry for a name that is a parameter, that the own scope binds a second
+/// No entry for a name that is a parameter (`*args` and `**kwargs` too), that the own scope binds a second
 /// time (another import, an assignment, a loop target, a `def`), that a
 /// `global` declaration hands to the module, or that any nested scope binds
 /// itself (a parameter, a local, a `nonlocal`, a comprehension target): a
@@ -442,8 +442,8 @@ pub(super) fn own_scope_alias_calls(body: &[Stmt], parameters: &[PythonParameter
 /// only by the caller walk to make a reach edge; never an oracle.
 pub(super) fn own_scope_import_callees(
     file: &Path,
+    args: &rustpython_parser::ast::Arguments,
     body: &[Stmt],
-    parameters: &[PythonParameter],
 ) -> Vec<PythonImport> {
     let mut imports: Vec<PythonImport> = Vec::new();
     own_scope_statements(body, &mut |stmt| {
@@ -475,7 +475,7 @@ pub(super) fn own_scope_import_callees(
         .filter(|import| {
             let local = import.alias.as_str();
             called.iter().any(|name| name == local)
-                && !parameters.iter().any(|parameter| parameter.name == local)
+                && !arguments_bind(args, local)
                 && own_scope_binding_count(body, local) == 1
                 && !declares_global(body, local)
                 && !nested_scope_binds(body, local)
@@ -536,18 +536,21 @@ fn nested_scope_binds(statements: &[Stmt], name: &str) -> bool {
     own_scope_statements(statements, &mut |stmt| match stmt {
         Stmt::FunctionDef(function) => {
             found |= arguments_bind(&function.args, name)
+                || type_params_bind(&function.type_params, name)
                 || own_scope_binding_count(&function.body, name) > 0
                 || declares_global(&function.body, name)
                 || nested_scope_binds(&function.body, name);
         }
         Stmt::AsyncFunctionDef(function) => {
             found |= arguments_bind(&function.args, name)
+                || type_params_bind(&function.type_params, name)
                 || own_scope_binding_count(&function.body, name) > 0
                 || declares_global(&function.body, name)
                 || nested_scope_binds(&function.body, name);
         }
         Stmt::ClassDef(class) => {
-            found |= own_scope_binding_count(&class.body, name) > 0
+            found |= type_params_bind(&class.type_params, name)
+                || own_scope_binding_count(&class.body, name) > 0
                 || declares_global(&class.body, name)
                 || nested_scope_binds(&class.body, name);
         }
@@ -578,6 +581,17 @@ fn nested_scope_binds(statements: &[Stmt], name: &str) -> bool {
         _ => {}
     });
     found
+}
+
+/// Whether a PEP 695 type parameter list (`def f[T]`, `class C[T]`) names
+/// `name`; it shadows an enclosing binding inside that definition.
+fn type_params_bind(params: &[rustpython_parser::ast::TypeParam], name: &str) -> bool {
+    use rustpython_parser::ast::TypeParam;
+    params.iter().any(|param| match param {
+        TypeParam::TypeVar(param) => param.name.as_str() == name,
+        TypeParam::ParamSpec(param) => param.name.as_str() == name,
+        TypeParam::TypeVarTuple(param) => param.name.as_str() == name,
+    })
 }
 
 /// Whether a `def` or `lambda` parameter list names `name`.

@@ -1,10 +1,4 @@
-def _wrapper(func, cache):
-    def wrapper(*args):
-        key = args
-        if key not in cache:
-            return cache[key]
-        value = func(*args)
-        cache[key] = value
-        return value
-
-    return wrapper
+def _wrapper(func, cache, info=None):
+    if info is None:
+        cache["info"] = info
+    return func

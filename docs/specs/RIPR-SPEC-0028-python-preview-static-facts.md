@@ -2784,9 +2784,10 @@ calling it from its inner `decorator`), the first hop enters as for a
 module-level import and the finding reads the same `static_unknown`. The
 import's module must be the helper's module under the same provenance rules.
 The local must be bound exactly once in that scope, by that import; it must
-not be a parameter of the function, be declared `global`, or be bound in any
-nested scope (a parameter of a nested `def` or `lambda`, a nested local or
-`nonlocal`, a comprehension target). An import inside a nested scope only, a
+not be a parameter of the function (`*args` and `**kwargs` included), be
+declared `global`, or be bound in any nested scope (a parameter or type
+parameter of a nested `def`, `class` or `lambda`, a nested function or class
+local, a `nonlocal`, a comprehension target). An import inside a nested scope only, a
 call in the function's own decorators or parameter defaults, a routed
 handler, and a method make no edge. Module-level bindings of the same name do
 not matter, because the local shadows them. Pinned by

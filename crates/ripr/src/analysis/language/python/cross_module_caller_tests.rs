@@ -497,6 +497,27 @@ fn given_an_in_body_import_that_may_not_be_the_owner_then_no_edge_is_made() -> R
             "def checkout(price):\n    try:\n        from wscore.core import discount\n    except ImportError:\n        from other.core import discount\n    return discount(price)\n",
             vec![("other/core.py", "def discount(price):\n    return price\n")],
         ),
+        // A star parameter of the caller has the same name and the import
+        // may not run.
+        (
+            "def checkout(price, *discount):\n    if price:\n        from wscore.core import discount\n    return discount(price)\n",
+            vec![],
+        ),
+        // A nested class's type parameter shadows the import where it calls.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    class Box[discount]:\n        value = discount(price)\n\n    return Box.value\n",
+            vec![],
+        ),
+        // A generator target in a nested def shadows the import.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def total():\n        return sum(discount(price) for discount in (len,))\n\n    return total()\n",
+            vec![],
+        ),
+        // A `global` in a nested def hands the name to the module there.
+        (
+            "def checkout(price):\n    from wscore.core import discount\n\n    def apply():\n        global discount\n        return discount(price)\n\n    return apply()\n",
+            vec![],
+        ),
         // A parameter of the caller has the same name.
         (
             "def checkout(price, discount=None):\n    from wscore.core import discount\n    return discount(price)\n",
