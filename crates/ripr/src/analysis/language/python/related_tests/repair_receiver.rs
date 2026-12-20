@@ -229,14 +229,15 @@ pub(super) fn nested_parameter_named(body: &str, name: &str) -> bool {
             .map_or(&body[start + open..], |end| {
                 &body[start + open..start + open + end]
             });
-        if contains_identifier(signature, name) {
+        // A quote or `#` may hide a paren from the walk above: decline.
+        if contains_identifier(signature, name) || signature.contains(['"', '\'', '#']) {
             return true;
         }
     }
     body.match_indices("lambda").any(|(at, _)| {
         python_callee_start_has_boundary(body, at)
             && contains_identifier(
-                body[at + "lambda".len()..].split(':').next().unwrap_or(""),
+                body[at + "lambda".len()..].lines().next().unwrap_or(""),
                 name,
             )
     })
@@ -561,6 +562,14 @@ fn constructs_another_class(value: &str, constructors: &[String]) -> bool {
             if chars.get(index + 1) == Some(&quote) && chars.get(index + 2) == Some(&quote) {
                 return true;
             }
+            // An f-string's replacement fields are code: decline.
+            let prefix = chars[..index]
+                .iter()
+                .rev()
+                .take_while(|c| c.is_ascii_alphabetic());
+            if prefix.into_iter().any(|c| matches!(c, 'f' | 'F')) {
+                return true;
+            }
             index += 1;
             while chars.get(index) != Some(&quote) {
                 match chars.get(index) {
@@ -587,7 +596,7 @@ fn constructs_another_class(value: &str, constructors: &[String]) -> bool {
         while matches!(chars.get(after), Some(' ' | '\t')) {
             after += 1;
         }
-        let called = chars.get(after) == Some(&'(');
+        let called = matches!(chars.get(after), Some('(' | '['));
         let class_like = callee
             .split('.')
             .any(|segment| segment.chars().next().is_some_and(char::is_uppercase));

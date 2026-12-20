@@ -2186,10 +2186,12 @@ fn collect_scope_bindings(statements: &[Stmt], out: &mut ScopeBindings) {
                 collect_scope_bindings(&stmt.orelse, out);
             }
             Stmt::While(stmt) => {
+                opaque_on_walrus(&stmt.test, out);
                 collect_scope_bindings(&stmt.body, out);
                 collect_scope_bindings(&stmt.orelse, out);
             }
             Stmt::If(stmt) => {
+                opaque_on_walrus(&stmt.test, out);
                 collect_scope_bindings(&stmt.body, out);
                 collect_scope_bindings(&stmt.orelse, out);
             }
@@ -2236,9 +2238,17 @@ fn collect_scope_bindings(statements: &[Stmt], out: &mut ScopeBindings) {
             // Case patterns capture names in forms this walk does not
             // enumerate, so a `match` in scope resolves nothing.
             Stmt::Match(_) => out.opaque = true,
+            Stmt::Expr(stmt) => opaque_on_walrus(&stmt.value, out),
             _ => {}
         }
     }
+}
+
+/// A named expression binds a name this walk does not enumerate.
+fn opaque_on_walrus(expr: &Expr, out: &mut ScopeBindings) {
+    walk_expr(expr, &mut |inner| {
+        out.opaque |= matches!(inner, Expr::NamedExpr(_));
+    });
 }
 
 fn collect_try_bindings(

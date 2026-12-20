@@ -838,6 +838,14 @@ fn a_classmethod_is_a_total_factory_only_on_the_plain_trailing_return_shape() ->
             "Imported",
             "    @classmethod\n    def make(cls, base):\n        return cls(base)\n\n    from rivals import make\n",
         ),
+        (
+            "Walrus",
+            "    @classmethod\n    def make(cls, base):\n        return cls(base)\n\n    (make := Rival)\n",
+        ),
+        (
+            "WalrusIf",
+            "    @classmethod\n    def make(cls, base):\n        return cls(base)\n\n    if (make := Rival):\n        pass\n",
+        ),
     ];
     let source: String = classes
         .iter()
@@ -947,6 +955,18 @@ fn a_receiver_name_a_nested_function_takes_as_a_parameter_gets_no_card() -> Resu
             "def test_it():\n    subject = Target()\n    check = lambda subject: subject.total(1)\n    assert check(Rival()) > 0\n",
         ),
         (
+            "paren in a string default",
+            "def test_it():\n    item: Target = make_target()\n\n    def check(sep=\")\", item=None):\n        return item.total(1)\n\n    assert check(item=Rival()) > 0\n",
+        ),
+        (
+            "paren in a signature comment",
+            "def test_it():\n    item: Target = make_target()\n\n    def check(\n        sep,  # done)\n        item,\n    ):\n        return item.total(1)\n\n    assert check(item=Rival()) > 0\n",
+        ),
+        (
+            "lambda default holding a colon",
+            "def test_it():\n    item: Target = make_target()\n    check = lambda *, key=data[1:2], item: item.total(1)\n    assert check(item=Rival()) > 0\n",
+        ),
+        (
             "module global",
             "SUBJECT = Target()\n\n\ndef test_it():\n    def check(SUBJECT):\n        return SUBJECT.total(1)\n\n    assert check(Rival()) > 0\n",
         ),
@@ -977,6 +997,18 @@ fn an_annotation_value_is_read_by_call_syntax() -> Result<(), String> {
         (
             "triple-quoted value",
             "def test_it():\n    item: Target = pick(\"\"\"x\"\"\")\n    assert item.total(1)\n",
+        ),
+        (
+            "subscripted rival construction",
+            "def test_it():\n    item: Target = Rival[int]()\n    assert item.total(1)\n",
+        ),
+        (
+            "f-string field",
+            "def test_it():\n    item: Target = make_target(f\"{Rival()}\")\n    assert item.total(1)\n",
+        ),
+        (
+            "raw f-string field",
+            "def test_it():\n    item: Target = make_target(Rf\"{Rival()}\")\n    assert item.total(1)\n",
         ),
     ])?;
     assert_repair_only(&[
