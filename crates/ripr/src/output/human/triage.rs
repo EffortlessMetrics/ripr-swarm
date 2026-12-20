@@ -2780,35 +2780,66 @@ fn closed_let_initializer(initializer: &str) -> bool {
         && !initializer.split(' ').any(|word| word == "as")
 }
 
-/// Whether an unknown probe is a prefix `let` whose initializer is in
-/// the closed subset (#19572): one `let <binding> = <initializer>;`
-/// statement, nothing after the semicolon.
-fn closed_prefix_let_static_unknown(unknown: &Finding) -> bool {
+/// The binding of a prefix `let` whose initializer is in the closed
+/// subset (#19572): one `let [mut] <name>[: <type>] = <initializer>;`
+/// statement with a plain identifier binding and nothing after the
+/// semicolon. `None` for any other statement.
+fn closed_prefix_let_binding(unknown: &Finding) -> Option<&str> {
     if !matches!(unknown.class, ExposureClass::StaticUnknown) {
-        return false;
+        return None;
     }
-    let Some(statement) = unknown.probe.expression.trim().strip_prefix("let ") else {
-        return false;
-    };
-    let Some(statement) = statement.trim_end().strip_suffix(';') else {
-        return false;
-    };
-    match statement.split_once('=') {
-        Some((_, initializer)) => closed_let_initializer(initializer),
-        None => false,
+    let statement = unknown.probe.expression.trim().strip_prefix("let ")?;
+    let statement = statement.trim_end().strip_suffix(';')?;
+    let (pattern, initializer) = statement.split_once('=')?;
+    if !closed_let_initializer(initializer) {
+        return None;
     }
+    let pattern = pattern.split_once(':').map_or(pattern, |(name, _)| name);
+    let pattern = pattern.trim();
+    let name = pattern.strip_prefix("mut ").map_or(pattern, str::trim);
+    let plain_identifier = !name.is_empty()
+        && name != "_"
+        && !name.starts_with(|first: char| first.is_ascii_digit())
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_');
+    plain_identifier.then_some(name)
+}
+
+/// Whether a field-construction expression reads `binding` in its value:
+/// the text after `field:` (the whole text for shorthand `field`) holds
+/// the binding as an identifier of its own. A longer identifier, a field
+/// or method of another value (`other.k`), a path segment (`k::MAX`, `a::k`) and
+/// a call (`k(1)`) are not reads of the binding.
+fn field_value_names_binding(field_expression: &str, binding: &str) -> bool {
+    let value = field_expression
+        .split_once(':')
+        .map_or(field_expression, |(_, value)| value);
+    let is_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    value.match_indices(binding).any(|(start, _)| {
+        let before = value[..start].chars().next_back();
+        let after = value[start + binding.len()..].trim_start();
+        !before.is_some_and(|character| is_word(character) || character == '.' || character == ':')
+            && !after.starts_with(is_word)
+            && !after.starts_with("::")
+            && !after.starts_with('(')
+    })
 }
 
 /// #19572: an `exposed` field-construction verdict shadows a closed
-/// prefix `let` above it in the same file. The whole-old-owner proof
-/// that credits the field already evaluated such a `let`, so the field
-/// verdict covers the binding edit.
+/// prefix `let` above it in the same file when the field's value names
+/// the `let` binding, so the field verdict depends on the binding edit.
+/// A `let` the exposed field does not read is a second edit and keeps
+/// its headline. This is a textual tie, not the classifier's proof: a
+/// field that names the binding only on a branch the test does not take
+/// would pass it, and reads `weakly_exposed` today.
 fn exposed_field_covers_closed_prefix_let(decisive: &Finding, unknown: &Finding) -> bool {
     decisive.class == ExposureClass::Exposed
         && decisive.probe.family == ProbeFamily::FieldConstruction
         && decisive.probe.location.file == unknown.probe.location.file
         && decisive.probe.location.line > unknown.probe.location.line
-        && closed_prefix_let_static_unknown(unknown)
+        && closed_prefix_let_binding(unknown)
+            .is_some_and(|binding| field_value_names_binding(&decisive.probe.expression, binding))
 }
 
 /// Whether a decisive production verdict shadows an unknown probe:
@@ -2816,8 +2847,8 @@ fn exposed_field_covers_closed_prefix_let(decisive: &Finding, unknown: &Finding)
 /// unknown with no distinct change of its own to lose. Owner identity
 /// alone never shadows — two independent edits in one function keep
 /// the unknown's limitation headline. The one further case is #19572:
-/// an `exposed` field construction below a closed prefix `let`
-/// (`exposed_field_covers_closed_prefix_let`).
+/// an `exposed` field construction that reads a closed prefix `let`
+/// above it (`exposed_field_covers_closed_prefix_let`).
 fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
     let (Some(decisive_owner), Some(unknown_owner)) =
         (triage_owner_key(decisive), triage_owner_key(unknown))

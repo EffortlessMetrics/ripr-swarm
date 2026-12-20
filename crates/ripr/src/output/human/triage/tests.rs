@@ -2097,6 +2097,16 @@ fn prefix_let_and_exposed(
     family: ProbeFamily,
     decisive_line: usize,
 ) -> Vec<Finding> {
+    prefix_let_and_exposed_field(let_statement, family, decisive_line, "minor: k + 1")
+}
+
+/// [`prefix_let_and_exposed`] with the exposed finding's own expression.
+fn prefix_let_and_exposed_field(
+    let_statement: &str,
+    family: ProbeFamily,
+    decisive_line: usize,
+    field_expression: &str,
+) -> Vec<Finding> {
     let mut unknown = finding_for_owner(
         "finding:let-unknown",
         "src/lib.rs",
@@ -2115,6 +2125,7 @@ fn prefix_let_and_exposed(
         "version",
     );
     decisive.probe.family = family;
+    decisive.probe.expression = field_expression.to_string();
     vec![unknown, decisive]
 }
 
@@ -2178,6 +2189,9 @@ fn start_here_keeps_open_prefix_let_unknown_beside_exposed_field() {
         "let k = 2",
         "let k;",
         "k = 2;",
+        "let _ = 2;",
+        "let (k, j) = 2;",
+        "let Some(k) = 2;",
     ] {
         assert_eq!(
             selected_id(prefix_let_and_exposed(
@@ -2212,6 +2226,61 @@ fn start_here_keeps_closed_prefix_let_unknown_beside_other_exposed_edits() {
             .as_deref(),
             Some("finding:let-unknown"),
             "{family:?} at line {decisive_line}"
+        );
+    }
+}
+
+/// #19572 control: an `exposed` field that does not read the `let`
+/// binding leaves the `let` as a second edit with its own headline. Both
+/// shapes are green under the old `let` in a real test run: the binding
+/// feeds only an unasserted field or an untaken early return, while the
+/// exposed field is a literal edit of its own.
+#[test]
+fn start_here_keeps_closed_prefix_let_unknown_beside_a_field_that_does_not_read_it() {
+    for field_expression in [
+        "minor: 8",
+        "minor: 7 + 1",
+        "minor",
+        "minor: kk",
+        "minor: k2 + 1",
+        "k: minor",
+        "minor: other.k",
+        "minor: k(1)",
+        "minor: k::MAX",
+        "minor: limits::k",
+    ] {
+        assert_eq!(
+            selected_id(prefix_let_and_exposed_field(
+                "let k = 6;",
+                ProbeFamily::FieldConstruction,
+                13,
+                field_expression
+            ))
+            .as_deref(),
+            Some("finding:let-unknown"),
+            "{field_expression}"
+        );
+    }
+}
+
+/// #19572: shorthand and typed bindings still tie the field to its `let`.
+#[test]
+fn start_here_prefers_exposed_field_that_reads_the_prefix_let_binding() {
+    for (let_statement, field_expression) in [
+        ("let minor = 6;", "minor"),
+        ("let mut k: u64 = 6;", "minor: k"),
+        ("let k = 6;", "minor: major * k"),
+    ] {
+        assert_eq!(
+            selected_id(prefix_let_and_exposed_field(
+                let_statement,
+                ProbeFamily::FieldConstruction,
+                13,
+                field_expression
+            ))
+            .as_deref(),
+            Some("finding:field-exposed"),
+            "{let_statement} / {field_expression}"
         );
     }
 }
