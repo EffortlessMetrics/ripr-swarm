@@ -15,9 +15,8 @@ use super::super::rust_index::{
 };
 use super::text::is_rust_whitespace;
 use crate::analysis::extract::{
-    ShadowAuthority, fact_body_defines_callee_fn, fact_body_let_shadow_line,
-    mask_comments_and_strings, string_literal_spans, test_body_defines_callee_fn,
-    test_body_let_shadow_line,
+    ShadowAuthority, direct_call_start_offset_in_body, mask_comments_and_strings,
+    string_literal_spans,
 };
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, OracleFact};
 use crate::analysis::seam_cache::path_dependencies::PathDependencySection;
@@ -944,6 +943,27 @@ fn wrapper_seam_callee(probe: &Probe) -> Option<(String, Option<String>)> {
     })
 }
 
+/// Whether a same-named local definition or `let` binding defeats this call
+/// site under the active shadow authority (#3727, #19929).
+fn call_site_shadows_callee(
+    shadow_authority: ShadowAuthority<'_>,
+    masked_body: &str,
+    stored_body: &str,
+    start_line: usize,
+    callee: &str,
+    call: &crate::analysis::facts::CallFact,
+) -> bool {
+    let body_line = call.line.saturating_sub(start_line);
+    let call_offset =
+        direct_call_start_offset_in_body(stored_body, body_line, callee, call.text.as_ref());
+    match call_offset {
+        Some(offset) => {
+            shadow_authority.body_shadows_call_at(masked_body, callee, offset, body_line)
+        }
+        None => shadow_authority.body_shadows_callee_at_line(masked_body, callee, body_line),
+    }
+}
+
 /// Whether a captured call's explicit qualifier conflicts with the wrapper's
 /// qualified callee. A call with no qualifier, or the same qualifier, does
 /// not conflict; a different qualifier names another function (#5335).
@@ -1739,19 +1759,6 @@ fn find_related_tests_with_candidates<'a>(
                 // authority ignores the masked body: its facts came from
                 // real syntax, so comments and strings never became facts.
                 let body = mask_comments_and_strings(&test.body);
-                let (fn_shadows, let_shadow_line) = match shadow_authority {
-                    ShadowAuthority::ParserBodyFacts {
-                        nested_fn_names,
-                        let_bindings,
-                    } => (
-                        fact_body_defines_callee_fn(nested_fn_names, callee),
-                        fact_body_let_shadow_line(let_bindings, callee),
-                    ),
-                    ShadowAuthority::LexicalMaskedBody => (
-                        test_body_defines_callee_fn(&body, callee),
-                        test_body_let_shadow_line(&body, callee),
-                    ),
-                };
                 test.calls.iter().any(|call| {
                     call.name == *callee
                         // A call with an explicit qualifier that differs from
@@ -1762,15 +1769,14 @@ fn find_related_tests_with_candidates<'a>(
                             callee,
                             qualifier.as_deref(),
                         )
-                        // Defeat only when a shadow PRECEDES the call: fn
-                        // items hoist (whole body), `let` bindings are
-                        // positional (shadow at or before the call line;
-                        // `CallFact` carries no column, so a same-line
-                        // initializer stays conservatively defeated).
-                        && !(fn_shadows
-                            || let_shadow_line.is_some_and(|shadow_line| {
-                                test.start_line + shadow_line <= call.line
-                            }))
+                        && !call_site_shadows_callee(
+                            shadow_authority,
+                            &body,
+                            &test.body,
+                            test.start_line,
+                            callee,
+                            call,
+                        )
                 })
             });
         // #3296 review: the test-to-entry edge must also be a direct

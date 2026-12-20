@@ -484,7 +484,7 @@ fn tests_call_matching(
                                         let_bindings: &test.let_bindings,
                                     },
                                     name,
-                                    call.line,
+                                    call,
                                 ));
                         !free_shadowed && kind_matches(kind)
                     })
@@ -553,23 +553,46 @@ fn local_binding_shadows(
     index: &RustIndex,
     subject: LocalBindingSubject<'_>,
     name: &str,
-    call_line: usize,
+    call: &crate::analysis::facts::CallFact,
 ) -> bool {
-    let body_line = call_line.saturating_sub(subject.start_line);
+    let body_line = call.line.saturating_sub(subject.start_line);
+    let call_offset = crate::analysis::extract::direct_call_start_offset_in_body(
+        subject.body,
+        body_line,
+        name,
+        call.text.as_ref(),
+    );
     let lexical = index
         .files()
         .get(subject.file)
         .is_some_and(|facts| facts.used_lexical_fallback);
-    if lexical {
-        let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
-        crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
-            .body_shadows_callee_at_line(&masked, name, body_line)
-    } else {
-        crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
-            nested_fn_names: subject.nested_fn_names,
-            let_bindings: subject.let_bindings,
+    match call_offset {
+        Some(offset) => {
+            if lexical {
+                let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
+                crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
+                    .body_shadows_call_at(&masked, name, offset, body_line)
+            } else {
+                crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
+                    nested_fn_names: subject.nested_fn_names,
+                    let_bindings: subject.let_bindings,
+                }
+                .body_shadows_call_at("", name, offset, body_line)
+            }
         }
-        .body_shadows_callee_at_line("", name, body_line)
+        None => {
+            if lexical {
+                let masked = crate::analysis::extract::mask_comments_and_strings(subject.body);
+                crate::analysis::extract::ShadowAuthority::LexicalMaskedBody
+                    .body_shadows_callee_at_line(&masked, name, body_line)
+            } else {
+                crate::analysis::extract::ShadowAuthority::ParserBodyFacts {
+                    nested_fn_names: subject.nested_fn_names,
+                    let_bindings: subject.let_bindings,
+                }
+                .body_shadows_callee_at_line("", name, body_line)
+            }
+        }
     }
 }
 
@@ -602,7 +625,7 @@ fn caller_invokes_named_entry(
                                 let_bindings: &caller.let_bindings,
                             },
                             stop_name,
-                            call.line,
+                            call,
                         ));
                 !free_shadowed && kind_is_workspace_entry(index, stop_name, kind)
             })
@@ -1078,7 +1101,7 @@ pub(crate) fn call_sites(
                     let_bindings: &caller.let_bindings,
                 },
                 callee_name,
-                call.line,
+                call,
             ) {
                 continue;
             }

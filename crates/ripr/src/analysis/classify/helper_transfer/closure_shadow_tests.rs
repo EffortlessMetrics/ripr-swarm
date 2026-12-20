@@ -70,6 +70,37 @@ fn a_nested_function_shadowing_the_callee_does_not_reach_it() -> Result<(), Stri
 }
 
 #[test]
+fn a_call_inside_the_let_initializer_still_reaches_score() -> Result<(), String> {
+    let chain =
+        chain_for("pub fn init(x: i32) -> i32 {\n    let score = score(x);\n    score\n}\n")?;
+    assert_eq!(chain.hops.len(), 1, "{chain:?}");
+    assert_eq!(chain.hops[0].caller.name, "init");
+    Ok(())
+}
+
+#[test]
+fn a_struct_field_label_does_not_shadow_the_workspace_callee() -> Result<(), String> {
+    let chain = chain_for(
+        "struct Config { score: i32 }\nfn load() -> Config { Config { score: 0 } }\npub fn uses(x: i32) -> i32 {\n    let Config { score: value } = load();\n    score(value)\n}\n",
+    )?;
+    assert_eq!(chain.hops.len(), 1, "{chain:?}");
+    assert_eq!(chain.hops[0].caller.name, "uses");
+    Ok(())
+}
+
+#[test]
+fn a_struct_field_shorthand_binding_does_shadow_score() -> Result<(), String> {
+    let chain = chain_for(
+        "struct Config { score: i32 }\nfn load() -> Config { Config { score: 0 } }\npub fn bound(x: i32) -> i32 {\n    let Config { score } = load();\n    score(1)\n}\n",
+    )?;
+    assert!(
+        chain.hops.is_empty(),
+        "field shorthand `score` must shadow the workspace callee: {chain:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_call_after_a_block_scoped_closure_stays_conservative() -> Result<(), String> {
     // Parser-fact shadowing is whole-body: an inner-block `let score` still
     // refuses the tail call (#3727; under-credit only).

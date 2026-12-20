@@ -6,6 +6,7 @@ fn binding(line: usize, name: &str) -> LetBindingFact {
     LetBindingFact {
         line,
         name: name.to_string(),
+        shadow_after_offset: 0,
     }
 }
 
@@ -34,20 +35,32 @@ fn fact_fn_defeat_requires_exact_name_and_nonempty_callee() {
 }
 
 #[test]
-fn fact_let_shadow_is_first_matching_line_and_positional() {
+fn fact_let_shadow_is_first_matching_offset_and_positional() {
+    fn offset_binding(line: usize, name: &str, shadow_after_offset: u32) -> LetBindingFact {
+        LetBindingFact {
+            line,
+            name: name.to_string(),
+            shadow_after_offset,
+        }
+    }
     let bindings = vec![
-        binding(0, "result"),
-        binding(1, "try_parse_summary"),
-        binding(1, "aux"),
-        binding(4, "try_parse_summary"),
+        offset_binding(0, "result", 10),
+        offset_binding(1, "try_parse_summary", 20),
+        offset_binding(1, "aux", 25),
+        offset_binding(4, "try_parse_summary", 40),
     ];
     assert_eq!(
         fact_body_let_shadow_line(&bindings, "try_parse_summary"),
-        Some(1),
-        "the FIRST matching binding line wins"
+        Some(20),
+        "the earliest matching shadow offset wins"
     );
-    assert_eq!(fact_body_let_shadow_line(&bindings, "result"), Some(0));
-    assert_eq!(fact_body_let_shadow_line(&bindings, "aux"), Some(1));
+    assert_eq!(fact_body_let_shadow_line(&bindings, "result"), Some(10));
+    assert_eq!(fact_body_let_shadow_line(&bindings, "aux"), Some(25));
+    assert_eq!(
+        fact_body_let_shadow_line(&[offset_binding(0, "absent", 0)], "absent"),
+        None,
+        "legacy zero-offset facts expose no shadow-after offset"
+    );
     assert_eq!(
         fact_body_let_shadow_line(&bindings, "expect_response"),
         None,
