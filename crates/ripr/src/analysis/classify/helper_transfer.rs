@@ -786,8 +786,15 @@ fn strip_trailing_generic_args(text: &str) -> Option<&str> {
 /// function in an unindexed file invisible and the name falsely
 /// unique).
 pub(crate) fn callee_is_unique(callee_name: &str, index: &RustIndex) -> bool {
+    callee_is_unique_in(&index.functions(), callee_name)
+}
+
+/// [`callee_is_unique`] over an already-read function slice (#15049).
+fn callee_is_unique_in(
+    functions: &crate::analysis::facts::FactSlice<'_, FunctionSummary>,
+    callee_name: &str,
+) -> bool {
     let name = unraw_identifier(callee_name);
-    let functions = index.functions();
     let mut definitions = functions
         .iter()
         .filter(|function| unraw_identifier(&function.name) == name);
@@ -821,6 +828,16 @@ pub(crate) fn production_chain_callee<'a>(
     callee_name: &str,
     index: &'a RustIndex,
 ) -> Option<&'a FunctionSummary> {
+    production_chain_callee_in(&index.functions(), callee_name, index)
+}
+
+/// [`production_chain_callee`] over an already-read function slice, so a
+/// caller that also needs the slice reads the index once (#15049).
+fn production_chain_callee_in<'a>(
+    functions: &crate::analysis::facts::FactSlice<'a, FunctionSummary>,
+    callee_name: &str,
+    index: &RustIndex,
+) -> Option<&'a FunctionSummary> {
     // A raw spelling declares the same Rust name (`r#weight` is `weight`), so
     // either spelling competes here as it does in [`callee_is_unique`]. The
     // chain resolves its callee by the recorded spelling, so the one
@@ -829,15 +846,14 @@ pub(crate) fn production_chain_callee<'a>(
     if name.is_empty() {
         return None;
     }
-    let mut named = index
-        .functions()
+    let mut named = functions
         .iter()
         .filter(|function| unraw_identifier(&function.name) == name);
     let first = named.next()?;
     if named.next().is_none() {
         return (first.name == callee_name).then_some(first);
     }
-    let mut outside_test_targets = index.functions().iter().filter(|function| {
+    let mut outside_test_targets = functions.iter().filter(|function| {
         unraw_identifier(&function.name) == name
             && !super::call_identity::is_plain_integration_test_file(index, &function.file)
     });
@@ -855,18 +871,12 @@ pub(crate) fn production_chain_callee<'a>(
 /// [`inherent_method_unique_for_type_name`]) had before #18829; it is never
 /// reached for a name admitted through [`production_chain_callee`].
 fn chain_lookup_callee<'a>(callee_name: &str, index: &'a RustIndex) -> Option<&'a FunctionSummary> {
-    production_chain_callee(callee_name, index).or_else(|| {
-        index
-            .functions()
+    let functions = index.functions();
+    production_chain_callee_in(&functions, callee_name, index).or_else(|| {
+        functions
             .iter()
             .find(|function| function.name == callee_name)
     })
-}
-
-/// Whether `callee_name` is one function for the production chain (#18829):
-/// [`production_chain_callee`] names it.
-pub(crate) fn callee_is_unique_in_production_chain(callee_name: &str, index: &RustIndex) -> bool {
-    production_chain_callee(callee_name, index).is_some()
 }
 
 /// Whether the chain may climb above `caller` by its name (#18829). The
@@ -876,12 +886,13 @@ pub(crate) fn callee_is_unique_in_production_chain(callee_name: &str, index: &Ru
 /// integration-test target is another entity, so climbing from it would
 /// splice the production function's callers above a hop they never reach.
 fn caller_is_its_names_chain_definition(caller: &FunctionSummary, index: &RustIndex) -> bool {
-    if callee_is_unique(&caller.name, index) {
-        return true;
-    }
-    production_chain_callee(&caller.name, index).is_none_or(|definition| {
-        definition.file == caller.file && definition.start_line == caller.start_line
-    })
+    // The admitted definition is the one outside integration-test targets,
+    // so only a caller inside such a target can be another entity. The path
+    // check comes first and costs no indexed read (#15049 read budget).
+    !super::call_identity::is_plain_integration_test_file(index, &caller.file)
+        || production_chain_callee(&caller.name, index).is_none_or(|definition| {
+            definition.file == caller.file && definition.start_line == caller.start_line
+        })
 }
 
 /// [`callee_is_unique`] memoized for a fixed [`RustIndex`] within a run memo
@@ -1405,11 +1416,13 @@ fn resolve_chain_typed(
     // integration-test targets is admitted for its one private production
     // definition. Either way `rival_named` stays true, so the bare-name
     // macro-argument route below is not taken.
-    let rival_named = !callee_is_unique(callee_name, index);
+    // One indexed read answers both uniqueness questions (#15049).
+    let functions = index.functions();
+    let rival_named = !callee_is_unique_in(&functions, callee_name);
     if rival_named
         && !callee_type
             .is_some_and(|ty| inherent_method_unique_for_type_name(callee_name, ty, index))
-        && !callee_is_unique_in_production_chain(callee_name, index)
+        && production_chain_callee_in(&functions, callee_name, index).is_none()
     {
         return stopped(uniqueness_stop_edge(callee_name));
     }
