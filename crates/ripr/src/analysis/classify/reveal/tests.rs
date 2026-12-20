@@ -10521,3 +10521,90 @@ fn a_bound_wrapped_expected_value_is_read_in_place() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #19658: a same-file helper's assertion (`fn check(b: &Bag)` called as
+/// `check(&c)`) names the helper's parameter, so the owner-fed checks cannot
+/// bind it to the receiver the test ran the owner on. A wrapped comparison
+/// of the field against anything but literals is withheld there; the same
+/// comparison written in the test, or one against literals, keeps the plain
+/// verdict.
+#[test]
+fn a_wrapped_comparison_in_a_test_helper_is_withheld() -> Result<(), String> {
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    let bodies = |name: &str| {
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let judge = |assertion: &str, line: usize, body: &str| {
+        let test = TestSummary {
+            start_line: 1,
+            end_line: 5,
+            ..test_with_body_assertions(
+                "t",
+                body,
+                vec![OracleFact {
+                    line,
+                    ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+                }],
+            )
+        };
+        field_collection_wrapped_side_owner_dependent(
+            "items",
+            FieldReadMode {
+                count_reads: true,
+                append_write: true,
+            },
+            owner,
+            &test,
+            &test.assertions[0],
+            &|_, _, _| false,
+            &bodies,
+        )
+    };
+    let called = "fn t() {\nlet mut c = Bag::new();\nc.add(20);\ncheck(&c);\n}";
+    for (assertion, withheld) in [
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", make_bag(20).items));"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", exp.items));"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(b.items.as_slice(), make_bag(20).items.as_slice());"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", make_bag(20).items), format!("{:?}", b.items));"#,
+            true,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", vec![21]));"#,
+            false,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", [21u32, 0x2]));"#,
+            false,
+        ),
+        (
+            r#"assert_eq!(format!("{:?}", b.items), format!("{:?}", vec!["a", "b"]));"#,
+            false,
+        ),
+    ] {
+        assert_eq!(judge(assertion, 9, called), withheld, "{assertion}");
+    }
+    // Written in the test itself, the literal comparison keeps its credit.
+    let inline = r#"assert_eq!(format!("{:?}", c.items), format!("{:?}", vec![21]));"#;
+    let body = format!("fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{inline}\n}}");
+    assert!(!judge(inline, 4, &body));
+    // A test whose span is off but whose body holds the assertion text is
+    // not read as a helper assertion.
+    let wrapped = r#"assert_eq!(format!("{:?}", d.items), format!("{:?}", other(20)));"#;
+    let body = format!("fn t() {{\nlet d = Bag::new();\n{wrapped}\n}}");
+    assert!(!judge(wrapped, 9, &body));
+    Ok(())
+}
