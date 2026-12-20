@@ -73,12 +73,42 @@ pub(crate) fn payload_call_reach_owner(
     let local = strip_rejection_forwarding(observed.trim());
     if is_plain_identifier(local) {
         return match local_binding_initializer(test_body, local) {
-            Some(initializer) if names_owner(initializer) => PayloadCallReach::Reaches,
-            Some(_) => PayloadCallReach::ConfirmedMiss,
+            Some(initializer) if !local_initializer_is_readable(initializer) => {
+                PayloadCallReach::Unresolved
+            }
+            Some(initializer) if names_bracket_key(initializer, owner_name) => {
+                PayloadCallReach::Reaches
+            }
+            Some(initializer) => {
+                let masked_initializer = ts_mask_literals_and_comments(initializer);
+                if names_owner(&masked_initializer) {
+                    PayloadCallReach::Reaches
+                } else {
+                    PayloadCallReach::ConfirmedMiss
+                }
+            }
             None => PayloadCallReach::Unresolved,
         };
     }
     PayloadCallReach::ConfirmedMiss
+}
+
+/// Whether a one-line declarator initializer is complete enough to read.
+fn local_initializer_is_readable(initializer: &str) -> bool {
+    let trimmed = initializer.trim_end();
+    if trimmed.ends_with("=>") {
+        return false;
+    }
+    let masked = ts_mask_literals_and_comments(initializer);
+    let mut depth = 0usize;
+    for ch in masked.chars() {
+        match ch {
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 pub(crate) fn payload_call_may_reach_owner(

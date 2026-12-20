@@ -289,3 +289,32 @@ fn a_multiline_local_initializer_is_unresolved_not_a_confirmed_miss() {
     );
     assert!(matches!(reach, Unresolved));
 }
+
+#[test]
+fn an_incomplete_arrow_initializer_on_one_line_is_unresolved() {
+    let reach =
+        |body: &str| payload_call_reach_owner(&test_with_body(body), Some("bad"), "parse", &[]);
+    assert!(matches!(
+        reach("parse('a/b')\nconst bad = () =>\nassert.throws(bad, { message: 'x' })"),
+        Unresolved
+    ));
+    assert!(matches!(
+        reach("parse('a/b')\nconst bad = () => {\nassert.throws(bad, { message: 'x' })"),
+        Unresolved
+    ));
+}
+
+#[test]
+fn a_masked_comment_does_not_make_the_callback_reach_the_owner() {
+    assert!(matches!(
+        payload_call_reach_owner(
+            &test_with_body(
+                "parse('a/b')\nconst bad = () => { /* parse */ parseStrict(''); }\nassert.throws(bad, { message: 'x' })",
+            ),
+            Some("bad"),
+            "parse",
+            &[],
+        ),
+        ConfirmedMiss
+    ));
+}
