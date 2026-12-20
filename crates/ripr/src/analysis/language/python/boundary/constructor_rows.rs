@@ -285,9 +285,14 @@ fn dataclass_inputs(
         if class_scope_bindings(&module, class, &parameter.name) == 1 {
             continue;
         }
+        // A second annotation (`retries: ClassVar[int] = 5`, possibly inside
+        // a class-level `if`) can take the field out of `__init__` (#19937
+        // review), so the field's own annotation must be its only one.
         if !class_binds_only_literals(&module, class, &parameter.name)
-            || aliases[..at]
+            || class_scope_annotations(&module, class, &parameter.name) != 1
+            || aliases
                 .iter()
+                .take(at)
                 .any(|(name, _)| *name == parameter.name)
         {
             return None;
@@ -811,6 +816,21 @@ fn class_binds_only_literals(module: &Mod, class: &str, name: &str) -> bool {
         };
         binds && !plain
     })
+}
+
+/// How many class-scope statements of `class <class>` annotate `name`,
+/// including those inside class-level compound statements (`if`, `try`).
+fn class_scope_annotations(module: &Mod, class: &str, name: &str) -> usize {
+    let annotations = std::cell::Cell::new(0usize);
+    class_body_binds(module, class, |statement| {
+        if matches!(statement, Stmt::AnnAssign(assign)
+            if matches!(assign.target.as_ref(), Expr::Name(target) if target.id.as_str() == name))
+        {
+            annotations.set(annotations.get() + 1);
+        }
+        false
+    });
+    annotations.get()
 }
 
 /// The body of the sole `def <method>` in the sole top-level `class <class>`.

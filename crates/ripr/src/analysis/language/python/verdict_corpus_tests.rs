@@ -3268,6 +3268,17 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
     let conditional_new = "class Config:\n    if True:\n        def __new__(cls, *args, **kwargs):\n            return super().__new__(cls)\n\n    def __init__(self, retries=3):\n        self.retries = retries\n        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n";
     let field_unpacked = field_rebound.replace("    retries = 0\n", "    retries, other = 0, 1\n");
     assert_ne!(field_unpacked, field_rebound);
+    // A second annotation of the field, even to a literal and even inside a
+    // class-level `if`, can make it a `ClassVar` and drop it from
+    // `__init__`, which shifts positional binding (#19937 review).
+    let field_reannotated = field_rebound.replace(
+        "    retries = 0\n",
+        "    if True:\n        retries: ClassVar[int] = 5\n",
+    );
+    assert_ne!(field_reannotated, field_rebound);
+    let field_annotated_twice =
+        field_rebound.replace("    retries = 0\n", "    retries: int = 5\n");
+    assert_ne!(field_annotated_twice, field_rebound);
     // #18123 review (a48180b4): two fields on one line, a pseudo-field
     // marker module imported under another name across lines, an attribute
     // hook or base class, and receiver code (a method call, a property) can
@@ -3425,6 +3436,8 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (conditional_new, 8),
         (conditional_redefinition, 4),
         (field_unpacked.as_str(), 9),
+        (field_reannotated.as_str(), 9),
+        (field_annotated_twice.as_str(), 9),
         (same_line_fields.as_str(), 10),
         (multiline_marker.as_str(), 13),
         (multiline_field.as_str(), 12),
