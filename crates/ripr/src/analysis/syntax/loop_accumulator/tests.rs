@@ -235,7 +235,7 @@ fn integer_literal_value_rejects_identifier_like__4() {
 }
 
 #[test]
-fn range_fold_constant_add_zero_accumulates_no_indices() {
+fn range_fold_constant_add_zero_accumulates_no_indices() -> Result<(), String> {
     let body = "fn sum_to(n: u32) -> u32 {
     let mut acc = 0;
     for i in 0..n {
@@ -243,15 +243,17 @@ fn range_fold_constant_add_zero_accumulates_no_indices() {
     }
     acc
 }\n";
-    let bound = loop_range_bound_at(body, 2).expect("constant-update range shape");
+    let bound = loop_range_bound_at(body, 2)
+        .ok_or_else(|| "loop_range_bound_at constant-update body returned None".to_string())?;
     assert!(matches!(
         bound.update,
         crate::analysis::syntax::loop_accumulator::RangeBoundUpdate::Constant(0)
     ));
-    let fold =
-        fold_range_line_for_argument(body, 2, "    for i in 0..n {", &bound, 5).expect("fold");
+    let fold = fold_range_line_for_argument(body, 2, "    for i in 0..n {", &bound, 5)
+        .ok_or_else(|| "fold_range_line_for_argument returned None".to_string())?;
     assert_eq!(fold.trip_count, 5);
     assert_eq!(fold.fold, 0);
+    Ok(())
 }
 
 #[test]

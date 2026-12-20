@@ -32,9 +32,10 @@ const SUM_TO: &str = "fn sum_to(n: u32) -> u32 {
 }\n";
 
 #[test]
-fn wrong_expected_on_both_folds_does_not_discriminate() {
+fn wrong_expected_on_both_folds_does_not_discriminate() -> Result<(), String> {
     let changed_line = 2;
-    let bound = loop_range_bound_at(SUM_TO, changed_line).expect("shape");
+    let bound = loop_range_bound_at(SUM_TO, changed_line)
+        .ok_or_else(|| "loop_range_bound_at(SUM_TO, 2) returned None".to_string())?;
     let pin = LoopRangeBoundPin {
         changed_line,
         owner_body: SUM_TO,
@@ -51,12 +52,14 @@ fn wrong_expected_on_both_folds_does_not_discriminate() {
         "sum_to",
         &pin,
     ));
+    Ok(())
 }
 
 #[test]
-fn expected_must_match_exactly_one_fold_total() {
+fn expected_must_match_exactly_one_fold_total() -> Result<(), String> {
     let changed_line = 2;
-    let bound = loop_range_bound_at(SUM_TO, changed_line).expect("shape");
+    let bound = loop_range_bound_at(SUM_TO, changed_line)
+        .ok_or_else(|| "loop_range_bound_at(SUM_TO, 2) returned None".to_string())?;
     let pin = LoopRangeBoundPin {
         changed_line,
         owner_body: SUM_TO,
@@ -73,4 +76,5 @@ fn expected_must_match_exactly_one_fold_total() {
         "sum_to",
         &pin,
     ));
+    Ok(())
 }

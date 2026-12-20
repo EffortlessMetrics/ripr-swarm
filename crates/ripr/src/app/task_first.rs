@@ -1359,7 +1359,7 @@ pub(crate) fn resolve_repair_start_with_progress(
         && classified
             .iter()
             .filter(|entry| !off_change(entry))
-            .all(|entry| loop_header_range_bound_probe(entry))
+            .all(loop_header_range_bound_probe)
         && classified.iter().any(|entry| !off_change(entry));
     let mut change = if all_changed_checked {
         NoEligibleChange::AlreadyChecked

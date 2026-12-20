@@ -228,7 +228,7 @@ fn producer_declines_when_range_and_body_change_together() -> Result<(), String>
     let lib = "pub fn sum_to(n: u32) -> u32 {
     let mut acc = 0;
     for i in 1..n {
-        acc += i;
+        acc += 0;
     }
     acc
 }
@@ -237,7 +237,7 @@ fn producer_declines_when_range_and_body_change_together() -> Result<(), String>
 mod tests {
     use super::*;
     #[test]
-    fn pinned() { assert_eq!(sum_to(5), 15); }
+    fn pinned() { assert_eq!(sum_to(5), 0); }
 }
 ";
     let diff = "diff --git a/src/lib.rs b/src/lib.rs
