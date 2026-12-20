@@ -118,6 +118,29 @@ fn refuses_a_defaulted_renamed_or_reused_prop() {
         None,
         "`children` comes from the element body, not an attribute"
     );
+    // #18821: React keeps `key` (and `ref` before React 19) out of props, so
+    // `<Owner key="x" />` must not make a `{key ? ...}` ternary readable.
+    for (reserved, line_new, line_old) in [
+        (
+            "key",
+            "  <span>{key ? 'a' : 'b'}</span>",
+            "  <span>{key ? 'wait' : 'b'}</span>",
+        ),
+        (
+            "ref",
+            "  <span>{ref ? 'a' : 'b'}</span>",
+            "  <span>{ref ? 'wait' : 'b'}</span>",
+        ),
+    ] {
+        let owner = format!(
+            "export const Owner = ({{ {reserved} }}: {{ {reserved}?: string }}) => (\n{line_new}\n);"
+        );
+        assert_eq!(
+            arm(&owner, line_new, line_old),
+            None,
+            "`{reserved}` is kept by React, not passed as a destructured prop"
+        );
+    }
     let renamed = BTN.replace("({ loading }", "({ busy: loading }");
     assert_eq!(arm(&renamed, NEW, OLD), None, "a rename is not read");
     let whole_default = BTN.replace(
@@ -144,6 +167,20 @@ fn refuses_a_defaulted_renamed_or_reused_prop() {
         "({ loading }: P, ref: R)",
     );
     assert_eq!(arm(&two_params, NEW, OLD), None);
+}
+
+#[test]
+fn reserved_jsx_attributes_do_not_feed_an_unrelated_destructured_prop() {
+    assert_eq!(
+        values("() => render(<Btn loading />)"),
+        Some(vec![Lit::Bool(true)]),
+        "ordinary literal props still read"
+    );
+    assert_eq!(
+        values("() => render(<Btn key=\"x\" />)"),
+        Some(vec![Lit::Undef]),
+        "a `key` attribute does not populate another destructured prop"
+    );
 }
 
 #[test]

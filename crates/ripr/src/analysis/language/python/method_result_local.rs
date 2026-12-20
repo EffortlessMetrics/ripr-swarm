@@ -364,7 +364,10 @@ fn plain_store(line: &str, base: &str) -> Option<String> {
             .take_while(|ch| is_python_identifier_char(*ch))
             .map(char::len_utf8)
             .sum::<usize>();
-        (name[..len].to_string(), after + 1 + len)
+        if len == 0 {
+            return None;
+        }
+        (attribute_selector(&name[..len]), after + 1 + len)
     };
     let value = blank[value_at..].trim_start().strip_prefix('=')?;
     // The whole value must sit on this line: a value that continues (an open
@@ -820,7 +823,10 @@ fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
                     && is_plain_name(blank[..index].trim())
                     && is_store(&rest[name_len..])
                 {
-                    push(rest[..name_len].to_string(), &code[index + 1 + name_len..]);
+                    push(
+                        attribute_selector(&rest[..name_len]),
+                        &code[index + 1 + name_len..],
+                    );
                 }
             }
             // `{"K": v}`
@@ -832,7 +838,7 @@ fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
                         .next_back()
                         .filter(|ch| *ch == '"' || *ch == '\'')
                     && let Some(open) = before[..before.len() - 1].rfind(quote)
-                    && let Some(key) = literal_key(&before[open..])
+                    && let Some(key) = literal_key(&before[string_prefix_start(before, open)..])
                 {
                     push(key, value_until(code, &blank, index + 1));
                 } else if top_level_key(&nesting)
@@ -862,10 +868,11 @@ fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
                     && enclosing_callee(&blank, index).is_some()
                     && before[..start].trim_end().ends_with(['(', ','])
                 {
-                    push(
-                        before[start..].to_string(),
-                        value_until(code, &blank, index + 1),
-                    );
+                    // A keyword builds a dict (`dict(kind=..)`) or an object
+                    // (`Resp(kind=..)`), read by key or by attribute (#18742).
+                    let value = value_until(code, &blank, index + 1);
+                    push(before[start..].to_string(), value);
+                    push(attribute_selector(&before[start..]), value);
                 }
             }
             _ => {}
@@ -874,8 +881,10 @@ fn scan_line(line: &str, open: &[Opener]) -> (Vec<(String, String)>, Nesting) {
     // `setattr(obj, "attr", value)`
     for (at, _) in blank.match_indices("setattr(") {
         let args = &code[at + "setattr(".len()..];
-        if let Some(name) = args.split(',').nth(1).and_then(literal_key) {
-            push(name, args);
+        if let Some(name) = args.split(',').nth(1).and_then(literal_key)
+            && !name.starts_with('#')
+        {
+            push(attribute_selector(&name), args);
         }
     }
     (selectors, nesting)
@@ -941,14 +950,54 @@ fn closing_bracket(blank: &str, open: usize) -> Option<usize> {
 /// A single quoted string (`"K"`, `'K'`) without quotes, or an integer
 /// literal marked `#` (`#0`), so `out[0]` and `out["0"]` stay distinct keys
 /// (#18730 review).
+///
+/// A string prefix counts too (#18742): `r"K"` and `u"K"` spell the key
+/// `"K"`, a bytes key `b"K"` is a different key (`#b:K`), and an f-string
+/// or any other prefix is no literal key.
 fn literal_key(text: &str) -> Option<String> {
     let text = text.trim();
     if is_integer_text(text) {
         return Some(format!("#{text}"));
     }
+    let prefix_len = text
+        .find(['"', '\''])
+        .filter(|at| *at <= 2 && text[..*at].chars().all(|ch| ch.is_ascii_alphabetic()))?;
+    let prefix = text[..prefix_len].to_ascii_lowercase();
+    let bytes = match prefix.as_str() {
+        "" | "r" | "u" => false,
+        "b" | "rb" | "br" => true,
+        _ => return None,
+    };
+    let text = &text[prefix_len..];
     let quote = text.chars().next().filter(|ch| *ch == '"' || *ch == '\'')?;
     let inner = text.strip_prefix(quote)?.strip_suffix(quote)?;
-    (!inner.contains(quote) && !inner.contains('\\')).then(|| string_selector(inner))
+    if inner.contains(quote) || inner.contains('\\') {
+        return None;
+    }
+    Some(if bytes {
+        format!("#b:{inner}")
+    } else {
+        string_selector(inner)
+    })
+}
+
+/// The byte where the string literal whose quote opens at `open` starts,
+/// prefix letters included (`b"k"`, `rb'k'`).
+fn string_prefix_start(text: &str, open: usize) -> usize {
+    let letters = text[..open]
+        .bytes()
+        .rev()
+        .take_while(u8::is_ascii_alphabetic)
+        .count();
+    open - letters
+}
+
+/// The selector for the attribute `name` (`out.name = ..`, `setattr(out,
+/// "name", ..)`, `r.name`). It starts with `.`, which a string key never
+/// does after [`string_selector`], so `out.code` and `out["code"]` stay
+/// distinct (#18742).
+fn attribute_selector(name: &str) -> String {
+    format!(".{name}")
 }
 
 /// The integer key a display spells right before a `:` (`{16: ..`,
@@ -979,9 +1028,10 @@ fn is_integer_text(text: &str) -> bool {
 
 /// The selector for a string key. Integer keys are `#<int>`, so a string key
 /// that starts with `#` gains one more `#`: `"#0"` is `##0` and never meets
-/// the integer key `0` (#18730 review).
+/// the integer key `0` (#18730 review). Attribute selectors start with `.`,
+/// so a string key that starts with `.` gains a `#` too (#18742).
 fn string_selector(key: &str) -> String {
-    if key.starts_with('#') {
+    if key.starts_with(['#', '.']) {
         format!("#{key}")
     } else {
         key.to_string()
@@ -1096,7 +1146,7 @@ fn member_step(text: &str, blank: &str, at: usize) -> (MemberStep, usize) {
         let called = after_dot[name_len..].trim_start().starts_with('(');
         if name_len > 0 && !called {
             return (
-                MemberStep::Member(after_dot[..name_len].to_string()),
+                MemberStep::Member(attribute_selector(&after_dot[..name_len])),
                 at + 1 + name_len,
             );
         }
