@@ -79,26 +79,23 @@ fn project(label: &str) -> Result<Scratch, String> {
     Ok(scratch)
 }
 
-fn check_with_cache_dir(
-    root: &Path,
-    extra: &[&str],
-    cache_dir: Option<&Path>,
-) -> Result<Output, String> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
-    command
+fn check(root: &Path, extra: &[&str]) -> Result<Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["check", "--base", "main", "--root"])
         .arg(root)
-        .args(extra);
-    if let Some(cache) = cache_dir {
-        command.env("RIPR_CACHE_DIR", cache);
-    }
-    command
+        .args(extra)
         .output()
         .map_err(|error| format!("spawn ripr check: {error}"))
 }
 
-fn check(root: &Path, extra: &[&str]) -> Result<Output, String> {
-    check_with_cache_dir(root, extra, None)
+fn check_with_cache_dir(root: &Path, extra: &[&str], cache_dir: &Path) -> Result<Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--base", "main", "--root"])
+        .arg(root)
+        .args(extra)
+        .env("RIPR_CACHE_DIR", cache_dir)
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))
 }
 
 const ENTRY: &str = "Add this line to .gitignore: /target/ripr/";
@@ -380,7 +377,7 @@ fn relocated_cache_base_is_probed_and_named() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let cache = scratch.0.join(".ripr-cache");
     let run = |scratch: &Scratch| -> Result<String, String> {
-        let out = check_with_cache_dir(&scratch.0, &[], Some(&cache))?;
+        let out = check_with_cache_dir(&scratch.0, &[], &cache)?;
         Ok(String::from_utf8_lossy(&out.stderr).into_owned())
     };
     let stderr = run(&scratch)?;
@@ -448,7 +445,7 @@ fn cargo_project_warns_on_relocated_cache_but_not_default_target() -> Result<(),
     git(&root, &["commit", "-q", "-am", "change"])?;
 
     let cache = root.join(".ripr-cache");
-    let out = check_with_cache_dir(&root, &[], Some(&cache))?;
+    let out = check_with_cache_dir(&root, &[], &cache)?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         (stderr.contains("Add these lines to .gitignore:")
