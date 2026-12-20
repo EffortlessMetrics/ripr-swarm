@@ -6,7 +6,8 @@ use std::path::Path;
 mod python_repair_card_inventory;
 use python_repair_card_inventory::PYTHON_REPAIR_CARD_INVENTORY;
 use python_repair_card_inventory::RepairCardAlignment::{
-    self, Direct, DirectThroughModule, FamilySelection, NoStrongOracle, Orthogonal,
+    self, ChangedSinkToken, Direct, DirectThroughModule, FamilySelection, NoStrongOracle,
+    Orthogonal,
 };
 
 fn corpus() -> String {
@@ -2104,6 +2105,17 @@ fn python_repair_card_corpus_pins_alignment_inventory() -> Result<(), String> {
                     *observed.entry((name.clone(), Orthogonal)).or_default() += 1;
                     if eligible {
                         return Err(format!("orthogonal fixture eligible: {name}"));
+                    }
+                }
+                // #19864: the strong oracle observes the changed sink token
+                // but no call places the boundary input; the ledger has no
+                // delegatable route for this pair (fail-closed).
+                (Some("changed_sink_token"), Some("strong_oracle_observes_changed_sink_token")) => {
+                    *observed
+                        .entry((name.clone(), ChangedSinkToken))
+                        .or_default() += 1;
+                    if eligible {
+                        return Err(format!("changed-sink-token fixture eligible: {name}"));
                     }
                 }
                 (Some("orthogonal"), Some("other_behavior_assertion_passed_over")) => {
