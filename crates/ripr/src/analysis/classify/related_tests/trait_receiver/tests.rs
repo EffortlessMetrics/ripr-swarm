@@ -1332,6 +1332,25 @@ fn a_blanket_impl_rival_does_not_leave_a_factory_credited() -> Result<(), String
     Ok(())
 }
 
+/// A shared-reference blanket factory is probed before a mutable-reference
+/// inherent factory, so its return is the type the test receiver actually has.
+#[test]
+fn a_blanket_shared_factory_beats_the_mutable_inherent_one() -> Result<(), String> {
+    let production = "pub struct Writer;\n\
+        impl std::io::Write for Writer {\n    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }\n    fn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }\n    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }\n}\n\
+        impl Writer {\n    pub fn new() -> Writer { Writer }\n    pub fn writer(&mut self) -> Writer { Writer }\n}\n\
+        pub struct Limit;\n\
+        impl std::io::Write for Limit {\n    fn write(&mut self, src: &[u8]) -> std::io::Result<usize> { let _ = src; Ok(0) }\n    fn write_all(&mut self, src: &[u8]) -> std::io::Result<()> { let _ = src; Ok(()) }\n    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }\n}\n\
+        pub trait Factory {\n    fn writer(&self) -> Limit;\n}\n\
+        impl<T> Factory for T {\n    fn writer(&self) -> Limit { Limit }\n}\n";
+    assert!(!direct(
+        production,
+        "impl std::io::Write for Writer::write_all",
+        "let mut w = Writer::new().writer(); w.write_all(b\"hi\");"
+    )?);
+    Ok(())
+}
+
 /// The final method owner's callback type is not evidence for the factory
 /// receiver. Here the callback really receives `Writer`; only the hidden
 /// macro-written factory on that type runs, so the indexed `BytesMut` factory

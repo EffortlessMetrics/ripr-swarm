@@ -9293,6 +9293,15 @@ fn indexed_function_node(function: &FunctionSummary, index: &RustIndex) -> Optio
         .max_by_key(|candidate| candidate.syntax().text_range().start())
 }
 
+fn factory_receiver_priority(mode: FactoryReceiverMode) -> Option<u8> {
+    match mode {
+        FactoryReceiverMode::Value => Some(0),
+        FactoryReceiverMode::Ref => Some(1),
+        FactoryReceiverMode::RefMut => Some(2),
+        FactoryReceiverMode::Typed => None,
+    }
+}
+
 /// How the factory method takes its receiver. Typed receivers (`self:
 /// Box<Self>` and kin) are outside this bounded method-resolution reading.
 fn indexed_factory_receiver_mode(
@@ -9577,16 +9586,20 @@ fn method_return_initializer_names_type(
         return false;
     }
     // A blanket impl's row names a type parameter, so it was never ranked
-    // against the receiver, yet its method applies to every type. A by-value
-    // factory is probed before any such rival that matters; an autoref one
-    // is not when the rival takes `self` by value or its receiver is
-    // unreadable. An empty blanket impl that relies on its trait's default
-    // writes no row and is not read here.
+    // against the receiver, yet its method applies to every type. Compare
+    // receiver-priority steps: a blanket row probed at the same or an
+    // earlier step than the selected autoref factory is the one Rust runs.
+    // An empty blanket impl that relies on its trait's default writes no row
+    // and is not read here.
     let selected_by_value = receiver_ranked
         .iter()
         .any(|(function, mode)| function.id == selected.id && *mode == FactoryReceiverMode::Value);
-    if !selected_by_value
-        && methods.iter().any(|(function, _)| {
+    if !selected_by_value {
+        let selected_priority = receiver_ranked
+            .iter()
+            .find(|(function, _)| function.id == selected.id)
+            .and_then(|(_, mode)| factory_receiver_priority(*mode));
+        let blanket_beats_selected = methods.iter().any(|(function, _)| {
             let unranked_everywhere = match &function.item.container {
                 FunctionContainer::TraitImpl {
                     trait_path,
@@ -9602,13 +9615,15 @@ fn method_return_initializer_names_type(
                 && !receiver_ranked
                     .iter()
                     .any(|(ranked, _)| ranked.id == function.id)
-                && !matches!(
-                    indexed_factory_receiver_mode(function, context.index),
-                    Some(FactoryReceiverMode::Ref | FactoryReceiverMode::RefMut)
-                )
-        })
-    {
-        return false;
+                && selected_priority.is_none_or(|selected| {
+                    indexed_factory_receiver_mode(function, context.index)
+                        .and_then(factory_receiver_priority)
+                        .is_none_or(|blanket| blanket <= selected)
+                })
+        });
+        if blanket_beats_selected {
+            return false;
+        }
     }
     let Some(returned) = declared_return_type(selected, context.index, impl_type) else {
         return false;
