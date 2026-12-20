@@ -379,7 +379,9 @@ descended. The dropped-registration disclosure no longer fires for these shapes.
 A `const` bound to an array or object literal carries the literal's shape:
 arrays element by element, objects property by property, constants as truthy or
 falsy, and everything else (a call, a name, a spread, a hole, a computed,
-repeated or `__proto__` key, an accessor) as unknown. A `for...of` over that
+repeated or `__proto__` key, an accessor, an object with an own `length`,
+`toString`, `toLocaleString` or `valueOf` key, since a `.length` read or a
+`join` would reach it) as unknown. A `for...of` over that
 name, over `Object.entries`/`keys`/`values` of it or over an inline literal, or
 a `.forEach` over that name or an inline literal, binds each name of its header
 pattern to the values it takes across the rows. Two readings follow, and both

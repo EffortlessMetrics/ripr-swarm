@@ -408,7 +408,19 @@ fn a_registration_before_the_exit_keeps_its_credit() -> Result<(), String> {
 /// Shapes whose loop never runs its callback or whose table is emptied
 /// before it: no registration is credited and the owner is not `exposed`
 /// (review of #19085).
-const NEVER_CREDITED: [(&str, &str); 3] = [
+const NEVER_CREDITED: [(&str, &str); 5] = [
+    // An object's own `length` is a value: the read hands out the case
+    // list, and emptying it through the new name leaves no row.
+    (
+        "object-own-length-read-then-emptied",
+        "const groups = { length: [['a', '/a']] };\nconst first = groups.length;\nfirst.pop();\nfor (const cases of Object.values(groups)) {\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\n",
+    ),
+    // `join` converts each element with its own `toString`, which can
+    // empty the entry through `this`.
+    (
+        "joined-row-conversion-empties-its-cases",
+        "const rows = [{ cases: [['a', '/a']], toString() { this.cases.pop(); return ''; } }];\nrows.join();\nfor (const { cases } of rows) {\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\n",
+    ),
     // A generator callback's body runs only when the generator is stepped;
     // `forEach` discards the generator object.
     (
@@ -538,7 +550,8 @@ fn table_value_reads_only_what_the_literal_fixes() {
             ("b c".to_string(), Falsy),
         ])
     );
-    // A spread, a hole, a computed or repeated key, a getter and `__proto__`
+    // A spread, a hole, a computed or repeated key, a getter, `__proto__`,
+    // an own `length` and an own conversion method
     // each leave the length or an entry unknown.
     for literal in [
         "[...more, 1]",
@@ -547,6 +560,9 @@ fn table_value_reads_only_what_the_literal_fixes() {
         "{ a: 1, a: 2 }",
         "{ get a() { return 1; } }",
         "{ __proto__: base }",
+        "{ length: [1] }",
+        "{ a: 1, toString() { return ''; } }",
+        "{ a: 1, valueOf: () => 1 }",
         "{ ...base }",
         "rows",
         "build()",

@@ -50,6 +50,11 @@ pub(crate) enum TableValue {
     Unknown,
 }
 
+/// Own keys of an object literal that the reads [`TableUses`] treats as
+/// harmless would reach: `.length`, and the conversions `join` and
+/// `toString` call on each element.
+const OWN_KEYS_READS_REACH: [&str; 4] = ["length", "toString", "toLocaleString", "valueOf"];
+
 /// The shape of `expression` when it is a literal.
 pub(crate) fn table_value(expression: &Expression<'_>) -> TableValue {
     let mut budget = MAX_TABLE_NODES;
@@ -96,8 +101,14 @@ fn value_of(expression: &Expression<'_>, budget: &mut usize) -> TableValue {
                     _ => return TableValue::Unknown,
                 };
                 // A repeated key is one entry at runtime, and `__proto__`
-                // sets the prototype instead of adding one.
-                if key == "__proto__" || entries.iter().any(|(seen, _)| *seen == key) {
+                // sets the prototype instead of adding one. An own `length`
+                // makes `x.length` hand out a value instead of a count, and
+                // an own conversion method runs when an enclosing array is
+                // joined, with the entry as `this` (review of #19085).
+                if key == "__proto__"
+                    || OWN_KEYS_READS_REACH.contains(&key.as_str())
+                    || entries.iter().any(|(seen, _)| *seen == key)
+                {
                     return TableValue::Unknown;
                 }
                 entries.push((key, value_of(&property.value, budget)));
