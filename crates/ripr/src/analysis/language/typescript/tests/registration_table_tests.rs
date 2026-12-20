@@ -408,7 +408,12 @@ fn a_registration_before_the_exit_keeps_its_credit() -> Result<(), String> {
 /// Shapes whose loop never runs its callback or whose table is emptied
 /// before it: no registration is credited and the owner is not `exposed`
 /// (review of #19085).
-const NEVER_CREDITED: [(&str, &str); 8] = [
+const NEVER_CREDITED: [(&str, &str); 9] = [
+    // A computed key can read the same property as a plain one.
+    (
+        "pattern-computed-key-reads-the-same-property",
+        "const rows = [{ cases: [['a', '/a']] }];\nfor (const { cases, ['cases']: other } of rows) {\n  other.pop();\n  for (const [a, b] of cases) {\n    REGISTRATION\n  }\n}\n",
+    ),
     // A callback's third parameter, or a rest, is the array itself: an
     // inline literal emptied through it has no name to follow.
     (

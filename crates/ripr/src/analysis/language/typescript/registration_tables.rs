@@ -197,9 +197,9 @@ const PROTOTYPE_NAMES: [&str; 8] = [
 ];
 
 /// Bind each name of a loop-header `pattern` to the values it takes over the
-/// iterations in `values`. A name with a default, a rest element, a
-/// computed key or a key the pattern reads twice is left unbound, which
-/// reads as unknown.
+/// iterations in `values`. A name with a default, a rest element or a key
+/// the pattern reads twice, and every name of an object pattern that holds
+/// a computed key, is left unbound, which reads as unknown.
 pub(crate) fn bind_pattern(
     pattern: &BindingPattern<'_>,
     values: &[TableValue],
@@ -235,6 +235,11 @@ pub(crate) fn bind_pattern(
                 PropertyKey::StringLiteral(literal) => Some(literal.value.to_string()),
                 _ => None,
             };
+            // A computed key can spell any of the pattern's other keys
+            // (`{ cases, [k]: other }`), so beside one no name is read.
+            if object.properties.iter().any(|property| property.computed) {
+                return;
+            }
             let keys: Vec<Option<String>> = object.properties.iter().map(key_of).collect();
             for (property, key) in object.properties.iter().zip(&keys) {
                 let Some(key) = key.as_deref() else {
