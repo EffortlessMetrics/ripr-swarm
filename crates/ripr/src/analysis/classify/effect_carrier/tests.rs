@@ -970,7 +970,7 @@ fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
          let plain = { let inner = [1, 2]; inner[0] }; \
          let (unsupported,) = (4,); let pending: u8; let empty = ;",
     ));
-    for name in ["both", "veto", "missing", "unsupported", "pending"] {
+    for name in ["both", "veto", "missing", "pending"] {
         assert!(body.single_let_initializer(name).is_none(), "{name}");
     }
     for (name, annotation, value) in [
@@ -978,6 +978,7 @@ fn initializer_lookup_preserves_unique_slices_and_conservative_refusals() {
         ("plain", "", "{ let inner = [1, 2]; inner[0] }"),
         ("inner", "", "[1, 2]"),
         ("empty", "", ""),
+        ("unsupported", "", "4"),
     ] {
         let actual = body.single_let_initializer(name);
         let ann = tokenize(annotation);
@@ -1763,6 +1764,112 @@ mod tests {
         let test = the_test(&index);
         assert!(open.admits(test, &projection(HISTORY)));
         assert!(!open.admits(test, &projection("assert_eq!(s.is_low(), true);")));
+    }
+
+    #[test]
+    fn projection_only_fail_open_binding_shapes_refuse_unrelated_history() {
+        const HELPER: &str = "pub fn history_of(s: &Store) -> Vec<Event> { s.history().to_vec() }";
+        const UTIL: &str = "pub mod util { use super::Store; pub fn elsewhere(_: &mut Store) {} }";
+        let call = "util::elsewhere(self);";
+        let refuses = |extra: &str, test_src: &str, assertion: &str| {
+            let lib = source(call, extra);
+            let index = index(&[(LIB, lib.as_str()), ("tests/t.rs", test_src)]);
+            let (_, open) = carriers(&index, call);
+            open.is_some_and(|carrier| {
+                carrier.unbounded && !carrier.admits(the_test(&index), &projection(assertion))
+            })
+        };
+        const BASE: &str = r#"#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t() {
+        let mut s = Store::default();
+        s.receive(3);
+        ASSERT
+    }
+}
+"#;
+        let helper_test = BASE.replace(
+            "ASSERT",
+            "assert_eq!(history_of(&s), vec![Event::Received { qty: 3 }]);",
+        );
+        assert!(
+            refuses(
+                &format!("{HELPER}\n{UTIL}"),
+                helper_test.as_str(),
+                "assert_eq!(history_of(&s), vec![Event::Received { qty: 3 }]);",
+            ),
+            "free helper result"
+        );
+        let shadow_test = BASE.replace(
+            "ASSERT",
+            "let h = s.stock; let h = s.history().to_vec(); assert_eq!(h, vec![Event::Received { qty: 3 }]);",
+        );
+        assert!(
+            refuses(
+                UTIL,
+                shadow_test.as_str(),
+                "assert_eq!(h, vec![Event::Received { qty: 3 }]);",
+            ),
+            "shadowed let binding"
+        );
+        let tuple_test = BASE.replace(
+            "ASSERT",
+            "let (h, _n) = (s.history().to_vec(), 1); assert_eq!(h, vec![Event::Received { qty: 3 }]);",
+        );
+        assert!(
+            refuses(
+                UTIL,
+                tuple_test.as_str(),
+                "assert_eq!(h, vec![Event::Received { qty: 3 }]);",
+            ),
+            "tuple-pattern let binding"
+        );
+    }
+
+    #[test]
+    fn projection_only_written_field_observations_still_admit() {
+        let call = "refresh_store(&mut *self);";
+        let extra = "pub fn low_of(s: &Store) -> bool { s.is_low() }";
+        let admit = |test_src: &str, assertion: &str| {
+            let lib = source(call, extra);
+            let index = index(&[(LIB, lib.as_str()), ("tests/t.rs", test_src)]);
+            let (strict, _) = carriers(&index, call);
+            strict.is_some_and(|carrier| carrier.admits(the_test(&index), &projection(assertion)))
+        };
+        assert!(admit(TEST, "assert_eq!(low_of(&s), true);"));
+        const SHADOW_TEST: &str = r#"#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t() {
+        let mut s = Store::default();
+        s.receive(3);
+        let h = s.stock;
+        let h = s.is_low();
+        assert_eq!(h, true);
+    }
+}
+"#;
+        assert!(admit(SHADOW_TEST, "assert_eq!(h, true);"));
+        const TUPLE_TEST: &str = r#"#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn t() {
+        let mut s = Store::default();
+        s.receive(3);
+        let (h, _n) = (s.is_low(), 1);
+        assert_eq!(h, true);
+    }
+}
+"#;
+        assert!(admit(TUPLE_TEST, "assert_eq!(h, true);"));
+        assert!(admit(
+            TEST,
+            "assert_eq!(s, Store { stock: 3, low: true, log: vec![Event::Received { qty: 3 }] });"
+        ));
     }
 
     #[test]

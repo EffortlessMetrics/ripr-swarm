@@ -1,18 +1,26 @@
-use super::{Tok, ident, punct};
+use super::{Tok, ident, matching_close, punct};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 /// Tokens and binding lookups share the carrier's existing per-test cache entry.
 pub(super) struct TestBody {
+    pub(super) source: Box<str>,
     pub(super) tokens: Box<[Tok]>,
+    token_starts: Box<[usize]>,
     declarations: OnceLock<BTreeMap<String, Declarations>>,
     pub(super) handoff_observers: OnceLock<BTreeMap<usize, BTreeSet<String>>>,
 }
 
 #[derive(Default)]
 struct Declarations {
-    names_at: Vec<usize>,
+    sites: Vec<BindingSite>,
     initializer: OnceLock<Option<Initializer>>,
+}
+
+struct BindingSite {
+    name_at: usize,
+    pattern_start: usize,
+    depth: usize,
 }
 
 struct Initializer {
@@ -22,28 +30,106 @@ struct Initializer {
 }
 
 impl TestBody {
-    pub(super) fn new(tokens: Vec<Tok>) -> Self {
+    pub(super) fn from_source(source: &str) -> Self {
+        let (tokens, token_starts) = tokenize_with_starts(source);
         Self {
+            source: source.into(),
             tokens: tokens.into_boxed_slice(),
+            token_starts: token_starts.into_boxed_slice(),
             declarations: OnceLock::new(),
             handoff_observers: OnceLock::new(),
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn new(tokens: Vec<Tok>) -> Self {
+        let token_starts: Vec<usize> = (0..tokens.len()).collect();
+        Self {
+            source: Box::<str>::default(),
+            tokens: tokens.into_boxed_slice(),
+            token_starts: token_starts.into_boxed_slice(),
+            declarations: OnceLock::new(),
+            handoff_observers: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn byte_offset_for_line(&self, file_start_line: usize, line: usize) -> usize {
+        if self.source.is_empty() {
+            return usize::MAX;
+        }
+        let rel = line.saturating_sub(file_start_line);
+        self.source.lines().take(rel).map(|row| row.len() + 1).sum()
+    }
+
+    fn token_index_at_byte(&self, byte: usize) -> usize {
+        if self.token_starts.is_empty() {
+            return 0;
+        }
+        self.token_starts
+            .iter()
+            .position(|&start| start >= byte)
+            .unwrap_or(self.tokens.len())
+    }
+
     pub(super) fn single_let_initializer(&self, name: &str) -> Option<(&[Tok], &[Tok])> {
+        self.single_let_initializer_at(name, None)
+    }
+
+    pub(super) fn single_let_initializer_at(
+        &self,
+        name: &str,
+        visibility_byte: Option<usize>,
+    ) -> Option<(&[Tok], &[Tok])> {
+        let vis_token = visibility_byte
+            .map(|byte| self.token_index_at_byte(byte))
+            .unwrap_or(usize::MAX);
         let declarations = self
             .declarations
             .get_or_init(|| index_declarations(&self.tokens));
         let binding = declarations.get(name)?;
         let init = binding
             .initializer
-            .get_or_init(|| binding.resolve(&self.tokens))
+            .get_or_init(|| binding.resolve(&self.tokens, vis_token, visibility_byte.is_some()))
             .as_ref()?;
         Some((
             &self.tokens[init.annotation_start..init.equals],
             &self.tokens[init.equals + 1..init.end],
         ))
     }
+}
+
+fn tokenize_with_starts(source: &str) -> (Vec<Tok>, Vec<usize>) {
+    let mut tokens = Vec::new();
+    let mut starts = Vec::new();
+    let mut current = String::new();
+    let mut current_start = 0usize;
+    let mut index = 0usize;
+    let bytes = source.as_bytes();
+    while index < bytes.len() {
+        let ch = bytes[index] as char;
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            if current.is_empty() {
+                current_start = index;
+            }
+            current.push(ch);
+            index += 1;
+            continue;
+        }
+        if !current.is_empty() {
+            starts.push(current_start);
+            tokens.push(Tok::Ident(std::mem::take(&mut current)));
+        }
+        if !ch.is_whitespace() {
+            starts.push(index);
+            tokens.push(Tok::Punct(ch));
+        }
+        index += 1;
+    }
+    if !current.is_empty() {
+        starts.push(current_start);
+        tokens.push(Tok::Ident(current));
+    }
+    (tokens, starts)
 }
 
 /// Collect only declaration heads. Nested blocks also count for shadowing, and
@@ -56,32 +142,65 @@ fn index_declarations(body: &[Tok]) -> BTreeMap<String, Declarations> {
         if !matches!(token, Tok::Ident(word) if word == "let") {
             continue;
         }
+        let depth = brace_depth_before(body, index);
         let mut at = index + 1;
         if ident(body, at) == Some("mut") {
             at += 1;
+        }
+        if punct(body, at, '(') {
+            let Some(close) = matching_close(body, at) else {
+                continue;
+            };
+            let pattern_start = at;
+            let mut cursor = at + 1;
+            while cursor < close {
+                if let Some(name) = ident(body, cursor) {
+                    declarations
+                        .entry(name.to_owned())
+                        .or_default()
+                        .sites
+                        .push(BindingSite {
+                            name_at: cursor,
+                            pattern_start,
+                            depth,
+                        });
+                }
+                cursor += 1;
+            }
+            continue;
         }
         if let Some(name) = ident(body, at) {
             declarations
                 .entry(name.to_owned())
                 .or_default()
-                .names_at
-                .push(at);
+                .sites
+                .push(BindingSite {
+                    name_at: at,
+                    pattern_start: at,
+                    depth,
+                });
         }
     }
     declarations
 }
 
 impl Declarations {
-    fn resolve(&self, body: &[Tok]) -> Option<Initializer> {
+    fn resolve(&self, body: &[Tok], vis_token: usize, scoped: bool) -> Option<Initializer> {
         let mut found = None;
-        for &at in &self.names_at {
-            // Later writes to a mutable binding are not tracked, even if the
-            // declaration itself has no initializer.
-            if ident(body, at - 1) == Some("mut") {
+        for site in &self.sites {
+            if ident(body, site.name_at.saturating_sub(1)) == Some("mut")
+                && initializer_after(body, site.pattern_start).is_none()
+            {
+                if scoped {
+                    continue;
+                }
                 return None;
             }
-            if let Some(initializer) = initializer_after(body, at) {
-                if found.is_some() {
+            if scoped && !binding_in_scope(body, site, vis_token) {
+                continue;
+            }
+            if let Some(initializer) = initializer_after(body, site.pattern_start) {
+                if !scoped && found.is_some() {
                     return None;
                 }
                 found = Some(initializer);
@@ -91,9 +210,49 @@ impl Declarations {
     }
 }
 
-fn initializer_after(body: &[Tok], name_at: usize) -> Option<Initializer> {
-    let annotation_start = name_at + 1;
-    let mut cursor = annotation_start;
+fn brace_depth_before(body: &[Tok], index: usize) -> usize {
+    let mut depth = 0usize;
+    for token in body.iter().take(index) {
+        match token {
+            Tok::Punct('{') => depth += 1,
+            Tok::Punct('}') => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    depth
+}
+
+fn binding_in_scope(body: &[Tok], site: &BindingSite, vis_token: usize) -> bool {
+    if site.pattern_start >= vis_token {
+        return false;
+    }
+    let let_depth = site.depth;
+    let mut depth = let_depth;
+    for token in body.iter().take(vis_token).skip(site.pattern_start) {
+        match token {
+            Tok::Punct('{') => depth += 1,
+            Tok::Punct('}') => {
+                depth -= 1;
+                if depth < let_depth {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+fn initializer_after(body: &[Tok], pattern_start: usize) -> Option<Initializer> {
+    let pattern_end = if punct(body, pattern_start, '(') {
+        matching_close(body, pattern_start)? + 1
+    } else if ident(body, pattern_start).is_some() {
+        pattern_start + 1
+    } else {
+        return None;
+    };
+    let annotation_start = pattern_end;
+    let mut cursor = pattern_end;
     let mut depth = 0isize;
     while let Some(token) = body.get(cursor) {
         match token {
