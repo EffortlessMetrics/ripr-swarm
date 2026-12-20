@@ -126,9 +126,8 @@ pub(in crate::analysis) use binding_return_flow::{
 };
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, assertion_is_discriminating, every_owner_call_casts_an_argument,
-    has_same_test_boundary_oracle_pairing, helper_argument_is_boundary_call,
-    observed_owner_call_rows_on_line, same_test_pairing_missing_summary,
-    test_helper_call_arguments, threshold_move_oracle_pairs, unpaired_return_gate,
+    has_same_test_boundary_oracle_pairing, observed_owner_call_rows_on_line,
+    same_test_pairing_missing_summary, threshold_move_oracle_pairs, unpaired_return_gate,
     wrapper_return_boundary_pinned,
 };
 pub(in crate::analysis) use builder_override::{

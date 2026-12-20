@@ -4238,13 +4238,14 @@ assertions. This repair shares the existing callback without that larger migrati
     `a > 10`, `assert_eq!(over2(10, 10), false)` stays below `exposed`
     because `b > 10` is false. Unrelated items in a nested block (`const K`
     in a `for` body, `use std::collections::HashMap;`, `use super::over;`),
-    `10u8 as u32` arguments, a helper whose only exit is on an error branch
+    a helper whose only exit is on an error branch
     or follows a statement that can leave it (`if x > 5 { return; }`,
     `Err::<(), u32>(x)?;`, a `break` out of its loop), a helper with a path
     that does not exit, and a local variable named like an exiting helper do
     not withhold
     `exposed`, while a helper in the parent module reached by `use super::*`
-    that exits at its top level does.
+    that exits at its top level does. A `10u8 as u32` argument is read as
+    `10`, but since #16114 it pairs with no assertion and stays below `exposed`.
     Residual limits, tracked in #19595, are missed refusals unless noted:
     after an early exit the return-value family still credits the boundary
     literal of a pin that never runs; a `?` on a bound always-`Err` value, a

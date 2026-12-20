@@ -698,10 +698,12 @@ fn controls() -> Vec<Case> {
             "",
             "        assert_eq!(over2(10, 5), true);\n        assert_eq!(over2(9, 5), false);",
         ),
+        // The cast is read as `10`, but neither family pairs a cast input
+        // with its assertion since #16114, so nothing reads `exposed`.
         control(
             "resolvable literal cast",
             &OVER,
-            RETURN_VALUE,
+            &[],
             "",
             "        assert_eq!(over(10u8 as u32), true);\n        assert_eq!(over(9u8 as u32), false);",
         ),
