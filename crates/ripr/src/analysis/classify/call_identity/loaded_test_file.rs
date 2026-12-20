@@ -131,12 +131,18 @@ fn parent_edge(index: &RustIndex, file: &Path) -> ParentEdge {
     {
         return ParentEdge::Doubt;
     }
-    match module_edges {
+    let module_edges_only: Vec<_> = module_edges
+        .iter()
+        .filter(|edge| edge.kind == SourceRoleProvenanceEdgeKind::Module)
+        .collect();
+    match module_edges_only.as_slice() {
         [] if facts.role_provenance.edges.is_empty() => ParentEdge::Root,
-        [edge] if edge.kind == SourceRoleProvenanceEdgeKind::Module => {
-            ParentEdge::Loaded(edge.parent.clone())
-        }
-        _ => ParentEdge::Doubt,
+        [edge] if !edge.block_level => ParentEdge::Loaded(edge.parent.clone()),
+        edges => edges
+            .iter()
+            .find(|edge| !edge.block_level)
+            .map(|edge| ParentEdge::Loaded(edge.parent.clone()))
+            .unwrap_or(ParentEdge::Doubt),
     }
 }
 
@@ -200,6 +206,20 @@ fn parent_loads_unconditionally(index: &RustIndex, parent: &Path, child: &Path) 
             .any(|candidate| super::super::related_tests::normalize_path(candidate) == child_text)
         })
     };
+    let loaders: Vec<_> = parent_facts
+        .module_declarations
+        .iter()
+        .filter(|declaration| {
+            matches!(&declaration.path_target, ModulePathTarget::Literal(literal) if {
+                crate::analysis::facts::resolve_relative_module_path(directory, literal)
+                    .is_some_and(|target| {
+                        super::super::related_tests::normalize_path(&target) == child_text
+                    })
+            })
+        })
+        .collect();
+    let block_only_path =
+        !loaders.is_empty() && loaders.iter().all(|declaration| declaration.block_level);
     let named = loads
         .loads
         .iter()
@@ -219,7 +239,7 @@ fn parent_loads_unconditionally(index: &RustIndex, parent: &Path, child: &Path) 
             }
         })
         .count();
-    named == 1
+    named == 1 && !block_only_path
 }
 
 /// The file is a real file (no symbolic link on its path) and its own inner

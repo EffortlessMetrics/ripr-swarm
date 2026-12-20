@@ -28,6 +28,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::module_tree::enclosing_inline_modules;
+
 use super::super::extract::ShadowAuthority;
 use super::super::extract::arrow_row_oracles_for_fn;
 use super::super::extract::extract_pattern_words;
@@ -1133,9 +1135,12 @@ fn summarize_file_with_collectors(
 /// role is granted from them):
 /// - inline `mod name { ... }` bodies — their members are classified by the
 ///   same-file cfg-test membership walk;
-/// - out-of-line declarations nested inside an inline module — cross-file
-///   resolution through inline nesting has no producer yet;
-/// - block modules (`fn f() { mod inner; }`) — not top-level items.
+/// - default `mod name;` inside an inline module stays on the inline walk;
+/// - literal `#[path] mod` inside an inline module is recorded with
+///   `block_level: false` (#19920 / #19210);
+/// - block modules (`fn f() { #[path = "..."] mod inner; }`) — recorded with
+///   [`ModuleDeclarationFact::block_level`] so downstream loaders refuse
+///   libtest credit (#19920).
 ///
 /// The lexical fallback producer emits no module declarations at all: without
 /// a parse, the facts layer cannot see declarations, and guessing from line
@@ -1145,7 +1150,7 @@ fn module_declaration_facts(
     line_index: &LineIndex,
 ) -> Vec<ModuleDeclarationFact> {
     let mut declarations = Vec::new();
-    for module in source.syntax().children().filter_map(ast::Module::cast) {
+    for module in source.syntax().descendants().filter_map(ast::Module::cast) {
         // Out-of-line only: `mod name;` carries no item list.
         if module.item_list().is_some() {
             continue;
@@ -1161,16 +1166,50 @@ fn module_declaration_facts(
             .attrs()
             .map(|attr| attr.syntax().text().to_string())
             .collect::<Vec<_>>();
+        let path_target = path_target_from_attributes(&attributes);
+        let block_level = match enclosing_inline_modules(&module) {
+            None => {
+                if !matches!(path_target, ModulePathTarget::Literal(_)) {
+                    continue;
+                }
+                true
+            }
+            Some(inline) if !inline.is_empty() => {
+                if !matches!(path_target, ModulePathTarget::Literal(_)) {
+                    continue;
+                }
+                false
+            }
+            Some(_) => false,
+        };
         declarations.push(ModuleDeclarationFact {
-            name: name.text().to_string(),
+            name: name.text().trim_start_matches("r#").to_string(),
             line,
-            path_target: path_target_from_attributes(&attributes),
+            path_target,
             requires_test: cfg_predicates::attributes_require_test(
                 attributes.iter().map(String::as_str),
             ),
             cfg_guard: simple_cfg_guard(&attributes),
+            block_level,
         });
     }
+    let item_level_path_targets = declarations
+        .iter()
+        .filter(|declaration| !declaration.block_level)
+        .filter_map(|declaration| match &declaration.path_target {
+            ModulePathTarget::Literal(literal) => Some(literal.clone()),
+            ModulePathTarget::Default | ModulePathTarget::Unknown => None,
+        })
+        .collect::<std::collections::BTreeSet<_>>();
+    declarations.retain(|declaration| {
+        if !declaration.block_level {
+            return true;
+        }
+        match &declaration.path_target {
+            ModulePathTarget::Literal(literal) => !item_level_path_targets.contains(literal),
+            ModulePathTarget::Default | ModulePathTarget::Unknown => true,
+        }
+    });
     declarations.sort_by(|left, right| left.line.cmp(&right.line).then(left.name.cmp(&right.name)));
     declarations.dedup();
     declarations

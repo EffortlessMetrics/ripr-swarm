@@ -67,6 +67,8 @@ struct ModuleEdge {
     /// The declaration's only cfg guard is exactly `#[cfg(kani)]` (#13736):
     /// the child exists only in a Kani verification build.
     cfg_kani: bool,
+    /// The parent declared the child outside the item tree (#19920).
+    block_level: bool,
 }
 
 /// The effective test requirement of a file's composition context.
@@ -1234,7 +1236,7 @@ fn resolved_module_edges(
     workspace_root: &Path,
     execution_parents: &mut BTreeMap<PathBuf, Vec<SourceRoleProvenanceEdge>>,
 ) -> BTreeMap<PathBuf, Result<ModuleEdge, &'static str>> {
-    let mut candidates: BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool)>> =
+    let mut candidates: BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool, bool)>> =
         BTreeMap::new();
     let mut ambiguous: BTreeSet<PathBuf> = BTreeSet::new();
     // (declaring file, `mod` line, declaration text) -> simple cfg guard, for
@@ -1306,6 +1308,7 @@ fn resolved_module_edges(
                         declaration.line,
                         text,
                         declaration.requires_test,
+                        declaration.block_level,
                     ));
                 }
             }
@@ -1323,6 +1326,7 @@ fn resolved_module_edges(
         if ambiguous.contains(child)
             || (owners.len() > 1
                 && !is_shared_integration_test_module(child, owners, &candidates)
+                && !is_dual_block_and_item_level_path_load(child, owners)
                 && !are_distinct_target_crate_roots(
                     index,
                     owners,
@@ -1354,16 +1358,17 @@ fn resolved_module_edges(
             child.clone(),
             owners
                 .iter()
-                .map(
-                    |(parent, line, declaration, requires_test)| SourceRoleProvenanceEdge {
+                .map(|(parent, line, declaration, requires_test, block_level)| {
+                    SourceRoleProvenanceEdge {
                         kind: SourceRoleProvenanceEdgeKind::Module,
                         parent: parent.clone(),
                         child: child.clone(),
                         declaration: declaration.clone(),
                         line: *line,
                         requires_test: *requires_test,
-                    },
-                )
+                        block_level: *block_level,
+                    }
+                })
                 .collect(),
         );
         // Only the exact positive `#[cfg(kani)]` guard: `not(kani)`,
@@ -1371,11 +1376,16 @@ fn resolved_module_edges(
         // or a negated one, and keep the child in production. Every admitted
         // owner must carry it: exclusive `cfg(kani)` / `cfg(not(kani))`
         // alternatives compile the child in ordinary builds too.
-        let cfg_kani = owners.iter().all(|(parent, line, declaration, _)| {
+        let cfg_kani = owners.iter().all(|(parent, line, declaration, _, _)| {
             guard_of(&guards, parent, *line, declaration)
                 .is_some_and(|(predicate, negated)| predicate == "kani" && !negated)
         });
-        if let Some((parent, line, declaration, requires_test)) = owners.into_iter().next() {
+        let chosen_owner = owners
+            .iter()
+            .find(|(_, _, _, _, block_level)| !*block_level)
+            .or_else(|| owners.iter().next());
+        if let Some((parent, line, declaration, requires_test, block_level)) = chosen_owner.cloned()
+        {
             edges.insert(
                 child,
                 Ok(ModuleEdge {
@@ -1384,6 +1394,7 @@ fn resolved_module_edges(
                     line,
                     requires_test,
                     cfg_kani,
+                    block_level,
                 }),
             );
         }
@@ -1421,14 +1432,14 @@ fn guard_of<'a>(
 /// `rust-lang/log` `src/kv/mod.rs` `mod source;` shape). Any other shape,
 /// including non-complementary or compound cfgs, stays ambiguous.
 fn are_exclusive_cfg_alternatives(
-    owners: &BTreeSet<(PathBuf, usize, String, bool)>,
+    owners: &BTreeSet<(PathBuf, usize, String, bool, bool)>,
     guards: &GuardMap,
 ) -> bool {
     let mut iter = owners.iter();
     let (Some(first), Some(second), None) = (iter.next(), iter.next(), iter.next()) else {
         return false;
     };
-    if first.0 != second.0 || first.2 != second.2 || first.3 != second.3 {
+    if first.0 != second.0 || first.2 != second.2 || first.3 != second.3 || first.4 != second.4 {
         return false;
     }
     match (
@@ -1451,22 +1462,44 @@ fn are_exclusive_cfg_alternatives(
 /// child's `tests/` directory, no owner is itself a module child, and every
 /// declaration agrees on name and test requirement. Anything else stays
 /// ambiguous and fails closed.
+/// One integration-test file loads the same helper through a block-level and
+/// an item-level literal `#[path] mod` (#19920 dual-load control).
+fn is_dual_block_and_item_level_path_load(
+    child: &Path,
+    owners: &BTreeSet<(PathBuf, usize, String, bool, bool)>,
+) -> bool {
+    child
+        .components()
+        .any(|part| matches!(part, std::path::Component::Normal(name) if name == "tests"))
+        && {
+            let parents: BTreeSet<_> = owners.iter().map(|(parent, _, _, _, _)| parent).collect();
+            parents.len() == 1
+        }
+        && {
+            let block_levels: BTreeSet<_> = owners
+                .iter()
+                .map(|(_, _, _, _, block_level)| *block_level)
+                .collect();
+            block_levels.len() == 2 && block_levels.contains(&false) && block_levels.contains(&true)
+        }
+}
+
 fn is_shared_integration_test_module(
     child: &Path,
-    owners: &BTreeSet<(PathBuf, usize, String, bool)>,
-    candidates: &BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool)>>,
+    owners: &BTreeSet<(PathBuf, usize, String, bool, bool)>,
+    candidates: &BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool, bool)>>,
 ) -> bool {
     let Some(tests_dir) = integration_test_module_tests_dir(child) else {
         return false;
     };
     let mut declarations = owners
         .iter()
-        .map(|(_, _, declaration, requires_test)| (declaration, requires_test));
+        .map(|(_, _, declaration, requires_test, _)| (declaration, requires_test));
     let Some(first) = declarations.next() else {
         return false;
     };
     declarations.all(|other| other == first)
-        && owners.iter().all(|(parent, _, _, _)| {
+        && owners.iter().all(|(parent, _, _, _, _)| {
             parent.parent() == Some(tests_dir)
                 && parent.extension().and_then(|ext| ext.to_str()) == Some("rs")
                 && !candidates.contains_key(parent)
@@ -1486,8 +1519,8 @@ fn is_shared_integration_test_module(
 /// ambiguous and fail closed.
 fn are_distinct_target_crate_roots(
     index: &RustIndex,
-    owners: &BTreeSet<(PathBuf, usize, String, bool)>,
-    candidates: &BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool)>>,
+    owners: &BTreeSet<(PathBuf, usize, String, bool, bool)>,
+    candidates: &BTreeMap<PathBuf, BTreeSet<(PathBuf, usize, String, bool, bool)>>,
     ambiguous: &BTreeSet<PathBuf>,
     crate_roots: &mut CrateRoots,
     workspace_root: &Path,
@@ -1500,18 +1533,18 @@ fn are_distinct_target_crate_roots(
     }
     let mut declarations = owners
         .iter()
-        .map(|(_, _, declaration, requires_test)| (declaration, requires_test));
+        .map(|(_, _, declaration, requires_test, _)| (declaration, requires_test));
     let Some(first) = declarations.next() else {
         return false;
     };
     let distinct_files = owners
         .iter()
-        .map(|(parent, _, _, _)| parent)
+        .map(|(parent, _, _, _, _)| parent)
         .collect::<BTreeSet<_>>()
         .len();
     declarations.all(|other| other == first)
         && distinct_files == owners.len()
-        && owners.iter().all(|(parent, _, _, _)| {
+        && owners.iter().all(|(parent, _, _, _, _)| {
             !candidates.contains_key(parent)
                 && !ambiguous.contains(parent)
                 && !index.include_parents.contains_key(parent)
@@ -1962,6 +1995,7 @@ impl ContextResolver<'_> {
                     declaration: edge.declaration,
                     line: edge.line,
                     requires_test: edge.requires_test,
+                    block_level: edge.block_level,
                 });
                 if provenance.earliest_unresolved_reason.is_none() {
                     provenance.earliest_unresolved_reason = context.unresolved_reason();
@@ -1992,6 +2026,7 @@ impl ContextResolver<'_> {
                     // parent/child pair.
                     line: 0,
                     requires_test,
+                    block_level: false,
                 });
                 // The gate resolves the verdict, but an unresolved edge in
                 // the ancestry still happened: keep naming it.
@@ -2030,6 +2065,7 @@ impl ContextResolver<'_> {
                     declaration: "include!".to_string(),
                     line: 0,
                     requires_test: include_verdict.unwrap_or(false),
+                    block_level: false,
                 });
                 provenance.edges.append(&mut edges);
                 match (module_verdict, include_verdict) {
@@ -2041,6 +2077,7 @@ impl ContextResolver<'_> {
                             declaration: edge.declaration,
                             line: edge.line,
                             requires_test: edge.requires_test,
+                            block_level: edge.block_level,
                         });
                         let context = if module_test {
                             Context::RequiresTest
