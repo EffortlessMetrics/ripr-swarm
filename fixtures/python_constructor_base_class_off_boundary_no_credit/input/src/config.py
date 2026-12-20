@@ -1,5 +1,5 @@
 class Base:
-    def describe(self):
+    def __repr__(self):
         return type(self).__name__
 
 
