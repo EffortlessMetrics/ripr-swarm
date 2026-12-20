@@ -11508,6 +11508,11 @@ fn classify_resolved_owner_once(
         owner.source_text.as_deref(),
         &owner.params,
         line_text,
+        Some(line),
+        owner
+            .source_text
+            .as_ref()
+            .map(|_| owner.source_start_line()),
     );
     // RIPR-SPEC-0247 rule 1 reads the owner body only when an effect seam
     // has a related mock payload to credit.

@@ -1110,8 +1110,10 @@ compared only when it is plain decimal digits (`0x10` is the message
 `16`), a following line that can only continue the expression belongs to
 the site, and an owner that rebinds a built-in error class name (a
 parameter or declaration named `Error`) is unread (amended 2026-12-13,
-#18868). An
-anchored regex credits only when ripr can match it as a plain literal
+#18868). The changed throw is left out of the owner's other sites by
+the changed file line when the owner source line is known; when several
+throws share that line, the owner is unread for this guard (amended
+2026-12-20, #19522). An anchored regex credits only when ripr can match it as a plain literal
 (no flags other than `u`, no metacharacters between the anchors other
 than escapes) whose text equals `String(err)` on exactly one side.
 `node:assert` tests the regex against `String(err)`: ripr knows it as
