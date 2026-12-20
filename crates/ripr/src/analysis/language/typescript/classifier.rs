@@ -1892,12 +1892,26 @@ fn ts_effect_observed_may_reach_changed_statement(
     {
         let source =
             workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
-        if !effect_target::changed_statement_may_call_spied_method(
-            &receiver,
-            &method,
-            line_text,
-            source.as_deref(),
-        ) {
+        // The test file's hooks, helpers and module statements must not be
+        // able to forward a sibling method to the spied one.
+        let receiver_root = receiver.split('.').next().unwrap_or("");
+        let test_file_is_quiet = workspace_root
+            .and_then(|root| std::fs::read_to_string(root.join(&test.file)).ok())
+            .is_some_and(|text| {
+                effect_target::receiver_is_only_spied_in_test_file(
+                    &text,
+                    receiver_root,
+                    TS_METHOD_SPY_FACTORIES,
+                )
+            });
+        if test_file_is_quiet
+            && !effect_target::changed_statement_may_call_spied_method(
+                &receiver,
+                &method,
+                line_text,
+                source.as_deref(),
+            )
+        {
             return false;
         }
     }

@@ -1326,3 +1326,82 @@ pub(super) fn changed_statement_may_call_spied_method(
         )
     })
 }
+
+/// Tails allowed after a spy factory call on another line of the test file:
+/// they leave the wrapped method silent or restore it, and call nothing.
+const SILENT_SPY_TAILS: &[&str] = &[
+    ".mockImplementation(()=>{})",
+    ".mockImplementation(()=>undefined)",
+    ".mockImplementation(function(){})",
+    ".mockReturnValue(undefined)",
+    ".mockRestore()",
+    ".mockClear()",
+    ".mockReset()",
+];
+
+/// `true` when every mention of `root` in the test file is the receiver
+/// argument of an in-place method spy (`spyOn(root, 'm')`), and every such
+/// spy other than the `own` one (the spy the assertion reads) is left bare
+/// or silenced (#18782). A hook, helper or module statement of the test
+/// file that assigns one of the receiver's methods, hands the receiver to
+/// other code, or gives a spied sibling an implementation can forward a
+/// call to the spied method, so anything else keeps the reading.
+pub(super) fn receiver_is_only_spied_in_test_file(
+    test_file_source: &str,
+    root: &str,
+    factories: &[&str],
+) -> bool {
+    let masked = ts_mask_literals_and_comments(test_file_source);
+    if masked.len() != test_file_source.len() || root.is_empty() {
+        return false;
+    }
+    let mut own_seen = false;
+    let mut from = 0usize;
+    while let Some(found) = masked.get(from..).and_then(|rest| rest.find(root)) {
+        let start = from + found;
+        let end = start + root.len();
+        from = end;
+        let head = masked.get(..start).unwrap_or_default();
+        let after = masked.get(end..).unwrap_or_default();
+        if head.ends_with(ident_char) || after.starts_with(ident_char) {
+            continue;
+        }
+        let head = head.trim_end();
+        if !factories.iter().any(|factory| head.ends_with(factory)) {
+            return false;
+        }
+        // The rest of the factory call: `, 'method')`.
+        let Some(close) = after.find(')') else {
+            return false;
+        };
+        let arguments = after.get(..close).unwrap_or_default();
+        if arguments.matches(',').count() != 1 || arguments.contains(['(', '[', '{', '.']) {
+            return false;
+        }
+        let tail: String = after
+            .get(close + 1..)
+            .unwrap_or_default()
+            .chars()
+            .take_while(|ch| *ch != ';')
+            .filter(|ch| !ch.is_whitespace())
+            .take(48)
+            .collect();
+        if !tail.starts_with('.') {
+            continue;
+        }
+        let silent = SILENT_SPY_TAILS.iter().any(|allowed| {
+            tail.strip_prefix(allowed)
+                .is_some_and(|rest| !rest.starts_with('.'))
+        });
+        if silent {
+            continue;
+        }
+        // One spy may carry any chain: the one the assertion reads, whose
+        // own body-level conditions the caller has checked.
+        if own_seen {
+            return false;
+        }
+        own_seen = true;
+    }
+    true
+}

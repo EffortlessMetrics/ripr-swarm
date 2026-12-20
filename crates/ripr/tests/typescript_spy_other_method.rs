@@ -442,3 +442,44 @@ fn a_helper_the_body_scan_cannot_fully_read_keeps_the_side_channel_reading() -> 
     assert_eq!(class("", "note('x');", recursive, &test)?, "exposed");
     Ok(())
 }
+
+#[test]
+fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Result<(), String> {
+    // The lines after `});` close the test and open a hook in the same file.
+    let with_hook = |hook: &'static str| {
+        [
+            WARN_SPY,
+            "process(2);",
+            "expect(warn.mock.calls.length).toBe(1);",
+            "});",
+            "beforeEach(() => {",
+            hook,
+        ]
+    };
+    for hook in [
+        "console.log = (...a: unknown[]) => console.warn(...a);",
+        "vi.spyOn(console, 'log').mockImplementation((...a) => console.warn(...a));",
+        "Object.defineProperty(console, 'log', { value: console.warn });",
+        "globalThis.console.log = console.warn;",
+        "rewire(console);",
+    ] {
+        assert_eq!(
+            class("", "console.log('x');", "", &with_hook(hook))?,
+            "exposed",
+            "{hook}"
+        );
+    }
+    // A hook that only silences or restores a sibling forwards nothing.
+    for hook in [
+        "vi.spyOn(console, 'log').mockImplementation(() => {});",
+        "vi.spyOn(console, 'error');",
+        "vi.spyOn(console, 'log').mockRestore();",
+    ] {
+        assert_eq!(
+            class("", "console.log('x');", "", &with_hook(hook))?,
+            "weakly_exposed",
+            "{hook}"
+        );
+    }
+    Ok(())
+}

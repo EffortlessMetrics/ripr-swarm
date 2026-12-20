@@ -2207,6 +2207,13 @@ StaticUnknown families always pass it.
   `sinon.stub(receiver, 'method')` (a plain receiver path, a literal method
   name, exactly two arguments, the factory call first in the initializer),
   and the test body names the receiver's root identifier nowhere else. The
+  rest of the test file (hooks, helpers, module statements, other tests) may
+  name that root only as the receiver of another in-place spy that is left
+  bare, silenced (`.mockImplementation(() => {})`,
+  `.mockReturnValue(undefined)`) or restored, cleared or reset; an assignment
+  to one of its methods, a spy given any other implementation, or the receiver
+  handed to other code can forward a sibling call to the spied method and
+  keeps the reading, as does a test file that cannot be read. The
   call record then confirms the changed side effect only when the changed
   statement may move it. It cannot when the changed line is one whole call
   statement (`callee.path(..)` and nothing else) that does not spell the
@@ -2231,8 +2238,11 @@ StaticUnknown families always pass it.
   method keep the reading above, as does a helper that calls itself. A
   chain after the factory call (`.mockImplementation(..)`) does not change
   the target. Helper bodies are read from the changed file as it now is.
-  Getters, `toString` conversions and proxies
-  that run while arguments are evaluated are outside the static model. Only
+  Getters, `toString` conversions, proxies
+  and member reads that throw while arguments are evaluated are outside the
+  static model, and so is a file other than the owner's and the test's (a
+  setup file, a module either one imports) that forwards one method of the
+  receiver to another. Only
   credit is withdrawn: `expect(warn.mock.calls.length)` after
   `vi.spyOn(console, 'warn')` cannot notice deleting `console.log(..)`, so
   the finding reads `weakly_exposed`.
