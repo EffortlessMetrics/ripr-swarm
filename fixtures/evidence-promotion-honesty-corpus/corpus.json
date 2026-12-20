@@ -12713,6 +12713,43 @@
       ]
     },
     {
+      "id": "rust_self_comparison_float_nan_side_effect_promotes",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/self_comparison_float_nan_stays_weak",
+      "vector": "self_comparison_copy_non_reflexive_float",
+      "probe_family": "side_effect",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        },
+        {
+          "type": "expected_related_test",
+          "name": "records_into_the_bag",
+          "file": "src/lib.rs",
+          "line": 10,
+          "kind": "exact_value",
+          "strength": "strong",
+          "relation_reason": "direct_owner_call"
+        },
+        {
+          "type": "maximum_class",
+          "class": "exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_owner_pin_clone_self_comparison_keeps_credit",
       "language": "rust",
       "tier": "pure",

@@ -1950,6 +1950,13 @@ Human output then says `Nothing to check: every changed source file in scope
 is test code (test, bench or example files, inline test modules, or files
 outside a source layout), so ripr examined no production behavior.`
 
+The same kind also carries the detail prefix
+`typescript_conditional_assertion_withheld` (#17987, #18640): a test
+assertion runs only when the process environment allows it (an environment
+`if` or `switch` arm, an assertion after an environment-conditioned `return`
+at any statement depth, or a loop over an empty array literal), so it was
+not credited. The detail names the test file and the condition.
+
 `requested_scope_excluded` (#13894) is the scope note for files the operator
 left out on purpose: `--path`/`--exclude` on `ripr check`, a configured
 `[languages.rust] generated_file_patterns` entry, or a configured preview
@@ -3219,6 +3226,9 @@ The evidence-first fields are additive in schema `0.2`:
   `strong_oracle_observes_owner_result_field`. A strong literal comparison
   of a direct read of a plain builtin `@property` owner surfaces `direct`
   with `strong_oracle_observes_property_read` (RIPR-SPEC-0238 Decision 10).
+  A strong literal comparison of an attribute read off a built instance,
+  whose outcome a changed `__init__` store or default flips, surfaces
+  `direct` with `strong_oracle_observes_constructor_store` (RIPR-SPEC-0028).
   A strong exception assertion whose body builds the owner's class surfaces
   `direct` with `strong_oracle_observes_constructor_call` for an `__init__`
   or dataclass `__post_init__` owner that construction runs (#17856).

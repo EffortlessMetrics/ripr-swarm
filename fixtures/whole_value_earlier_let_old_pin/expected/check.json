@@ -3,7 +3,7 @@
   "tool": "ripr",
   "mode": "fast",
   "root": "fixtures/whole_value_earlier_let_old_pin/input",
-  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"rust","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:6f7f2b67a2225a59119616cf59a49b78e1b9e7a60adae82f3a5e79bf5b0963d2","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":4,"candidate_line_count":2,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -162,9 +162,9 @@
         "normalized_discriminator": "minor_k+1"
 
       },
-      "classification": "weakly_exposed",
-      "severity": "warning",
-      "confidence": 0.92,
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
       "probe": {
         "id": "probe:src_lib.rs:field_construction:a948f67c",
         "family": "field_construction",
@@ -178,21 +178,21 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches constructed field: minor: k + 1"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no field-value assertion observes the constructed field"}
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: whole-object equality assertion"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"high"},
         {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"weak","confidence":"medium"}
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach version: builds_version", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: minor: k + 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no field-value assertion observes the constructed field", "local flow reaches constructed field: minor: k + 1 (line 12)", "related test src/lib.rs:22 builds_version uses strong whole object equality oracle: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 5, patch: 3 });", "source assertion argument value 1 at line 23", "source assertion argument value 3 at line 23", "source assertion argument value 5 at line 23", "source function argument value major = 1 at line 23", "source function argument value minor = 2 at line 23", "source function argument value patch = 3 at line 23", "missing discriminator minor: k + 1: No field-value assertion observes the constructed field: minor: k + 1"],
+      "evidence_path": ["reach yes: Related tests appear to reach version: builds_version", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: minor: k + 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: whole-object equality assertion", "local flow reaches constructed field: minor: k + 1 (line 12)", "related test src/lib.rs:22 builds_version uses strong whole object equality oracle: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 5, patch: 3 });", "source assertion argument value 1 at line 23", "source assertion argument value 3 at line 23", "source assertion argument value 5 at line 23", "source function argument value major = 1 at line 23", "source function argument value minor = 2 at line 23", "source function argument value patch = 3 at line 23"],
       "flow_sinks": [
         {"kind":"struct_field","text":"minor: k + 1","line":12}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: minor: k + 1", "Discriminator unconfirmed: no field-value assertion observes the constructed field", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach version: builds_version"],
-      "missing": ["Missing check value: minor: k + 1", "No strong discriminator was detected"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: minor: k + 1", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach version: builds_version", "Strong oracle found: whole-object equality assertion"],
+      "missing": [],
       "assertion_texts": {
         "23": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 5, patch: 3 });"
       },
@@ -230,11 +230,6 @@
           }
         ],
         "missing_discriminators": [
-          {
-            "value": "minor: k + 1",
-            "reason": "No field-value assertion observes the constructed field: minor: k + 1",
-            "flow_sink": {"kind":"struct_field","text":"minor: k + 1","line":12}
-          }
         ]
       },
       "observed_values": [
@@ -270,11 +265,6 @@
         }
       ],
       "missing_discriminators": [
-        {
-          "value": "minor: k + 1",
-          "reason": "No field-value assertion observes the constructed field: minor: k + 1",
-          "flow_sink": {"kind":"struct_field","text":"minor: k + 1","line":12}
-        }
       ],
       "related_tests_total": 1,
       "related_tests": [
@@ -286,16 +276,14 @@
           "oracle_kind": "whole_object_equality",
           "oracle": "assert_eq!(version(1, 2, 3), Version { major: 1, minor: 5, patch: 3 });",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high",
-          "miss": "missing_exact_assertion",
-          "why": "no assertion pins `minor: k + 1`"
+          "relation_confidence": "high"
         }
       ],
       "stop_reasons": [],
       "oracle_kind": "whole_object_equality",
       "oracle_strength": "strong",
-      "recommended_next_step": "Strengthen the related assertion so it discriminates the changed behavior.",
-      "suggested_next_action": "Strengthen the related assertion so it discriminates the changed behavior.",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
       "language": "rust",
       "source_currentness": "candidate_current"
     }
