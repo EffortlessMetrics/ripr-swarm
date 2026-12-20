@@ -4909,10 +4909,23 @@ fn impl_header_names_trait(header: &str) -> bool {
         .any(|word| word == "for")
 }
 
+fn impl_substring_has_word_boundaries(masked: &str, at: usize, after_impl: usize) -> bool {
+    let left_ok = at == 0
+        || masked[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+    let right_ok = after_impl >= masked.len()
+        || masked[after_impl..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+    left_ok && right_ok
+}
+
 /// Headers of trait `impl` blocks in `masked` source (`impl Trait for Type`).
 fn trait_impl_headers_in_source(masked: &str) -> Vec<String> {
     let mut headers = Vec::new();
-    let bytes = masked.as_bytes();
     let mut search = 0usize;
     while search < masked.len() {
         let Some(relative) = masked[search..].find("impl") else {
@@ -4920,12 +4933,8 @@ fn trait_impl_headers_in_source(masked: &str) -> Vec<String> {
         };
         let at = search + relative;
         let after_impl = at + 4;
-        let left_boundary_ok =
-            at == 0 || (!bytes[at - 1].is_ascii_alphanumeric() && bytes.get(at - 1) != Some(&b'_'));
-        let right_boundary_ok = after_impl >= bytes.len()
-            || (!bytes[after_impl].is_ascii_alphanumeric() && bytes[after_impl] != b'_');
-        if !left_boundary_ok || !right_boundary_ok {
-            search = at + 4;
+        if !impl_substring_has_word_boundaries(masked, at, after_impl) {
+            search = after_impl;
             continue;
         }
         let rest = &masked[after_impl..];
@@ -4943,7 +4952,7 @@ fn trait_impl_headers_in_source(masked: &str) -> Vec<String> {
             }
         }
         let Some(end) = header_end else {
-            search = after_impl.saturating_add(1);
+            search = after_impl;
             continue;
         };
         let header = rest[..end].trim();

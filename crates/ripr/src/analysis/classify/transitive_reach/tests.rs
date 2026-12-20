@@ -3062,6 +3062,16 @@ fn first_test<'a>(index: &'a RustIndex) -> Result<&'a TestFact, String> {
 }
 
 #[test]
+fn trait_impl_header_scan_does_not_panic_on_unicode_impl_substring() -> Result<(), String> {
+    let masked = "fn less() -> bool { let implémentation = 1 < 2; implémentation }";
+    let headers = trait_impl_headers_in_source(masked);
+    if !headers.is_empty() {
+        return Err(format!("expected no trait impl headers, got {headers:?}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn trait_impl_header_scan_skips_impl_suffix_identifiers_and_reads_multiline_for()
 -> Result<(), String> {
     let masked = "fn impl_foo() {}\nimpl ToText\n    for f64 {}\n";
