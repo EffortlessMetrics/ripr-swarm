@@ -1019,10 +1019,10 @@ fn utf8_source_byte_offsets_align_with_token_starts() {
     let source = "let x = 1;\n// café\nlet y = 2;\n";
     let body = TestBody::from_source(source);
     let vis = Some(body.byte_offset_for_line(0, 3));
-    let (_, rhs) = body
-        .single_let_initializer_at("y", vis)
-        .expect("y is in scope at the third line");
-    assert_eq!(rhs, tokenize("2").as_slice());
+    assert_eq!(
+        body.single_let_initializer_at("y", vis).map(|(_, rhs)| rhs),
+        Some(tokenize("2").as_slice())
+    );
 }
 
 /// #6579: a free `callee(self)` helper with `&mut Inventory` uses the same
