@@ -2330,7 +2330,7 @@ fn note_cure_clause_follows_the_tracking_verdict() -> Result<(), String> {
             Path::new("."),
         ),
         format!(
-            "{warning} These files are already tracked by git, so adding the line alone \
+            "{warning}\n\nThese files are already tracked by git, so adding the line alone \
                  will not remove them; untrack them with: git --literal-pathspecs rm \
                  --cached -r -- target"
         )
