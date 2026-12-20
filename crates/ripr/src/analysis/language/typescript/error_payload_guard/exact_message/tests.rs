@@ -10,7 +10,8 @@ fn credits(text: &str, old: &str, new: &str) -> bool {
 }
 
 fn credits_in(text: &str, old: &str, new: &str, owner: &str) -> bool {
-    let facts = ErrorChangeFacts::read(Some(old), new).with_owner_source(Some(owner), &[], new);
+    let facts =
+        ErrorChangeFacts::read(Some(old), new).with_owner_source(Some(owner), &[], new, None, None);
     exact_message_payload_credits(text, &facts)
 }
 

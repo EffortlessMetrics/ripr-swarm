@@ -528,9 +528,10 @@ jobs:
             DOCS_ONLY=false
           fi
           echo "docs_only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
-      # EXPECTED_BASE is the admitted base B: the PR base this request carried,
-      # which the helper also requires to be the first parent of tested G. Live
-      # main must contain B; it need not still be B (see MERGE_FLOW history-sync).
+      # EXPECTED_BASE is the admitted base B0: the PR base this request carried,
+      # which the helper also requires to be the first parent of tested G. It is
+      # not the declared destination base B of the PR body. Live main must
+      # contain B0; it need not still be B0 (see MERGE_FLOW history-sync).
       - name: Capture history-sync authorization and composition
         id: sync-live
         if: steps.candidate.outputs.reason == 'history_sync_admitted'
@@ -1492,9 +1493,9 @@ jobs:
             false:skipped) echo "The extension e2e was not selected for the admitted head." ;;
             *) echo "::error::extension e2e selected=$SELECTED result=$E2E_RESULT for the admitted head"; exit 1 ;;
           esac
-      # The same B as admission, which is also the trusted bundle's commit. Main
-      # landing other work during the run is not a refusal: the helper requires
-      # B to be an ancestor of live main and G's parents to still be [B,H].
+      # The same admitted base B0 as admission, which is also the trusted bundle's
+      # commit. Main landing other work during the run is not a refusal: the helper
+      # requires B0 to be an ancestor of live main and G's parents to still be [B0,H].
       - name: Recheck history-sync authorization and composition
         id: sync-live
         if: needs.admission.outputs.reason == 'history_sync_admitted'

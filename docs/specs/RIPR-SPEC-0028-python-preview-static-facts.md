@@ -963,7 +963,11 @@ the weak `run_module_as_main` relation on the resolved module's final
 `__name__ == "__main__"` guard and its sole direct call. The reader admits
 a direct test statement and the standard stdout-capture witness. The relation
 supplies reach only. An ordinary import, unresolved runner, dynamic module or
-other run name supplies no such relation (#17248).
+other run name supplies no such relation (#17248). Module docstrings and other
+standalone string-literal statements before the entry guard do not count as
+header effects, and the literal module name resolves through the same admitted
+import-root spellings as other Python identity (`probe.entry` under a `src/`
+layout, not only at the repository root) (#19518).
 
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it
@@ -1898,8 +1902,9 @@ implicit dunder such as `__bool__`, a construct-call `Owner()(...)`); an
 operand the owner rebinds keeps the same limitation. A constructor dunder
 (`__init__`, `__post_init__`) whose strong related tests build its class is
 not such a case: when the constructor rows cannot read what those builds
-pass (a base class other than `object` or an empty class of the module, a
-body that replaces the input, a factory, subclass or setup-side build), the
+pass (a base class other than `object` or a class of the module holding
+only undecorated, non-dunder methods with no defaults or computed
+annotations that nothing else in the module spells, a body that replaces the input, a factory, subclass or setup-side build), the
 finding fails closed the same way and says the inputs of those builds could
 not be read (#19864; before, it kept the oracle verdict, and a test whose
 inputs never reached the boundary read `exposed`). One rebinding is read
@@ -3548,3 +3553,16 @@ shadowing reader, a rebound table and a method reader keep their earlier
 result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
 "no related test reaches this change" though `pluralize` is called by ten
 tests and the mutant fails one.
+
+## Missing branch input guidance (#10705)
+
+When every readable related call to a Python function skips a direct parameter-to-literal
+equality guard around an edited exception message, the finding identifies the guard as the missing
+input. For a returned numeric fallback such as `value or 20`, the finding
+names a falsey input when all observed values are truthy. The explanation,
+first missing discriminator and repair recommendation agree on the missed
+input. The exception repair also retains its exception type and message check.
+
+The diagnosis requires direct, enumerable calls. A call that enters the
+branch, an unreadable argument or unresolved indirect reach withholds it.
+Assertion strength and the suggested test location keep their existing rules.
