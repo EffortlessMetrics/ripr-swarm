@@ -304,7 +304,7 @@ fn extract_tests_expanding_suite_factories(
             return (Vec::new(), None, Some(inlined));
         }
         let imports = extract_imports_for_test_file(&ret.program.body);
-        let mocks = extract_mocks_from_statements(&ret.program.body, &imports);
+        let mocks = extract_mocks_from_statements(&ret.program.body, &imports, source, file);
         let mut tests = Vec::new();
         let admission = TypeScriptAdmissionContext::of_program(&ret.program, &imports, file);
         let hook_calls = HookCalls::of_program(&ret.program, &imports, &admission);
@@ -375,7 +375,7 @@ fn extract_tests_expanding_suite_factories(
             .collect();
         withhold_rebound_scope_receivers(source, &masked, &scope.sites, &mut tests);
         // File-wide lists are held once and shared by every test of the file.
-        let shared_mocks: Shared<String> = mocks.into();
+        let shared_mocks: Shared<TypeScriptMockRegistration> = mocks.into();
         let named_imports = imports
             .iter()
             .filter(|import| !import.namespace && import.imported.is_some())
@@ -639,14 +639,17 @@ fn keep_offsets_within_original_prefix(
 pub(crate) fn extract_mocks_from_statements(
     statements: &oxc_allocator::Vec<'_, Statement<'_>>,
     imports: &[TypeScriptImport],
-) -> Vec<String> {
+    source: &str,
+    file: &Path,
+) -> Vec<TypeScriptMockRegistration> {
+    let source = SourceText::new(source);
     let mut runner = MockRunner::from_imports(imports);
     // A callback or hoisted function may use an alias declared after it
     // (`beforeEach(() => m.mock(...)); const m = vi;`), so a first walk binds
     // every alias in the file and the second collects with all of them.
-    collect_mock_paths(&mut runner, statements, &mut Vec::new());
-    let mut out: Vec<String> = Vec::new();
-    collect_mock_paths(&mut runner, statements, &mut out);
+    collect_mock_paths(&mut runner, statements, &source, file, &mut Vec::new());
+    let mut out: Vec<TypeScriptMockRegistration> = Vec::new();
+    collect_mock_paths(&mut runner, statements, &source, file, &mut out);
     out
 }
 
@@ -833,92 +836,128 @@ fn member_parts<'e, 'a>(expression: &'e Expression<'a>) -> Option<(&'e Expressio
 fn collect_mock_paths(
     runner: &mut MockRunner,
     statements: &[Statement<'_>],
-    out: &mut Vec<String>,
+    source: &SourceText<'_>,
+    file: &Path,
+    out: &mut Vec<TypeScriptMockRegistration>,
 ) {
     for stmt in statements {
         match stmt {
-            Statement::BlockStatement(block) => collect_mock_paths(runner, &block.body, out),
+            Statement::BlockStatement(block) => {
+                collect_mock_paths(runner, &block.body, source, file, out)
+            }
             Statement::ExpressionStatement(expr_stmt) => {
-                collect_mock_path_from_expression(runner, &expr_stmt.expression, out);
+                collect_mock_path_from_expression(runner, &expr_stmt.expression, source, file, out);
             }
             Statement::IfStatement(if_stmt) => {
-                collect_mock_paths(runner, std::slice::from_ref(&if_stmt.consequent), out);
+                collect_mock_paths(
+                    runner,
+                    std::slice::from_ref(&if_stmt.consequent),
+                    source,
+                    file,
+                    out,
+                );
                 if let Some(alternate) = &if_stmt.alternate {
-                    collect_mock_paths(runner, std::slice::from_ref(alternate), out);
+                    collect_mock_paths(runner, std::slice::from_ref(alternate), source, file, out);
                 }
             }
-            Statement::DoWhileStatement(do_while) => {
-                collect_mock_paths(runner, std::slice::from_ref(&do_while.body), out)
-            }
-            Statement::WhileStatement(while_stmt) => {
-                collect_mock_paths(runner, std::slice::from_ref(&while_stmt.body), out)
-            }
-            Statement::ForStatement(for_stmt) => {
-                collect_mock_paths(runner, std::slice::from_ref(&for_stmt.body), out)
-            }
-            Statement::ForInStatement(for_in) => {
-                collect_mock_paths(runner, std::slice::from_ref(&for_in.body), out)
-            }
-            Statement::ForOfStatement(for_of) => {
-                collect_mock_paths(runner, std::slice::from_ref(&for_of.body), out)
-            }
-            Statement::LabeledStatement(labeled) => {
-                collect_mock_paths(runner, std::slice::from_ref(&labeled.body), out)
-            }
+            Statement::DoWhileStatement(do_while) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&do_while.body),
+                source,
+                file,
+                out,
+            ),
+            Statement::WhileStatement(while_stmt) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&while_stmt.body),
+                source,
+                file,
+                out,
+            ),
+            Statement::ForStatement(for_stmt) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&for_stmt.body),
+                source,
+                file,
+                out,
+            ),
+            Statement::ForInStatement(for_in) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&for_in.body),
+                source,
+                file,
+                out,
+            ),
+            Statement::ForOfStatement(for_of) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&for_of.body),
+                source,
+                file,
+                out,
+            ),
+            Statement::LabeledStatement(labeled) => collect_mock_paths(
+                runner,
+                std::slice::from_ref(&labeled.body),
+                source,
+                file,
+                out,
+            ),
             Statement::TryStatement(try_stmt) => {
-                collect_mock_paths(runner, &try_stmt.block.body, out);
+                collect_mock_paths(runner, &try_stmt.block.body, source, file, out);
                 if let Some(handler) = &try_stmt.handler {
-                    collect_mock_paths(runner, &handler.body.body, out);
+                    collect_mock_paths(runner, &handler.body.body, source, file, out);
                 }
                 if let Some(finalizer) = &try_stmt.finalizer {
-                    collect_mock_paths(runner, &finalizer.body, out);
+                    collect_mock_paths(runner, &finalizer.body, source, file, out);
                 }
             }
             Statement::SwitchStatement(switch_stmt) => {
                 for case in &switch_stmt.cases {
-                    collect_mock_paths(runner, &case.consequent, out);
+                    collect_mock_paths(runner, &case.consequent, source, file, out);
                 }
             }
             Statement::VariableDeclaration(decl) => {
-                collect_mock_paths_from_variables(runner, decl, out)
+                collect_mock_paths_from_variables(runner, decl, source, file, out)
             }
             Statement::FunctionDeclaration(func) => {
                 if let Some(body) = &func.body {
-                    collect_mock_paths(runner, &body.statements, out);
+                    collect_mock_paths(runner, &body.statements, source, file, out);
                 }
             }
             Statement::ReturnStatement(ret) => {
                 if let Some(argument) = &ret.argument {
-                    collect_mock_path_from_expression(runner, argument, out);
+                    collect_mock_path_from_expression(runner, argument, source, file, out);
                 }
             }
-            Statement::ClassDeclaration(class) => collect_mock_paths_from_class(runner, class, out),
+            Statement::ClassDeclaration(class) => {
+                collect_mock_paths_from_class(runner, class, source, file, out)
+            }
             Statement::ExportDefaultDeclaration(export) => match &export.declaration {
                 oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
                     if let Some(body) = &func.body {
-                        collect_mock_paths(runner, &body.statements, out);
+                        collect_mock_paths(runner, &body.statements, source, file, out);
                     }
                 }
                 oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(class) => {
-                    collect_mock_paths_from_class(runner, class, out)
+                    collect_mock_paths_from_class(runner, class, source, file, out)
                 }
                 other => {
                     if let Some(expression) = other.as_expression() {
-                        collect_mock_path_from_expression(runner, expression, out);
+                        collect_mock_path_from_expression(runner, expression, source, file, out);
                     }
                 }
             },
             Statement::ExportNamedDeclaration(export) => match &export.declaration {
                 Some(oxc_ast::ast::Declaration::VariableDeclaration(decl)) => {
-                    collect_mock_paths_from_variables(runner, decl, out)
+                    collect_mock_paths_from_variables(runner, decl, source, file, out)
                 }
                 Some(oxc_ast::ast::Declaration::FunctionDeclaration(func)) => {
                     if let Some(body) = &func.body {
-                        collect_mock_paths(runner, &body.statements, out);
+                        collect_mock_paths(runner, &body.statements, source, file, out);
                     }
                 }
                 Some(oxc_ast::ast::Declaration::ClassDeclaration(class)) => {
-                    collect_mock_paths_from_class(runner, class, out)
+                    collect_mock_paths_from_class(runner, class, source, file, out)
                 }
                 _ => {}
             },
@@ -932,21 +971,23 @@ fn collect_mock_paths(
 fn collect_mock_paths_from_class(
     runner: &mut MockRunner,
     class: &oxc_ast::ast::Class<'_>,
-    out: &mut Vec<String>,
+    source: &SourceText<'_>,
+    file: &Path,
+    out: &mut Vec<TypeScriptMockRegistration>,
 ) {
     for element in &class.body.body {
         match element {
             oxc_ast::ast::ClassElement::StaticBlock(block) => {
-                collect_mock_paths(runner, &block.body, out)
+                collect_mock_paths(runner, &block.body, source, file, out)
             }
             oxc_ast::ast::ClassElement::MethodDefinition(method) => {
                 if let Some(body) = &method.value.body {
-                    collect_mock_paths(runner, &body.statements, out);
+                    collect_mock_paths(runner, &body.statements, source, file, out);
                 }
             }
             oxc_ast::ast::ClassElement::PropertyDefinition(property) => {
                 if let Some(value) = &property.value {
-                    collect_mock_path_from_expression(runner, value, out);
+                    collect_mock_path_from_expression(runner, value, source, file, out);
                 }
             }
             _ => {}
@@ -957,12 +998,14 @@ fn collect_mock_paths_from_class(
 fn collect_mock_paths_from_variables(
     runner: &mut MockRunner,
     decl: &oxc_ast::ast::VariableDeclaration<'_>,
-    out: &mut Vec<String>,
+    source: &SourceText<'_>,
+    file: &Path,
+    out: &mut Vec<TypeScriptMockRegistration>,
 ) {
     for declarator in &decl.declarations {
         runner.bind(declarator);
         if let Some(init) = &declarator.init {
-            collect_mock_path_from_expression(runner, init, out);
+            collect_mock_path_from_expression(runner, init, source, file, out);
         }
     }
 }
@@ -976,7 +1019,9 @@ fn collect_mock_paths_from_variables(
 fn collect_mock_path_from_expression(
     runner: &mut MockRunner,
     expression: &Expression<'_>,
-    out: &mut Vec<String>,
+    source: &SourceText<'_>,
+    file: &Path,
+    out: &mut Vec<TypeScriptMockRegistration>,
 ) {
     let call = match expression.get_inner_expression() {
         Expression::CallExpression(call) => call,
@@ -987,33 +1032,45 @@ fn collect_mock_path_from_expression(
             call
         }
         Expression::AwaitExpression(await_expr) => {
-            return collect_mock_path_from_expression(runner, &await_expr.argument, out);
+            return collect_mock_path_from_expression(
+                runner,
+                &await_expr.argument,
+                source,
+                file,
+                out,
+            );
         }
         Expression::SequenceExpression(sequence) => {
             for item in &sequence.expressions {
-                collect_mock_path_from_expression(runner, item, out);
+                collect_mock_path_from_expression(runner, item, source, file, out);
             }
             return;
         }
         Expression::ArrowFunctionExpression(arrow) => {
-            return collect_mock_paths(runner, &arrow.body.statements, out);
+            return collect_mock_paths(runner, &arrow.body.statements, source, file, out);
         }
         Expression::FunctionExpression(func) => {
             if let Some(body) = &func.body {
-                collect_mock_paths(runner, &body.statements, out);
+                collect_mock_paths(runner, &body.statements, source, file, out);
             }
             return;
         }
         Expression::UnaryExpression(unary) => {
-            return collect_mock_path_from_expression(runner, &unary.argument, out);
+            return collect_mock_path_from_expression(runner, &unary.argument, source, file, out);
         }
         Expression::LogicalExpression(logical) => {
-            collect_mock_path_from_expression(runner, &logical.left, out);
-            return collect_mock_path_from_expression(runner, &logical.right, out);
+            collect_mock_path_from_expression(runner, &logical.left, source, file, out);
+            return collect_mock_path_from_expression(runner, &logical.right, source, file, out);
         }
         Expression::ConditionalExpression(conditional) => {
-            collect_mock_path_from_expression(runner, &conditional.consequent, out);
-            return collect_mock_path_from_expression(runner, &conditional.alternate, out);
+            collect_mock_path_from_expression(runner, &conditional.consequent, source, file, out);
+            return collect_mock_path_from_expression(
+                runner,
+                &conditional.alternate,
+                source,
+                file,
+                out,
+            );
         }
         Expression::AssignmentExpression(assign) => {
             // `m = vi` binds an alias like a declaration does.
@@ -1022,12 +1079,12 @@ fn collect_mock_path_from_expression(
             {
                 runner.objects.push(target.name.to_string());
             }
-            return collect_mock_path_from_expression(runner, &assign.right, out);
+            return collect_mock_path_from_expression(runner, &assign.right, source, file, out);
         }
         Expression::ArrayExpression(array) => {
             for element in &array.elements {
                 if let Some(element) = element.as_expression() {
-                    collect_mock_path_from_expression(runner, element, out);
+                    collect_mock_path_from_expression(runner, element, source, file, out);
                 }
             }
             return;
@@ -1035,7 +1092,7 @@ fn collect_mock_path_from_expression(
         Expression::ObjectExpression(object) => {
             for property in &object.properties {
                 if let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = property {
-                    collect_mock_path_from_expression(runner, &property.value, out);
+                    collect_mock_path_from_expression(runner, &property.value, source, file, out);
                 }
             }
             return;
@@ -1043,18 +1100,22 @@ fn collect_mock_path_from_expression(
         _ => return,
     };
     if let Some(path) = mock_path_from_call(runner, call)
-        && !out.iter().any(|existing| existing == &path)
+        && !out.iter().any(|existing| existing.specifier == path)
     {
-        out.push(path);
+        out.push(TypeScriptMockRegistration::new(
+            path,
+            file.to_path_buf(),
+            source.line_for_offset(call.span.start as usize),
+        ));
     }
     if let Expression::StaticMemberExpression(member) = &call.callee {
-        collect_mock_path_from_expression(runner, &member.object, out);
+        collect_mock_path_from_expression(runner, &member.object, source, file, out);
     }
     // Callbacks, including ones wrapped in another call
     // (`beforeEach(wrap(() => ...))`), may register a mock.
     for argument in &call.arguments {
         if let Some(argument) = argument.as_expression() {
-            collect_mock_path_from_expression(runner, argument, out);
+            collect_mock_path_from_expression(runner, argument, source, file, out);
         }
     }
 }
