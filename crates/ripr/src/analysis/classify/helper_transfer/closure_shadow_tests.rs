@@ -89,6 +89,28 @@ fn a_struct_field_label_does_not_shadow_the_workspace_callee() -> Result<(), Str
 }
 
 #[test]
+fn a_slice_pattern_binding_does_shadow_score() -> Result<(), String> {
+    let chain =
+        chain_for("pub fn bound(x: i32) -> i32 {\n    let [score] = [x];\n    score(1)\n}\n")?;
+    assert!(
+        chain.hops.is_empty(),
+        "slice pattern binding must shadow the workspace callee: {chain:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_paren_pattern_binding_does_shadow_score() -> Result<(), String> {
+    let chain =
+        chain_for("pub fn bound(x: i32) -> i32 {\n    let (score) = x;\n    score(1)\n}\n")?;
+    assert!(
+        chain.hops.is_empty(),
+        "paren pattern binding must shadow the workspace callee: {chain:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_struct_field_shorthand_binding_does_shadow_score() -> Result<(), String> {
     let chain = chain_for(
         "struct Config { score: i32 }\nfn load() -> Config { Config { score: 0 } }\npub fn bound(x: i32) -> i32 {\n    let Config { score } = load();\n    score(1)\n}\n",

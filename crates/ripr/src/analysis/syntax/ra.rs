@@ -1259,6 +1259,9 @@ fn push_pattern_binding_names(pat: &ast::Pat, names: &mut Vec<String>) {
             if let Some(name) = ident.name() {
                 names.push(unraw_identifier(name.text()).to_string());
             }
+            if let Some(sub) = ident.pat() {
+                push_pattern_binding_names(&sub, names);
+            }
         }
         ast::Pat::TuplePat(tuple) => {
             for field in tuple.fields() {
@@ -1291,6 +1294,16 @@ fn push_pattern_binding_names(pat: &ast::Pat, names: &mut Vec<String>) {
         }
         ast::Pat::OrPat(or_pat) => {
             for pat in or_pat.pats() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        ast::Pat::SlicePat(slice) => {
+            for pat in slice.pats() {
+                push_pattern_binding_names(&pat, names);
+            }
+        }
+        ast::Pat::ParenPat(paren) => {
+            if let Some(pat) = paren.pat() {
                 push_pattern_binding_names(&pat, names);
             }
         }
