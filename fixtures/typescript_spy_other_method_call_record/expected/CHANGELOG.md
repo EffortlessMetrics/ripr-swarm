@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_spy_other_method_call_record (3)
+
+Reason:
+RIPR-SPEC-0243: owner call now logs literal arguments, the only shape the narrowed spied-method rule withdraws (#18782)
+
+Command:
+`cargo xtask goldens bless typescript_spy_other_method_call_record --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
