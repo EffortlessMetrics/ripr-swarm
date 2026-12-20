@@ -1827,6 +1827,7 @@ mod direct {
                 line_facts: Default::default(),
                 feeds_return: false,
                 literal_pair: None,
+                module_globals: &[],
                 result_selectors: None,
                 unreturned_field_store: false,
                 focus: &focus,
@@ -2010,7 +2011,9 @@ mod direct {
         let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n";
         for body in [
             "def test_unresolved(n):\n    assert can_reserve(n, 3) == True\n",
-            "def test_computed():\n    assert can_reserve(2 + 3, 3) == True\n",
+            // Closed integer arithmetic (`2 + 3`) is read since #17965; a
+            // floor division still is not.
+            "def test_computed():\n    assert can_reserve(10 // 2, 3) == True\n",
         ] {
             let case = case(
                 source,
@@ -2577,6 +2580,7 @@ mod direct {
                 line_facts: Default::default(),
                 feeds_return: false,
                 literal_pair: None,
+                module_globals: &[],
                 result_selectors: None,
                 unreturned_field_store: false,
                 boundary_fact: Some(&fact),
@@ -2634,6 +2638,7 @@ mod direct {
                     line_facts: Default::default(),
                     feeds_return: false,
                     literal_pair: None,
+                    module_globals: &[],
                     result_selectors: None,
                     unreturned_field_store: false,
                     focus: &focus,
@@ -2691,6 +2696,7 @@ mod direct {
                 line_facts: Default::default(),
                 feeds_return: false,
                 literal_pair: None,
+                module_globals: &[],
                 result_selectors: None,
                 unreturned_field_store: false,
                 focus: &focus,
@@ -2895,6 +2901,10 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         "max([qty], default=on_hand)",
         "\", \".join([\"a\"])",
         "pass",
+        // #19513: a display of constants holds no project object.
+        "{\"enabled\": False}.get(\"enabled\")",
+        "[1, 2].count(qty)",
+        "(1, (2, \"a\")).count(qty)",
     ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");
@@ -2928,6 +2938,14 @@ fn an_opaque_attribute_call_withholds_missing_input() -> Result<(), String> {
         "sorted([qty], key=lambda max: max(1))",
         "if (max := registry.retry):\n        max(qty)",
         "[max(qty) for max in [registry.retry]]",
+        // #19513: a display that is not all constants, one handed a
+        // callable, and a call inside the lambda or comprehension that
+        // binds the name keep withholding.
+        "{\"a\": registry}.get(\"a\")",
+        "[*registry.items].count(qty)",
+        "[3, 1].sort(key=registry.score)",
+        "pick = lambda max: max(qty)\n    pick(registry.retry)",
+        "{max(qty) for max in [registry.retry]}",
     ] {
         let finding = case(&owner_with(call))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{call}");

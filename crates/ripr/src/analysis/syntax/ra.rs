@@ -17,6 +17,7 @@ pub(crate) use closure_callbacks::{
     invoked_callback_params, invoked_callback_params_many, lendable_names, macro_call_columns,
     opaque_callable_param_names, param_never_mentioned, passes_call_making_closure,
     passes_call_making_closure_many, unconditionally_invoked_param_positions,
+    visible_module_static_names,
 };
 pub(crate) use owner_scopes::{EnclosingScopeKind, enclosing_scopes};
 use probe_shapes::extract_parser_probe_shapes;

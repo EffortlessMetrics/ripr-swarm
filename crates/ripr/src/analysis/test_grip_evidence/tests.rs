@@ -2,6 +2,7 @@ mod assertion_call_kind;
 mod associated_import_affinity;
 mod boolean_owner_pin;
 mod boundary_input_limit;
+mod early_return;
 mod enclosing_arm;
 mod enclosing_if;
 mod framework_snapshot;
@@ -14968,6 +14969,45 @@ fn skipped_error_pin_reads_the_same_in_the_stage_and_the_related_test_record() -
         "a pin that names the seam's own Err is not a different-arm pin"
     );
     assert_eq!(err_seam.discriminate.state, StageState::Yes);
+    Ok(())
+}
+
+#[test]
+fn related_test_to_follow_withholds_a_lone_different_arm_pin() -> Result<(), String> {
+    let prod = "#[derive(Debug, PartialEq)]\npub enum Fault {\n    Even,\n}\n\
+         pub fn parse_pinned(n: u8) -> Result<u8, Fault> {\n    if n % 2 == 0 { Err(Fault::Even) } else { Ok(n) }\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    \
+         #[test] fn pinned_even() { assert_eq!(parse_pinned(2).unwrap_err(), Fault::Even); }\n}\n";
+    let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), prod)];
+    let index = index_from_files(&files)?;
+    let seam = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index)
+        .into_iter()
+        .find(|seam| seam.expression() == "Ok(n)")
+        .ok_or_else(|| "Ok(n) seam present".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    assert!(super::related_test_to_follow(&evidence).is_none());
+    Ok(())
+}
+
+#[test]
+fn related_test_to_follow_prefers_a_value_observing_test_over_a_different_arm_pin()
+-> Result<(), String> {
+    let prod = "#[derive(Debug, PartialEq)]\npub enum Fault {\n    Even,\n}\n\
+         pub fn parse_pinned(n: u8) -> Result<u8, Fault> {\n    if n % 2 == 0 { Err(Fault::Even) } else { Ok(n) }\n}\n\
+         #[cfg(test)]\nmod tests {\n    use super::*;\n    \
+         #[test] fn pinned_even() { assert_eq!(parse_pinned(2).unwrap_err(), Fault::Even); }\n    \
+         #[test] fn odd_ok() { assert_eq!(parse_pinned(3).unwrap(), 3); }\n}\n";
+    let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), prod)];
+    let index = index_from_files(&files)?;
+    let seam = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index)
+        .into_iter()
+        .find(|seam| seam.expression() == "Ok(n)")
+        .ok_or_else(|| "Ok(n) seam present".to_string())?;
+    let evidence = evidence_for_seam(&seam, &index);
+    let follow = super::related_test_to_follow(&evidence)
+        .ok_or_else(|| "a value-observing related test should be followable".to_string())?;
+    assert_eq!(follow.test_name, "odd_ok");
+    assert!(super::related_test_is_example_to_follow(follow));
     Ok(())
 }
 

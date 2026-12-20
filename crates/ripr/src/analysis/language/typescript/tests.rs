@@ -157,6 +157,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         unstable_member_roots_in_file: Default::default(),
+        stable_static_class_imports: Default::default(),
         scope_bindings: Default::default(),
         identity_helpers_in_file: Default::default(),
         default_member_only_locals_in_file: Default::default(),
@@ -166,6 +167,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         require_rebound_in_file: false,
+        testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
@@ -20740,12 +20742,49 @@ fn changed_enum_member_is_a_limited_finding_not_silence() -> Result<(), String> 
     Ok(())
 }
 
+/// #18443 gives a directly exported namespace function its own qualified owner.
+#[test]
+fn owner_extraction_gap_excludes_exported_namespace_function() -> Result<(), String> {
+    let root = ts_unique_tempdir("owner-exported-namespace")?;
+    let path = "src/geometry.ts";
+    ts_write_file(
+        &root.join(path),
+        "export namespace Pricing {\n  export function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n}\n",
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines(
+            path,
+            &[(4, "      return amount * 0.3;")],
+        )],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    let result = result?;
+    assert!(result.findings.iter().any(|finding| {
+        finding.probe.location.line == 4
+            && finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::Pricing.tax"))
+    }));
+    assert!(!result.limitations.iter().any(|limitation| {
+        limitation
+            .bounded_detail
+            .as_deref()
+            .is_some_and(|detail| detail.contains("typescript_owner_extraction_partial"))
+    }));
+    Ok(())
+}
+
+/// #4104-A still discloses private members, even alongside a supported export.
 #[test]
 fn owner_extraction_gap_discloses_namespace_function() -> Result<(), String> {
     assert_owner_extraction_gap_disclosed(
         "owner-gap-namespace",
         "src/geometry.ts",
-        "export namespace Pricing {\n  export function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n}\n",
+        "export namespace Pricing {\n  function tax(amount: number): number {\n    if (amount >= 200) {\n      return amount * 0.3;\n    }\n    return 0;\n  }\n  export function publicRate() { return 1; }\n}\n",
         (4, "      return amount * 0.3;"),
         "module/namespace declaration",
     )
@@ -22294,6 +22333,7 @@ mod commonjs_named_class_export_tests;
 mod commonjs_rebound_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
+mod computed_module_load_tests;
 mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
@@ -22308,6 +22348,7 @@ mod enum_member_tests;
 mod error_payload_tests;
 mod export_equals_tests;
 mod export_value_alias_tests;
+mod exported_class_entry_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;

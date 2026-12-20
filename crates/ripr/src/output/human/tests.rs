@@ -1859,6 +1859,63 @@ fn python_preview_finding(line: usize, carded: bool) -> Finding {
 }
 
 #[test]
+fn python_missing_input_drives_why_and_card_without_losing_the_exception_matcher()
+-> Result<(), String> {
+    let mut finding = python_preview_finding(1, true);
+    finding.probe.family = ProbeFamily::ErrorPath;
+    finding.ripr.reveal.discriminate.state = StageState::Weak;
+    finding.ripr.infect.summary = "No related test input enters the branch `b == 0`.".into();
+    let input = "an input where `b == 0`";
+    let action = "Add a test case with an input where `b == 0` and check the exception message.";
+    finding.recommended_next_step = Some(action.into());
+    let exception = MissingDiscriminatorFact::equality_spelled(
+        "raises ValueError matching \"nope\"".into(),
+        "The changed raise has a different message.".into(),
+        None,
+    );
+    finding.activation.missing_discriminators = vec![exception];
+    let card = crate::output::python_repair_card::python_repair_card;
+    let why = super::sections::why_class_line;
+    let unmarked = card(&finding).ok_or("expected an ordinary exception card")?;
+    assert!(
+        unmarked
+            .recommended_test_shape
+            .contains("exception assertion")
+    );
+    assert_eq!(
+        why(&finding),
+        Some(format!(
+            "Why weak: {}",
+            crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE
+        ))
+    );
+
+    finding
+        .evidence
+        .push(format!("missing_activation_input: {input}"));
+    finding.activation.missing_discriminators.insert(
+        0,
+        MissingDiscriminatorFact::equality_spelled(
+            input.into(),
+            "The observed call passes b=2.".into(),
+            None,
+        ),
+    );
+    let marked = card(&finding).ok_or("expected a card for the unentered raise")?;
+    assert_eq!(marked.missing_discriminator, input);
+    assert_eq!(marked.recommended_test_shape, action);
+    assert_eq!(
+        marked.suggested_assertion,
+        "with pytest.raises(ValueError, match=\"nope\"): ..."
+    );
+    assert_eq!(
+        why(&finding).as_deref(),
+        Some("Why weak: No related test input enters the branch `b == 0`")
+    );
+    Ok(())
+}
+
+#[test]
 fn nested_windows_pytest_adds_a_project_route_and_retains_the_generic_command() -> Result<(), String>
 {
     use crate::output::python_repair_card::{ProjectPytestRoute, python_repair_card_json_value};
@@ -2546,7 +2603,7 @@ fn hidden_block_all_base_side_run_names_base_side_evidence() {
     // #15335: a removal-only run names why nothing is selected.
     assert!(
         rendered.contains(
-            "  State: every finding left is on removed code, which is never an edit target\n"
+            "  State: every finding left is on removed code, so ripr suggests no new test\n"
         ),
         "{rendered}"
     );
@@ -2556,7 +2613,7 @@ fn hidden_block_all_base_side_run_names_base_side_evidence() {
     );
     assert!(
         rendered.contains(
-            "  Safe next action: the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the removed code: 2 partly noticed. Rerun with --format human-full for the evidence on each removed line\n"
+            "  Safe next action: the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the removed code: 2 partly noticed. Rerun with --format human-full for the evidence on each removed line\n"
         ),
         "{rendered}"
     );
@@ -7985,7 +8042,7 @@ fn bounded_evidence_legend_collapses_to_one_pointer_line() {
         "{pointer}"
     );
     // Full prints the `Evidence terms:` header and the eleven legend lines
-    // after the finding (12 lines) and drops the pointer line, which would
+    // above `Start here:` (12 lines) and drops the pointer line, which would
     // tell the reader to rerun for the legend it already shows; pointer
     // keeps only the pointer line. Net: 12 - 1 = 11.
     assert_eq!(full.lines().count() - 11, pointer.lines().count());
@@ -8025,11 +8082,18 @@ fn bounded_evidence_legend_explains_stages_and_states_once() {
     assert_eq!(rendered.matches("  Evidence: reach ").count(), 1);
     assert_eq!(rendered.matches("    Stages (static evidence):").count(), 1);
     // The glossary no longer sits between the evidence line and the finding's
-    // next step: the full legend prints once after the finding under its own
-    // header, and this run prints no `--legend` pointer above the legend it
-    // already shows.
+    // next step: the full legend prints once under its own header above
+    // `Start here:`, so the report ends on the finding's routes (#17835), and
+    // this run prints no `--legend` pointer beside the legend it already
+    // shows.
     assert!(!rendered.contains("rerun with `--legend`"), "{rendered}");
     assert!(rendered.contains("  Evidence terms:\n    Stages (static evidence):"));
+    let legend_at = rendered.find("  Evidence terms:\n");
+    let start_at = rendered.find("Start here:\n");
+    assert!(
+        legend_at.is_some() && legend_at < start_at,
+        "the legend closes the header, above `Start here:`\n{rendered}"
+    );
     for meaning in [
         "reach = test path to changed owner",
         "infection = inputs can activate change",

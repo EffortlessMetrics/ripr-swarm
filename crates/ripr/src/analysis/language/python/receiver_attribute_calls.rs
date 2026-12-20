@@ -1,6 +1,10 @@
-//! Method calls a function makes through an attribute of a typed receiver
-//! (`out.flags.is_(...)` with `out: Output` and `self.flags = Flags()` in
-//! `Output.__init__`), read from one module's parse (#19633).
+//! Method calls a function makes through a typed receiver, read from one
+//! module's parse (#19633, extended #11914):
+//!
+//! - `wrapper.indent_only(...)` when `wrapper` binds once to `TextWrapper()`
+//!   in the module or to a once-imported class name;
+//! - `out.flags.is_(...)` when `out: Output` and `self.flags = Flags()` in
+//!   `Output.__init__`.
 //!
 //! The result names, per function or method of the module, the methods of
 //! the module's own classes it calls that way (`Flags.is_`). It feeds the
@@ -32,22 +36,33 @@
 //! Not seen: a subclass in another module that replaces the attribute, and
 //! an attribute store another module makes.
 
-use std::collections::HashMap;
-
 use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
+use std::collections::HashMap;
 
+use super::PythonImport;
 use super::module_callees::{own_scope_binds, own_scope_expressions};
 use super::module_constants::{
     nested_scope_may_bind, visit_exprs_in_statements, visit_statements, walk_expr,
 };
 
+fn imported_class_symbol(name: &str) -> bool {
+    name.chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_uppercase())
+        && name.chars().any(|ch| ch.is_ascii_lowercase())
+}
+
 /// For each function (`name`) or method (`Class.name`) of the module, the
 /// `Class.method` names it calls through an attribute of a typed receiver.
+/// Callee on a class imported from another module: `{source_module}::{Class.method}`.
+pub(super) const RECEIVER_IMPORT_CALLEE_SEP: &str = "::";
+
 /// Sorted and without duplicates; a function with none is absent.
 pub(super) fn receiver_method_callees(
     module: &[Stmt],
     module_rebound_names: &[String],
+    imports: &[PythonImport],
 ) -> HashMap<String, Vec<String>> {
     let mut found = HashMap::new();
     if module_rebound_names.iter().any(|name| name == "*") {
@@ -71,9 +86,6 @@ pub(super) fn receiver_method_callees(
             _ => None,
         })
         .collect();
-    if classes.is_empty() {
-        return found;
-    }
 
     // Attribute stores by attribute name, on any receiver, anywhere in the
     // module; and whether the module can write attributes by another route.
@@ -192,14 +204,50 @@ pub(super) fn receiver_method_callees(
             }
         }
     }
-    if attribute_class.is_empty() {
-        return found;
+    // Classes imported once by name (`from pkg.textwrap import TextWrapper`,
+    // including relative `from ._textwrap import TextWrapper`) may be
+    // constructed as locals the same way as classes of this module (#11914).
+    // The import's resolved `source_module` is recorded on each callee so a
+    // stdlib or third-party `TextWrapper` cannot credit an unrelated owner.
+    let mut import_counts: HashMap<String, usize> = HashMap::new();
+    let mut imported_bindings: HashMap<String, (String, String)> = HashMap::new();
+    for import in imports {
+        if import.source_module.is_empty() {
+            continue;
+        }
+        if !imported_class_symbol(import.imported.as_str()) {
+            continue;
+        }
+        let local = import.alias.clone();
+        if module_rebound_names.iter().any(|rebound| rebound == &local) {
+            continue;
+        }
+        *import_counts.entry(local.clone()).or_default() += 1;
+        imported_bindings.insert(
+            local,
+            (import.source_module.clone(), import.imported.clone()),
+        );
     }
+    imported_bindings.retain(|local, _| import_counts.get(local) == Some(&1));
+
+    let push_callee = |callees: &mut Vec<String>, receiver_class: &str, method_name: &str| {
+        if classes.contains_key(receiver_class) {
+            callees.push(format!("{receiver_class}.{method_name}"));
+        } else if let Some((source_module, imported_class)) = imported_bindings.get(receiver_class)
+        {
+            callees.push(format!(
+                "{source_module}{RECEIVER_IMPORT_CALLEE_SEP}{imported_class}.{method_name}"
+            ));
+        }
+    };
 
     let callable_method = |class: &str, method: &str| {
-        classes.get(class).is_some_and(|class| {
+        if classes.get(class).is_some_and(|class| {
             single_method(class, method).is_some() && !stores.contains_key(method)
-        })
+        }) {
+            return true;
+        }
+        imported_bindings.contains_key(class) && !stores.contains_key(method)
     };
     let mut scan = |qualified: String,
                     args: &ast::Arguments,
@@ -259,13 +307,24 @@ pub(super) fn receiver_method_callees(
                 .iter()
                 .filter(|stmt| own_scope_binds(std::slice::from_ref(*stmt), local))
                 .count();
-            if bindings == 1
-                && !binds_parameter(args, local)
-                && !rebinds(body, local, true)
-                && !binds_parameter(args, constructed.id.as_str())
-                && !own_scope_binds(body, constructed.id.as_str())
-                && let Some((class, _)) = classes.get_key_value(constructed.id.as_str())
+            if bindings != 1
+                || binds_parameter(args, local)
+                || rebinds(body, local, true)
+                || binds_parameter(args, constructed.id.as_str())
+                || own_scope_binds(body, constructed.id.as_str())
             {
+                continue;
+            }
+            let constructed_name = constructed.id.as_str();
+            let receiver_class = classes
+                .get_key_value(constructed_name)
+                .map(|(class, _)| *class)
+                .or_else(|| {
+                    imported_bindings
+                        .contains_key(constructed_name)
+                        .then_some(constructed_name)
+                });
+            if let Some(class) = receiver_class {
                 receivers.push((local, class, assign.range().end()));
             }
         }
@@ -335,24 +394,47 @@ pub(super) fn receiver_method_callees(
             let Expr::Attribute(method) = call.func.as_ref() else {
                 return;
             };
-            let Expr::Attribute(attribute) = method.value.as_ref() else {
-                return;
-            };
-            let Expr::Name(receiver) = attribute.value.as_ref() else {
-                return;
-            };
-            let Some((_, receiver_class, _)) = receivers.iter().find(|(name, _, from)| {
-                *name == receiver.id.as_str() && call.range().start() >= *from
-            }) else {
-                return;
-            };
-            let Some(constructed) =
-                attribute_class.get(&(*receiver_class, attribute.attr.as_str()))
-            else {
-                return;
-            };
-            if callable_method(constructed, method.attr.as_str()) {
-                callees.push(format!("{constructed}.{}", method.attr.as_str()));
+            let method_name = method.attr.as_str();
+            match method.value.as_ref() {
+                // `wrapper.indent_only(...)` on a typed local (#11914). Same-class
+                // `self._split(...)` stays on the same-class caller route (#18332);
+                // recording it here would spuriously mark the enclosing method as
+                // an unfollowed receiver-attribute caller.
+                Expr::Name(receiver) => {
+                    if self_class.is_some() && first_parameter(args) == Some(receiver.id.as_str()) {
+                        return;
+                    }
+                    let Some((_, receiver_class, _)) = receivers.iter().find(|(name, _, from)| {
+                        *name == receiver.id.as_str() && call.range().start() >= *from
+                    }) else {
+                        return;
+                    };
+                    if callable_method(receiver_class, method_name) {
+                        push_callee(&mut callees, receiver_class, method_name);
+                    }
+                }
+                Expr::Attribute(attribute) => {
+                    if attribute_class.is_empty() {
+                        return;
+                    }
+                    let Expr::Name(receiver) = attribute.value.as_ref() else {
+                        return;
+                    };
+                    let Some((_, receiver_class, _)) = receivers.iter().find(|(name, _, from)| {
+                        *name == receiver.id.as_str() && call.range().start() >= *from
+                    }) else {
+                        return;
+                    };
+                    let Some(constructed) =
+                        attribute_class.get(&(*receiver_class, attribute.attr.as_str()))
+                    else {
+                        return;
+                    };
+                    if callable_method(constructed, method_name) {
+                        push_callee(&mut callees, constructed, method_name);
+                    }
+                }
+                _ => {}
             }
         });
         if !callees.is_empty() {

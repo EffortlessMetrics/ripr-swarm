@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_loose_equal_type_changing_edit (2)
+
+Reason:
+RIPR-SPEC-0085: exact-value advice names Jest matchers only for Jest-style tests (#17786)
+
+Command:
+`cargo xtask goldens bless javascript_loose_equal_type_changing_edit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

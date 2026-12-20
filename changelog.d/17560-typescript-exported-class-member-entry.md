@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript and JavaScript: a helper that only the constructor, a plain method or a getter of an exported class calls now reads `static_unknown` for tests that construct the class, call that method or read that getter, in the same module or through an import, and the limitation names the caller (`Queue.constructor`). Before, it read `no_static_path` with "0 related tests", although those tests run it (#17560). A helper that only a method no test calls, a static method or a setter reaches still reads `no_static_path`.

@@ -53,6 +53,8 @@ pub(in crate::analysis::language::python) fn owner_with(
         opaque_decorator: None,
         route_scope_callees: Vec::new(),
         route_scope_awaited_callees: Vec::new(),
+        value_refs: Vec::new(),
+        alias_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),

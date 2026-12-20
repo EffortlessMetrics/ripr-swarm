@@ -194,7 +194,10 @@ sink/oracle evidence, and selectors. `TestFact` semantics are untouched
 
 The suspect prefilter ignores `mod` declarations inside comments and string
 literals (#6979); those mentions cannot spare an unchanged test file the
-authoritative module walk. Literal `#[path]` and `include!` hints still retain
+authoritative module walk. A real `mod` mention spares a test file the walk
+only when the declaring file is itself a target root or is spared the same
+way (#19651), so a file declared only by an unbuilt `tests/common/mod.rs` or
+by a stray file no target builds is checked by the walk and dropped. Literal `#[path]` and `include!` hints still retain
 their conservative over-approximation, and an incomplete walk still keeps
 the file. Ordinary `cfg(test)` declarations and renamed literal-path modules
 retain their eligible tests, including nested fixture directories.
@@ -583,6 +586,11 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   inside a block comment, nested block comment, doc comment, plain string or
   raw string supplies no related test; real `cfg(test)` and renamed
   literal-path modules retain their test, and incomplete walks retain credit.
+- Unbuilt declarers (#19651): `tests/common/inner.rs` declared only by a
+  `tests/common/mod.rs` that nothing declares, and `tests/common/mod.rs`
+  declared only by a stray `notes/stray.rs`, are not evidence, while the same
+  files declared through a built `#[path]` module or a nested `mod` chain from
+  `src/lib.rs` stay related.
 - Unresolved `#[path]` routes (#4435): a file reached only through a
   `cfg_attr` path target, its child, or the `cfg_attr`-only default
   resolution records the limitation naming the declaration, while a

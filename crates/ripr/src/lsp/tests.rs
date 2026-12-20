@@ -7034,8 +7034,43 @@ fn seam_hover_markdown_for(seam: &crate::analysis::ClassifiedSeam) -> Result<Str
     }
 }
 
+/// #19062: the evidence-context packet withholds the repair start for a seam
+/// whose class the editor's configuration turns off for agent results, the
+/// same answer the start gives; the default configuration keeps it.
+#[test]
+fn evidence_context_packet_withholds_a_configured_off_repair_start() -> Result<(), String> {
+    let eligible = sample_classified_seam();
+    let kept = collect_evidence_context_packet_with_config(
+        eligible.clone(),
+        Some(crate::config::tests_only_parse("")?),
+    )?;
+    assert!(
+        kept["repair_command"]
+            .as_str()
+            .is_some_and(|command| command.starts_with("ripr agent repair")),
+        "the default configuration keeps the start: {kept:#}"
+    );
+    let off = crate::config::tests_only_parse(&format!(
+        "[severity.seams]\n{} = \"off\"\n",
+        eligible.class.as_str()
+    ))?;
+    let withheld = collect_evidence_context_packet_with_config(eligible, Some(off))?;
+    assert!(
+        withheld["repair_command"].is_null(),
+        "a configured-off class carries no start: {withheld:#}"
+    );
+    Ok(())
+}
+
 fn collect_evidence_context_packet_for(
     seam: crate::analysis::ClassifiedSeam,
+) -> Result<serde_json::Value, String> {
+    collect_evidence_context_packet_with_config(seam, None)
+}
+
+fn collect_evidence_context_packet_with_config(
+    seam: crate::analysis::ClassifiedSeam,
+    config: Option<crate::config::RiprConfig>,
 ) -> Result<serde_json::Value, String> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -7044,6 +7079,11 @@ fn collect_evidence_context_packet_for(
     runtime.block_on(async {
         let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
         let backend = service.inner();
+        if let Some(config) = config {
+            backend.set_analysis_config_for_test(LspAnalysisConfig::from_repo_config_and_options(
+                config, None,
+            ));
+        }
         let seam_id = seam.seam.id().as_str().to_string();
         let diagnostic = diagnostic_for_classified_seam(Path::new("/workspace"), &seam)
             .ok_or_else(|| "expected seam diagnostic".to_string())?;
@@ -7073,6 +7113,56 @@ fn collect_evidence_context_packet_for(
             .map_err(|err| format!("execute_command failed: {err}"))?
             .ok_or_else(|| "expected evidence context packet".to_string())
     })
+}
+
+#[test]
+fn evidence_context_packet_withholds_a_lone_different_arm_pin_as_related_test() -> Result<(), String>
+{
+    let mut seam = sample_classified_seam();
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template;
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin)];
+    let value = collect_evidence_context_packet_for(seam)?;
+    assert!(
+        value
+            .get("related_test")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    assert!(
+        value
+            .get("related_test_location")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    Ok(())
+}
+
+#[test]
+fn evidence_context_packet_prefers_a_followable_related_test_over_a_different_arm_pin()
+-> Result<(), String> {
+    let mut seam = sample_classified_seam();
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template.clone();
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin), std::sync::Arc::new(template)];
+    let value = collect_evidence_context_packet_for(seam)?;
+    assert_eq!(
+        value
+            .get("related_test")
+            .and_then(|related| related.as_str()),
+        Some("tests/pricing.rs::below_threshold_has_no_discount")
+    );
+    Ok(())
 }
 
 #[test]

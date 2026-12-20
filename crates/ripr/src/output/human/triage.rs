@@ -1,5 +1,5 @@
 use crate::agent::loop_commands::shell_arg;
-use crate::analysis::test_stub::TestStubRefusal;
+use crate::analysis::test_stub::{SAME_BOUNDARY_OUTPUT_GUIDANCE, TestStubRefusal};
 use crate::analysis::{SourceRoleContext, classify_with, seeds_diff_probes};
 use crate::app::RepairRouteRefusal;
 use crate::app::test_stub::StubRouteDecision;
@@ -473,6 +473,29 @@ pub(crate) fn render_human_triage(
     drill_in: Option<&FindingDrillIn>,
     provenance: CheckDiffProvenance,
 ) {
+    // First run only: the full Evidence legend once, never between the
+    // finding and its next step (#10481). Only a run that prints a finding
+    // digest gets it; empty, base-side and suppressed runs have no evidence
+    // line for it to explain.
+    //
+    // #17835: it closes the report-header paragraph, above `Start here:`. It
+    // used to follow the routes, so a first run ended in twelve lines of
+    // definitions and an 80x24 terminal showed no part of the action block
+    // when the command returned. The block's bytes and the run's line count
+    // are unchanged.
+    if triage.selected.is_some()
+        && let Some(legend) = super::sections::evidence_legend_block(config)
+    {
+        let own_paragraph = out.ends_with("\n\n");
+        if own_paragraph {
+            out.pop();
+        }
+        out.push_str("  Evidence terms:\n");
+        out.push_str(legend);
+        if own_paragraph {
+            out.push('\n');
+        }
+    }
     out.push_str("Start here:\n");
     // #18008: a run stopped by unresolved conflict markers inside an
     // in-progress merge/rebase leads with the operation's finish-or-abort step.
@@ -645,6 +668,16 @@ pub(crate) fn render_human_triage(
                             "pin the member values as literals, or check by hand that the test covers this change"
                         } else {
                             "replace that expected value with a literal, or check by hand that the test covers this change"
+                        };
+                        // #17780: on a changed comparison the expected value
+                        // only matters when that test's input is at the
+                        // boundary; elsewhere a literal would not make the
+                        // test cover the change, so name both cases.
+                        let advice = match typescript_missing_boundary(finding) {
+                            Some(boundary) => format!(
+                                "if that test's input is at the changed boundary `{boundary}`, {advice}; if it is not, add a test input at that boundary and assert the exact result"
+                            ),
+                            None => advice.to_string(),
                         };
                         out.push_str(&format!(
                             "  Safe next action: {blocker}; {advice}, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
@@ -1023,16 +1056,6 @@ pub(crate) fn render_human_triage(
                 }
             }
         }
-    }
-    // First run only: the full Evidence legend once, after the top finding
-    // and its routes, never between the finding and its next step (#10481).
-    // Only a run that printed a finding digest gets it; empty, base-side and
-    // suppressed runs have no evidence line for it to explain.
-    if triage.selected.is_some()
-        && let Some(legend) = super::sections::evidence_legend_block(config)
-    {
-        out.push_str("  Evidence terms:\n");
-        out.push_str(legend);
     }
     // #2567: the default human render is the release-facing surface, so it must
     // not claim a hidden remainder that does not exist. `Hidden:` plus a literal
@@ -1457,6 +1480,9 @@ pub(super) fn hidden_stub_route_findings<'a>(triage: &HumanTriage<'a>) -> Vec<&'
 /// route or recovery it omits that clause. Either way the reader is never
 /// pointed at a command that would refuse.
 fn hand_written_test_step(finding: &Finding, stub_refusal: &str, no_route: bool) -> String {
+    if stub_refusal == TestStubRefusal::SameBoundaryOutput.reason() {
+        return format!("{SAME_BOUNDARY_OUTPUT_GUIDANCE}\n");
+    }
     let formatter_step: String;
     let shape: &str = match finding.probe.family {
         // The changed field sits in a value the owner does not return
@@ -1693,6 +1719,7 @@ fn names_no_route(navigation: &crate::app::FindingNavigation) -> bool {
                 | RepairRouteRefusal::NoGitRepository
                 | RepairRouteRefusal::SubdirectoryRoot { .. }
                 | RepairRouteRefusal::PatchHasNoRevisions
+                | RepairRouteRefusal::PatchNeedsBase { .. }
         )
     ) && !matches!(
         navigation.repair_route_refusal(),
@@ -2444,6 +2471,11 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
         | ExposureClass::StaticUnknown
         | ExposureClass::InfectionUnknown
         | ExposureClass::PropagationUnknown => "check by hand whether a test observes this change",
+        _ if crate::output::typescript_preview_card::unactivated_typescript_input(finding)
+            .is_some() =>
+        {
+            "add a test input that exercises the changed behavior"
+        }
         _ => "add or strengthen a test by hand",
     };
     // Only the quoted reason is bounded; the routing and manual-step parts
@@ -2482,6 +2514,22 @@ fn typescript_dynamic_blocker_for(finding: &Finding) -> Option<String> {
         return None;
     }
     crate::output::typescript_packet_projection::typescript_dynamic_assertion_blocker(finding)
+}
+
+/// #17780: the equality boundary a changed comparison sits on
+/// (`key == 'skip2'`), when the finding is a predicate change that names
+/// one as its missing check. Other families spell a returned value with
+/// `==` too, so the probe family is part of the test.
+fn typescript_missing_boundary(finding: &Finding) -> Option<String> {
+    if finding.probe.family != crate::domain::ProbeFamily::Predicate {
+        return None;
+    }
+    finding
+        .activation
+        .missing_discriminators
+        .iter()
+        .find(|fact| fact.shape == crate::domain::DiscriminatorShape::Boundary)
+        .map(|fact| super::escape_terminal_display(&fact.value))
 }
 
 fn typescript_named_limitation_why(finding: &Finding) -> Option<String> {
@@ -2718,11 +2766,94 @@ fn has_no_distinct_change(unknown: &Finding) -> bool {
     }
 }
 
+/// Whether an initializer is in the closed subset the whole-old-owner
+/// proof reads (#19572): integer literals, names and arithmetic only.
+/// Any call, macro, index, block, method, field access, reference or
+/// cast carries a character outside this set and is refused, so a
+/// `let` that runs other code keeps its own headline.
+fn closed_let_initializer(initializer: &str) -> bool {
+    let initializer = initializer.trim();
+    !initializer.is_empty()
+        && initializer.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || character == '_'
+                || character == ' '
+                || matches!(character, '+' | '-' | '*' | '/' | '%')
+        })
+        && !initializer.contains("//")
+        && !initializer.contains("/*")
+        && !initializer.split(' ').any(|word| word == "as")
+}
+
+/// The binding of a prefix `let` whose initializer is in the closed
+/// subset (#19572): one `let [mut] <name>[: <type>] = <initializer>;`
+/// statement with a plain identifier binding and nothing after the
+/// semicolon. `None` for any other statement.
+fn closed_prefix_let_binding(unknown: &Finding) -> Option<&str> {
+    if !matches!(unknown.class, ExposureClass::StaticUnknown) {
+        return None;
+    }
+    let statement = unknown.probe.expression.trim().strip_prefix("let ")?;
+    let statement = statement.trim_end().strip_suffix(';')?;
+    let (pattern, initializer) = statement.split_once('=')?;
+    if !closed_let_initializer(initializer) {
+        return None;
+    }
+    let pattern = pattern.split_once(':').map_or(pattern, |(name, _)| name);
+    let pattern = pattern.trim();
+    let name = pattern.strip_prefix("mut ").map_or(pattern, str::trim);
+    let plain_identifier = !name.is_empty()
+        && name != "_"
+        && !name.starts_with(|first: char| first.is_ascii_digit())
+        && name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '_');
+    plain_identifier.then_some(name)
+}
+
+/// Whether a field-construction expression reads `binding` in its value:
+/// the text after `field:` (the whole text for shorthand `field`) holds
+/// the binding as an identifier of its own. A longer identifier, a field
+/// or method of another value (`other.k`), a path segment (`k::MAX`, `a::k`) and
+/// a call (`k(1)`) are not reads of the binding.
+fn field_value_names_binding(field_expression: &str, binding: &str) -> bool {
+    let value = field_expression
+        .split_once(':')
+        .map_or(field_expression, |(_, value)| value);
+    let is_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    value.match_indices(binding).any(|(start, _)| {
+        let before = value[..start].chars().next_back();
+        let after = value[start + binding.len()..].trim_start();
+        !before.is_some_and(|character| is_word(character) || character == '.' || character == ':')
+            && !after.starts_with(is_word)
+            && !after.starts_with("::")
+            && !after.starts_with('(')
+    })
+}
+
+/// #19572: an `exposed` field-construction verdict shadows a closed
+/// prefix `let` above it in the same file when the field's value names
+/// the `let` binding, so the field verdict depends on the binding edit.
+/// A `let` the exposed field does not read is a second edit and keeps
+/// its headline. This is a textual tie, not the classifier's proof: a
+/// field that names the binding only on a branch the test does not take
+/// would pass it, and reads `weakly_exposed` today.
+fn exposed_field_covers_closed_prefix_let(decisive: &Finding, unknown: &Finding) -> bool {
+    decisive.class == ExposureClass::Exposed
+        && decisive.probe.family == ProbeFamily::FieldConstruction
+        && decisive.probe.location.file == unknown.probe.location.file
+        && decisive.probe.location.line > unknown.probe.location.line
+        && closed_prefix_let_binding(unknown)
+            .is_some_and(|binding| field_value_names_binding(&decisive.probe.expression, binding))
+}
+
 /// Whether a decisive production verdict shadows an unknown probe:
 /// same changed owner, and either the same changed behavior or an
 /// unknown with no distinct change of its own to lose. Owner identity
 /// alone never shadows — two independent edits in one function keep
-/// the unknown's limitation headline.
+/// the unknown's limitation headline. The one further case is #19572:
+/// an `exposed` field construction that reads a closed prefix `let`
+/// above it (`exposed_field_covers_closed_prefix_let`).
 fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
     let (Some(decisive_owner), Some(unknown_owner)) =
         (triage_owner_key(decisive), triage_owner_key(unknown))
@@ -2730,7 +2861,9 @@ fn decisive_shadows_unknown(decisive: &Finding, unknown: &Finding) -> bool {
         return false;
     };
     decisive_owner == unknown_owner
-        && (covers_same_changed_behavior(decisive, unknown) || has_no_distinct_change(unknown))
+        && (covers_same_changed_behavior(decisive, unknown)
+            || has_no_distinct_change(unknown)
+            || exposed_field_covers_closed_prefix_let(decisive, unknown))
 }
 
 /// `repair_rank` for a non-preview static-limited finding: behind every

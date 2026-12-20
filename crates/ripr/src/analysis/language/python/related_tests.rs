@@ -1,14 +1,17 @@
 use super::PythonFramework;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
+use super::exception_variant::expected_builtins_outside;
 use super::fixtures::literal_owner_instance_fixture;
 use super::sink_alignment::AlignmentPrep;
 use super::source_utils::normalized_path;
 use super::{
-    PrefixScan, PythonImport, PythonOwner, PythonTest, first_python_string_literal,
-    line_prefix_before, python_callee_start_has_boundary, python_prefix_hides_code,
-    python_string_literal_value,
+    PrefixScan, PythonImport, PythonOracleShape, PythonOwner, PythonTest,
+    first_python_string_literal, line_prefix_before, python_callee_start_has_boundary,
+    python_prefix_hides_code, python_string_literal_value,
 };
-use crate::domain::{ExposureClass, OracleKind, OracleStrength, OwnerKind, RelatedTest};
+use crate::domain::{
+    ExposureClass, OracleKind, OracleStrength, OwnerKind, ProbeFamily, RelatedTest,
+};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -106,6 +109,8 @@ pub(super) enum PythonRelationKind {
     /// The test passes the owner, a click command, to `CliRunner.invoke`
     /// (#9226). Reach evidence only; the command's output is not credited.
     CliRunnerInvoke,
+    /// A literal stdlib runner reaches the changed entry guard or its call.
+    RunModuleAsMain,
     /// A direct owner call has an explicit sibling argument the reader cannot establish.
     UnreadCallArguments,
     ActivationLimited,
@@ -133,7 +138,7 @@ impl PythonRelationKind {
             Self::HelperOwnerCall => 2,
             Self::RouteHelperCall => 2,
             Self::CrossModuleCallerCall => 2,
-            Self::CliRunnerInvoke => 2,
+            Self::CliRunnerInvoke | Self::RunModuleAsMain => 2,
             Self::UnreadCallArguments | Self::ActivationLimited => 0,
         }
     }
@@ -180,6 +185,7 @@ impl PythonRelationKind {
             Self::RouteHelperCall => "route_helper_call",
             Self::CrossModuleCallerCall => "cross_module_caller_call",
             Self::CliRunnerInvoke => "cli_runner_invoke",
+            Self::RunModuleAsMain => "run_module_as_main",
             Self::UnreadCallArguments => "call_arguments_unestablished",
             Self::ActivationLimited => "test_activation_unestablished",
         }
@@ -190,6 +196,11 @@ impl PythonRelationKind {
 pub(super) struct PythonRelatedCandidate<'a> {
     pub(super) test: &'a PythonTest,
     pub(super) relation: PythonRelationKind,
+    /// The test calls this same-module forwarder of the owner instead of the
+    /// owner (`parse` in `def parse(s): return to_int(s)`), and its calls are
+    /// read as owner calls (`caller_rows.rs`, #19203). `None` for every
+    /// ordinary relation.
+    pub(super) forwarder: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,6 +214,9 @@ pub(super) struct PythonRepairPlacement {
     pub(super) verify_command: String,
     pub(super) verify_command_confidence: &'static str,
     pub(super) location_reason: &'static str,
+    /// The selected test's always-taken early exit that hides its assertions
+    /// (#19498): `path:line` and the `if` condition.
+    pub(super) suggested_test_early_exit: Option<String>,
 }
 
 /// Owner-level candidates already computed in one diff run (#10750). They
@@ -381,6 +395,7 @@ fn related_test_candidates_with<'a>(
                 } else {
                     relation
                 },
+                forwarder: None,
             }
         })
     };
@@ -715,6 +730,35 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     found
 }
 
+/// Whether a [`receiver_method_callees`] entry names `owner`. An unqualified
+/// `Class.method` callee is trusted only when `caller_file` is `owner.file`;
+/// an import-qualified `M::Class.method` must match `owner` under
+/// [`import_source_module_matches_owner`].
+fn receiver_import_method_callee_names_owner(
+    callee: &str,
+    owner: &PythonOwner,
+    caller_file: &Path,
+) -> bool {
+    use super::receiver_attribute_calls::RECEIVER_IMPORT_CALLEE_SEP;
+
+    let (qualified, source_module) = match callee.split_once(RECEIVER_IMPORT_CALLEE_SEP) {
+        Some((module_path, rest)) => (rest, Some(module_path)),
+        None => (callee, None),
+    };
+    if qualified != owner.qualified_name {
+        return false;
+    }
+    let Some(module_path) = source_module else {
+        return caller_file == owner.file;
+    };
+    let import = PythonImport {
+        alias: String::new(),
+        imported: owner.class_path.clone(),
+        source_module: module_path.to_string(),
+    };
+    import_source_module_matches_owner(&import, owner, caller_file)
+}
+
 /// The functions of the owner's module that call the method `owner` through
 /// an attribute of a typed receiver (`receiver_method_callees`, #19633), and
 /// the callers the helper walk finds above each that is a top-level function
@@ -746,13 +790,27 @@ fn receiver_attribute_caller_chain<'o>(
             .class_facts
             .receiver_method_callees
             .iter()
-            .any(|callee| callee == &owner.qualified_name)
+            .any(|callee| receiver_import_method_callee_names_owner(callee, owner, &candidate.file))
         {
             direct.push(candidate);
         }
     }
     if namesakes != 1 {
         return chain;
+    }
+    for candidate in owners.iter().filter(|other| other.file != owner.file) {
+        if !top_level_function(candidate) {
+            continue;
+        }
+        if candidate
+            .class_facts
+            .receiver_method_callees
+            .iter()
+            .any(|callee| receiver_import_method_callee_names_owner(callee, owner, &candidate.file))
+            && !direct.iter().any(|seen| std::ptr::eq(*seen, candidate))
+        {
+            direct.push(candidate);
+        }
     }
     // Only a top-level function is a direct caller here. A method that makes
     // the call is matched by tests on its bare method name, which this
@@ -770,9 +828,13 @@ fn receiver_attribute_caller_chain<'o>(
         .min();
     let mut callers: Vec<HelperCaller<'o>> = direct
         .iter()
-        .map(|caller| (*caller, false, Vec::new()))
+        .map(|caller| {
+            let crossed = caller.file != owner.file;
+            (*caller, crossed, Vec::new())
+        })
         .collect();
     for caller in direct {
+        let caller_crossed = caller.file != owner.file;
         if !helper_owner_is_unique_top_level_function(caller, owners) {
             // Which binding of the name a caller further up runs is not read.
             chain.rebound_unfollowed = true;
@@ -804,7 +866,7 @@ fn receiver_attribute_caller_chain<'o>(
                 .into_iter()
                 .chain(std::iter::once(caller.name.clone()))
                 .collect();
-            callers.push((further, crossed, through));
+            callers.push((further, caller_crossed || crossed, through));
         }
     }
     // Same-module callers first, so the cap drops a cross-module one first.
@@ -1099,19 +1161,20 @@ fn module_function_caller_chain<'o>(
                 .filter(|(file, name, _, _)| {
                     caller.file.as_path() == *file
                         && caller.name != *name
-                        && caller.module_callees.iter().any(|callee| callee == name)
-                        && calls_in_own_scope(
-                            caller,
-                            // A bare name reaches a top-level function of that
-                            // file, not a method that spells the same.
-                            by_file
-                                .get(file)
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|position| owners.get(*position))
-                                .find(|bound| top_level_function(bound) && bound.name == *name),
-                            name,
-                        )
+                        && ((caller.module_callees.iter().any(|callee| callee == name)
+                            && calls_in_own_scope(
+                                caller,
+                                // A bare name reaches a top-level function of
+                                // that file, not a method that spells the same.
+                                by_file
+                                    .get(file)
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|position| owners.get(*position))
+                                    .find(|bound| top_level_function(bound) && bound.name == *name),
+                                name,
+                            ))
+                            || calls_through_local_alias(caller, name))
                 })
                 // The edge that never crossed a module boundary wins; among
                 // equals, the first frontier entry names the path.
@@ -1206,6 +1269,14 @@ fn module_function_caller_chain<'o>(
         rebound_unfollowed,
         method_caller: None,
     }
+}
+
+/// Whether `caller` calls `name` through a local alias its own scope binds
+/// (`parse = parse_basic` then `parse(...)`, #19035), a reach edge like a bare
+/// call. A routed handler is not followed this way: the route relation reads
+/// its own awaited calls, which an alias does not show.
+fn calls_through_local_alias(caller: &PythonOwner, name: &str) -> bool {
+    caller.route_paths.is_empty() && caller.alias_callees.iter().any(|callee| callee == name)
 }
 
 /// Whether `caller` may be followed through the bare call of `name` that its
@@ -1405,6 +1476,7 @@ fn push_candidates_from_callers<'a>(
                         } else {
                             PythonRelationKind::HelperOwnerCall
                         },
+                        forwarder: None,
                     },
                     caller: if (cross_module || via_route) && caller.file != owner.file {
                         format!(
@@ -1786,29 +1858,127 @@ pub(super) fn verify_command_for_test_on(test: &PythonTest, windows: bool) -> Op
     }
 }
 
+/// `raised_chain` is the changed raise's builtin class and its ancestors
+/// ([`super::exception_variant::raised_builtin_chain`]), when known.
 pub(super) fn python_repair_placement(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    repair_family: &ProbeFamily,
+    raised_chain: Option<&[String]>,
 ) -> Option<PythonRepairPlacement> {
-    python_repair_placement_on(class, related_candidates, cfg!(windows))
+    let error_path = matches!(repair_family, ProbeFamily::ErrorPath);
+    repair_placement_from(
+        class,
+        related_candidates,
+        error_path.then_some(raised_chain),
+        cfg!(windows),
+    )
 }
 
 /// [`python_repair_placement`] with the host made explicit so both shell
 /// grammars are testable anywhere (#4378 pattern).
+#[cfg(test)]
 pub(super) fn python_repair_placement_on(
     class: &ExposureClass,
     related_candidates: &[PythonRelatedCandidate<'_>],
     windows: bool,
 ) -> Option<PythonRepairPlacement> {
+    repair_placement_from(class, related_candidates, None, windows)
+}
+
+/// The placement producer. The target is the first runnable oracle relation,
+/// except for an error-path repair (`prefer_exception_test`, #17436). A
+/// related test with no exception assertion calls the owner on a path that
+/// does not raise, so adding an exception assertion to it cannot observe the
+/// changed raise. That repair targets the first runnable test whose exception
+/// assertion is still broad, else the first one with any exception assertion,
+/// else the first runnable relation. Selection only: it changes no relation,
+/// oracle or class.
+///
+/// `prefer_exception_test` is `Some` for an error-path repair, holding the
+/// changed raise's builtin class chain when known. An exception assertion
+/// that expects only untouched builtins outside that chain cannot catch the
+/// raise, so a `match=` added there can never observe it (#19813); it is
+/// not counted. When every exception assertion is of that kind, no existing
+/// test can be strengthened to see the change and there is no placement.
+fn repair_placement_from(
+    class: &ExposureClass,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    prefer_exception_test: Option<Option<&[String]>>,
+    windows: bool,
+) -> Option<PythonRepairPlacement> {
     if !matches!(class, ExposureClass::WeaklyExposed) {
         return None;
     }
-    let (candidate, verify_command) = related_candidates
+    let runnable: Vec<_> = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
-        .find_map(|candidate| {
+        .filter_map(|candidate| {
             verify_command_for_test_on(candidate.test, windows).map(|command| (candidate, command))
-        })?;
+        })
+        .collect();
+    // Exception assertions only; `Some(true)` when one already pins its error
+    // strongly. That pin did not credit this change, so it observes another
+    // raise (a sibling message of the same type); a test whose exception
+    // assertion is still broad is the one to strengthen first.
+    let raised_chain = prefer_exception_test.flatten();
+    let cannot_catch = |test: &PythonTest, assertion_text: &str| {
+        let Some(expected) =
+            raised_chain.and_then(|chain| expected_builtins_outside(assertion_text, chain))
+        else {
+            return false;
+        };
+        let rebinding = &test.constant_rebinding;
+        !rebinding.module_opaque
+            && expected.iter().all(|class| {
+                !rebinding.rebinds(class)
+                    && !rebinding.module_bound.contains(class)
+                    && test
+                        .imports
+                        .iter()
+                        .all(|import| import.alias != *class && import.imported != "*")
+            })
+    };
+    let exception_assertions = |test: &PythonTest| {
+        test.assertions
+            .iter()
+            .filter(|assertion| assertion.oracle_shape == PythonOracleShape::ExceptionAssertion)
+            .count()
+    };
+    let exception_pin = |test: &PythonTest| {
+        let mut exceptions = test
+            .assertions
+            .iter()
+            .filter(|assertion| assertion.oracle_shape == PythonOracleShape::ExceptionAssertion)
+            .filter(|assertion| !cannot_catch(test, &assertion.text))
+            .peekable();
+        exceptions.peek()?;
+        Some(exceptions.any(|assertion| assertion.oracle_strength == OracleStrength::Strong))
+    };
+    let selected = match prefer_exception_test {
+        Some(_) => {
+            let catching = runnable
+                .iter()
+                .position(|(candidate, _)| exception_pin(candidate.test) == Some(false))
+                .or_else(|| {
+                    runnable
+                        .iter()
+                        .position(|(candidate, _)| exception_pin(candidate.test).is_some())
+                });
+            let any_exception = runnable
+                .iter()
+                .any(|(candidate, _)| exception_assertions(candidate.test) > 0);
+            match catching {
+                Some(index) => index,
+                // #19813: every exception assertion expects a class that
+                // cannot catch the raise; none of these tests can see it.
+                None if any_exception => return None,
+                None => 0,
+            }
+        }
+        None => 0,
+    };
+    let (candidate, verify_command) = runnable.into_iter().nth(selected)?;
     let path = normalized_path(&candidate.test.file);
     // Public rows use bare names, so two classes/frameworks in one file can
     // share the same file/name identity. Carry the selected source line only
@@ -1820,6 +1990,11 @@ pub(super) fn python_repair_placement_on(
         })
         .nth(1)
         .map(|_| candidate.test.line);
+    let suggested_test_early_exit = candidate
+        .test
+        .taken_exit
+        .as_ref()
+        .map(|exit| format!("{path}:{} `if {}:`", exit.line, exit.condition));
     match candidate.test.framework {
         PythonFramework::Pytest => {
             let node = candidate.test.qualified_name.replace('.', "::");
@@ -1838,6 +2013,7 @@ pub(super) fn python_repair_placement_on(
                 verify_command,
                 verify_command_confidence: "high",
                 location_reason: "strengthen existing weak pytest relation",
+                suggested_test_early_exit,
             })
         }
         PythonFramework::Unittest => Some(PythonRepairPlacement {
@@ -1850,6 +2026,7 @@ pub(super) fn python_repair_placement_on(
             verify_command,
             verify_command_confidence: "high",
             location_reason: "strengthen existing weak unittest relation",
+            suggested_test_early_exit,
         }),
     }
 }
@@ -3326,7 +3503,7 @@ pub(super) fn binding_target_for_construction(
 /// Counts direct assignments `name = ...` (whole-token target, not `==`, not an
 /// augmented assignment, not a substring of a longer identifier or an attribute
 /// like `self.name`) across the test body, so a reassigned binding is rejected.
-fn assignment_count(body_text: &str, name: &str) -> usize {
+pub(super) fn assignment_count(body_text: &str, name: &str) -> usize {
     body_text
         .lines()
         .filter(|line| {

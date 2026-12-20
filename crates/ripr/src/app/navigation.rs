@@ -400,6 +400,13 @@ pub(crate) enum RepairRouteRefusal {
     /// `ripr check --diff` refuses the same way, so the recovery names the
     /// Git-selected check that can print the start.
     PatchHasNoRevisions,
+    /// A TypeScript or Python finding whose gap-bound start is otherwise
+    /// ready, read from a patch (`--diff`) with no `--base` (#17363). The
+    /// start binds to the analyzed base, so the recovery is the Git-selected
+    /// check that prints it; the language is not the reason.
+    PatchNeedsBase {
+        language: String,
+    },
     /// The finding has no canonical gap to bind a seam from.
     NoCanonicalGap,
     /// A TypeScript/JavaScript preview finding whose repair packet is not
@@ -408,6 +415,8 @@ pub(crate) enum RepairRouteRefusal {
     PreviewPacketNotComplete {
         language: String,
         reason: String,
+        /// The observed TypeScript calls skip the changed input.
+        missed_input: bool,
         /// The blocker is a static limit raised from the changed production
         /// code, which no test change clears (#17693).
         production_side_limit: bool,
@@ -551,6 +560,12 @@ impl RepairRouteRefusal {
                  needs committed; commit them, then run `ripr check` without `--diff` and use \
                  the start it prints"
                 .to_string(),
+            Self::PatchNeedsBase { language } => format!(
+                "no repair start offered: this check read a patch (`--diff`) without a base, \
+                 and the `ripr agent repair --gap-id` start for this {language} finding binds \
+                 to the Git base the change was analyzed against; rerun `ripr check --base <base>` \
+                 without `--diff` and use the start it prints"
+            ),
             Self::NoCanonicalGap => {
                 "no repair start offered: this finding has no gap ID, so there is \
                  no gap to start a repair from; follow the Next step above"
@@ -560,24 +575,43 @@ impl RepairRouteRefusal {
                 language,
                 reason,
                 production_side_limit: true,
+                ..
             } => format!(
                 "no repair start offered: ripr has no complete repair packet for this {language} \
                  finding ({reason}); a test change cannot clear that limit, so check the changed \
                  code by hand instead of adding a test (`ripr check --format human-full` prints \
                  the Static limitation guidance)"
             ),
-            Self::PreviewPacketNotComplete { language, reason, .. } if language == "Python" => {
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                missed_input,
+                ..
+            } => {
+                let action = if language == "Python" {
+                    "follow the Safe next action above"
+                } else if *missed_input {
+                    "add the missing input described in the Next step above"
+                } else {
+                    "add or strengthen the test by hand as the Next step above says"
+                };
                 format!(
                     "no repair start offered: ripr has no complete repair packet for this \
-                     {language} finding ({reason}); follow the Safe next action above, then rerun \
-                     `ripr check`"
+                     {language} finding ({reason}); {action}, then rerun `ripr check`"
                 )
             }
-            Self::PreviewPacketNotComplete { language, reason, .. } => format!(
-                "no repair start offered: ripr has no complete repair packet for this {language} \
-                 finding ({reason}); add or strengthen the test by hand as the Next step above \
-                 says, then rerun `ripr check`"
-            ),
+            // #17401: TypeScript, JavaScript and Python can start from a gap
+            // (`ripr agent repair --gap-id`), so the Rust-only spot list is
+            // not why this finding has no start; say what is missing.
+            Self::NoSeamInventory { language, .. }
+                if matches!(language.as_str(), "TypeScript" | "JavaScript" | "Python") =>
+            {
+                format!(
+                    "no repair start offered: ripr has no startable repair packet for this \
+                     {language} finding yet; add the missing check by hand as the steps above \
+                     say, then rerun `ripr check`"
+                )
+            }
             Self::NoSeamInventory { language, file } => format!(
                 "no repair start offered: {}",
                 super::task_first::no_seam_inventory_reason_plain(language, file)

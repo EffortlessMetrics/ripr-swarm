@@ -134,6 +134,18 @@ enum Expr {
     Binary(Box<Expr>, char, Box<Expr>),
 }
 
+impl Expr {
+    /// Whether a parameter appears anywhere under this expression.
+    fn names_a_parameter(&self) -> bool {
+        match self {
+            Expr::Literal(_) => false,
+            Expr::Param(_) => true,
+            Expr::Negate(inner) => inner.names_a_parameter(),
+            Expr::Binary(left, _, right) => left.names_a_parameter() || right.names_a_parameter(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Cond {
     Compare(Expr, &'static str, Expr),
@@ -563,6 +575,135 @@ impl ClosedOwner {
         returned(&self.tail)
     }
 
+    /// `expr` as a release build computes it: an operation that leaves the
+    /// declared range wraps, and `overflowed` records that one did (a default
+    /// test build panics there). `None` is anything the subset cannot read,
+    /// including the arithmetic panics every profile raises and a type whose
+    /// width this evaluator does not wrap.
+    fn wrapped(&self, expr: &Expr, arguments: &[i128], overflowed: &mut bool) -> Option<i128> {
+        let (low, high) = self.range;
+        let width = high.checked_sub(low)?.checked_add(1)?;
+        // An operation with no parameter under it is typed by its context,
+        // not by the parameters (`fn f(a: u8) -> u32 { 100 * 100 }`, or an
+        // `i32` literal-only guard), and a constant overflow does not
+        // compile: either way, a literal-only overflow is unread.
+        let typed_by_parameters = expr.names_a_parameter();
+        let fit = |value: i128, overflowed: &mut bool| {
+            if (low..=high).contains(&value) {
+                return Some(value);
+            }
+            if !typed_by_parameters {
+                return None;
+            }
+            *overflowed = true;
+            value
+                .checked_sub(low)
+                .map(|offset| low + offset.rem_euclid(width))
+        };
+        match expr {
+            Expr::Literal(value) => (low..=high).contains(value).then_some(*value),
+            Expr::Param(position) => arguments.get(*position).copied(),
+            Expr::Negate(inner) => {
+                let inner = self.wrapped(inner, arguments, overflowed)?;
+                match low < 0 {
+                    true => fit(inner.checked_neg()?, overflowed),
+                    false => None,
+                }
+            }
+            Expr::Binary(left, operator, right) => {
+                let left = self.wrapped(left, arguments, overflowed)?;
+                let right = self.wrapped(right, arguments, overflowed)?;
+                let value = match operator {
+                    '+' => left.checked_add(right)?,
+                    '-' => left.checked_sub(right)?,
+                    '*' => left.checked_mul(right)?,
+                    '/' | '%' => {
+                        if right == 0 || (right == -1 && low < 0 && left == low) {
+                            return None;
+                        }
+                        match operator {
+                            '/' => left.checked_div(right)?,
+                            _ => left.checked_rem(right)?,
+                        }
+                    }
+                    _ => return None,
+                };
+                fit(value, overflowed)
+            }
+        }
+    }
+
+    /// A condition as a release build evaluates it, `&&` and `||` skipping
+    /// their right side when the left decides.
+    fn wrapped_holds(
+        &self,
+        cond: &Cond,
+        arguments: &[i128],
+        overflowed: &mut bool,
+    ) -> Option<bool> {
+        Some(match cond {
+            Cond::Compare(left, operator, right) => {
+                let left = self.wrapped(left, arguments, overflowed)?;
+                let right = self.wrapped(right, arguments, overflowed)?;
+                match *operator {
+                    "==" => left == right,
+                    "!=" => left != right,
+                    "<=" => left <= right,
+                    ">=" => left >= right,
+                    "<" => left < right,
+                    ">" => left > right,
+                    _ => return None,
+                }
+            }
+            Cond::And(left, right) => {
+                self.wrapped_holds(left, arguments, overflowed)?
+                    && self.wrapped_holds(right, arguments, overflowed)?
+            }
+            Cond::Or(left, right) => {
+                self.wrapped_holds(left, arguments, overflowed)?
+                    || self.wrapped_holds(right, arguments, overflowed)?
+            }
+        })
+    }
+
+    /// #19611: the outcome a release build returns for `arguments`, and
+    /// whether any step left the declared range on the way (so a default test
+    /// build panics instead). A pointer-sized owner's range here is the
+    /// 32-bit one, which is not where that type wraps, so it is unread.
+    fn run_wrapped(&self, arguments: &[i128]) -> Option<(Outcome, bool)> {
+        // The arithmetic wraps at the parameters' type, which is the
+        // returned value's type only when the signature returns that same
+        // plain type: `fn f(a: u8) -> u32` widens, and a `Result`/`Option`
+        // payload type is not read. `u128` stops at `i128::MAX` here, which
+        // is not where it wraps, so it is unread too.
+        if self.returns.as_deref().and_then(range_of) != Some(self.range)
+            || self.range == (0, i128::MAX)
+            || self.pointer_sized
+            || arguments.len() != self.parameters.len()
+            || arguments
+                .iter()
+                .any(|argument| !(self.range.0..=self.range.1).contains(argument))
+        {
+            return None;
+        }
+        let mut overflowed = false;
+        let mut returned = &self.tail;
+        for (cond, ret) in &self.guards {
+            if self.wrapped_holds(cond, arguments, &mut overflowed)? {
+                returned = ret;
+                break;
+            }
+        }
+        let outcome = match returned {
+            Ret::Plain(expr) => Outcome::Plain(self.wrapped(expr, arguments, &mut overflowed)?),
+            Ret::Ok(expr) => Outcome::Ok(self.wrapped(expr, arguments, &mut overflowed)?),
+            Ret::Some(expr) => Outcome::Some(self.wrapped(expr, arguments, &mut overflowed)?),
+            Ret::Err => Outcome::Err,
+            Ret::None => Outcome::None,
+        };
+        Some((outcome, overflowed))
+    }
+
     fn holds(&self, cond: &Cond, arguments: &[i128]) -> Option<bool> {
         Some(match cond {
             Cond::Compare(left, operator, right) => {
@@ -633,26 +774,32 @@ impl ClosedOwner {
         else {
             return false;
         };
-        match (returned, pinned) {
-            (Outcome::Ok(a), Outcome::Ok(b))
-            | (Outcome::Some(a), Outcome::Some(b))
-            | (Outcome::Plain(a), Outcome::Plain(b)) => a != b,
-            // The owner's own exit is the other variant of the pinned one.
-            (Outcome::Err | Outcome::None, Outcome::Ok(_) | Outcome::Some(_)) => true,
-            (Outcome::Ok(_), Outcome::Some(_))
-            | (Outcome::Some(_), Outcome::Ok(_))
-            | (Outcome::Plain(_), _)
-            | (_, Outcome::Plain(_)) => false,
-            // #19590: the owner returned the value-carrying variant and the
-            // pin names the other one of the same enum.
-            (Outcome::Ok(_), Outcome::Err) | (Outcome::Some(_), Outcome::None) => true,
-            // The payload of an `Err(..)` is not evaluated, and a variant the
-            // owner returns matches a pin on that variant. A pin on the other
-            // enum (`None` against `Ok(..)`) does not compile.
-            (Outcome::Err | Outcome::None, Outcome::Err | Outcome::None)
-            | (Outcome::Ok(_), Outcome::None)
-            | (Outcome::Some(_), Outcome::Err) => false,
-        }
+        outcome_differs(returned, pinned)
+    }
+}
+
+/// Whether `returned` is provably not the pinned outcome. `false` is "no
+/// evidence", or they agree.
+fn outcome_differs(returned: Outcome, pinned: Outcome) -> bool {
+    match (returned, pinned) {
+        (Outcome::Ok(a), Outcome::Ok(b))
+        | (Outcome::Some(a), Outcome::Some(b))
+        | (Outcome::Plain(a), Outcome::Plain(b)) => a != b,
+        // The owner's own exit is the other variant of the pinned one.
+        (Outcome::Err | Outcome::None, Outcome::Ok(_) | Outcome::Some(_)) => true,
+        (Outcome::Ok(_), Outcome::Some(_))
+        | (Outcome::Some(_), Outcome::Ok(_))
+        | (Outcome::Plain(_), _)
+        | (_, Outcome::Plain(_)) => false,
+        // #19590: the owner returned the value-carrying variant and the
+        // pin names the other one of the same enum.
+        (Outcome::Ok(_), Outcome::Err) | (Outcome::Some(_), Outcome::None) => true,
+        // The payload of an `Err(..)` is not evaluated, and a variant the
+        // owner returns matches a pin on that variant. A pin on the other
+        // enum (`None` against `Ok(..)`) does not compile.
+        (Outcome::Err | Outcome::None, Outcome::Err | Outcome::None)
+        | (Outcome::Ok(_), Outcome::None)
+        | (Outcome::Some(_), Outcome::Err) => false,
     }
 }
 
@@ -1020,7 +1167,69 @@ impl ClosedChange {
                 || call_arguments(call, name)
                     .is_some_and(|arguments| owner.arithmetic_panic(&arguments).is_some())
         };
-        misses(&self.after) && misses(&self.before)
+        (misses(&self.after) && misses(&self.before))
+            || self.overflow_unpinned(name, call, expected)
+    }
+
+    /// #19611: a version whose arithmetic leaves the declared integer range
+    /// panics under the default test profile and wraps in a release build.
+    /// The pin is refused when it is neither version's release-build result,
+    /// which covers every in-range result and every wrapped one, so a pin of
+    /// a wrapped value (which tells the versions apart under `--release`)
+    /// keeps its credit. A call either version cannot be read for keeps its
+    /// current result.
+    fn overflow_unpinned(&self, name: &str, call: &str, expected: &str) -> bool {
+        let Some(arguments) = call_arguments(call, name) else {
+            return false;
+        };
+        let (Some((after, after_overflowed)), Some((before, before_overflowed))) = (
+            self.after.run_wrapped(&arguments),
+            self.before.run_wrapped(&arguments),
+        ) else {
+            return false;
+        };
+        let Some(pinned) = literal_outcome(expected) else {
+            return false;
+        };
+        (after_overflowed || before_overflowed)
+            && outcome_differs(after, pinned)
+            && outcome_differs(before, pinned)
+    }
+
+    /// See [`shorthand_siblings_match`]: the old owner's other literal fields
+    /// are shorthand parameters pinned to the call's arguments.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "policy:closed-field: whole-old proof context"
+    )]
+    pub(super) fn old_siblings_are_call_arguments(
+        &self,
+        new_definition: &str,
+        old_definition: &str,
+        name: &str,
+        changed_line: usize,
+        field_ty: &str,
+        call: &str,
+        siblings: &[(String, String)],
+    ) -> bool {
+        call_arguments(call, name).is_some_and(|arguments| {
+            prefix_lets_all_run(
+                old_definition,
+                name,
+                changed_line,
+                field_ty,
+                &self.before.parameters,
+                &arguments,
+            ) && shorthand_siblings_match(
+                new_definition,
+                old_definition,
+                name,
+                changed_line,
+                &self.before.parameters,
+                &arguments,
+                siblings,
+            )
+        })
     }
 
     /// #19190 review round 6: for an old version read exactly from the
@@ -1050,37 +1259,179 @@ impl ClosedChange {
         };
         self.after.run(&arguments).is_some()
             && (self.before.run(&arguments).is_none()
-                || prefix_let_fails(old_definition, name, changed_line, field_ty, &arguments))
+                || prefix_let_fails(
+                    old_definition,
+                    name,
+                    changed_line,
+                    field_ty,
+                    &self.before.parameters,
+                    &arguments,
+                ))
             && self.after.provably_differs(name, call, expected)
     }
 }
 
+/// #19572 / #19190 review round 8: whether the struct literal around
+/// `changed_line` in `old_definition` holds, besides that line, only
+/// shorthand fields (`major,`) naming a parameter of `parameters`, and every
+/// sibling the test pins is one of them pinned to the call's argument for
+/// that parameter.
+fn shorthand_siblings_match(
+    new_definition: &str,
+    old_definition: &str,
+    name: &str,
+    changed_line: usize,
+    parameters: &[String],
+    arguments: &[i128],
+    siblings: &[(String, String)],
+) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(old_definition);
+    let new_masked = crate::analysis::extract::mask_comments_and_strings(new_definition);
+    let lines: Vec<&str> = masked.lines().collect();
+    let new_lines: Vec<&str> = new_masked.lines().collect();
+    let Some(item) = masked.find(&format!("fn {name}")) else {
+        return false;
+    };
+    let signature_line = masked[..item].matches('\n').count();
+    let Some(open_line) = (signature_line..lines.len()).find(|at| lines[*at].contains('{')) else {
+        return false;
+    };
+    // Review round 12: a statement on the opening-brace line is not read.
+    if !lines[open_line].trim_end().ends_with('{') {
+        return false;
+    }
+    let mut bound: Vec<&str> = Vec::new();
+    for at in 0..changed_line {
+        let text = lines.get(at).map_or("", |line| line.trim());
+        if let Some(binding) = text.strip_prefix("let ") {
+            let name = binding
+                .split_once('=')
+                .map_or(binding, |(name, _)| name)
+                .trim();
+            bound.push(name.strip_prefix("mut ").unwrap_or(name).trim());
+        } else if lines.get(at) != new_lines.get(at) {
+            return false;
+        }
+    }
+    if siblings
+        .iter()
+        .any(|(field, _)| bound.contains(&field.as_str()))
+    {
+        return false;
+    }
+    let Some(opener) = (open_line + 1..changed_line).find(|at| {
+        let text = lines[*at].trim();
+        !text.is_empty() && !text.starts_with("let ")
+    }) else {
+        return false;
+    };
+    if !lines[opener].trim_end().ends_with('{') {
+        return false;
+    }
+    let mut shorthand: Vec<&str> = Vec::new();
+    let mut closed = false;
+    let mut holds_field = false;
+    for (at, text) in lines.iter().enumerate().skip(opener + 1) {
+        let text = text.trim();
+        if at == changed_line {
+            if text.contains(['{', '}', ';']) {
+                return false;
+            }
+            holds_field = true;
+            continue;
+        }
+        if text.is_empty() {
+            continue;
+        }
+        if text.starts_with('}') {
+            closed = true;
+            break;
+        }
+        let bare = text.strip_suffix(',').unwrap_or(text).trim();
+        if !is_identifier(bare) {
+            return false;
+        }
+        shorthand.push(bare);
+    }
+    closed
+        && holds_field
+        && shorthand.len() == siblings.len()
+        && siblings.iter().all(|(field, pinned)| {
+            let Some(position) = parameters.iter().position(|parameter| parameter == field) else {
+                return false;
+            };
+            shorthand.contains(&field.as_str())
+                && arguments.get(position).is_some_and(|argument| {
+                    pinned
+                        .trim()
+                        .parse::<i128>()
+                        .is_ok_and(|value| value == *argument)
+                })
+        })
+}
+
 /// #19190 review round 7: whether a straight-line `let` above `changed_line`
-/// in `definition` reads in the closed subset (as the field type, with the
-/// earlier `let`s substituted) and evaluates to nothing for `arguments`: the
-/// owner then panics (overflow, division by zero) before the field is built.
-/// A `let` outside the subset, or any other statement, ends the scan with no
-/// claim.
+/// reads in the closed subset and evaluates to nothing for `arguments`.
 fn prefix_let_fails(
     definition: &str,
     name: &str,
     changed_line: usize,
     field_ty: &str,
+    parameters: &[String],
     arguments: &[i128],
 ) -> bool {
+    prefix_let_runs(
+        definition,
+        name,
+        changed_line,
+        field_ty,
+        parameters,
+        arguments,
+    )
+    .is_some_and(|runs| runs.contains(&Some(false)))
+}
+
+/// #19572: every straight-line `let` above `changed_line` provably runs for
+/// `arguments`, or there is no proof.
+fn prefix_lets_all_run(
+    definition: &str,
+    name: &str,
+    changed_line: usize,
+    field_ty: &str,
+    parameters: &[String],
+    arguments: &[i128],
+) -> bool {
+    prefix_let_runs(
+        definition,
+        name,
+        changed_line,
+        field_ty,
+        parameters,
+        arguments,
+    )
+    .is_some_and(|runs| runs.iter().all(|run| *run == Some(true)))
+}
+
+fn prefix_let_runs(
+    definition: &str,
+    name: &str,
+    changed_line: usize,
+    field_ty: &str,
+    parameters: &[String],
+    arguments: &[i128],
+) -> Option<Vec<Option<bool>>> {
     let masked = crate::analysis::extract::mask_comments_and_strings(definition);
-    let Some(item) = masked.find(&format!("fn {name}")) else {
-        return false;
-    };
-    let Some(signature_end) = masked[item..].find(')').map(|at| at + item) else {
-        return false;
-    };
+    let item = masked.find(&format!("fn {name}"))?;
+    let signature_end = masked[item..].find(')').map(|at| at + item)?;
+    let signature_prefix = masked[item..signature_end].trim_end();
     let lines: Vec<&str> = masked.lines().collect();
     let signature_line = masked[..item].matches('\n').count();
-    let Some(open_line) = (signature_line..lines.len()).find(|at| lines[*at].contains('{')) else {
-        return false;
-    };
+    let open_line = (signature_line..lines.len()).find(|at| lines[*at].contains('{'))?;
+    if !lines[open_line].trim_end().ends_with('{') {
+        return None;
+    }
     let mut bindings: Vec<(String, String)> = Vec::new();
+    let mut runs = Vec::new();
     for text in lines.get(open_line + 1..changed_line).unwrap_or_default() {
         let text = text.trim();
         if text.is_empty() {
@@ -1091,23 +1442,34 @@ fn prefix_let_fails(
             .and_then(|binding| binding.split_once('='))
             .and_then(|(bound, expr)| Some((bound.trim(), expr.trim().strip_suffix(';')?.trim())))
         else {
-            return false;
+            break;
         };
         if !is_identifier(bound) || expr.is_empty() || expr.contains(['=', '{', ';']) {
-            return false;
+            runs.push(None);
+            break;
         }
+        let small_literal = expr
+            .parse::<i128>()
+            .is_ok_and(|value| (0..=i128::from(i32::MAX)).contains(&value));
         let expr = substitute(expr, &bindings);
-        let source = format!(
-            "{} ) -> {field_ty} {{ {expr} }}",
-            masked[item..signature_end].trim_end()
+        let literal_only = !expr.chars().any(|c| c.is_ascii_alphabetic() || c == '_');
+        let run = prefix_let_contextual_run(
+            name,
+            signature_prefix,
+            field_ty,
+            &expr,
+            parameters,
+            arguments,
         );
-        if ClosedOwner::read(&source, name).is_some_and(|owner| owner.run(arguments).is_none()) {
-            return true;
-        }
+        runs.push(if literal_only && !small_literal && run == Some(true) {
+            None
+        } else {
+            run
+        });
         bindings.retain(|(known, _)| known != bound);
         bindings.push((bound.to_string(), expr));
     }
-    false
+    Some(runs)
 }
 
 /// The owner `fn name(<its parameters>) -> field_ty { <initializer of field on
@@ -1208,6 +1570,56 @@ fn is_identifier(text: &str) -> bool {
 
 /// `text` with each identifier a binding names replaced, once and in one pass,
 /// by that binding's parenthesized expression.
+fn expr_names_parameter(expr: &str, parameters: &[String]) -> bool {
+    parameters.iter().any(|parameter| {
+        let bytes = expr.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at].is_ascii_alphabetic() || bytes[at] == b'_' {
+                let start = at;
+                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                    at += 1;
+                }
+                if &expr[start..at] == parameter.as_str() {
+                    return true;
+                }
+            } else {
+                at += 1;
+            }
+        }
+        false
+    })
+}
+
+/// A prefix `let` runs in the owner's parameter type when the initializer
+/// names a parameter; otherwise it is typed by context (`i32` literals),
+/// so execution is proved in `i32` (#19572 review).
+fn prefix_let_contextual_run(
+    name: &str,
+    signature_prefix: &str,
+    field_ty: &str,
+    expr: &str,
+    parameters: &[String],
+    arguments: &[i128],
+) -> Option<bool> {
+    let (source, read_name, arguments) = if expr_names_parameter(expr, parameters) {
+        (
+            format!("{signature_prefix} ) -> {field_ty} {{ {expr} }}"),
+            name,
+            arguments,
+        )
+    } else {
+        // Context-typed literals need a one-parameter shell: the closed
+        // reader requires at least one typed parameter to establish range.
+        (
+            format!("fn ripr_prefix_let_check(_: i32) -> i32 {{ {expr} }}"),
+            "ripr_prefix_let_check",
+            &[0_i128][..],
+        )
+    };
+    ClosedOwner::read(&source, read_name).map(|owner| owner.run(arguments).is_some())
+}
+
 fn substitute(text: &str, bindings: &[(String, String)]) -> String {
     let mut out = String::new();
     let bytes = text.as_bytes();

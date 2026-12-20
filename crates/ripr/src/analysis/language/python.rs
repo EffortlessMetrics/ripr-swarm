@@ -31,6 +31,8 @@ mod assertion_helper_tests;
 mod assertion_selection;
 mod blueprint_prefix;
 mod bounded_read;
+mod dead_code;
+mod dead_local_store;
 mod fact_serde;
 mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
@@ -307,6 +309,7 @@ mod bool_oracle;
 mod boundary;
 mod call_chain;
 mod call_failure;
+mod caller_rows;
 mod caplog_text;
 mod class_attr_pin;
 mod class_attr_reader;
@@ -314,6 +317,7 @@ mod classify;
 mod coarse_projection;
 mod conditional_defs;
 mod conditional_expression;
+mod constructor_store;
 mod dataclass_default;
 mod deleted_lines;
 mod derived_expectation;
@@ -329,6 +333,7 @@ mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
 mod imported_call_operator;
+mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
 mod line_index;
@@ -341,7 +346,9 @@ mod math_infinity;
 #[cfg(test)]
 mod may_reach;
 mod membership_activation;
+mod membership_constant;
 mod message_pin;
+mod module_entry;
 mod module_value;
 mod range_activation;
 mod test_local_literal;
@@ -361,6 +368,7 @@ mod call_variant;
 mod closure_argument;
 mod connective_swap;
 mod constant_arithmetic;
+mod constructor_raise;
 mod default_equal_keyword;
 mod discriminators;
 mod effect_alignment;
@@ -371,6 +379,7 @@ mod exception_body_call_tests;
 mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
+mod forwarded_param;
 mod generated_machine;
 mod hypothesis;
 #[cfg(test)]
@@ -397,6 +406,7 @@ mod property_read;
 mod reexports;
 mod related_tests;
 mod repo;
+mod returned_dict_local;
 mod route_apps;
 mod route_client;
 mod row_discriminator_coverage;
@@ -721,6 +731,20 @@ struct PythonOwner {
     /// `async def` helper only through an awaited one (#15882 review). Empty
     /// for other owners.
     route_scope_awaited_callees: Vec<String>,
+    /// Names this function/method body loads as values rather than calls (a
+    /// dispatch-dict entry, a `functools.partial` argument, a callback), minus
+    /// parameters and names it binds. A module-level table the body loads adds
+    /// the names that table holds. Used only to name an untraced reach limit on
+    /// a function no test calls (#18171).
+    #[serde(default)]
+    value_refs: Vec<String>,
+    /// Names this function/method body calls through a local alias it binds
+    /// in its own scope (`parse = parse_basic` then `parse(...)`, #19035).
+    /// Read only by the caller walk, which follows such a call as it follows
+    /// a bare call: a reach edge, never an oracle. Empty where
+    /// `module_callees` is.
+    #[serde(default)]
+    alias_callees: Vec<String>,
     /// `receiver.name` spellings this function/method body calls as
     /// `receiver.name(`, where `receiver` is one bare name that is not a
     /// parameter and that the body does not rebind. Read only to follow a
@@ -885,6 +909,11 @@ struct PythonTest {
     file: PathBuf,
     line: usize,
     body_text: String,
+    /// Byte ranges of `body_text` that never run: a falsy literal `if`
+    /// body, the rest of a block after an unconditional `return` (#19737).
+    /// A call written only there supplies no call row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dead_ranges: Vec<(usize, usize)>,
     imports: Vec<PythonImport>,
     decorators: Vec<String>,
     /// Recognized test controls resolved before test-body imports can shadow aliases.
@@ -935,6 +964,10 @@ struct PythonTest {
     /// How the test and its module can rebind names and attributes; guards
     /// module-constant boundary resolution (`boundary.rs`, #4227).
     constant_rebinding: module_constants::PythonTestRebinding,
+    /// The early exit the body always takes, when assertions sit after it
+    /// and so never run (#19498). Named by the repair card and next step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    taken_exit: Option<oracles::taken_exit::TakenExit>,
 }
 
 impl PythonTest {
@@ -1130,6 +1163,22 @@ struct PythonBareBoolCall {
     /// pytest parametrize argname with recorded cases, that the body does
     /// not rebind and Hypothesis does not generate (#15310).
     names_settled: bool,
+    /// Set for `assert recv.m(..)`: [`Self::callee`] is then the method name
+    /// and the receiver the class the call is read against (#18687).
+    #[serde(default)]
+    receiver: Option<PythonBoolReceiver>,
+}
+
+/// The receiver of a bare boolean method assertion (`bool_oracle/method.rs`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct PythonBoolReceiver {
+    /// The bare class name the receiver is constructed from: spelled inline
+    /// (`P("")`), or filled once the test settles a local bound to one call.
+    class: String,
+    /// The plain local name the call is made on (`p.is_dir()`), when not inline.
+    local: Option<String>,
+    /// Whether `class` is shown to be the receiver's class.
+    settled: bool,
 }
 
 #[derive(
@@ -2237,10 +2286,11 @@ impl PythonAdapter {
         // The exception-class reading needs the real framework's semantics;
         // keep this per-run fact separate from other module-value credit.
         let pytest_import_unshadowed = import_path_admission.admitted()
-            && exception_variant::pytest_import_unshadowed(
+            && import_identity::external_module_unshadowed(
                 &options.root,
                 &import_roots,
                 extension_names.as_ref(),
+                Path::new("pytest.py"),
             );
         let import_shadow_for = |file: &Path| {
             shadowed_import
@@ -2367,6 +2417,31 @@ impl PythonAdapter {
             .filter(|changed| !changed.added_lines.is_empty() || !changed.removed_lines.is_empty())
             .map(|changed| changed.path.clone())
             .collect();
+        let entry_tests = if options.diff_file.is_some()
+            && crate::analysis::committed_source::current_overlay().is_none()
+            && import_path_admission.admitted()
+            && all_tests
+                .iter()
+                .any(|test| test.body_text.contains("run_module"))
+            && ["runpy.py", "io.py", "contextlib.py", "unittest.py"]
+                .iter()
+                .all(|module| {
+                    import_identity::external_module_unshadowed(
+                        &options.root,
+                        &import_roots,
+                        extension_names.as_ref(),
+                        Path::new(module),
+                    )
+                }) {
+            module_entry::target_tests(
+                &all_tests,
+                &workspace_read.sources,
+                &unshadowed_modules,
+                &foreign_index,
+            )
+        } else {
+            BTreeMap::new()
+        };
         let doctest_prompts: BTreeSet<(PathBuf, usize)> = all_tests
             .iter()
             .filter(|test| test.doctest_example)
@@ -2534,6 +2609,10 @@ impl PythonAdapter {
                     type_checking_block::type_checking_only_line_ranges(&changed.path, source)
                 })
                 .unwrap_or_default();
+            let entry = entry_tests.get(&changed.path).and_then(|tests| {
+                let source = workspace_read.sources.get(&changed.path)?;
+                Some((module_entry::entry_lines(&changed.path, source)?, tests))
+            });
             let brackets = BracketEvidence::of(&workspace_read, &changed.path, &old_source);
             // An import line that replaces an import line re-points a name
             // (`from a import x` -> `from b import x`, or `old as x,` inside a
@@ -2671,6 +2750,9 @@ impl PythonAdapter {
                         && changed.removed_lines.is_empty(),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
+                    entry_test_indices: entry
+                        .filter(|(lines, _)| lines.contains(&added.line))
+                        .map_or(&[], |(_, tests)| tests.as_slice()),
                     imported_raise_class_sole_site: pytest_import_unshadowed
                         && unshadowed_modules.contains(&changed.path)
                         && added.text.trim_start().starts_with("raise ")
@@ -2909,12 +2991,19 @@ mod arm_activation_tests;
 mod enclosing_exit_tests;
 #[cfg(test)]
 mod handler_entry_tests;
+#[cfg(test)]
+mod integer_expression_tests;
 
 #[cfg(test)]
 mod membership_activation_tests;
+#[cfg(test)]
+mod membership_constant_tests;
 
 #[cfg(test)]
 mod nested_result_tests;
+
+#[cfg(test)]
+mod returned_dict_local_tests;
 
 #[cfg(test)]
 mod guard_atoms_tests;
@@ -2958,6 +3047,8 @@ mod constant_arithmetic_tests;
 mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
+#[cfg(test)]
+mod forwarded_param_tests;
 #[cfg(test)]
 mod owner_reentry_tests;
 #[cfg(test)]
@@ -3033,6 +3124,8 @@ mod receiver_attribute_call_tests;
 #[cfg(test)]
 mod same_class_caller_reach_tests;
 
+#[cfg(test)]
+mod constructor_store_tests;
 #[cfg(test)]
 mod imported_literal_tests;
 #[cfg(test)]

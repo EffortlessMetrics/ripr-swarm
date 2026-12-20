@@ -35,3 +35,29 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_field_collection_wrapped_helper (4)
+
+Reason:
+RIPR-SPEC-0228: a wrapped expected value bound to a local is read in place (#19658)
+
+Command:
+`cargo xtask goldens bless rust_field_collection_wrapped_helper --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — rust_field_collection_wrapped_helper (5)
+
+Reason:
+RIPR-SPEC-0228: withhold helper-fed .len() expected sides in block/if/match (#19093)
+
+Command:
+`cargo xtask goldens bless rust_field_collection_wrapped_helper --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

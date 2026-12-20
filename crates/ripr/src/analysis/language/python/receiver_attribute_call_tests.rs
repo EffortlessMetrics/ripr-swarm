@@ -414,6 +414,13 @@ fn given_a_method_makes_the_call_then_it_is_no_caller_and_the_walk_is_incomplete
     let missing = unread.missing.join("\n");
     assert!(missing.contains("the method `Output.check`"), "{missing}");
     assert!(!missing.contains("calls deep"), "{missing}");
+    // #19639: the reach stage reads unknown, not "0 related tests".
+    let reach = &unread.ripr.reach;
+    assert_eq!(reach.state, crate::domain::StageState::Unknown, "{reach:?}");
+    assert!(
+        reach.summary.contains("test reach is not established"),
+        "{reach:?}"
+    );
 
     // A static method has no receiver in its first parameter: nothing is
     // recorded, so nothing is left unread.
@@ -432,6 +439,7 @@ fn given_a_method_makes_the_call_then_it_is_no_caller_and_the_walk_is_incomplete
     let silent = finding(&static_source, tests_source)?;
     assert_eq!(silent.class, ExposureClass::NoStaticPath);
     assert_eq!(silent.static_limit_kind, None);
+    assert_eq!(silent.ripr.reach.state, crate::domain::StageState::No);
     Ok(())
 }
 
@@ -486,6 +494,167 @@ fn given_the_calling_function_is_bound_twice_then_no_edge_is_made() -> Result<()
     assert_eq!(
         relations(&source, LOADS_TEST_PY, "Flags.is_")?,
         Vec::<String>::new()
+    );
+    Ok(())
+}
+
+// #11914 click shape: wrap_text builds a local TextWrapper and calls indent_only.
+const WRAP_TEXT_PY: &str = "class TextWrapper:\n    def indent_only(self, text):\n        return text\n\n\ndef wrap_text(text):\n    wrapper = TextWrapper()\n    return wrapper.indent_only(text)\n";
+const WRAP_TEXT_TEST_PY: &str = "from src.formatting import wrap_text\n\n\ndef test_wrap():\n    assert wrap_text(\"hi\") == \"hi\"\n";
+
+#[test]
+fn given_a_local_receiver_method_call_then_tests_through_the_wrapper_reach_it() -> Result<(), String>
+{
+    assert_eq!(
+        relations(WRAP_TEXT_PY, WRAP_TEXT_TEST_PY, "TextWrapper.indent_only")?,
+        vec!["test_wrap via wrap_text as helper_owner_call".to_string()]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_cross_module_wrapper_then_tests_through_it_reach_the_method() -> Result<(), String> {
+    let textwrap = "class TextWrapper:\n    def indent_only(self, text):\n        return text\n";
+    let formatting = "from click_fmt.textwrap import TextWrapper\n\n\ndef wrap_text(text):\n    wrapper = TextWrapper()\n    return wrapper.indent_only(text)\n";
+    let tests = "from click_fmt.formatting import wrap_text\n\n\ndef test_wrap():\n    assert wrap_text(\"hi\") == \"hi\"\n";
+    let mut owners = extract_owners(Path::new("click_fmt/textwrap.py"), textwrap);
+    owners.extend(extract_owners(
+        Path::new("click_fmt/formatting.py"),
+        formatting,
+    ));
+    let parsed_tests = extract_tests(Path::new("tests/test_formatting.py"), tests);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "TextWrapper.indent_only")
+        .ok_or_else(|| "fixture must parse `TextWrapper.indent_only`".to_string())?;
+    let found = related_tests::helper_owner_call_candidates(owner, &owners, &parsed_tests);
+    let relations: Vec<String> = found
+        .iter()
+        .map(|helper| {
+            format!(
+                "{} via {} as {}",
+                helper.candidate.test.name,
+                helper.caller,
+                helper.candidate.relation.as_str()
+            )
+        })
+        .collect();
+    assert_eq!(
+        relations,
+        vec![
+            "test_wrap via wrap_text (click_fmt/formatting.py) as cross_module_caller_call"
+                .to_string()
+        ]
+    );
+    let finding = classify_change(
+        Path::new("click_fmt/textwrap.py"),
+        2,
+        "        return text",
+        &owners,
+        &parsed_tests,
+    )
+    .ok_or_else(|| "expected a finding for the changed method line".to_string())?;
+    assert_ne!(finding.class, ExposureClass::NoStaticPath, "{finding:?}");
+    assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn given_an_unrelated_class_method_then_no_false_credit_for_textwrapper_indent_only()
+-> Result<(), String> {
+    let source = format!(
+        "{WRAP_TEXT_PY}\n\nclass Other:\n    def indent_only(self, text):\n        return \"wrong\"\n\n\ndef call_other(text):\n    other = Other()\n    return other.indent_only(text)\n"
+    );
+    let tests = "from src.formatting import call_other\n\n\ndef test_other():\n    assert call_other(\"hi\") == \"wrong\"\n";
+    assert_eq!(
+        relations(&source, tests, "TextWrapper.indent_only")?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_relative_import_wrapper_then_tests_reach_the_method() -> Result<(), String> {
+    let textwrap = "class TextWrapper:\n    def indent_only(self, text):\n        return text\n";
+    let formatting = "from ._textwrap import TextWrapper\n\n\ndef wrap_text(text):\n    wrapper = TextWrapper()\n    return wrapper.indent_only(text)\n";
+    let tests = "from click_fmt.formatting import wrap_text\n\n\ndef test_wrap():\n    assert wrap_text(\"hi\") == \"hi\"\n";
+    let mut owners = extract_owners(Path::new("click_fmt/_textwrap.py"), textwrap);
+    owners.extend(extract_owners(
+        Path::new("click_fmt/formatting.py"),
+        formatting,
+    ));
+    let parsed_tests = extract_tests(Path::new("tests/test_formatting.py"), tests);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "TextWrapper.indent_only")
+        .ok_or_else(|| "fixture must parse `TextWrapper.indent_only`".to_string())?;
+    let found = related_tests::helper_owner_call_candidates(owner, &owners, &parsed_tests);
+    let relations: Vec<String> = found
+        .iter()
+        .map(|helper| {
+            format!(
+                "{} via {} as {}",
+                helper.candidate.test.name,
+                helper.caller,
+                helper.candidate.relation.as_str()
+            )
+        })
+        .collect();
+    assert_eq!(
+        relations,
+        vec![
+            "test_wrap via wrap_text (click_fmt/formatting.py) as cross_module_caller_call"
+                .to_string()
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_stdlib_textwrapper_import_then_click_owner_stays_unrelated() -> Result<(), String> {
+    let textwrap = "class TextWrapper:\n    def indent_only(self, text):\n        return text\n";
+    let other = "from textwrap import TextWrapper\n\n\ndef wrap_text(text):\n    wrapper = TextWrapper()\n    return wrapper.indent_only(text)\n";
+    let tests = "from click_fmt.other import wrap_text\n\n\ndef test_wrap():\n    assert wrap_text(\"hi\") == \"hi\"\n";
+    let mut owners = extract_owners(Path::new("click_fmt/textwrap.py"), textwrap);
+    owners.extend(extract_owners(Path::new("click_fmt/other.py"), other));
+    let parsed_tests = extract_tests(Path::new("tests/test_other.py"), tests);
+    let owner = owners
+        .iter()
+        .find(|owner| {
+            owner.file == Path::new("click_fmt/textwrap.py")
+                && owner.qualified_name == "TextWrapper.indent_only"
+        })
+        .ok_or_else(|| "fixture must parse project `TextWrapper.indent_only`".to_string())?;
+    let found = related_tests::helper_owner_call_candidates(owner, &owners, &parsed_tests);
+    assert_eq!(
+        found.len(),
+        0,
+        "stdlib import must not credit project owner"
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_rebound_imported_class_name_then_no_edge_is_made() -> Result<(), String> {
+    let source = format!(
+        "{WRAP_TEXT_PY}\n\nTextWrapper = Other\n\nclass Other:\n    def indent_only(self, text):\n        return \"wrong\"\n"
+    );
+    assert_eq!(
+        relations(&source, WRAP_TEXT_TEST_PY, "TextWrapper.indent_only")?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn given_an_uncalled_helper_then_indent_only_stays_unrelated() -> Result<(), String> {
+    let source = format!(
+        "{WRAP_TEXT_PY}\n\ndef unused_helper(text):\n    wrapper = TextWrapper()\n    return wrapper.indent_only(text)\n"
+    );
+    let tests = "from src.formatting import wrap_text\n\n\ndef test_wrap():\n    assert wrap_text(\"hi\") == \"hi\"\n";
+    assert_eq!(
+        relations(&source, tests, "TextWrapper.indent_only")?,
+        vec!["test_wrap via wrap_text as helper_owner_call".to_string()]
     );
     Ok(())
 }
