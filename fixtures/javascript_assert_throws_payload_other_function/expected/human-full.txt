@@ -55,7 +55,7 @@ Evidence
   - observation weak: Strongest extracted oracle kind: `broad_error` (rank 3)
   - discriminator weak: JavaScript preview adapter found no strong discriminator; missing proof: `throws TypeError matching 'invalid media-type'`
   - local flow reaches error variant: throw new TypeError('invalid media-type') (line 5)
-  - related test test/index.test.js:6 parse lowercases and strict rejects empty uses strong exact error variant oracle: assert.throws(..., { message: 'invalid media type' })
+  - related test test/index.test.js:6 parse lowercases and strict rejects empty uses weak broad error oracle: assert.throws(..., { message: 'invalid media type' }); misses: assertion too weak to tell the old behavior from the new
 
 Weakness
   - Related test reaches `parse` but the error assertion's callback does not call the edited function; keep it weak until the thrown callback exercises `parse`
@@ -68,9 +68,9 @@ JavaScript preview card (advisory)
   owner kind: function
   changed behavior: error_path changed at index.js:5: `throw new TypeError('invalid media-type')`
   related test: test/index.test.js:6 parse lowercases and strict rejects empty
-  oracle: exact_error_variant (strong)
+  oracle: broad_error (weak)
   missing discriminator: throws TypeError matching 'invalid media-type'
-  suggested assertion shape: Exact error payload evidence is present; no repair packet is emitted without strict fields.
+  suggested assertion shape: Pass the exact expected error (its literal message, or its class and message) to the related error assertion; broad error checks stay weak.
   verify: node --test test/index.test.js
   repair packet ready: false
   why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract

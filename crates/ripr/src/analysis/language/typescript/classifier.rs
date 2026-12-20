@@ -10479,6 +10479,49 @@ fn project_credited_pin_rows(
     }
 }
 
+/// RIPR-SPEC-0243 rule 4 / #18869: a related row whose displayed assertion
+/// pins an error payload that does not observe the edited owner shows
+/// `broad_error` / weak, matching [`strongest_family_matching_oracle`].
+fn project_error_payload_guard_rows(
+    related: &mut [RelatedTest],
+    evidence: &mut [row_evidence::RowEvidence<'_>],
+    error_facts: &ErrorChangeFacts,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) {
+    for (row, record) in related.iter_mut().zip(evidence) {
+        let candidate = record.candidate;
+        if !candidate_observes_owner_call(&candidate) {
+            continue;
+        }
+        let owner_aliases =
+            if matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod) {
+                Vec::new()
+            } else {
+                import_alias_owner_locals(candidate.test, owner, alias_map, workspace_root)
+            };
+        let Some(assertion) = record.selection.assertion() else {
+            continue;
+        };
+        let Some(payload) = assertion.error_payload.as_ref() else {
+            continue;
+        };
+        if matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
+            && (!error_payload_credits(payload, error_facts)
+                || !payload_call_may_reach_owner(
+                    &candidate.test.body_text,
+                    assertion.observed_expression.as_deref(),
+                    &owner.name,
+                    &owner_aliases,
+                ))
+        {
+            row.oracle_kind = OracleKind::BroadError;
+            row.oracle_strength = OracleStrength::Weak;
+        }
+    }
+}
+
 /// `true` when `assertion` observes the whole result of one owner call:
 /// `owner(...)` or `ns.owner(...)`, optionally awaited, or a local bound
 /// once to that call. `owner(...).field` and `f(owner(...))` do not.
@@ -11513,6 +11556,14 @@ fn classify_resolved_owner_once(
             .source_text
             .as_ref()
             .map(|_| owner.source_start_line()),
+    );
+    project_error_payload_guard_rows(
+        &mut related,
+        &mut row_evidence,
+        &error_facts,
+        owner,
+        alias_map,
+        workspace_root,
     );
     // RIPR-SPEC-0247 rule 1 reads the owner body only when an effect seam
     // has a related mock payload to credit.

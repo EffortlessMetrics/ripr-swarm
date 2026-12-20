@@ -38,3 +38,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_assert_throws_payload_other_function (4)
+
+Reason:
+RIPR-SPEC-0243 rule 4 (#19535): related-test row shows `broad_error` / weak when the displayed error payload does not observe the edited owner
+
+Command:
+`cargo xtask goldens bless javascript_assert_throws_payload_other_function --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
