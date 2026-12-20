@@ -618,6 +618,9 @@ fn a_test_file_that_can_forward_to_the_spied_method_keeps_the_reading() -> Resul
         "}); function down(): void { up(); } function up(): void { down(); } afterEach(() => {",
         "}); function apply(f: any): void { f(); } afterEach(() => {",
         "const holder = { go: () => 1 }; keep(holder);",
+        // A callback a library runs from deep inside its own recursion.
+        "JSON.stringify(target, () => { keep(1); return 1; });",
+        "const again = vi.fn(() => { keep(1); }); keep(again);",
         "keep(String(process));",
         "const again = process; keep(again);",
         // A name the scan would take for bound while it reads a global.

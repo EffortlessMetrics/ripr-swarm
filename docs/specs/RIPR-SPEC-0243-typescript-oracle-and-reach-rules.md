@@ -2258,8 +2258,10 @@ StaticUnknown families always pass it.
   one such as `test.each(rows)`) takes no parameter: a runner context can
   carry the captured console output. Neither file holds a class, a named
   function expression, or a function expression or arrow anywhere but as the
-  whole initializer of a variable or (test file only) written directly as a
-  call argument; no call goes through a parameter or a plain variable; and
+  whole initializer of a variable or (test file only) written directly as an
+  argument of a runner function, or as an empty parameterless argument of
+  any call (a library may run a callback from deep inside its own recursion,
+  as `JSON.stringify(nested, replacer)` does); no call goes through a parameter or a plain variable; and
   the functions a file names do not call one another in a cycle. The owner's
   functions call no function of the file or of a relative module at all. A
   recursion can sit one call away from a stack overflow, and the deleted call

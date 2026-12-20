@@ -294,14 +294,40 @@ impl Names {
         }
     }
 
-    /// Visits call arguments; a function written directly as an argument is
-    /// a callback the callee runs.
-    fn call_arguments<'a>(&mut self, arguments: &[Argument<'a>]) {
+    /// Visits call arguments. A function written directly as an argument
+    /// is a callback the callee runs; it is accepted for a runner function
+    /// (`runner`), which runs it from the runner's own shallow stack, or
+    /// when it is empty. Any other callee may run it from deep inside its
+    /// own recursion (`JSON.stringify(nested, replacer)`, a mock calling
+    /// itself), where one more call decides whether the stack overflows.
+    fn call_arguments<'a>(&mut self, runner: bool, arguments: &[Argument<'a>]) {
         for argument in arguments {
-            self.callback_argument = matches!(
+            self.callback_argument = match argument {
+                Argument::ArrowFunctionExpression(arrow) => {
+                    runner
+                        || (arrow.params.items.is_empty()
+                            && arrow.params.rest.is_none()
+                            && !arrow.expression
+                            && arrow.body.statements.is_empty())
+                }
+                Argument::FunctionExpression(function) => {
+                    runner
+                        || (function.params.items.is_empty()
+                            && function.params.rest.is_none()
+                            && function
+                                .body
+                                .as_ref()
+                                .is_some_and(|body| body.statements.is_empty()))
+                }
+                _ => false,
+            };
+            let is_function = matches!(
                 argument,
                 Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
             );
+            if is_function && !self.callback_argument {
+                self.refused = true;
+            }
             self.visit_argument(argument);
             self.callback_argument = false;
         }
@@ -619,7 +645,8 @@ impl<'a> Visit<'a> for Names {
             Expression::Identifier(callee) => self.call(callee.name.as_str()),
             callee => self.visit_expression(callee),
         }
-        self.call_arguments(&it.arguments);
+        let runner = callee_root(&it.callee).is_some_and(|root| RUNNER_CALLS.contains(&root));
+        self.call_arguments(runner, &it.arguments);
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
@@ -627,7 +654,7 @@ impl<'a> Visit<'a> for Names {
             Expression::Identifier(callee) => self.call(callee.name.as_str()),
             callee => self.visit_expression(callee),
         }
-        self.call_arguments(&it.arguments);
+        self.call_arguments(false, &it.arguments);
     }
 
     fn visit_computed_member_expression(&mut self, it: &ComputedMemberExpression<'a>) {
