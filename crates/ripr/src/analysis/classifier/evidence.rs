@@ -2941,15 +2941,22 @@ impl ClassifiedProbeEvidence {
             .as_ref()
             .or(returned_comparison_pairing.as_ref())
             .unwrap_or(context.probe);
-        // Main's #16114 ruling reaches the imported view too: an owner pin
-        // does not exempt a changed returned comparison from the same-test
-        // pairing, it only counts as that test's oracle (#19481). A newly
-        // added comparison has no old line to tell apart, so its owner pin
-        // keeps the credit main gives it (#18943 control).
+        // Main's #16114 ruling reaches the imported view where that view
+        // reads an element comparison inside an adaptor closure: an owner
+        // pin on the whole result at a far input cannot tell the element
+        // boundary apart, so it does not exempt the same-test pairing; it
+        // only counts as that test's oracle (#19481). A bare returned
+        // comparison that main's text view declines (a respelled or newly
+        // added one) keeps the owner-pin credit both histories pin
+        // (SPEC-0226 split boundary, #18943 control).
+        let adaptor_element_comparison = returned_comparison.is_some()
+            && !owner_return_pin
+                .as_ref()
+                .is_some_and(OwnerReturnPin::can_project_returned_boundary);
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || (returned_comparison.is_some()
-                && (!reveal.owner_pin_credited || context.probe.before.is_some())))
+                && (!reveal.owner_pin_credited || adaptor_element_comparison)))
             && infect.state == StageState::Yes
             && discriminate.state == StageState::Yes
             && !guard_side_flip_paired
