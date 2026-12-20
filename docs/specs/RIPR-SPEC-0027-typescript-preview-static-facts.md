@@ -646,7 +646,7 @@ for `>=` and `<`, mirrored for a constant on the left), and its included end,
 always one of the two constants, is the named boundary and the only witnessing
 literal (`x > 5` to `x > 4` names `x == 5`). For an equality the old and the
 new value each discriminate: either witnesses, and the new value is named. When
-the new equality value is a safe unsigned decimal integer, the module
+the new strict-equality value is a safe unsigned decimal integer, the module
 boundary-input fact names it as one concrete input and the row reader still
 treats a call at either literal end as reaching the boundary. For an ordering
 comparison the module boundary-input fact is re-pointed at the end only when

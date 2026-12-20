@@ -94,6 +94,18 @@ fn equality_constant_change_witnesses_both_values() {
             Some(4)
         ))
     );
+    assert_eq!(
+        named("  if (x == 5) {", "  if (x == 4) {").map(|named| named.2),
+        Some(None)
+    );
+    assert_eq!(
+        named(
+            "  if (x === 9007199254740993) {",
+            "  if (x === 9007199254740992) {"
+        )
+        .map(|named| named.2),
+        Some(None)
+    );
 }
 
 #[test]
