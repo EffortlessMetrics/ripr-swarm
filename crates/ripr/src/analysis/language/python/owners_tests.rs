@@ -178,6 +178,14 @@ pub(super) fn collect_owners_from_statements(
                 {
                     owner.class_facts.plain = plain;
                     owner.class_facts.no_bases = no_bases;
+                    // A class-scope assignment, `del` or import of the name
+                    // beside its `def` (`make = Rival`) replaces it: no
+                    // factory for the repair-placement reader (#18811).
+                    if owner.class_facts.constructs_own_class_on_every_path
+                        && !super::module_constants::scope_binds_once(&class.body, &owner.name)
+                    {
+                        owner.class_facts.constructs_own_class_on_every_path = false;
+                    }
                 }
                 out.push(owner_from_class(
                     PythonOwnerContext {

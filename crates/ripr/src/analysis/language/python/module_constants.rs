@@ -2124,6 +2124,14 @@ pub(super) fn module_tuple_elements(
         .collect()
 }
 
+/// `name` is bound exactly once in the scope that owns `statements` (its own
+/// `def`, say) and the walk can enumerate every binding there (#18811).
+pub(super) fn scope_binds_once(statements: &[Stmt], name: &str) -> bool {
+    let mut bindings = ScopeBindings::default();
+    collect_scope_bindings(statements, &mut bindings);
+    !bindings.opaque && bindings.names.iter().filter(|bound| *bound == name).count() == 1
+}
+
 /// Every binding of a name in one scope, counted per occurrence. `opaque`
 /// marks a construct that can bind names this walk does not enumerate.
 #[derive(Default)]

@@ -101,6 +101,7 @@ fn bound_subclasses(test: &PythonTest, class_locals: &[String], method: &str) ->
         .filter(|subclass| {
             class_locals.contains(&subclass.base)
                 && module_name_is_stable(test, &subclass.base)
+                && !test_binds_root(test, &subclass.base)
                 && !subclass.defined.iter().any(|defined| defined == method)
                 && !rebinding.rebinds(&subclass.name)
                 // Another file writing `test_module.Sub = ...`.
@@ -127,23 +128,117 @@ fn module_name_is_stable(test: &PythonTest, name: &str) -> bool {
         && !rebinding.may_replace_class(root)
 }
 
+/// The test body itself binds the first segment of `name` (`from rules import
+/// Target`): the module-scope statement a fact was read from may spell another
+/// class than the test's merged imports resolve, and the test's own imports are
+/// not kept apart from the module's.
+fn test_binds_root(test: &PythonTest, name: &str) -> bool {
+    let root = name.split('.').next().unwrap_or(name);
+    text_binds_name(&test.body_text, root) || binder_head_names(&test.body_text, root)
+}
+
 /// The local the test binds once to `constructor(...)` and calls `method` on,
 /// or an inline `constructor(...).method(...)`.
 fn constructor_feeds_receiver(test: &PythonTest, constructor: &str, method: &str) -> bool {
     let body = test.body_text.as_str();
-    let construct = format!("{constructor}(");
-    body.match_indices(&construct).any(|(idx, _)| {
-        if !python_callee_start_has_boundary(body, idx)
-            || line_prefix_looks_like_comment_or_string(body, idx)
-        {
-            return false;
+    // `Target(` and the direct generic specialization `Target[int](`.
+    ["(", "["].iter().any(|opener| {
+        let construct = format!("{constructor}{opener}");
+        body.match_indices(&construct).any(|(idx, _)| {
+            if !python_callee_start_has_boundary(body, idx)
+                || line_prefix_looks_like_comment_or_string(body, idx)
+            {
+                return false;
+            }
+            let open = idx + construct.len() - 1;
+            let Some(open) = (if *opener == "(" {
+                Some(open)
+            } else {
+                generic_call_open(body, open)
+            }) else {
+                return false;
+            };
+            construct_result_calls_method(body, open, method)
+                || (call_ends_statement(body, open)
+                    && binding_target_for_construction(body, idx).is_some_and(|var| {
+                        bound_once_by_assignment(test, &var)
+                            && contains_attribute_call(body, &var, method)
+                    }))
+        })
+    })
+}
+
+/// The `(` that follows the one-line type-argument list opened at
+/// `bracket_idx`, when the list holds only type-looking text.
+fn generic_call_open(body: &str, bracket_idx: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (offset, ch) in body[bracket_idx..].char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    let next = bracket_idx + offset + 1;
+                    return body[next..].starts_with('(').then_some(next);
+                }
+            }
+            ch if is_python_identifier_char(ch) || matches!(ch, '.' | ',' | ' ' | '|') => {}
+            _ => return None,
         }
-        construct_result_calls_method(body, idx + construct.len() - 1, method)
-            || (call_ends_statement(body, idx + construct.len() - 1)
-                && binding_target_for_construction(body, idx).is_some_and(|var| {
-                    bound_once_by_assignment(test, &var)
-                        && contains_attribute_call(body, &var, method)
-                }))
+    }
+    None
+}
+
+/// A nested `def` or `lambda` of `body` takes a parameter spelled `name`, so a
+/// `name.method(` call may run on that parameter, not on the outer binding.
+/// The test's own header is not nested. A signature that merely spells the
+/// name (a default, an annotation) counts too, which only declines.
+pub(super) fn nested_parameter_named(body: &str, name: &str) -> bool {
+    let first = body.trim_start();
+    let mut own_header =
+        first.starts_with("def ") || first.starts_with("async def ") || first.starts_with('@');
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let head = line.trim_start();
+        if !head
+            .strip_prefix("async ")
+            .unwrap_or(head)
+            .starts_with("def ")
+        {
+            continue;
+        }
+        if std::mem::take(&mut own_header) {
+            continue;
+        }
+        let Some(open) = line.find('(') else {
+            return true;
+        };
+        let mut depth = 0usize;
+        let signature = body[start + open..]
+            .char_indices()
+            .find_map(|(at, ch)| {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(at)
+            })
+            .map_or(&body[start + open..], |end| {
+                &body[start + open..start + open + end]
+            });
+        if contains_identifier(signature, name) {
+            return true;
+        }
+    }
+    body.match_indices("lambda").any(|(at, _)| {
+        python_callee_start_has_boundary(body, at)
+            && contains_identifier(
+                body[at + "lambda".len()..].split(':').next().unwrap_or(""),
+                name,
+            )
     })
 }
 
@@ -158,6 +253,7 @@ fn bound_once_by_assignment(test: &PythonTest, var: &str) -> bool {
         && !binds_other_than_assignment(test, var)
         && !binder_head_names(&test.body_text, var)
         && !is_parameter(test, var)
+        && !nested_parameter_named(&test.body_text, var)
 }
 
 fn is_parameter(test: &PythonTest, name: &str) -> bool {
@@ -173,6 +269,8 @@ fn module_global_receiver(test: &PythonTest, constructors: &[String], method: &s
     rebinding.module_instances.iter().any(|instance| {
         constructors.contains(&instance.callee)
             && module_name_is_stable(test, &instance.callee)
+            && !test_binds_root(test, &instance.callee)
+            && !nested_parameter_named(&test.body_text, &instance.name)
             && !rebinding.rebinds(&instance.name)
             // Another file writing `test_module.SUBJECT = ...`.
             && !rebinding.assigns_attribute(&instance.name)
@@ -212,6 +310,7 @@ fn annotated_receiver(
             && !binds_other_than_assignment(test, &declaration.var)
             && !binder_head_names(body, &declaration.var)
             && !is_parameter(test, &declaration.var)
+            && !nested_parameter_named(body, &declaration.var)
             && contains_attribute_call(body, &declaration.var, method)
     })
 }
@@ -456,6 +555,23 @@ fn constructs_another_class(value: &str, constructors: &[String]) -> bool {
     let chars: Vec<char> = value.chars().collect();
     let mut index = 0;
     while index < chars.len() {
+        if let quote @ ('"' | '\'') = chars[index] {
+            // Skip a one-line string, whose text is data. A triple-quoted or
+            // unterminated one is not lexed: decline.
+            if chars.get(index + 1) == Some(&quote) && chars.get(index + 2) == Some(&quote) {
+                return true;
+            }
+            index += 1;
+            while chars.get(index) != Some(&quote) {
+                match chars.get(index) {
+                    Some('\\') => index += 2,
+                    Some('\n') | None => return true,
+                    Some(_) => index += 1,
+                }
+            }
+            index += 1;
+            continue;
+        }
         if !(is_python_identifier_char(chars[index]) || chars[index] == '.') {
             index += 1;
             continue;
@@ -467,7 +583,11 @@ fn constructs_another_class(value: &str, constructors: &[String]) -> bool {
             index += 1;
         }
         let callee: String = chars[start..index].iter().collect();
-        let called = chars.get(index) == Some(&'(');
+        let mut after = index;
+        while matches!(chars.get(after), Some(' ' | '\t')) {
+            after += 1;
+        }
+        let called = chars.get(after) == Some(&'(');
         let class_like = callee
             .split('.')
             .any(|segment| segment.chars().next().is_some_and(char::is_uppercase));

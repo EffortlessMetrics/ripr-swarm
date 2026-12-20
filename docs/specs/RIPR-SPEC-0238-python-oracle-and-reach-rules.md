@@ -1009,7 +1009,13 @@ when it is the one non-async, non-generator definition decorated with exactly
 `@classmethod`, its body ends in a top-level `return cls(...)`, and every `return`
 in its own scope is `cls(...)` on an unrebound `cls`. A body that ends in an
 `if`/`else` (even with both arms returning `cls(...)`), a `raise` or a nested
-`def`, or can run off its end, is not read (#18811).
+`def`, or can run off its end, is not read (#18811). The factory name must also
+be bound once in the class body: `make = Rival` or `del make` beside it removes
+it. A construction is read by call syntax (`Rival ()` counts, a string argument
+does not), and `Target[int]()` counts as a construction of `Target`. A module
+global or subclass whose class name the test body imports or binds again, and a
+receiver name a nested `def` or `lambda` takes as a parameter, get no card; the
+shared classification reader drops the latter too.
 
 This order is the existing behavior and is normative. A callable passed
 by name, as in `self.assertRaisesRegex(E, r, f, '')` or

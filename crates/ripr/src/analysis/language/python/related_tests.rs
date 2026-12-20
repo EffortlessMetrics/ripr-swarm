@@ -5345,7 +5345,9 @@ pub(super) fn body_calls_method_on_owner_bound_receiver(
     // operand, #17495): the bound local's single assignment fixes its class.
     constructions.iter().any(|&idx| {
         binding_target_for_construction(body, idx).is_some_and(|var| {
-            assignment_count(body, &var) == 1 && contains_attribute_call(body, &var, method)
+            assignment_count(body, &var) == 1
+                && !repair_receiver::nested_parameter_named(body, &var)
+                && contains_attribute_call(body, &var, method)
         })
     })
 }
@@ -5673,16 +5675,18 @@ fn test_calls_method_on_bound_receiver(
     // the repair-placement caller only: `module_opaque` also covers reads
     // such as `vars(obj)`, which must not remove relation-layer credit.
     let rebinding = &test.constant_rebinding;
-    if locals
+    let valid: Vec<&String> = locals
         .iter()
-        .any(|local| rebinding.module_rebinds(local.split('.').next().unwrap_or(local)))
-    {
-        return false;
-    }
-    locals
+        .filter(|local| !rebinding.module_rebinds(local.split('.').next().unwrap_or(local)))
+        .collect();
+    // A rebound spelling drops only itself: an unused one beside a valid
+    // import keeps the valid one's credit. Receivers built by a setup hook
+    // read every spelling, so one rebound spelling declines them.
+    valid
         .iter()
         .any(|local| body_calls_method_on_owner_bound_receiver(&test.body_text, local, method))
-        || !instance_bound_receivers(test, owner, class, method).is_empty()
+        || (valid.len() == locals.len()
+            && !instance_bound_receivers(test, owner, class, method).is_empty())
 }
 
 /// Relation-layer receiver-identity evidence for a method/classmethod owner: a

@@ -32,6 +32,15 @@ fn outcome(test_source: &str) -> Result<Outcome, String> {
 
 /// `outcome` for a test whose workspace-pass facts `adjust` sets first.
 fn outcome_after(test_source: &str, adjust: impl Fn(&mut PythonTest)) -> Result<Outcome, String> {
+    outcome_with(HEAD, test_source, adjust)
+}
+
+/// `outcome_after` for a test module that opens with `head` instead of [`HEAD`].
+fn outcome_with(
+    head: &str,
+    test_source: &str,
+    adjust: impl Fn(&mut PythonTest),
+) -> Result<Outcome, String> {
     let owners = owners()?;
     let owner = owners
         .iter()
@@ -39,7 +48,7 @@ fn outcome_after(test_source: &str, adjust: impl Fn(&mut PythonTest)) -> Result<
         .ok_or("missing Target.total")?;
     let mut tests = extract_tests(
         Path::new("tests/test_rules.py"),
-        &format!("{HEAD}{test_source}"),
+        &format!("{head}{test_source}"),
     );
     tests.iter_mut().for_each(&adjust);
     let [test] = tests.as_slice() else {
@@ -813,6 +822,22 @@ fn a_classmethod_is_a_total_factory_only_on_the_plain_trailing_return_shape() ->
             "Rebound",
             "    @classmethod\n    def make(cls, base):\n        cls = Plain\n        return cls(base)\n",
         ),
+        (
+            "Reassigned",
+            "    @classmethod\n    def make(cls, base):\n        return cls(base)\n\n    make = Rival\n",
+        ),
+        (
+            "Annotated",
+            "    @classmethod\n    def make(cls, base):\n        return cls(base)\n\n    make: object = None\n",
+        ),
+        (
+            "Deleted",
+            "    @classmethod\n    def make(cls, base):\n        return cls(base)\n\n    del make\n",
+        ),
+        (
+            "Imported",
+            "    @classmethod\n    def make(cls, base):\n        return cls(base)\n\n    from rivals import make\n",
+        ),
     ];
     let source: String = classes
         .iter()
@@ -864,5 +889,133 @@ fn a_rebound_module_qualifier_is_not_a_bound_receiver() -> Result<(), String> {
         (true, false),
         "the class local survives `owner_class_locals`; only the guard refuses"
     );
+    // An unused rebound qualifier drops only its own spelling (#19006 review).
+    let tests = extract_tests(
+        Path::new("tests/test_rules.py"),
+        "from rules import Target\nimport rules\nrules = None\n\n\ndef test_it():\n    assert Target().total(1)\n",
+    );
+    let [test] = tests.as_slice() else {
+        return Err("expected one test".to_string());
+    };
+    let locals = super::owner_class_locals(test, owner, "Target");
+    assert!(
+        locals.iter().any(|local| local == "rules.Target"),
+        "{locals:?}"
+    );
+    assert!(test_calls_method_on_bound_receiver(
+        test, owner, "Target", "total"
+    ));
     Ok(())
+}
+
+/// #19006 review: a module-scope `Target` from another module is not the owner
+/// because the test body imports the owner's `Target` itself.
+#[test]
+fn a_module_scope_class_the_test_body_imports_again_gets_no_card() -> Result<(), String> {
+    let head = "from rivals import Target, Rival\n\n\n";
+    for (label, source) in [
+        (
+            "global",
+            "SUBJECT = Target()\n\n\ndef test_it():\n    from rules import Target\n    assert SUBJECT.total(1)\n",
+        ),
+        (
+            "subclass",
+            "class Sub(Target):\n    pass\n\n\ndef test_it():\n    from rules import Target\n    assert Sub().total(1)\n",
+        ),
+    ] {
+        let outcome = outcome_with(head, source, |_| {})?;
+        assert!(!outcome.repair && !outcome.classification, "{label}");
+    }
+    Ok(())
+}
+
+/// #19006 review: a parameter of a nested `def` or `lambda` that is spelled
+/// like the receiver runs the call on its own argument.
+#[test]
+fn a_receiver_name_a_nested_function_takes_as_a_parameter_gets_no_card() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "annotated",
+            "def test_it():\n    item: Target = make_target()\n\n    def check(item):\n        return item.total(1)\n\n    assert check(Rival()) > 0\n",
+        ),
+        (
+            "bound local",
+            "def test_it():\n    subject = Target()\n\n    def check(subject):\n        return subject.total(1)\n\n    assert check(Rival()) > 0\n",
+        ),
+        (
+            "lambda",
+            "def test_it():\n    subject = Target()\n    check = lambda subject: subject.total(1)\n    assert check(Rival()) > 0\n",
+        ),
+        (
+            "module global",
+            "SUBJECT = Target()\n\n\ndef test_it():\n    def check(SUBJECT):\n        return SUBJECT.total(1)\n\n    assert check(Rival()) > 0\n",
+        ),
+    ])?;
+    let outcome = outcome(
+        "def test_it():\n    subject = Target()\n\n    def helper(other):\n        return other\n\n    assert helper(subject.total(1))\n",
+    )?;
+    assert!(outcome.repair && outcome.classification, "control");
+    assert_repair_only(&[(
+        "annotated beside an unrelated nested parameter",
+        "def test_it():\n    item: Target = make_target()\n\n    def helper(other):\n        return other\n\n    assert helper(item.total(1))\n",
+    )])
+}
+
+/// #19006 review: the rival construction is read by call syntax, not by the
+/// text of a string argument.
+#[test]
+fn an_annotation_value_is_read_by_call_syntax() -> Result<(), String> {
+    assert_no_card(&[
+        (
+            "spaced rival construction",
+            "def test_it():\n    item: Target = Rival ()\n    assert item.total(1)\n",
+        ),
+        (
+            "rival construction after a string",
+            "def test_it():\n    item: Target = pick(\"a\", Rival())\n    assert item.total(1)\n",
+        ),
+        (
+            "triple-quoted value",
+            "def test_it():\n    item: Target = pick(\"\"\"x\"\"\")\n    assert item.total(1)\n",
+        ),
+    ])?;
+    assert_repair_only(&[
+        (
+            "class name inside a string argument",
+            "def test_it():\n    item: Target = make_target(\"Rival()\")\n    assert item.total(1)\n",
+        ),
+        (
+            "spaced own construction",
+            "def test_it():\n    item: Target = Target ()\n    assert item.total(1)\n",
+        ),
+    ])
+}
+
+/// #19006 review: `Target[int]()` is a construction of `Target`.
+#[test]
+fn a_direct_generic_construction_starts_a_repair_only_for_the_owner_class() -> Result<(), String> {
+    assert_repair_only(&[
+        (
+            "inline",
+            "def test_it():\n    assert Target[int]().total(1)\n",
+        ),
+        (
+            "bound",
+            "def test_it():\n    item = Target[dict[str, int]](1)\n    assert item.total(1)\n",
+        ),
+    ])?;
+    assert_no_card(&[
+        (
+            "foreign inline",
+            "def test_it():\n    assert Rival[int]().total(1)\n",
+        ),
+        (
+            "call inside the subscript",
+            "def test_it():\n    assert Target[Rival()]().total(1)\n",
+        ),
+        (
+            "not called",
+            "def test_it():\n    assert Target[int].total(1)\n",
+        ),
+    ])
 }
