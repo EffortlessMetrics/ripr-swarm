@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_method_result_local_continued_condition_exposed (3)
+
+Reason:
+RIPR-SPEC-0238: align continued condition exposed diff with input
+
+Command:
+`cargo xtask goldens bless python_method_result_local_continued_condition_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`

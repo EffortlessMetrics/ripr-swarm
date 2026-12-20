@@ -11,5 +11,5 @@ index 1111111..2222222 100644
          ):
              out["tier"] = "hot"
          else:
-             out["tier"] = "cold"
+             out["stable"] = 2
          return out
