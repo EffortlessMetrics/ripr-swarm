@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_ver.py
   Suggested test: test_bump_pre_on_a_loaded_draft
   Test node: tests/test_ver.py::test_bump_pre_on_a_loaded_draft
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_other_class_receiver_no_exposed_credit/input && python -m pytest tests/test_ver.py::test_bump_pre_on_a_loaded_draft) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_other_class_receiver_no_exposed_credit/input && python -m pytest tests/test_ver.py::test_bump_pre_on_a_loaded_draft)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `bump_pre`

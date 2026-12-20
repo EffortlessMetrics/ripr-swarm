@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_view.py
   Suggested test: test_payload_for
   Test node: tests/test_view.py::test_payload_for
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_nested_get_clear_weak/input && python -m pytest tests/test_view.py::test_payload_for) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_local_nested_get_clear_weak/input && python -m pytest tests/test_view.py::test_payload_for)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `payload_for`

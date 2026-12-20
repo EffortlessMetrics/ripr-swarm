@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_views.py
   Suggested test: test_unrelated_client_get
   Test node: tests/test_views.py::test_unrelated_client_get
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_ternary_local_target_foreign_field/input && python -m pytest tests/test_views.py::test_unrelated_client_get) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_ternary_local_target_foreign_field/input && python -m pytest tests/test_views.py::test_unrelated_client_get)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `get`

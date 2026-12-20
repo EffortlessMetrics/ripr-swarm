@@ -274,7 +274,7 @@ Updated:
 ## Pending — python_dynamic_namespace_reload (22)
 
 Reason:
-RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363; resolve the current-main conflict without sweeping unrelated active wording migrations
+RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363.
 
 Command:
 `cargo xtask goldens bless python_dynamic_namespace_reload --reason "..."`

@@ -42,7 +42,8 @@ Start here:
   Suggested test file: tests/test_config.py
   Suggested test: test_kept
   Test node: tests/test_config.py::test_kept
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_base_class_off_boundary_no_credit/input && python -m pytest tests/test_config.py::test_kept) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_base_class_off_boundary_no_credit/input && python -m pytest tests/test_config.py::test_kept)
+  Verify confidence: high
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     - reach yes: 2 related Python test(s) found for owner `__init__`
     - infection weak: Related tests reach the changed predicate, but static evidence does not place a strong related test input at the changed boundary

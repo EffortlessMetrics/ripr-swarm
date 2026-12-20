@@ -54,7 +54,8 @@ Repair placement
   suggested file: tests/test_stats.py
   suggested test: test_record
   pytest node: tests/test_stats.py::test_record
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_rebound_owner_class_receiver/input && python -m pytest tests/test_stats.py::test_record) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_rebound_owner_class_receiver/input && python -m pytest tests/test_stats.py::test_record)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_rebound_owner_class_receiver/input --diff <cwd>/fixtures/python_rebound_owner_class_receiver/diff.patch --mode fast probe:src_stats.py:python_preview:09418eb9
