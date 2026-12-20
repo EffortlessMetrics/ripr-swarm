@@ -518,7 +518,8 @@ fn find_for_in_separator(text: &str) -> Option<usize> {
     let mut index = 0usize;
     while index < bytes.len() {
         if depth == 0 {
-            if bytes[index] == b'{' || bytes[index] == b';' || text[index..].starts_with("where ") {
+            if bytes[index] == b'{' || bytes[index] == b';' || bytes[index..].starts_with(b"where ")
+            {
                 return None;
             }
             if bytes[index] == b'i' && text[index..].starts_with("in ") {

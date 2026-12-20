@@ -290,6 +290,14 @@ fn scoped_shadow_sees_closure_after_bitwise_or_expression() {
 }
 
 #[test]
+fn scoped_shadow_for_loop_with_utf8_pattern_does_not_panic() {
+    assert!(
+        !test_body_scoped_shadow_at_line("for café in items { use_item(); }", "owner"),
+        "non-ASCII in the for-loop pattern must not panic during separator scanning"
+    );
+}
+
+#[test]
 fn scoped_shadow_ignores_owner_between_impl_for_and_for_loop() {
     let body = "impl Trait for Mock {}\nassert_eq!(owner(100), 90);\nfor item in items {}";
     assert!(
