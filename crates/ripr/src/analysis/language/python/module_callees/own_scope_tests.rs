@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
-use rustpython_parser::ast::Mod;
+use rustpython_parser::ast::{Mod, Stmt};
 use rustpython_parser::{Mode, parse};
 
 /// The callees of the handler's own scope: `source` ends with the
@@ -338,6 +338,34 @@ fn constant_displays_and_scoped_names_are_not_opaque() -> Result<(), String> {
     ] {
         let source = format!("def f(x):\n{body}\n");
         assert_eq!(opaque(&source)?, expected, "{source}");
+    }
+    Ok(())
+}
+
+fn class_body<'a>(source: &'a str) -> Result<&'a [Stmt], String> {
+    let module = parse(source, Mode::Module, "<scope-binds-once>")
+        .map_err(|error| format!("fixture must parse: {error}"))?;
+    let Mod::Module(module) = module else {
+        return Err("fixture must be a module".into());
+    };
+    let Some(Stmt::ClassDef(class)) = module.body.first() else {
+        return Err("fixture must define one class".into());
+    };
+    Ok(&class.body)
+}
+
+#[test]
+fn class_scope_binds_once_counts_def_and_class_body_assignment() -> Result<(), String> {
+    let rebound = class_body(
+        "class Target:\n    @classmethod\n    def make(cls):\n        return cls()\n    make = Rival\n",
+    )?;
+    if scope_binds_once(rebound, "make") {
+        return Err("a class-body rebound must not bind `make` once".into());
+    }
+    let single =
+        class_body("class Target:\n    @classmethod\n    def make(cls):\n        return cls()\n")?;
+    if !scope_binds_once(single, "make") {
+        return Err("a sole `def make` must bind `make` once".into());
     }
     Ok(())
 }

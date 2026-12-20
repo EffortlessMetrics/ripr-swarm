@@ -86,6 +86,21 @@ fn an_unrebound_class_name_keeps_the_receiver_bound() -> Result<(), String> {
 }
 
 #[test]
+fn a_nested_function_parameter_shadowing_the_bound_local_is_not_a_receiver() -> Result<(), String> {
+    let shadowed = "    v = Version(5)\n    def check(v):\n        return v.bump_pre(\"\")\n    assert check(Legacy()) == Version(5, \"1\")\n";
+    assert!(bound_locals(shadowed)?.is_empty());
+    assert!(!body_calls_method_on_owner_bound_receiver(
+        shadowed, "Version", "bump_pre"
+    ));
+    let unshadowed = "    v = Version(5)\n    def check(other):\n        return v.bump_pre(\"\")\n    assert v.bump_pre(\"\") == Version(5, \"1\")\n";
+    assert_eq!(bound_locals(unshadowed)?, vec!["v".to_string()]);
+    assert!(body_calls_method_on_owner_bound_receiver(
+        unshadowed, "Version", "bump_pre"
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_rebound_class_name_binds_no_receiver() -> Result<(), String> {
     let rebindings = [
         "class Other:\n    pass\n\nVersion = Other\n",

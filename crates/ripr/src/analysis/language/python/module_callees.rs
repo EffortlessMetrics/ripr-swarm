@@ -725,6 +725,20 @@ pub(super) fn own_scope_binds(statements: &[Stmt], name: &str) -> bool {
     found
 }
 
+/// Whether the scope that holds `statements` binds `name` through exactly one
+/// of its own statements (`def`, `class`, assignment, import, …), so a later
+/// rebinding (`make = Rival` after `@classmethod def make`) disqualifies the
+/// first binding (#19953).
+pub(super) fn scope_binds_once(statements: &[Stmt], name: &str) -> bool {
+    let mut bindings = 0usize;
+    for stmt in statements {
+        if own_scope_binds(std::slice::from_ref(stmt), name) {
+            bindings += 1;
+        }
+    }
+    bindings == 1
+}
+
 /// Every name the scope that holds `statements` binds, through the same
 /// statement walk as [`own_scope_expressions`]. A nested `def`, `async def`
 /// and `class` lends its own name only. Every statement kind is named.

@@ -61,6 +61,12 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// unknown.
     #[serde(default)]
     pub(in crate::analysis::language::python) constructs_own_class: bool,
+    /// Whether the class body binds this method's name exactly once, so a
+    /// class-body reassignment does not leave a stale factory name (#19953).
+    /// Meaningful only when [`Self::constructs_own_class`] is true; set at
+    /// extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) factory_name_binds_once: bool,
     /// The [`Self::constructs_own_class`] methods of the owner's class,
     /// shared by every method of the class. Empty when unknown.
     #[serde(default)]
@@ -228,7 +234,7 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
             factories.retain(|factory| factory != &owner.name);
         } else {
             methods.push(owner.name.clone());
-            if owner.class_facts.constructs_own_class {
+            if owner.class_facts.constructs_own_class && owner.class_facts.factory_name_binds_once {
                 factories.push(owner.name.clone());
             }
         }
