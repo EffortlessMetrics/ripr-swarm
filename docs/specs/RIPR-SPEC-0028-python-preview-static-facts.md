@@ -1899,8 +1899,8 @@ operand the owner rebinds keeps the same limitation. A constructor dunder
 (`__init__`, `__post_init__`) whose strong related tests build its class is
 not such a case: when the constructor rows cannot read what those builds
 pass (a base class other than `object` or a class of the module holding
-only undecorated, non-dunder methods that nothing else in the module
-spells, a body that replaces the input, a factory, subclass or setup-side build), the
+only undecorated, non-dunder methods with no defaults or computed
+annotations that nothing else in the module spells, a body that replaces the input, a factory, subclass or setup-side build), the
 finding fails closed the same way and says the inputs of those builds could
 not be read (#19864; before, it kept the oracle verdict, and a test whose
 inputs never reached the boundary read `exposed`). A dataclass field that
