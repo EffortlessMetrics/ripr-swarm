@@ -10,6 +10,11 @@ pub(crate) type CommandWord = (String, bool);
 
 /// Split at selected unquoted separators, including those adjacent to words.
 /// The rejection predicate also receives whether the character starts a word.
+///
+/// A backslash-newline pair is a line continuation and is removed, outside
+/// quotes and inside double quotes. An `&` that belongs to a redirection
+/// (`2>&1`, `0<&0`, `&>out`) stays in its word and is never offered to
+/// `separator`: the command it sits in still receives an appended argument.
 pub(crate) fn tokenize_command_words(
     command: &str,
     reject_unquoted: impl Fn(char, bool) -> bool,
@@ -22,10 +27,17 @@ pub(crate) fn tokenize_command_words(
     let mut in_word = false;
     let mut quote: Option<char> = None;
     let mut chars = command.chars();
+    // The previous character when it was read unquoted and unescaped.
+    let mut previous_plain: Option<char> = None;
     while let Some(character) = chars.next() {
+        let before = previous_plain.take();
         match (quote, character) {
             (Some(active), value) if value == active => quote = None,
-            (Some('"'), '\\') => current.push(chars.next()?),
+            (Some('"'), '\\') => {
+                if let Some(escaped) = escaped_character(&mut chars)? {
+                    current.push(escaped);
+                }
+            }
             (Some(_), value) => current.push(value),
             (None, '\'' | '"') => {
                 quote = Some(character);
@@ -33,8 +45,17 @@ pub(crate) fn tokenize_command_words(
                 in_word = true;
             }
             (None, '\\') => {
-                current.push(chars.next()?);
+                if let Some(escaped) = escaped_character(&mut chars)? {
+                    current.push(escaped);
+                    in_word = true;
+                }
+            }
+            (None, '&')
+                if matches!(before, Some('>' | '<')) || chars.clone().next() == Some('>') =>
+            {
+                current.push('&');
                 in_word = true;
+                previous_plain = Some('&');
             }
             (None, value) if reject_unquoted(value, !in_word) => return None,
             (None, value) if value.is_whitespace() || separator(value) => {
@@ -50,6 +71,7 @@ pub(crate) fn tokenize_command_words(
             (None, value) => {
                 current.push(value);
                 in_word = true;
+                previous_plain = Some(value);
             }
         }
     }
@@ -61,4 +83,18 @@ pub(crate) fn tokenize_command_words(
     }
     commands.push(words);
     Some(commands)
+}
+
+/// The character a backslash escapes, `Some(None)` for a line continuation
+/// (backslash, then a newline or a carriage return and newline), which the
+/// shell removes, and `None` when the backslash ends the text.
+fn escaped_character(chars: &mut std::str::Chars<'_>) -> Option<Option<char>> {
+    match chars.next()? {
+        '\n' => Some(None),
+        '\r' if chars.clone().next() == Some('\n') => {
+            chars.next();
+            Some(None)
+        }
+        escaped => Some(Some(escaped)),
+    }
 }

@@ -1297,6 +1297,18 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         "/usr/bin/env -S 'sh -c uvu'",
         "CI=1 cross-env NODE_ENV=test pnpm run test:unit",
         "/bin/bash -e -c 'uvu && report'",
+        // A wrapper runs the inline shell program; the file becomes `$0`.
+        "exec sh -c 'tap && echo done'",
+        "command sh -c 'tap && echo done'",
+        "nohup bash -c 'tap'",
+        "exec -a name tap",
+        // A line continuation joins `sh` and its `-c`.
+        "sh \\\n-c 'tap && echo done'",
+        "sh \\\r\n-c 'tap && echo done'",
+        // A background `&` and `&&` still separate commands.
+        "tap & echo done",
+        "tap 2>&1 && echo done",
+        "tap 2>&1 | tee out",
     ] {
         assert!(test_script_cannot_forward_file(script), "{script}");
     }
@@ -1311,6 +1323,14 @@ fn test_script_that_chains_or_dispatches_cannot_forward_a_file() {
         "env NODE_ENV=test node runner.cjs",
         r#"uvu -t "a;b&&c""#,
         r"uvu -t a\|b",
+        // A redirection keeps one command; the appended file reaches it.
+        "tap 2>&1",
+        "tap 0<&0",
+        "uvu tests >out 2>&1",
+        "mocha &>out.log",
+        "exec tap",
+        "command tap --bail",
+        "uvu \\\ntests",
     ] {
         assert!(!test_script_cannot_forward_file(script), "{script}");
     }

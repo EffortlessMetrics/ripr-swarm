@@ -518,7 +518,12 @@ fn script_executable(words: &[(String, bool)]) -> Option<(&str, &str)> {
             continue;
         }
         let command = word.rsplit(['/', '\\']).next().unwrap_or(word);
-        if matches!(command, "env" | "cross-env") {
+        // `exec`, `command`, `nohup` and `time` run the words after them, so
+        // `exec sh -c '...'` is the same opaque program as `sh -c '...'`.
+        if matches!(
+            command,
+            "env" | "cross-env" | "exec" | "command" | "nohup" | "time"
+        ) {
             wrapped = true;
             continue;
         }
