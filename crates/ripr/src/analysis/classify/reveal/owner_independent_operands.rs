@@ -142,12 +142,9 @@ fn single_let_initializer<'a>(body: &'a str, name: &str) -> Option<&'a str> {
             continue;
         }
         let rest = rest.trim_start();
-        let Some(value) = rest
+        let value = rest
             .strip_prefix('=')
-            .filter(|value| !value.starts_with('='))
-        else {
-            return None;
-        };
+            .filter(|value| !value.starts_with('='))?;
         if found.is_some() {
             return None;
         }
