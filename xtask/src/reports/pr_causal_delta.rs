@@ -269,7 +269,10 @@ mod tests {
         let scoped = repo.join("crates/ripr");
         fs::create_dir_all(&scoped).map_err(|err| err.to_string())?;
         let worktree = Path::new("snapshot-worktree");
-        let expected = worktree.join("crates/ripr").display().to_string();
+        // Compare as paths: on Windows the relative spelling keeps its `/`
+        // while the canonical absolute route yields `\`, and both name the
+        // same directory (#19665).
+        let expected = worktree.join("crates").join("ripr");
         let relative = snapshot_root(&repo, worktree, "crates/ripr");
         // #18061: an absolute root inside the repository reads the pinned
         // worktree, the same as its relative spelling, never the live checkout.
@@ -277,8 +280,8 @@ mod tests {
         let outside = std::env::temp_dir().join("ripr-snapshot-root-outside");
         let refused = snapshot_root(&repo, worktree, &outside.display().to_string());
         fs::remove_dir_all(&repo).map_err(|err| err.to_string())?;
-        assert_eq!(relative, Ok(expected.clone()));
-        assert_eq!(absolute, Ok(expected));
+        assert_eq!(relative.map(std::path::PathBuf::from), Ok(expected.clone()));
+        assert_eq!(absolute.map(std::path::PathBuf::from), Ok(expected));
         match refused {
             Err(reason) if reason.contains("cannot be pinned") => Ok(()),
             other => Err(format!(
