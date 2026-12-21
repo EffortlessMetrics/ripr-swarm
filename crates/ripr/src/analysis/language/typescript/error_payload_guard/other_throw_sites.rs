@@ -5,7 +5,9 @@
 //! `assert.throws(() => parse(''), { message: 'invalid media type' })` pins
 //! the old message of an edited `throw`. When another, unchanged `throw` in
 //! `parse` throws the same message, the test can pass on both versions by
-//! reaching that other site instead of the edited one.
+//! reaching that other site instead of the edited one. The same holds when
+//! the duplicate is reached through a helper call such as
+//! `fail('invalid media type')` (#18995).
 
 use super::*;
 
@@ -27,8 +29,8 @@ pub(super) fn other_throw_sites(
     changed_file_line: Option<usize>,
     owner_source_start_line: Option<usize>,
 ) -> Option<Vec<String>> {
-    let masked = ts_mask_literals_and_comments(owner_source);
-    if masked.len() != owner_source.len() || rebinds_builtin_error_class(&masked, owner_params) {
+    let masked = super::super::tests_extract::byte_preserving_code_mask(owner_source)?;
+    if rebinds_builtin_error_class(&masked, owner_params) {
         return None;
     }
     let starts = keyword_starts(&masked, "throw")
@@ -66,6 +68,12 @@ pub(super) fn other_throw_sites(
         }
         sites.push(text);
     }
+    sites.extend(other_may_throw_call_sites(
+        owner_source,
+        owner_params,
+        changed_line,
+        &masked,
+    ));
     Some(sites)
 }
 
@@ -160,6 +168,341 @@ fn throw_span_covers_file_line(
     first_line <= target_line && target_line <= last_line
 }
 
+/// Calls in the owner that may throw, when ripr cannot read a local callee
+/// definition: a literal argument may carry the pinned message (#18995).
+fn other_may_throw_call_sites(
+    owner_source: &str,
+    owner_params: &[String],
+    changed_line: &str,
+    masked: &str,
+) -> Vec<String> {
+    let owner_body = owner_source
+        .find('{')
+        .map_or(owner_source, |at| &owner_source[at..]);
+    let masked_body = masked.find('{').map_or(masked, |at| &masked[at..]);
+    let body_offset = owner_source.len() - owner_body.len();
+    let masked_body_chars: Vec<char> = masked_body.chars().collect();
+    let changed = changed_line.trim();
+    let mut sites = Vec::new();
+    for (rel_at, ch) in masked_body_chars.iter().enumerate() {
+        if *ch != '(' {
+            continue;
+        }
+        if !super::masked_invocation_may_throw(
+            masked_body,
+            &masked_body_chars,
+            rel_at,
+            owner_params,
+            true,
+        ) {
+            continue;
+        }
+        // Throw helpers are usually bare calls such as `fail(msg)`. Member
+        // calls (`.includes`, `.push`, library helpers) have their own error
+        // shapes and must not count as duplicate message carries (#18995).
+        if callee_word(&masked_body_chars, rel_at)
+            .is_none_or(|word| word.contains('.') || word.is_empty())
+        {
+            continue;
+        }
+        if !bare_call_may_be_throw_helper(&masked_body_chars, rel_at) {
+            continue;
+        }
+        let Some((rel_start, rel_end)) =
+            call_expression_byte_span(masked_body, &masked_body_chars, rel_at)
+        else {
+            continue;
+        };
+        let start = body_offset + rel_start;
+        let end = body_offset + rel_end;
+        let Some(text) = owner_source.get(start..end) else {
+            continue;
+        };
+        let line_start = owner_source[..start].rfind('\n').map_or(0, |at| at + 1);
+        let line_end = owner_source[end..]
+            .find('\n')
+            .map_or(owner_source.len(), |at| end + at);
+        if owner_source[line_start..line_end]
+            .lines()
+            .any(|line| line.trim() == changed)
+        {
+            continue;
+        }
+        sites.push(text.to_string());
+    }
+    sites
+}
+
+/// Whether a bare callee call may be a throw helper: an `if`/`else`/`while`/
+/// `for` arm on the same line, or inside that arm's `{ ... }` block (#18995).
+/// Plain body statements such as `instanceofCheck(a)` after an `if (a) throw`
+/// are not counted.
+fn bare_call_may_be_throw_helper(body_chars: &[char], open_paren: usize) -> bool {
+    control_header_shares_call_line(body_chars, open_paren)
+        || inside_braced_control_arm(body_chars, open_paren)
+}
+
+fn control_header_shares_call_line(body_chars: &[char], open_paren: usize) -> bool {
+    let line_start = body_chars[..open_paren]
+        .iter()
+        .rposition(|c| *c == '\n')
+        .map_or(0, |at| at + 1);
+    let line_end = body_chars[open_paren..]
+        .iter()
+        .position(|c| *c == '\n')
+        .map_or(body_chars.len(), |at| open_paren + at);
+    let line = &body_chars[line_start..line_end];
+    for keyword in ["if", "else", "while", "for", "do"] {
+        let mut search = 0usize;
+        while search < line.len() {
+            let Some(kw_at) = find_word_start(line, keyword, search) else {
+                break;
+            };
+            let abs_kw = line_start + kw_at;
+            let after_kw = skip_ws(body_chars, abs_kw + keyword.len());
+            if matches!(keyword, "else" | "do") {
+                let arm_start = if keyword == "else"
+                    && word_at(body_chars, after_kw, "if")
+                    && body_chars.get(skip_ws(body_chars, after_kw + 2)) == Some(&'(')
+                {
+                    let if_open = skip_ws(body_chars, after_kw + 2);
+                    let Some(if_close) = matching_close_paren(body_chars, if_open) else {
+                        break;
+                    };
+                    skip_ws(body_chars, if_close + 1)
+                } else {
+                    after_kw
+                };
+                if open_paren > arm_start && body_chars.get(arm_start) != Some(&'{') {
+                    return true;
+                }
+                search = kw_at + keyword.len();
+                continue;
+            }
+            let header_open = after_kw;
+            if body_chars.get(header_open) != Some(&'(') {
+                search = kw_at + keyword.len();
+                continue;
+            }
+            let Some(header_close) = matching_close_paren(body_chars, header_open) else {
+                break;
+            };
+            if open_paren > header_close {
+                return true;
+            }
+            search = kw_at + keyword.len();
+        }
+    }
+    false
+}
+
+fn word_at(chars: &[char], at: usize, word: &str) -> bool {
+    find_word_start(chars, word, at) == Some(at)
+}
+
+fn inside_braced_control_arm(body_chars: &[char], open_paren: usize) -> bool {
+    let mut depth = 0i32;
+    let mut control_depths = Vec::<i32>::new();
+    for (index, ch) in body_chars.iter().enumerate() {
+        if index >= open_paren {
+            break;
+        }
+        match ch {
+            '{' => {
+                depth += 1;
+                if brace_opens_control_arm(body_chars, index) {
+                    control_depths.push(depth);
+                }
+            }
+            '}' => {
+                if control_depths
+                    .last()
+                    .is_some_and(|control| *control == depth)
+                {
+                    control_depths.pop();
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+    !control_depths.is_empty()
+}
+
+fn brace_opens_control_arm(body_chars: &[char], brace_at: usize) -> bool {
+    let mut index = brace_at;
+    while index > 0 && body_chars[index - 1].is_whitespace() {
+        index -= 1;
+    }
+    if let Some(start) = suffix_word(body_chars, index, "else") {
+        return word_boundary_before(body_chars, start);
+    }
+    if let Some(start) = suffix_word(body_chars, index, "do") {
+        return word_boundary_before(body_chars, start);
+    }
+    let Some(header_close) = index.checked_sub(1) else {
+        return false;
+    };
+    if body_chars.get(header_close) != Some(&')') {
+        return false;
+    }
+    let Some(header_open) = matching_open_paren(body_chars, header_close) else {
+        return false;
+    };
+    let mut kw_end = header_open;
+    while kw_end > 0 && body_chars[kw_end - 1].is_whitespace() {
+        kw_end -= 1;
+    }
+    let mut kw_start = kw_end;
+    while kw_start > 0
+        && (body_chars[kw_start - 1].is_alphanumeric()
+            || matches!(body_chars[kw_start - 1], '_' | '$'))
+    {
+        kw_start -= 1;
+    }
+    let keyword: String = body_chars[kw_start..kw_end].iter().collect();
+    matches!(keyword.as_str(), "if" | "while" | "for" | "catch")
+        && word_boundary_before(body_chars, kw_start)
+}
+
+fn suffix_word(chars: &[char], end: usize, word: &str) -> Option<usize> {
+    let word_chars: Vec<char> = word.chars().collect();
+    let start = end.checked_sub(word_chars.len())?;
+    if chars[start..end].iter().eq(word_chars.iter()) {
+        word_boundary_before(chars, start).then_some(start)
+    } else {
+        None
+    }
+}
+
+fn matching_close_paren(chars: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, ch) in chars.iter().enumerate().skip(open) {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn matching_open_paren(chars: &[char], close: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (index, ch) in chars.iter().enumerate().take(close + 1).rev() {
+        match ch {
+            ')' => depth += 1,
+            '(' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn skip_ws(chars: &[char], mut at: usize) -> usize {
+    while at < chars.len() && chars[at].is_whitespace() {
+        at += 1;
+    }
+    at
+}
+
+fn word_boundary_before(chars: &[char], at: usize) -> bool {
+    !chars[..at]
+        .iter()
+        .next_back()
+        .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+}
+
+fn find_word_start(haystack: &[char], word: &str, from: usize) -> Option<usize> {
+    let word_chars: Vec<char> = word.chars().collect();
+    if word_chars.is_empty() || from >= haystack.len() {
+        return None;
+    }
+    let limit = haystack.len().saturating_sub(word_chars.len());
+    for at in from..=limit {
+        if haystack[at..]
+            .iter()
+            .take(word_chars.len())
+            .eq(word_chars.iter())
+        {
+            let before = at.checked_sub(1).and_then(|idx| haystack.get(idx));
+            let after = haystack.get(at + word_chars.len());
+            let boundary = !before.is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                && !after.is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$');
+            if boundary {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// The callee name immediately before `(` at `open_paren` in `body_chars`.
+fn callee_word(body_chars: &[char], open_paren: usize) -> Option<String> {
+    let mut end = open_paren;
+    while end > 0 && body_chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0
+        && (body_chars[start - 1].is_alphanumeric()
+            || matches!(body_chars[start - 1], '_' | '$' | '.'))
+    {
+        start -= 1;
+    }
+    let word: String = body_chars[start..end].iter().collect();
+    (!word.is_empty()).then_some(word)
+}
+
+/// Byte span of one `callee(...)` whose argument list opens at the
+/// parenthesis's character index in `body`.
+fn call_expression_byte_span(
+    body: &str,
+    body_chars: &[char],
+    open_paren: usize,
+) -> Option<(usize, usize)> {
+    let mut depth = 0usize;
+    let mut close = None;
+    for (index, ch) in body_chars.iter().enumerate().skip(open_paren) {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(index);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    let mut end = open_paren;
+    while end > 0 && body_chars[end - 1].is_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0
+        && (body_chars[start - 1].is_alphanumeric()
+            || matches!(body_chars[start - 1], '_' | '$' | '.'))
+    {
+        start -= 1;
+    }
+    let byte_start = body.char_indices().nth(start)?.0;
+    let (byte_end, ch) = body.char_indices().nth(close)?;
+    Some((byte_start, byte_end + ch.len_utf8()))
+}
+
 /// Whether a thrown or rejected site may carry `message`. A site is ruled
 /// out only when it throws a primitive or a built-in error class and ripr
 /// reads every argument: each one a
@@ -173,12 +516,44 @@ pub(super) fn site_may_carry(site: &str, message: &str) -> bool {
     let Some(tokens) = tokenize(site) else {
         return true;
     };
-    let Some(arguments) = error_arguments(&tokens) else {
+    let arguments = error_arguments(&tokens).or_else(|| call_arguments(&tokens));
+    let Some(arguments) = arguments else {
         return true;
     };
     arguments
         .split(|token| is_punctuation(token, ","))
         .any(|argument| argument_may_be(argument, message))
+}
+
+/// Flat arguments of a standalone `callee(...)` call when ripr can read every
+/// argument token. A `throw`/`reject`/`new` site or a factory call nested
+/// inside one is not a plain call and must not be read here (#19902).
+fn call_arguments(tokens: &[LineToken]) -> Option<&[LineToken]> {
+    if tokens.len() < 3 {
+        return None;
+    }
+    let open = 1usize;
+    let close = tokens.len() - 1;
+    if !matches!(tokens.get(open), Some(LineToken::Other(text)) if text == "(")
+        || !matches!(tokens.get(close), Some(LineToken::Other(text)) if text == ")")
+    {
+        return None;
+    }
+    let LineToken::Other(callee) = &tokens[0] else {
+        return None;
+    };
+    if !is_word(callee) || matches!(callee.as_str(), "throw" | "reject" | "new") {
+        return None;
+    }
+    let arguments = &tokens[open + 1..close];
+    if arguments.is_empty() {
+        return None;
+    }
+    let flat = arguments.iter().all(|token| match token {
+        LineToken::Other(text) => is_word(text) || text == "+" || text == ",",
+        LineToken::Literal(_) | LineToken::Template { .. } => true,
+    });
+    flat.then_some(arguments)
 }
 
 /// The argument tokens of the error a site throws or rejects:

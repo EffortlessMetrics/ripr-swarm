@@ -79,6 +79,8 @@ fn loader_reads_versioned_delta_and_preserves_non_causal_classes() -> Result<(),
         &path,
         r#"{
               "schema_version":"0.1",
+              "base":{"commit":"1111111111111111111111111111111111111111"},
+              "head":{"commit":"2222222222222222222222222222222222222222"},
               "coverage":{"ambiguous_items":0,"unknown_items":0},
               "deltas":[
                 {"canonical_gap_id":"gap:introduced","delta_attribution":"introduced_by_change"},
@@ -87,13 +89,37 @@ fn loader_reads_versioned_delta_and_preserves_non_causal_classes() -> Result<(),
             }"#,
     )
     .map_err(|error| format!("write fixture: {error}"))?;
-    let authority = CausalDeltaAuthority::load(&root)?.ok_or("expected authority")?;
+    let subject = CausalDeltaSubject::new(
+        "2222222222222222222222222222222222222222",
+        Some("1111111111111111111111111111111111111111".to_string()),
+    );
+    let stale_subject = CausalDeltaSubject::new(
+        "3333333333333333333333333333333333333333",
+        Some("1111111111111111111111111111111111111111".to_string()),
+    );
+    // #18061: the same file read for another head never becomes authority.
+    match CausalDeltaAuthority::load(&root, Some(&stale_subject))? {
+        CanonicalDeltaLoad::NotApplicable(reason) if reason.contains("3333333") => {}
+        other => return Err(format!("stale delta must not load as authority: {other:?}")),
+    }
+    let authority = CausalDeltaAuthority::load(&root, Some(&subject))?
+        .loaded()
+        .ok_or("expected authority")?;
     if !CausalDeltaAuthority::allows_blocking(authority.attribution_for(Some("gap:introduced"))) {
         return Err("introduced class was not accepted by gate authority".to_string());
     }
     if CausalDeltaAuthority::allows_blocking(authority.attribution_for(Some("gap:resolved"))) {
         return Err("resolved class was accepted by gate authority".to_string());
     }
+    // A versioned file that lacks the payload stays a configuration error,
+    // even when it also names no matching subject: malformed input must not
+    // pass as a stale artifact and turn a blocking gate into a warning.
+    fs::write(&path, r#"{"schema_version":"0.1"}"#)
+        .map_err(|error| format!("write fixture: {error}"))?;
+    let malformed = CausalDeltaAuthority::load(&root, Some(&stale_subject));
     fs::remove_dir_all(&root).map_err(|error| format!("remove fixture: {error}"))?;
-    Ok(())
+    match malformed {
+        Err(error) if error.contains("canonical delta missing coverage") => Ok(()),
+        other => Err(format!("malformed delta must be a load error: {other:?}")),
+    }
 }

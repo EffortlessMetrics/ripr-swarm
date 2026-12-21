@@ -314,6 +314,22 @@ when all of the following conditions hold:
   changes an expected value or a title;
 - the file contains no `\u` escape, and at most eight calls expand per file.
 
+A top-level call with an inline arrow callback also expands when its same-file
+wrapper invokes that callback exactly once with a named runner import
+(`it`/`test`, including renamed imports), or with a local helper that forwards
+the title and supplied test body to that import. An optional enclosing
+`describe` must be a named import from the same runner and must pass the suite
+title through unchanged. The supplied callback must contain only direct
+registrations through its parameter, with literal titles and inline bodies.
+An adapter that instead calls the supplied body with a plain object of
+functions from inside the runner callback supplies reach only: no assertion in
+that body is credited, and its assertion admission is unresolved. Guards,
+substituted or dropped bodies, rebinding, unresolved forwarding and cross-file
+wrappers do not expand. Unindexed runner calls keep their existing disclosure;
+a relative wrapper called with a titled inline callback that uses an `it` or
+`test` parameter in registration position is disclosed without resolving the
+other file. These calls share the same eight-expansion budget.
+
 A local Vitest table helper can supply a related-test location without expanding
 its rows (#18542). The file must call the helper directly with an imported
 function. A `describe` callback must iterate the supplied table and register an
@@ -1092,13 +1108,14 @@ RangeError("x")`), only the class check can separate the versions: a
 `name` or instance class credits when it names exactly one side's built-in
 class, an AVA `instanceOf` credits only for a built-in sibling swap that
 names one side (AVA tests `instanceof`), and a payload with no class check
-does not credit (#17576). No other `throw` statement or `reject(...)` call in
+does not credit (#17576). No other `throw` statement, `reject(...)` call, or may-throw helper call in
 the owner may throw the message an object or instance pins: one that holds it as a literal, builds a
 message from a template or a `+` concatenation that could form it, or holds
-no literal at all (a forwarded error, a message read from a name) lets the
+no literal at all (a forwarded error, a message read from a name, or an
+argument passed through a call ripr cannot prove non-throwing) lets the
 test pass on both versions without reaching the changed line, so it reads
 `broad_error` / weak, as does an owner ripr cannot read (amended
-2026-12-10, #18868). Another site is ruled out only when it throws a
+2026-12-10, #18868; helper calls amended 2026-12-20, #18995). Another site is ruled out only when it throws a
 primitive or a built-in error class and ripr reads every
 argument as a literal, a number or a flat `+` chain: a user class or
 factory may build any message from a literal argument, and an

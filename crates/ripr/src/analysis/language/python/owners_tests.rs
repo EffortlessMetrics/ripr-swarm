@@ -767,6 +767,13 @@ fn owner_from_function(
     } else {
         Vec::new()
     };
+    // A routed handler is followed only through its module's own binding of
+    // the helper (#14150), so it records none.
+    let local_import_callees = if (transparent_decorators || click_command) && !routed_handler {
+        super::module_callees::own_scope_import_callees(context.file, args, body)
+    } else {
+        Vec::new()
+    };
     let constructs_own_class = context.class_context.is_some()
         && classmethod_only
         && super::owner_method_result::constructs_own_class(
@@ -812,6 +819,7 @@ fn owner_from_function(
         route_scope_awaited_callees,
         value_refs,
         alias_callees,
+        local_import_callees,
         module_attribute_callees,
         class_path: context.class_context.unwrap_or_default().to_string(),
         term_facts,
@@ -967,6 +975,7 @@ fn owner_from_class(
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
         alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
@@ -1023,6 +1032,7 @@ pub(super) fn module_owner(
         route_scope_awaited_callees: Vec::new(),
         value_refs: Vec::new(),
         alias_callees: Vec::new(),
+        local_import_callees: Vec::new(),
         module_attribute_callees: Vec::new(),
         class_path: String::new(),
         term_facts: Default::default(),
