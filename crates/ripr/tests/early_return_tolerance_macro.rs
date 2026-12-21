@@ -496,6 +496,7 @@ fn controls() -> Vec<Row> {
             &format!("{MACRO}\n        {call}"),
         ),
         file_level("id_macro_use_module", "#[macro_use]\nmod elsewhere {}"),
+        file_level("id_include_in_the_file", "include!(\"more.rs\");"),
         file_level(
             "id_panic_redefined",
             "macro_rules! panic { ($($t:tt)*) => {}; }",

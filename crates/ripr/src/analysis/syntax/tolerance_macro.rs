@@ -138,6 +138,19 @@ pub(super) fn tolerance_calls_in(
     {
         return Vec::new();
     }
+    // An `include!` pastes tokens this file does not show: they could define
+    // `panic` or a later macro of an accepted name. Such a file reads nothing.
+    if root
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter_map(|call| call.path())
+        .any(|path| {
+            let text = path.syntax().text().to_string();
+            text == "include" || text.ends_with("::include")
+        })
+    {
+        return Vec::new();
+    }
     let mut definitions = BTreeMap::new();
     for rule in root.descendants().filter_map(ast::MacroRules::cast) {
         let Some(name) = rule.name().map(|name| name.text().to_string()) else {
