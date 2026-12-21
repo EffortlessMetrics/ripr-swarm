@@ -40,4 +40,4 @@ promotion after an incorrect re-bless.
 
 Each of the five refused bare asserts leaves its finding `weakly_exposed` with a
 smoke oracle, so the fixture carries five `no_strong_oracle` Python repair cards
-(inventory row in `gap_decision_ledger/tests/python_repair_card_inventory.rs`).
+(pinned in this fixture's `repair_cards.toml`).

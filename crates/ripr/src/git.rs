@@ -936,6 +936,20 @@ fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
     }
 }
 
+const REPOSITORY_SELECTORS: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+];
+
+/// The first inherited override that can redirect a directory-scoped Git probe.
+pub(crate) fn inherited_repository_selector() -> Option<&'static str> {
+    REPOSITORY_SELECTORS
+        .into_iter()
+        .find(|name| std::env::var_os(name).is_some())
+}
+
 /// The work-tree top level Git discovers from `dir` itself, canonicalized.
 ///
 /// Inherited repository selectors (`GIT_DIR`, `GIT_WORK_TREE`,
@@ -1001,11 +1015,9 @@ pub(crate) fn enclosing_index_gitlink(checkout: &Path, known_repository: bool) -
 }
 
 fn clear_repository_selectors(command: &mut Command) {
-    command
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE");
+    for name in REPOSITORY_SELECTORS {
+        command.env_remove(name);
+    }
 }
 
 /// #16956: repository changes that lie outside an analysis root nested below
@@ -1538,6 +1550,7 @@ pub(crate) fn run_git_output_with_deadline_and_limit_isolated(
         .env("GIT_CONFIG_SYSTEM", null_config)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE")
         // An inherited `-c` pair outranks the counted pairs below, so it
         // could turn background maintenance back on. Arguments of this

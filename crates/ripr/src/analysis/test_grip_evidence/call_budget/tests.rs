@@ -62,6 +62,7 @@ fn evidence(states: [StageState; 5], missing: usize) -> TestGripEvidence {
             .collect(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: std::collections::BTreeMap::new(),
     }
 }
 
