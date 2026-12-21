@@ -1053,7 +1053,18 @@ fn field_collection_wrapped_side_owner_dependent(
     // the helper's parameter, which no owner call in the test binds, so the
     // checks below cannot see that the operand is the receiver the test ran
     // the owner on. Only a field compared against literals stays credited.
-    if assertion_outside_test(test, assertion) && field_compared_against_non_literal(&text, path) {
+    // #20007: a helper parameter (`want`) whose every call in the test passes
+    // literals (`check(&c, &[21])`) counts as literals there.
+    if assertion_outside_test(test, assertion)
+        && field_compared_against_non_literal(&text, path, &|operand| {
+            helper_literal_argument::helper_parameter_bound_to_literals(
+                operand,
+                &assertion.text,
+                test.body.as_str(),
+                callee_bodies,
+            )
+        })
+    {
         return true;
     }
     let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
@@ -1100,8 +1111,13 @@ fn assertion_outside_test(test: &TestSummary, assertion: &OracleFact) -> bool {
 }
 
 /// Whether one operand of the equality `text` reads the field collection
-/// `path` and the other is not built from literals alone (`vec![21]`, `21`).
-fn field_compared_against_non_literal(text: &str, path: &str) -> bool {
+/// `path` and the other is not built from literals alone (`vec![21]`, `21`)
+/// nor a helper parameter that `bound_to_literals` reads as literals.
+fn field_compared_against_non_literal(
+    text: &str,
+    path: &str,
+    bound_to_literals: &dyn Fn(&str) -> bool,
+) -> bool {
     let Some([left, right]) = assertion_comparison_operands(text) else {
         return false;
     };
@@ -1109,8 +1125,8 @@ fn field_compared_against_non_literal(text: &str, path: &str) -> bool {
         super::propagation_witness::whole_collection_read(side, path).is_some()
             || super::propagation_witness::subject_field_collection_read(side, path).is_some()
     };
-    (reads_field(left) && !literal_only_operand(right))
-        || (reads_field(right) && !literal_only_operand(left))
+    let literal = |side: &str| literal_only_operand(side) || bound_to_literals(side);
+    (reads_field(left) && !literal(right)) || (reads_field(right) && !literal(left))
 }
 
 /// #20020: whether an unwrapped equality holds a field read against
@@ -6935,6 +6951,7 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 mod cap_contract;
 
 mod bound_wrapped_operand;
+mod helper_literal_argument;
 
 mod owner_selected_expected;
 

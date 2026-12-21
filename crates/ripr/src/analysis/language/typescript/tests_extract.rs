@@ -6335,6 +6335,7 @@ pub(crate) fn try_detect_partial_test_extraction_expanded(
     // the parse closure is `'static` and cannot borrow `extracted`.
     let extracted_starts =
         extracted_span_starts(source, extracted, covered.as_deref().unwrap_or_default());
+    let expanded = expansion.is_some();
     parse_on_worker(file, source, move |file, source, allocator| {
         let ret = Parser::new(allocator, source, source_type_for(file)).parse();
         if !ret.errors.is_empty() {
@@ -6346,6 +6347,14 @@ pub(crate) fn try_detect_partial_test_extraction_expanded(
         let bindings =
             super::declaration_bindings::DeclarationBindings::of_program(&ret.program, &admission);
         let source = SourceText::new(source);
+        let mut extracted_starts = extracted_starts;
+        if !expanded {
+            extracted_starts.extend(local_registration::credited_registration_starts(
+                &ret.program,
+                &source,
+                &imports,
+            ));
+        }
         let mut finder = UnextractedTestFinder {
             bindings,
             source: &source,

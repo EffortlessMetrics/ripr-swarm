@@ -248,9 +248,13 @@ a literal index (`c.items[0]`) are reads in rule 3's window (#19658). A
 wrapped comparison a same-file test helper holds (`check(&c)` with
 `fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names the
 helper's parameter, which no owner call in the test binds, so it is refused
-unless the other side holds only literals (`vec![21]`, numbers, strings);
-an expected value passed in as another helper argument is refused too, a
-known over-withhold (#19658). A
+unless the other side holds only literals (`vec![21]`, numbers, strings)
+(#19658). An expected side that is another parameter of that helper
+(`fn check(b: &Bag, want: &[u32])`) counts as literals when every free call of
+the helper in the test passes a literal-only argument at that position with
+the same argument count (`check(&c, &[21])`); a non-literal argument, a
+rebinding of the parameter in the helper, or a second body under the helper's
+name keeps the refusal (#20007). A
 wrapper on one side
 only, a different or unreadable format, an operand calling a function through
 a module path (`other::make_bag(20)`, which may not be the helper that runs
