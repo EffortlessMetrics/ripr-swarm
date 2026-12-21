@@ -126,7 +126,7 @@ index 1111111..2222222 100644
     /// The same package moved to the member directory `m/` of a workspace
     /// whose root manifest is at the analysis root (#19992). Every file this
     /// repo holds moves; the diff names the member's path.
-    fn as_workspace_member(self) -> Result<Self, String> {
+    fn into_workspace_member(self) -> Result<Self, String> {
         let member = self.root.join("m");
         std::fs::create_dir_all(&member)
             .map_err(|error| format!("create member directory failed: {error}"))?;
@@ -1820,10 +1820,10 @@ fn a_twin_type_behind_a_cfg_that_may_be_on_stays_unrelated() -> Result<(), Strin
 /// libraries, both cases must turn related together.
 #[test]
 fn a_workspace_member_stays_outside_the_root_library_entry_route() -> Result<(), String> {
-    let plain = TempRepo::create(LIB, &api_tests(LITERAL_RECEIVER))?.as_workspace_member()?;
+    let plain = TempRepo::create(LIB, &api_tests(LITERAL_RECEIVER))?.into_workspace_member()?;
     assert_still_unrelated(&plain, "member without a twin")?;
     let tests = twin_tests("#[cfg(test_node)]", "#[cfg(not(test_node))]");
-    let twin = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.as_workspace_member()?;
+    let twin = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?.into_workspace_member()?;
     assert_still_unrelated(&twin, "member with a twin behind a declared custom cfg")?;
     // Control: the same files as the root package keep the route.
     let root = twin_repo(&tests, TWIN_MODULE, DECLARING_BUILD_SCRIPT)?;
