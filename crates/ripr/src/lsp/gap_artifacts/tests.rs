@@ -623,6 +623,27 @@ fn no_action_gap_record() -> Value {
 
 #[test]
 #[cfg(feature = "lang-python")]
+fn gap_artifact_carries_nested_verify_cwd_for_top_packet() -> Result<(), String> {
+    let mut nested = unstamped_preview_gap_ledger();
+    nested["records"][0]["verify_cwd"] = json!("py");
+    let validated = validate_gap_artifact(
+        &stamped(nested),
+        &context(&[LanguageId::Rust, LanguageId::Python]),
+    )
+    .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(validated.verify_cwd(), Some("py"));
+
+    let root_level = validate_gap_artifact(
+        &preview_gap_ledger(),
+        &context(&[LanguageId::Rust, LanguageId::Python]),
+    )
+    .map_err(|err| format!("{err:?}"))?;
+    assert_eq!(root_level.verify_cwd(), None);
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "lang-python")]
 fn gap_artifact_state_helpers_classify_status_preview_and_static_limits() -> Result<(), String> {
     let artifact = preview_gap_ledger();
     let mut validated =

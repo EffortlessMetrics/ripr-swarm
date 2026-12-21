@@ -33,6 +33,9 @@ pub(super) struct ValidatedGapArtifactCommon {
     pub(super) related_paths: Vec<String>,
     pub(super) static_limit_kinds: Vec<String>,
     pub(super) has_text_static_limit: bool,
+    /// Root-relative directory the first verify command runs from for a
+    /// nested project (#18020); absent when it runs from the selected root.
+    pub(super) verify_cwd: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -184,6 +187,10 @@ impl ValidatedGapArtifact {
 
     pub(super) fn related_paths(&self) -> &[String] {
         &self.common().related_paths
+    }
+
+    pub(super) fn verify_cwd(&self) -> Option<&str> {
+        self.common().verify_cwd.as_deref()
     }
 
     pub(super) fn verify_commands(&self) -> &[String] {
@@ -811,6 +818,7 @@ fn validate_first_useful_action(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: verify_cwd_from_sources(&[selected, target, Some(artifact)]),
             },
             identity,
             verify_commands,
@@ -842,6 +850,7 @@ fn validate_gap_decision_ledger(
     let mut language_status = None;
     let mut has_actionable_record = false;
     let mut no_action_records = 0usize;
+    let mut verify_cwd = None;
     for record in records {
         identities.push(
             identity_from_sources(&[Some(record)]).ok_or(GapArtifactRejection::MissingIdentity)?,
@@ -874,6 +883,11 @@ fn validate_gap_decision_ledger(
             .get("verification_commands")
             .and_then(Value::as_array)
         {
+            // The top packet prints the first verify command, so it carries
+            // the cwd of the first record that contributes one (#18020).
+            if verify_cwd.is_none() && commands.iter().any(Value::is_string) {
+                verify_cwd = verify_cwd_from_sources(&[Some(record)]);
+            }
             verify_commands.extend(
                 commands
                     .iter()
@@ -909,6 +923,7 @@ fn validate_gap_decision_ledger(
             related_paths,
             static_limit_kinds: Vec::new(),
             has_text_static_limit: false,
+            verify_cwd,
         },
         identities,
         verify_commands,
@@ -946,6 +961,7 @@ fn validate_actionable_gaps(
     let mut language_status = None;
     let mut has_actionable_packet = false;
     let mut no_action_packets = 0usize;
+    let mut verify_cwd = None;
 
     for packet in packets {
         let packet_language = language_from_actionable_packet(packet)?;
@@ -1014,6 +1030,9 @@ fn validate_actionable_gaps(
         related_paths.extend(actionable_packet_related_paths(packet));
         if let Some(command) = path_value(Some(packet), &["verify_command"]).and_then(Value::as_str)
         {
+            if verify_cwd.is_none() {
+                verify_cwd = verify_cwd_from_sources(&[Some(packet)]);
+            }
             verify_commands.push(command.to_string());
         }
         if let Some(receipt) = path_value(Some(packet), &["receipt_command_or_path"])
@@ -1060,6 +1079,7 @@ fn validate_actionable_gaps(
             related_paths,
             static_limit_kinds: Vec::new(),
             has_text_static_limit: false,
+            verify_cwd,
         },
         identities,
         verify_commands,
@@ -1501,6 +1521,7 @@ fn validate_evidence_record(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: verify_cwd_from_sources(&[canonical_item, Some(artifact)]),
             },
             identity,
             verify_commands,
@@ -1535,6 +1556,7 @@ fn validate_agent_receipt(
                 related_paths,
                 static_limit_kinds: Vec::new(),
                 has_text_static_limit: false,
+                verify_cwd: None,
             },
             identity,
         },
@@ -1844,6 +1866,19 @@ fn string_values(values: &[Option<&Value>]) -> Vec<String> {
         .filter_map(|value| value.and_then(Value::as_str))
         .filter_map(non_empty)
         .collect()
+}
+
+/// The nested-project directory a record's verify command runs from, in the
+/// spellings producers use: a top-level `verify_cwd` (gap ledger, seam
+/// packets), a repair card's `verify_cwd`, or a card's `verify.cwd` (#18020).
+fn verify_cwd_from_sources(sources: &[Option<&Value>]) -> Option<String> {
+    [
+        &["verify_cwd"][..],
+        &["repair_card", "verify_cwd"][..],
+        &["verify", "cwd"][..],
+    ]
+    .iter()
+    .find_map(|path| string_from_sources(sources, path))
 }
 
 fn string_from_sources(sources: &[Option<&Value>], path: &[&str]) -> Option<String> {

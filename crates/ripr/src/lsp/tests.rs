@@ -4168,6 +4168,7 @@ fn refresh_completion_log_message_counts_gap_artifact_state() -> Result<(), Stri
                     related_paths: vec!["tests/test_pricing.py".to_string()],
                     static_limit_kinds: vec!["missing_import_graph".to_string()],
                     has_text_static_limit: false,
+                    verify_cwd: None,
                 },
                 corpus_currentness: GapArtifactCorpusCurrentness::PreviewOrMixedUnavailable,
                 identities: vec![GapArtifactIdentity {
@@ -18008,6 +18009,7 @@ fn validated_gap_artifact() -> ValidatedGapArtifact {
             related_paths: vec!["tests/test_pricing.py".to_string()],
             static_limit_kinds: vec!["missing_import_graph".to_string()],
             has_text_static_limit: false,
+            verify_cwd: None,
         },
         corpus_currentness: GapArtifactCorpusCurrentness::PreviewOrMixedUnavailable,
         identities: vec![GapArtifactIdentity {
@@ -22394,6 +22396,7 @@ fn execute_command_collect_workspace_status_with_actionable_gap_and_rejection_re
                         related_paths: vec!["src/pricing.rs".to_string()],
                         static_limit_kinds: Vec::new(),
                         has_text_static_limit: false,
+                        verify_cwd: None,
                     },
                     corpus_currentness: GapArtifactCorpusCurrentness::CurrentRustWorkspace,
                     identities: vec![GapArtifactIdentity {
